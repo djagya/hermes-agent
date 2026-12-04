@@ -508,7 +508,9 @@ def _kps_inspection(merchant_holder=False, page_match=("matched", "the merchant 
         docs.insert(0, PaymentDocument("top", "page", "o-top", MERCHANT, _controls("cc-name")))
     return PaymentInspection("a" * 32, "page", "target", MERCHANT, tuple(docs), _TREE, time.monotonic() + 120,
                              unreviewed_origins=(KPS,), witnesses=(("page", "w-top"),), page_match=page_match,
-                             merchant_match=page_match[0])  # approval-qol r4 C6: the merchant page's own check
+                             merchant_match=page_match[0],  # approval-qol r4 C6: the merchant page's own check
+                             cart=(2266, "EUR"), cart_pins=(("merchant page", json.dumps(
+                                 {"labelled": [2266], "stated": 1, "state": "matched", "unclear": False})),))
 
 
 @pytest.fixture
@@ -647,6 +649,8 @@ def test_the_owner_card_names_the_unreviewed_destination_and_the_fill_runs_stric
     out = run(cart=CART, approve_origins=[KPS])
     assert out["success"] is True and out["destination_reviewed"] is False and out["submitted"] is False
     assert out["page_match"] == "matched" and out["cart_stated_by"] == "sera"
+    assert out["one_tap"] == {"covered": True, "why": ["matched"], "labelled": 1, "other": 0, "stated": 1,
+                              "documents": 1}  # D-1825 a: recorded on the fill result
     kwargs = run.consent_calls[0]
     assert kwargs["surface"] == "vault-payment" and 1 <= kwargs["timeout_seconds"] <= 120
     facts = kwargs["payment"]

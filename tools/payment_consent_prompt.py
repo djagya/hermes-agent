@@ -21,6 +21,7 @@ cart as Sera stated it.
 from __future__ import annotations
 
 import html
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -316,6 +317,29 @@ def pays_once(facts: PaymentPromptFacts) -> bool:
     this case (``browser_vault_payment._bind_approved_total``)."""
     return (facts.cart is not None and facts.page_match.state == "matched" and facts.pay_once_on is True
             and payment_pay_once_enabled())
+
+
+def one_tap(facts: PaymentPromptFacts, inspected) -> dict:
+    """D-1825 a: why the owner's Approve did or did not cover one Pay press (:func:`pays_once`), on every card fill
+    result (the tool result is kept in state.db; agent.log rotates). Fixed codes and counts, never an amount.
+    ``covered``; ``why``, the first rule of :func:`pays_once` that decided: ``no_total`` (no total stated);
+    ``not_found`` (the stated total is not on the page); ``unclear`` / ``unlabelled`` / ``other_total`` (why the page
+    check was ambiguous); ``merchant_page`` (matched only with the payment form's text, not on the merchant page
+    alone: :func:`_page_check`); ``pay_once_off`` (``vault.payment_pay_once``); ``matched`` (covered). With a total:
+    the page check's counts over the reading the approval card was built from (``inspected.cart_pins``)."""
+    if facts.cart is None:
+        return {"covered": False, "why": ["no_total"]}
+    from tools.browser_supervisor_payment_results import _page_match_reasons
+
+    counts = _page_match_reasons([(place, json.loads(pin)) for place, pin in inspected.cart_pins], inspected.cart[0])
+    reasons, state, covered = counts.pop("reasons"), facts.page_match.state, pays_once(facts)
+    if covered:
+        why = ["matched"]
+    elif state == "ambiguous":
+        why = reasons or ["merchant_page"]  # every document matched: only the merchant page alone did not
+    else:
+        why = ["pay_once_off" if state == "matched" else state]
+    return {"covered": covered, "why": why, **counts}
 
 
 def _pay_go(facts: PaymentPromptFacts) -> str:

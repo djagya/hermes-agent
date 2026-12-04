@@ -1270,7 +1270,7 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
     (``payment_field_value_invalid``)."""
     from tools import browser_vault_tool as vault
     from tools.payment_consent_prompt import (
-        UNAVAILABLE_FACTS, PaymentConsent, facts_for_inspection, request_payment_approval)
+        UNAVAILABLE_FACTS, PaymentConsent, facts_for_inspection, one_tap, request_payment_approval)
 
     supplied, invalid = _supplied_values(holder_name, billing_postal_code)
     if invalid is not None:
@@ -1432,8 +1432,13 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
             _log_commit(result)
             locked = _post_claim_locked(vault, supervisor)
             _commit_text(result, locked=locked)
-            return json.dumps(_describe_result(result, backend, inspected, fills, prompt, bound_revision,
-                                               unreviewed, stated, locked, from_agent))
+            described = _describe_result(result, backend, inspected, fills, prompt, bound_revision, unreviewed,
+                                         stated, locked, from_agent)
+            try:  # D-1825 a: why one tap did or did not cover Pay, from the facts the approval card showed
+                described["one_tap"] = one_tap(facts, inspected)
+            except Exception:  # health: allow BLE001 -- nothing after the commit may raise: the result says what was written
+                described["one_tap"] = {"why": ["unread"]}
+            return json.dumps(described)
     except BackendError as exc:
         if type(exc) is BackendError:  # unclassified op failure: keep the opaque refusal below
             return json.dumps(_fill_refused(at["step"]))
