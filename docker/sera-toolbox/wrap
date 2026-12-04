@@ -61,9 +61,13 @@ cwd="$(pwd -P)"
 out_dir="${SERA_SANDBOX_OUT:-$cwd}"
 # Image WORKDIR is `/`. Never bind or size-walk `/` — that both
 # leaks the container and can delete /opt/hermes after a refuse.
+# The child-HOME / runtime root (/opt/data, terminal's default cwd)
+# is never bound either.
+out_fallback=""
 case "$out_dir" in
-  /|/opt|/opt/hermes|/usr|/usr/local|/bin|/sbin)
+  /|/opt|/opt/hermes|/usr|/usr/local|/bin|/sbin|/opt/data|/opt/data/home|/opt/data/home/*)
     out_dir="$(mktemp -d /tmp/sera-out.XXXXXX)"
+    out_fallback=1
     ;;
 esac
 mkdir -p "$out_dir"
@@ -170,14 +174,6 @@ case "$tool" in
     ;;
 esac
 
-# Never treat the child-HOME / runtime root as a document cwd.
-case "$cwd" in
-  /opt/data|/opt/data/home|/opt/data/home/*)
-    echo "sera-toolbox: refusing cwd ${cwd} (secrets/runtime root)" >&2
-    exit 2
-    ;;
-esac
-
 # Workload profiles (plan 5e). Caller SERA_SANDBOX_TIMEOUT / _AS_BYTES win.
 nproc_default=64
 case "$tool" in
@@ -242,17 +238,39 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 fi
 # Dedicated writable output bind. cwd is RO when it is not the out dir.
-# Never bind `/` (image WORKDIR) — system paths are already mounted.
-fs_binds=()
-if [ "$cwd" != "/" ]; then
-  if [ "$(pwd -P)" = "$(cd "$out_dir" && pwd -P)" ]; then
-    fs_binds+=(--bind "$cwd" "$cwd")
-  else
-    fs_binds+=(--ro-bind "$cwd" "$cwd" --bind "$out_dir" "$out_dir")
+# Never bind `/` (image WORKDIR) or the child-HOME / runtime root:
+# from there the parser starts in out_dir.
+out_abs="$(cd "$out_dir" && pwd -P)"
+fs_binds=(--bind "$out_dir" "$out_dir")
+run_dir="$out_dir"
+case "$cwd" in
+  /|/opt/data|/opt/data/home|/opt/data/home/*) ;;
+  "$out_abs") fs_binds=(--bind "$cwd" "$cwd"); run_dir="$cwd" ;;
+  *) fs_binds=(--ro-bind "$cwd" "$cwd" --bind "$out_dir" "$out_dir"); run_dir="$cwd" ;;
+esac
+# Inputs: an absolute file argument is bound read-only at its own path
+# when its real path (symlinks resolved, so a link to a secret is
+# caught) lies under the document roots. Files already visible through
+# the cwd or out_dir bind keep that bind.
+for arg in "$@"; do
+  case "$arg" in /dev/*|/proc/*|/sys/*) continue ;; /*) ;; *) continue ;; esac
+  in_real="$(realpath -e -- "$arg" 2>/dev/null)" || continue
+  [ -f "$in_real" ] || continue
+  if [ "$arg" = "$in_real" ]; then
+    case "$in_real" in "$out_abs"/*|"$run_dir"/*) continue ;; esac
   fi
-else
-  fs_binds+=(--bind "$out_dir" "$out_dir")
-fi
+  case "$in_real" in
+    /opt/vault/*|/opt/data/cache/*|/opt/data/workspaces/*|/opt/data/Downloads/*|/opt/data/deliveries/*|/opt/data/projects/*|/tmp/*)
+      fs_binds+=(--ro-bind "$in_real" "$arg")
+      ;;
+    /usr/*|/bin/*|/sbin/*|/lib/*|/lib64/*) ;;  # mounted read-only below
+    *)
+      echo "sera-toolbox: refusing input ${arg}: inputs are files under /opt/vault," \
+        "/opt/data/{cache,workspaces,Downloads,deliveries,projects} or /tmp; outputs go to \$SERA_SANDBOX_OUT" >&2
+      exit 2
+      ;;
+  esac
+done
 
 start_ns="$(date +%s%N)"
 tmp_receipt="$(mktemp /tmp/sera-bwrap.XXXXXX.json)"
@@ -382,7 +400,7 @@ env -i \
     "${store_binds[@]}" \
     "${lo_binds[@]}" \
     "${fs_binds[@]}" \
-    --chdir "$cwd" \
+    --chdir "$run_dir" \
     -- /bin/bash -c 'ulimit -u "$1" || exit 127; shift; exec "$@"' \
     sera-rlimit "$nproc_lim" "$real" "${extra[@]}" "$@" \
   || status=$?
@@ -490,5 +508,8 @@ if os.environ.get("SERA_SANDBOX_VERBOSE") == "1":
     print(json.dumps({"sera_sandbox_receipt": dest, **receipt}, separators=(",", ":")), file=sys.stderr)
 PY
 drop_path "$tmp_before" || true
+if [ -n "$out_fallback" ] && [ -n "$(find "$out_dir" -type f -print -quit 2>/dev/null)" ]; then
+  echo "sera-toolbox: outputs are in ${out_dir} (set SERA_SANDBOX_OUT to choose)" >&2
+fi
 
 exit "$status"
