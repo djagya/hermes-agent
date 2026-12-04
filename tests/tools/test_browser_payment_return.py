@@ -556,7 +556,7 @@ def test_detected_order_in_returned_lock_never_leads_to_close_and_refill(env):
     out, card = flow.card_fill(past=True)
     assert card is None and ret.RETURNED_REFILL not in out["error"], out
     closed = flow.close()
-    assert closed["lock_released"] is True and closed["note"] == done._CLOSE_DONE, closed
+    assert closed["lock_released"] is True and closed["note"] == done._CLOSE_DONE[True], closed
     _reopen(flow)
     out, card = flow.card_fill("decline")
     assert out["error_type"] == "payment_declined" and DETECTED in card and "order wording" not in card, card
@@ -606,7 +606,7 @@ def test_unconfirmed_press_after_return_asks_the_user_not_refill(env):
     out = json.loads(vault_tool._payment_done_action(flow.task, ""))
     assert out["error"] == done._NOT_REACHED + done._NOT_REACHED_ASK and ret.RETURNED_REFILL not in out["error"], out
     closed = flow.close()
-    assert closed["lock_released"] is True and closed["note"] == done._CLOSE_DONE, closed
+    assert closed["lock_released"] is True and closed["note"] == done._CLOSE_DONE[True], closed
     _reopen(flow)
     out, card = flow.card_fill("decline")
     assert out["error_type"] == "payment_declined" and "came back to Sera" in card and PRESSED % "1 time" in card, card
