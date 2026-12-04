@@ -332,7 +332,9 @@ class TestCommittedPruneIsDedupBoundary:
         file_in_generation = ("/x/big.txt", 1, 2000) in _read_tracker[task_id]["dedup_generation_reads"]
         return skill_stubbed, file_in_generation
 
-    def test_committed_prune_releases_skill_and_file_dedup(self, agent, tmp_path):
+    def test_committed_prune_releases_file_dedup_keeps_skill_stub(self, agent, tmp_path):
+        """The proactive prune keeps every skill_view body (ops review sessions-3), so a repeat
+        skill_view after it still gets the "unchanged" stub; demoted file reads are served again."""
         task_id = "prune-boundary-task"
         self._seed_dedup(tmp_path, task_id)
         assert self._dedup_state(task_id) == (True, True)
@@ -348,9 +350,9 @@ class TestCommittedPruneIsDedupBoundary:
 
         agent.context_compressor.prune_tool_results_only = _prune
         assert _run_tool_loop(agent, n_tool_iterations=1, task_id=task_id)["completed"] is True
-        # Skill: next view serves full content again. File: the generation-read set is cleared so the
+        # Skill: the next view is still the stub. File: the generation-read set is cleared so the
         # first unchanged re-read serves content; the mtime map itself is preserved (later reads stub).
-        assert self._dedup_state(task_id) == (False, False)
+        assert self._dedup_state(task_id) == (True, False)
 
     def test_noop_prune_keeps_dedup(self, agent, tmp_path):
         task_id = "prune-noop-task"
