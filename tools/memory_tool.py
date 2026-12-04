@@ -101,7 +101,8 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     origin = wa.current_origin()
     record = wa.stage_write(wa.MEMORY, mark_attended(payload, origin), summary=f"{summary}: {detail[:120]}",
                             origin=origin)
-    return json.dumps({"success": True, "staged": True, "pending_id": record["id"], "message": decision.message,
+    return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
+                       "message": wa.staged_message(wa.MEMORY, record["id"]),
                        **after_review_stage(record)}, ensure_ascii=False)
 
 

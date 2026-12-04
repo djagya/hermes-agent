@@ -1029,7 +1029,7 @@ def _run_write_gate(build_staging):
     except Exception as exc:
         return tool_error(str(exc), success=False)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
-                       "gist": gist, "message": decision.message}, ensure_ascii=False)
+                       "gist": gist, "message": wa.staged_message(wa.SKILLS, record["id"])}, ensure_ascii=False)
 
 
 def _apply_skill_write_gate(action, name, **payload_kwargs):
