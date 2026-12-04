@@ -211,8 +211,8 @@ _IPC_LINE_HINT = (
     "expression or CDP params). Write large data to $BH_AGENT_WORKSPACE and send it in smaller pieces."
 )
 
-# Prepended (one line, so tracebacks shift by one) whenever a workspace is set: the description calls the
-# workspace dir `workspace`, and models use it as a bare name.
+# Prepended whenever a workspace is set: the description calls the workspace dir `workspace`, and models use
+# it as a bare name.
 _WORKSPACE_PREAMBLE = 'workspace = __import__("os").environ.get("BH_AGENT_WORKSPACE", "")\n'
 
 # On a NameError in the piped code the pinned CLI (browser_use/cli.py _unknown_helper_message) prints
@@ -228,6 +228,15 @@ _NAME_ERROR_HINT = (
     "pre-bound `workspace` variable (= os.environ['BH_AGENT_WORKSPACE']); on managed slots the browser "
     "lease id is os.environ['HERMES_BROWSER_LEASE_ID']. Do not run the browser-use doctor check or "
     "`skill install` (the CLI is pinned; install would upgrade it) — fix the code and retry."
+)
+# A JS SyntaxError from js() is almost always Python escaping: in a plain (even triple-quoted) Python string,
+# \n turns into a real newline inside a JS string literal and \" or \/ lose their backslash. A bad CSS
+# selector also reports a SyntaxError ("Failed to execute 'querySelector…'"); that one is a real selector bug.
+_JS_SYNTAX_RE = re.compile(r"JavaScript evaluation failed[^\n]*SyntaxError")
+_JS_SYNTAX_HINT = (
+    "browser_exec: the JavaScript did not parse, most likely because Python rewrote it first (in a plain "
+    "Python string \\n becomes a real newline and \\\" or \\/ lose their backslash). Pass the JS as a raw "
+    "string r'''…''' or build it with json.dumps, then retry."
 )
 _STDERR_TRUNCATED = "\n… (stderr truncated) …\n"
 _STDERR_HEAD_CHARS = 1000
@@ -468,6 +477,27 @@ def _rewrite_name_error(stderr: str) -> str:
     if any(marker in stderr[m.end():] for marker in _CLI_GUIDE_MARKERS):
         stderr = stderr[:m.start()]  # the stock CLI message + Example + CLI 3.0 guide: drop it
     return stderr.rstrip() + "\n" + _NAME_ERROR_HINT.format(name=m.group(1))
+
+
+# The user's code runs as its own compiled unit after Hermes' preambles, so its tracebacks name this file
+# with the user's own line numbers (the stacked preambles pushed them about 40 lines down).
+_USER_CODE_FILE = "<browser_exec>"
+
+
+def _piped_script(prelude: str, code: str) -> str:
+    """What browser_exec pipes to the harness. Without a prelude the code goes as is: the harness reads
+    its first line (start_remote_daemon / stop_remote_daemon) to tell cloud admin calls apart."""
+    if not prelude:
+        return code
+    return prelude + f"exec(compile({code!r}, {_USER_CODE_FILE!r}, 'exec'), globals())\n"
+
+
+def _syntax_error_text(e: SyntaxError) -> str:
+    """The user's line, a caret under the fault and one sentence; nothing was sent to the browser."""
+    line = (e.text or "").rstrip("\n")
+    caret = " " * max((e.offset or 1) - 1, 0) + "^"
+    return (f"browser_exec: your Python does not compile ({type(e).__name__}: {e.msg}) at line {e.lineno}:\n"
+            f"{line}\n{caret}\nNothing ran and the browser was not touched; fix that line and retry.")
 
 
 def _cap_stderr(stderr: str) -> str:
@@ -1226,6 +1256,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     )
     if early is not None:
         return early
+    try:
+        compile(code, _USER_CODE_FILE, "exec")
+    except SyntaxError as e:  # nothing ran: no lease, daemon or dialog arming for code that cannot run
+        return tool_error(_syntax_error_text(e))
 
     # Unmanaged: a card fill blocks capture for the whole profile. Managed: the slot control
     # grants this call is checked in dispatch(), so a re-route is checked too.
@@ -1276,11 +1310,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
     # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.
     private_browser = env.pop(_PRIVATE_BROWSER_SENTINEL, None)  # always pop: never exported to the CLI
-    if session and not private_browser:
-        code = _OWN_TAB_PREAMBLE + code
+    prelude = _OWN_TAB_PREAMBLE if session and not private_browser else ""
     managed = _control_is_managed()
     if managed:
-        code = _MANAGED_TIMEOUT_PREAMBLE + _MANAGED_FRONT_TAB_PREAMBLE + code
+        prelude = _MANAGED_TIMEOUT_PREAMBLE + _MANAGED_FRONT_TAB_PREAMBLE + prelude
         # Harness processes carry the slot's command token: make them undumpable (Linux). Runs after
         # _base_subprocess_env replaced PYTHONPATH, so the hardening site dir goes first.
         from tools.browser_process_hardening import harden_harness_env
@@ -1294,10 +1327,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     workspace = _workspace_dir(task_id)
     if workspace:
         env["BH_AGENT_WORKSPACE"] = workspace
-        code = _WORKSPACE_PREAMBLE + code
+        prelude = _WORKSPACE_PREAMBLE + prelude
     # dlz: ux_capture helpers (tools/browser_capture.py), loaded only when the code names them.
     from tools.browser_capture import prepare_exec as _ux_capture_prepare
-    code = _ux_capture_prepare(code, env, task_id)
+    script = _piped_script(_ux_capture_prepare(code, env, task_id) + prelude, code)
 
     # BU_AUTOSPAWN makes the CLI start a Browser Use cloud browser when no local
     # Chrome/CDP endpoint is reachable (their API key authenticates it)
@@ -1332,7 +1365,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         # dlz: recheck2 P2 — no pipe (Windows, pipe failure): no preamble, and never a retry (fail closed).
         armed = start_pipe is not None
         try:
-            proc = _run_cli_killing_process_group(cmd, (_EXEC_STARTED_PREAMBLE + code) if armed else code,
+            proc = _run_cli_killing_process_group(cmd, (_EXEC_STARTED_PREAMBLE + script) if armed else script,
                                                   env, timeout)
             seen = _exec_start_seen(env, start_pipe)
             start_pipe = None
@@ -1425,6 +1458,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         stderr = _IPC_LINE_HINT + ("\n" + stderr if stderr else "")
     if "is not defined in the browser-use CLI" in stderr:
         stderr = _rewrite_name_error(stderr)
+    if _JS_SYNTAX_RE.search(stderr) and "Failed to execute 'querySelector" not in stderr:
+        stderr = _JS_SYNTAX_HINT + "\n" + stderr
     if managed and proc.returncode != 0 and any(marker in stderr for marker in _CRASH_MARKERS):
         oom = _slot_oom_hint(env, started)
         stderr = oom + "\n" + stderr if oom else stderr

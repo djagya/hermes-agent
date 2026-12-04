@@ -55,9 +55,9 @@ def artifacts_root() -> Path:
 
 
 def prepare_exec(code: str, env: dict, task_id: Optional[str]) -> str:
-    """Return ``code`` with the ux_capture loader prepended when it is used; set its env."""
+    """The ux_capture loader to run before ``code`` when ``code`` uses it ('' otherwise); set its env."""
     if not wants_capture_helpers(code):
-        return code
+        return ""
     from tools.browser_payment_privacy import _state_path
 
     root = artifacts_root()
@@ -66,7 +66,7 @@ def prepare_exec(code: str, env: dict, task_id: Optional[str]) -> str:
     env[ROOT_ENV] = str(root)
     env[GUARD_ENV] = str(_state_path())
     env[TASK_ENV] = (_TASK_SAFE_RE.sub("_", str(task_id or "default"))[:80]) or "default"
-    return _PREAMBLE.format(path=str(HARNESS_MODULE)) + code
+    return _PREAMBLE.format(path=str(HARNESS_MODULE))
 
 
 _RESET_CODE = "# hermes: ux_capture reset after a failed or killed call\nux_capture.reset_slot()\n"
@@ -88,6 +88,6 @@ def reset_after_failed_exec(code: str, env: dict, dispatched: dict, cmd: list, r
     if not timed_out and (proc is None or proc.returncode == 0):
         return
     try:
-        run(cmd, prepare_exec(_RESET_CODE, env, task_id), env, 20)
+        run(cmd, prepare_exec(_RESET_CODE, env, task_id) + _RESET_CODE, env, 20)
     except Exception as exc:  # health: allow BLE001 -- best effort; the next ux_capture bind resets again
         logger.warning("ux_capture reset after failed call did not run: %s", exc)
