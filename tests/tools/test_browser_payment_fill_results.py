@@ -460,7 +460,11 @@ def test_every_card_fill_records_why_one_tap_did_or_did_not_cover_pay(pins, merc
         page_match=_page_match(readings, 39500) if pins else ("not_checked", ""), merchant_match=merchant,
         cart=(39500, "EUR") if pins else None, cart_pins=tuple(sorted((pins or {}).items())))
     cart = StatedCart((CartItem("Order", 1),), "395.00", "EUR") if pins else None
-    assert one_tap(facts_for_inspection(inspected, card_label="Test card", cart=cart), inspected) == expected
+    facts = facts_for_inspection(inspected, card_label="Test card", cart=cart)
+    assert one_tap(facts, inspected) == expected
+    if pins:  # read after the commit: a reading it cannot use never raises
+        inspected.cart_pins = (("merchant page", "{"),)
+        assert one_tap(facts, inspected) == {"covered": expected["covered"], "why": ["unread"]}
 
 
 def test_payment_fill_refused_names_the_step_and_the_card_check():

@@ -1434,10 +1434,7 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
             _commit_text(result, locked=locked)
             described = _describe_result(result, backend, inspected, fills, prompt, bound_revision, unreviewed,
                                          stated, locked, from_agent)
-            try:  # D-1825 a: why one tap did or did not cover Pay, from the facts the approval card showed
-                described["one_tap"] = one_tap(facts, inspected)
-            except Exception:  # health: allow BLE001 -- nothing after the commit may raise: the result says what was written
-                described["one_tap"] = {"why": ["unread"]}
+            described["one_tap"] = one_tap(facts, inspected)  # D-1825 a: why one tap did or did not cover Pay
             return json.dumps(described)
     except BackendError as exc:
         if type(exc) is BackendError:  # unclassified op failure: keep the opaque refusal below

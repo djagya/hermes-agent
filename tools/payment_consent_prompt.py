@@ -326,13 +326,19 @@ def one_tap(facts: PaymentPromptFacts, inspected) -> dict:
     ``not_found`` (the stated total is not on the page); ``unclear`` / ``unlabelled`` / ``other_total`` (why the page
     check was ambiguous); ``merchant_page`` (matched only with the payment form's text, not on the merchant page
     alone: :func:`_page_check`); ``pay_once_off`` (``vault.payment_pay_once``); ``matched`` (covered). With a total:
-    the page check's counts over the reading the approval card was built from (``inspected.cart_pins``)."""
+    the page check's counts over the reading the approval card was built from (``inspected.cart_pins``). Never
+    raises (the fill result after the commit must say what was written): a reading it cannot use gives ``unread``."""
     if facts.cart is None:
         return {"covered": False, "why": ["no_total"]}
     from tools.browser_supervisor_payment_results import _page_match_reasons
 
-    counts = _page_match_reasons([(place, json.loads(pin)) for place, pin in inspected.cart_pins], inspected.cart[0])
-    reasons, state, covered = counts.pop("reasons"), facts.page_match.state, pays_once(facts)
+    covered = pays_once(facts)
+    try:
+        counts = _page_match_reasons([(place, json.loads(pin)) for place, pin in inspected.cart_pins],
+                                     inspected.cart[0])
+    except Exception:  # health: allow BLE001 -- read after the commit, which must not raise
+        return {"covered": covered, "why": ["unread"]}
+    reasons, state = counts.pop("reasons"), facts.page_match.state
     if covered:
         why = ["matched"]
     elif state == "ambiguous":
