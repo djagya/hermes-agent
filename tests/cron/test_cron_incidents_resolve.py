@@ -49,3 +49,28 @@ def test_operator_ack_survives_a_successful_run(monkeypatch, tmp_path):
     assert inc.get_incident(inc_id)["state"] == "closed"
     _, reopened = inc.upsert_incident("job-1", "known flaky")
     assert reopened is False and inc.get_incident(inc_id)["state"] == "closed"
+
+
+def test_pausing_or_removing_a_job_resolves_its_open_incidents(monkeypatch, tmp_path):
+    """ops review operations-2: a paused or removed job never runs green again, so its open
+    incidents used to stay open forever. An operator's ``closed`` ack is left as it is."""
+    from cron import jobs
+    inc = _point_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(jobs, "CRON_DIR", tmp_path / "cron")
+    monkeypatch.setattr(jobs, "JOBS_FILE", tmp_path / "cron" / "jobs.json")
+    monkeypatch.setattr(jobs, "OUTPUT_DIR", tmp_path / "cron" / "output")
+    paused = jobs.create_job(prompt="check a", schedule="30m", name="paused-one")
+    removed = jobs.create_job(prompt="check b", schedule="30m", name="removed-one")
+    open_paused, _ = inc.upsert_incident(paused["id"], "provider 503")
+    acked, _ = inc.upsert_incident(paused["id"], "disk full")
+    inc.ack_incident(acked)
+    open_removed, _ = inc.upsert_incident(removed["id"], "provider 503")
+    sched._mark_incident_alerted(open_removed)
+
+    assert jobs.pause_job(paused["id"], reason="test") is not None
+    assert jobs.remove_job(removed["id"]) is True
+
+    assert inc.get_incident(open_paused)["state"] == "resolved"
+    assert inc.get_incident(acked)["state"] == "closed"
+    assert inc.get_incident(open_removed)["state"] == "resolved"
+

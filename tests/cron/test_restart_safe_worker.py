@@ -987,7 +987,7 @@ def test_dispatch_failure_opens_incident_and_delivers_failure_notice(
     assert len(incidents.list_incidents()) == 1
     assert len(delivered) == 1
     assert execution_ledger.get_execution(repeat["id"])["delivery_outcome"] == \
-        "suppressed_acked"
+        "suppressed_cooldown"
 
 
 @pytest.mark.parametrize("failing_stage", ["handoff", "claim_dispatch"])

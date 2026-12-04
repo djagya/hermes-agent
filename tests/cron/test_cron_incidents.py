@@ -518,12 +518,12 @@ def test_mark_incident_alerted_sets_state_never_resurrects(monkeypatch, tmp_path
     sched._mark_incident_alerted("nonexistent")
 
 
-def test_best_effort_incident_store_failure_returns_false(monkeypatch, tmp_path):
+def test_best_effort_incident_store_failure_withholds_nothing(monkeypatch, tmp_path):
     """An incident-store error must never break the cron delivery path."""
     _point_db(monkeypatch, tmp_path)
     with patch("cron.incidents.upsert_incident",
                side_effect=RuntimeError("db locked")):
-        assert sched._upsert_incident_for_failure(_job(), "boom") == (False, None)
+        assert sched._upsert_incident_for_failure(_job(), "boom") == ("", None)
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────
@@ -579,24 +579,24 @@ def test_alerted_gate_honours_cooldown_opt_out_and_legacy_rows(monkeypatch, tmp_
     monkeypatch.setattr(sched, "_failure_repeat_alert_hours", lambda: 6.0)
     job = _job()
     withheld, inc_id = sched._upsert_incident_for_failure(job, "repeat boom")
-    assert withheld is False and inc_id is not None
+    assert withheld == "" and inc_id is not None
     sched._mark_incident_alerted(inc_id)
     assert inc.get_incident(inc_id)["state"] == "alerted"
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == (True, inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("suppressed_cooldown", inc_id)
 
     monkeypatch.setattr(sched, "_failure_repeat_alert_hours", lambda: 0)
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == (False, inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("", inc_id)
 
     monkeypatch.setattr(sched, "_failure_repeat_alert_hours", lambda: 6.0)
     with inc._transaction() as conn:
         conn.execute("UPDATE cron_incidents SET alerted_at=NULL WHERE id=?", (inc_id,))
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == (False, inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("", inc_id)
 
     # Re-alerting restarts the window (the reminder stamps alerted_at again).
     sched._mark_incident_alerted(inc_id)
     assert inc.get_incident(inc_id)["alerted_at"]
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == (True, inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("suppressed_cooldown", inc_id)
 
     assert inc.ack_incident(inc_id) is True
     monkeypatch.setattr(sched, "_failure_repeat_alert_hours", lambda: 0)
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == (True, inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("suppressed_acked", inc_id)

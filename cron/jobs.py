@@ -2264,12 +2264,25 @@ def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, A
     job = resolve_job_ref(job_id)
     if not job:
         return None
-    return update_job(job["id"], {
+    paused = update_job(job["id"], {
         "enabled": False,
         "state": "paused",
         "paused_at": _hermes_now().isoformat(),
         "paused_reason": reason,
     })
+    if paused is not None:
+        _resolve_open_incidents(job["id"])
+    return paused
+
+
+def _resolve_open_incidents(job_id: str) -> None:
+    """A paused or removed job runs no more, so no run will ever resolve its open incidents:
+    resolve them now (an operator's ``closed`` ack is left alone). Best-effort."""
+    try:
+        from cron.incidents import close_incidents_for_recovered_job
+        close_incidents_for_recovered_job(job_id)
+    except Exception:
+        logger.debug("Failed to resolve incidents for job %s", job_id, exc_info=True)
 
 
 def resume_job(job_id: str) -> Optional[dict[str, Any]]:
@@ -2423,7 +2436,8 @@ def remove_job(job_id: str) -> bool:
         _fence_key = f"{_current_cron_store().cron_dir.resolve()}::{canonical_id}"
         with _fire_fence_locks_guard:
             _fire_fence_locks.pop(_fence_key, None)
-        return True
+    _resolve_open_incidents(canonical_id)
+    return True
 
 
 def cancel_job_run(job_id: str, reason: Optional[str] = None) -> dict[str, Any]:

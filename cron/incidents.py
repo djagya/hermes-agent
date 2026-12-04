@@ -289,7 +289,8 @@ def ack_incident(incident_id: str) -> bool:
 
 
 def close_incidents_for_recovered_job(job_id: str) -> int:
-    """Mark every open incident for ``job_id`` ``resolved`` after a successful run; returns how many.
+    """Mark every open incident for ``job_id`` ``resolved`` after a successful run (or once the job is
+    paused or removed, ``cron.jobs``); returns how many.
     Without this the ledger only ever grows: a one-off failure (a config drift skip, a provider
     outage) stayed ``detected``/``alerted`` forever after the job recovered, so ``hermes cron
     incidents`` showed dozens of "open" incidents for jobs that had been green for weeks (32 of 32 on
