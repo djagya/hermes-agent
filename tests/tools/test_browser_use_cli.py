@@ -788,8 +788,7 @@ class TestBrowserExec:
         result = json.loads(bu_cli.browser_exec('print("hi")'))
         assert result["success"] is True
         assert result["exit_code"] == 0
-        assert result["output"].startswith("got:" + bu_cli._WORKSPACE_PREAMBLE)
-        assert result["output"].rstrip().endswith('print("hi")')
+        assert result["output"].rstrip() == "got:" + bu_cli._piped_script(bu_cli._WORKSPACE_PREAMBLE, 'print("hi")').rstrip()
         assert "session" not in result
 
     def test_session_sets_bu_name(self, tmp_path, monkeypatch):
@@ -827,9 +826,55 @@ class TestBrowserExec:
         assert result["success"] is True, result
         assert result["output"].strip() == f"ws={ws}"
         assert result["workspace"] == str(ws)
-        # a single line, so tracebacks into the model's code shift by exactly one
-        assert bu_cli._WORKSPACE_PREAMBLE.count("\n") == 1
         ast.parse(bu_cli._WORKSPACE_PREAMBLE + "print(workspace)")
+
+    def test_python_syntax_error_returns_user_line_before_routing(self, monkeypatch):
+        """ops review recurring-2: code that cannot compile never reaches the lease queue, the daemon or the
+        dialogs, and the error names the user's own line (gpt-6.1-sol's comment + one-space shape)."""
+        def touched(*_a, **_k):
+            raise AssertionError("the browser was touched")
+        monkeypatch.setattr(bu_cli, "_find_cli", touched)
+        monkeypatch.setattr(bu_cli, "_route_exec_current", touched)
+        result = json.loads(bu_cli.browser_exec("# Opening the page\n goto_url('https://example.com')\n"))
+        assert result["error"].splitlines()[:3] == [
+            "browser_exec: your Python does not compile (IndentationError: unexpected indent) at line 2:",
+            " goto_url('https://example.com')",
+            "^",
+        ]
+
+    def test_python_without_a_line_to_point_at_never_says_line_none(self, monkeypatch):
+        """A NUL byte fails compile() with no line number: the message must not read "at line None"."""
+        def touched(*_a, **_k):
+            raise AssertionError("the browser was touched")
+        monkeypatch.setattr(bu_cli, "_find_cli", touched)
+        monkeypatch.setattr(bu_cli, "_route_exec_current", touched)
+        error = json.loads(bu_cli.browser_exec("print(1)\x00\n"))["error"]
+        assert error.startswith("browser_exec: your Python does not compile (SyntaxError: ")
+        assert "None" not in error
+
+    def test_traceback_keeps_user_line_numbers(self, tmp_path, monkeypatch):
+        """The preambles run first, yet a runtime error in the user's code reports the user's own line."""
+        monkeypatch.setenv("BH_AGENT_WORKSPACE", str(tmp_path))
+        cli = _fake_cli(tmp_path, f'exec "{sys.executable}" -\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec("# Step\nx = workspace\nraise ValueError('boom')\n"))
+        assert result["success"] is False
+        assert 'File "<browser_exec>", line 3, in <module>' in result["stderr"]
+        assert bu_cli._piped_script("", "print(1)") == "print(1)"  # nothing to run first: sent as is
+
+    @pytest.mark.parametrize("js_error, hinted", [
+        ("SyntaxError: Invalid or unexpected token", True),
+        ("SyntaxError: Failed to execute 'querySelector' on 'Document': 'a[' is not a valid selector.", False),
+        ("TypeError: Cannot read properties of null", False),
+    ])
+    def test_js_syntax_error_gets_one_hint(self, tmp_path, monkeypatch, js_error, hinted):
+        (tmp_path / "err.txt").write_text(
+            f"RuntimeError: JavaScript evaluation failed at line 1: {js_error}; expression: x\n", encoding="utf-8")
+        cli = _fake_cli(tmp_path, f'cat > /dev/null\ncat "{tmp_path / "err.txt"}" >&2\nexit 1\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        stderr = json.loads(bu_cli.browser_exec("js('x')"))["stderr"]
+        assert stderr.count(bu_cli._JS_SYNTAX_HINT) == (1 if hinted else 0)
+        assert js_error in stderr
 
     def test_no_workspace_no_preamble(self, tmp_path, monkeypatch):
         monkeypatch.setattr(bu_cli, "_workspace_dir", lambda task_id: None)

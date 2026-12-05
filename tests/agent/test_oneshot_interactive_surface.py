@@ -139,7 +139,7 @@ def test_skill_safety_rule_rides_the_compaction_handoff_not_the_system_prompt(pr
 
 def test_skill_safety_rule_survives_prune_only_and_salvage_rewrites():
     from agent.context_compressor import (
-        COMPRESSED_SUMMARY_METADATA_KEY, SKILL_PRUNED_MARKER_PREFIX, ContextCompressor, _SUMMARY_END_MARKER,
+        COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor, _SUMMARY_END_MARKER,
         _skill_pruned_marker, salvage_grown_transcript,
     )
     from agent.context_compressor_tail import SKILL_SAFETY_RULE
@@ -147,9 +147,7 @@ def test_skill_safety_rule_survives_prune_only_and_salvage_rewrites():
     def texts(messages):
         return "\n".join(str(m.get("content") or "") for m in messages)
 
-    # Prune-only: no handoff exists, so the row the prune turns into a marker carries the rule itself.
-    # The later results must outweigh the volume-recency look-back (context_compressor_skill_recency,
-    # 8k tokens) or the skill still counts as just loaded and keeps its full body.
+    # Prune-only never demotes a skill body (ops review sessions-3), so it leaves no marker and no rule.
     with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
         c = ContextCompressor(model="test", quiet_mode=True, threshold_percent=0.5, protect_first_n=2,
                               protect_last_n=4, proactive_prune_tokens=48_000, proactive_prune_min_result_chars=8_000)
@@ -161,8 +159,7 @@ def test_skill_safety_rule_survives_prune_only_and_salvage_rewrites():
             "id": f"c{i}", "type": "function", "function": {"name": tool, "arguments": args}}]},
             {"role": "tool", "tool_call_id": f"c{i}", "content": content}]
     pruned, count = c.prune_tool_results_only(messages, current_tokens=120_000)
-    assert count and SKILL_PRUNED_MARKER_PREFIX in texts(pruned) and texts(pruned).count(SKILL_SAFETY_RULE) == 1
-    assert c._prune_old_tool_results(pruned, protect_tail_count=4)[1] == 0  # the ruled stub is still a stub
+    assert count and "P" * 9000 in texts(pruned) and SKILL_SAFETY_RULE not in texts(pruned)
 
     # Salvage elides an oversized handoff; the rule must outlive the cut while marked rows remain.
     summary = "## Goal\n" + "x" * 20_000 + "\n\n" + SKILL_SAFETY_RULE + "\n\n" + _SUMMARY_END_MARKER

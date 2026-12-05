@@ -960,12 +960,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         for place, wfid, wsid in places:
             pins.append((place, await self._amount_witness(wfid, wsid, inspection.operation_id, cart, witnesses)))
         inspection.witnesses = tuple(witnesses)
-        inspection.page_match = _page_match(pins, cart[0])
-        if inspection.page_match[0] == "ambiguous":
-            why = _results._page_match_reasons(pins, cart[0])
-            logger.info("card fill page check ambiguous: %s; labelled amounts %d (other %d), stated total seen %d "
-                        "time(s), %d document(s)", ",".join(why["reasons"]) or "-", why["labelled"], why["other"],
-                        why["stated"], why["documents"])
+        inspection.page_match = _page_match(pins, cart[0])  # why, in the fill result: payment_consent_prompt.one_tap
         # dlz (fill-auto): the reading itself, per witnessed document, for a re-inspection's comparison.
         inspection.cart = tuple(cart)
         inspection.cart_pins = tuple(sorted((place, json.dumps(pin, sort_keys=True)) for place, pin in pins))

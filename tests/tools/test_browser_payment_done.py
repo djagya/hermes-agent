@@ -808,10 +808,9 @@ def test_payment_close_closes_only_the_owning_tab_natively_and_proves_the_unlock
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
     _paid([CHECKOUT])  # another supervisor's record never widens what this one closes
     out = done.payment_close(sup)
-    # the note: payment_close cannot know whether Pay was pressed; after Pay the way out is payment_done
+    # the note follows pressed_in_lock: nothing was pressed in this lock
     assert out == {"success": True, "closed_tabs": 1, "lock_released": True, "new_tab": "NEWTAB",
-                   "note": done._CLOSE_DONE, "pressed_in_lock": False}
-    assert "payment_done" in out["note"] and "do not pay again" in out["note"]
+                   "note": done._CLOSE_DONE[False], "pressed_in_lock": False}
     assert [c[1] for c in sup.sent("Target.closeTarget")] == [{"targetId": "TAB"}]  # never OTHER
     assert not sup.sent("Runtime.evaluate") and not sup.sent("Runtime.callFunctionOn")
     # Codex r2 P2-5, r3 P2: the supervisor was on the closed tab. After the unlock it moves to a blank tab this call
@@ -1046,6 +1045,34 @@ def test_payment_close_admission_is_released_when_the_close_fails(monkeypatch):
     lock = surface._claim_lock(sup)
     assert _balanced(sup) and lock.acquire(timeout=0)
     lock.release()
+
+
+def test_close_after_payment_done_not_reached_never_points_back_or_invites_a_second_payment(monkeypatch):
+    """fork-v2-pay (recurring-11, NL-11-19-1): after a press, payment_done does not reach the confirmation and its
+    answer names payment_close; payment_close then says a press may have been Pay and not to pay again. Before, its
+    note sent Sera back to payment_done ("After Pay the way out is payment_done, not payment_close")."""
+    sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
+    done.record_payment(sup, SimpleNamespace(page_id="TAB", merchant_origin=SHOP, tree=CHECKOUT, unreviewed_origins=(),
+                                             documents=(SimpleNamespace(frame_id="CARD", origin=STRIPE),)))
+    monkeypatch.setattr(surface, "_run", _pressing_run)
+    _issue(sup)
+    surface.payment_click(sup, "c1-0123456789")
+    out = done.payment_done(sup)
+    assert out["error_type"] == "payment_confirmation_not_reached" and "payment_close" in out["error"], out
+    closed = done.payment_close(sup)
+    assert closed["pressed_in_lock"] is True and closed["note"] == done._CLOSE_DONE[True], closed
+    assert "do not pay again" in closed["note"] and "payment_done" not in closed["note"]
+
+
+@pytest.mark.parametrize("pressed, says", [
+    (True, "do not pay again"),
+    (None, "before any new payment"),
+    (False, "Hermes pressed nothing in this lock"),
+])
+def test_close_note_follows_pressed_in_lock(pressed, says):
+    """Each note says what is known about a press, and none points at payment_done or asks for a new payment."""
+    note = done._CLOSE_DONE[pressed]
+    assert says in note and "payment_done" not in note
 
 
 def test_pressed_in_lock_is_about_the_current_lock_only(monkeypatch):

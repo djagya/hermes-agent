@@ -40,6 +40,7 @@ from cron.jobs_model_pin import _main_model_pin
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, store_health
+from cron.incidents import resolve_incidents_if_stopped
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -2264,12 +2265,14 @@ def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, A
     job = resolve_job_ref(job_id)
     if not job:
         return None
-    return update_job(job["id"], {
+    paused = update_job(job["id"], {
         "enabled": False,
         "state": "paused",
         "paused_at": _hermes_now().isoformat(),
         "paused_reason": reason,
     })
+    resolve_incidents_if_stopped(job["id"])
+    return paused
 
 
 def resume_job(job_id: str) -> Optional[dict[str, Any]]:
@@ -2423,7 +2426,8 @@ def remove_job(job_id: str) -> bool:
         _fence_key = f"{_current_cron_store().cron_dir.resolve()}::{canonical_id}"
         with _fire_fence_locks_guard:
             _fire_fence_locks.pop(_fence_key, None)
-        return True
+    resolve_incidents_if_stopped(canonical_id)
+    return True
 
 
 def cancel_job_run(job_id: str, reason: Optional[str] = None) -> dict[str, Any]:

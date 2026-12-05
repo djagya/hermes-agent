@@ -101,7 +101,8 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     origin = wa.current_origin()
     record = wa.stage_write(wa.MEMORY, mark_attended(payload, origin), summary=f"{summary}: {detail[:120]}",
                             origin=origin)
-    return json.dumps({"success": True, "staged": True, "pending_id": record["id"], "message": decision.message,
+    return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
+                       "message": wa.staged_message(wa.MEMORY, record["id"]),
                        **after_review_stage(record)}, ensure_ascii=False)
 
 
@@ -213,9 +214,8 @@ def _background_delete_gate(store, action, operations, target="memory", content=
         from tools.memory_tool_pending import after_review_stage
         return json.dumps({
             "success": True, "staged": True, "proposal_staged": True, "pending_id": record["id"],
-            "message": ("Background review may not delete memory entries unattended. The proposed "
-                        f"{'batch' if operations is not None else action} was staged for your approval — "
-                        "review it with /memory pending (approve to apply, discard to drop)."),
+            "message": wa.staged_message(
+                wa.MEMORY, record["id"], "background review may not delete memory entries unattended"),
             **after_review_stage(record),
         }, ensure_ascii=False)
     except Exception:

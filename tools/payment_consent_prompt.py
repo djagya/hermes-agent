@@ -21,6 +21,7 @@ cart as Sera stated it.
 from __future__ import annotations
 
 import html
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -316,6 +317,41 @@ def pays_once(facts: PaymentPromptFacts) -> bool:
     this case (``browser_vault_payment._bind_approved_total``)."""
     return (facts.cart is not None and facts.page_match.state == "matched" and facts.pay_once_on is True
             and payment_pay_once_enabled())
+
+
+def one_tap(facts: PaymentPromptFacts, inspected) -> dict:
+    """D-1825 a: why the owner's Approve did or did not cover one Pay press (:func:`pays_once`), recorded on every fill
+    result from the approval card on (the tool result is kept in state.db; agent.log rotates). Fixed codes and
+    counts, never an amount. Computed once, when the card is built, from the inspection the card was built from
+    (``inspected.cart_pins``), so the counts are the card's reading, not a later re-inspection's.
+    ``covered``: the card offered one Pay press; on a fill that was written, ``browser_vault_payment._bound_tap``
+    makes it follow the binding (``matched`` when the total was bound, ``not_bound`` when a card that offered Pay was
+    not bound; a fill-only card keeps its own ``why``).
+    ``why``, the first rule of :func:`pays_once` that decided: ``no_total`` (no total stated; no counts);
+    ``not_found`` (the stated total is not on the page);
+    ``unclear`` / ``unlabelled`` / ``other_total`` (why the page check was ambiguous); ``merchant_page`` (matched only
+    with the payment form's text, not on the merchant page alone: :func:`_page_check`); ``pay_once_off``
+    (``vault.payment_pay_once``); ``matched`` (covered); ``unread`` (the pins could not be read; no counts).
+    With a total and a readable reading the counts ``labelled`` / ``other`` / ``stated`` / ``documents`` follow.
+    Never raises (the card must still go out): a reading it cannot use gives ``unread``."""
+    if facts.cart is None:
+        return {"covered": False, "why": ["no_total"]}
+    from tools.browser_supervisor_payment_results import _page_match_reasons
+
+    covered = pays_once(facts)
+    try:
+        counts = _page_match_reasons([(place, json.loads(pin)) for place, pin in inspected.cart_pins],
+                                     inspected.cart[0])
+    except Exception:  # health: allow BLE001 -- a record must not stop the card or the fill
+        return {"covered": covered, "why": ["unread"]}
+    reasons, state = counts.pop("reasons"), facts.page_match.state
+    if covered:
+        why = ["matched"]
+    elif state == "ambiguous":
+        why = reasons or ["merchant_page"]  # every document matched: only the merchant page alone did not
+    else:
+        why = ["pay_once_off" if state == "matched" else state]
+    return {"covered": covered, "why": why, **counts}
 
 
 def _pay_go(facts: PaymentPromptFacts) -> str:
