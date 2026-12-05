@@ -186,22 +186,26 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
 # ``dispatch_once`` and read by ``detect_crashed_workers`` to classify a dead-pid
 # task. Entry: ``pid -> (raw_wait_status, reaped_at_epoch)``; raw status kept so
 # both WIFEXITED/WEXITSTATUS and WIFSIGNALED can be consulted. Trimmed by age
-# plus a total size cap. Process-local by nature (``waitpid`` only reaps our own
-# children): a per-tick ``hermes kanban dispatch`` process finds it empty, so
+# plus a total size cap. Process-local by nature (only this process's parked
+# worker handles are polled): a per-tick ``hermes kanban dispatch`` process finds it empty, so
 # ``_classify_dead_worker_exit`` falls back to the exit trailer the worker
 # leaves in its own log (``KANBAN_WORKER_EXIT_TRAILER``).
 _RECENT_WORKER_EXIT_TTL_SECONDS = 600
 _RECENT_WORKER_EXITS_MAX = 4096
 _recent_worker_exits: dict[int, tuple[int, float]] = {}
 
-# Windows has no ``waitpid(-1)``: a child's exit code is only recoverable
-# through a live handle, so ``_default_spawn`` parks each worker's ``Popen``
-# here (Windows only) and ``reap_worker_zombies`` polls it. Entry: ``pid -> Popen``.
+# ``_default_spawn`` parks each worker's ``Popen`` here and ``reap_worker_zombies``
+# polls only these handles. Never ``waitpid(-1)``: in the gateway it reaps every
+# child of the process and steals the exit status a terminal command or tool is
+# waiting for. Entry: ``pid -> Popen``.
 _live_worker_procs: dict[int, subprocess.Popen] = {}
 
 
 def _wait_status_from_returncode(returncode: int) -> int:
-    """Encode a ``Popen.returncode`` in the wait-status layout the registry stores."""
+    """Encode a ``Popen.returncode`` in the wait-status layout the registry stores
+    (POSIX reports death by signal N as ``-N``)."""
+    if returncode < 0:
+        return -int(returncode) & 0x7F
     return (int(returncode) & 0xFF) << 8
 
 
@@ -233,8 +237,8 @@ def _classify_worker_exit(pid: int) -> tuple[str, Optional[int]]:
         return ("unknown", None)
     raw, _ = entry
     # Bit-level POSIX wait-status decode instead of os.WIFEXITED/WEXITSTATUS/
-    # WIFSIGNALED/WTERMSIG: those helpers do not exist on Windows, where the
-    # registry is fed by reap_worker_zombies' Popen poll. Low 7 bits = signal
+    # WIFSIGNALED/WTERMSIG: those helpers do not exist on Windows; the registry
+    # is fed by reap_worker_zombies' Popen poll everywhere. Low 7 bits = signal
     # (0 = normal exit, 0x7F = stopped), bits 8-15 = exit code.
     raw = int(raw)
     signal_number = raw & 0x7F
@@ -280,32 +284,17 @@ def _worker_log_exit_code(task_id: str, board: Optional[str] = None) -> Optional
 
 
 def reap_worker_zombies() -> list[int]:
-    """Reap exited workers without blocking; returns reaped PIDs. POSIX reaps
-    every child via ``waitpid(-1)``; Windows polls the ``Popen`` handles
-    parked by ``_default_spawn`` (the only way to learn a child's exit code
-    there), so the rate-limit sentinel exit is classified on both hosts."""
+    """Reap exited workers without blocking; returns reaped PIDs. Polls only the
+    worker ``Popen`` handles parked by ``_default_spawn``, so other children of
+    this process keep their exit status for whoever waits on them."""
     reaped: list[int] = []
-    if _kb._IS_WINDOWS:
-        for pid, proc in list(_live_worker_procs.items()):
-            returncode = proc.poll()
-            if returncode is None:
-                continue
-            _record_worker_exit(pid, _wait_status_from_returncode(returncode))
-            _live_worker_procs.pop(pid, None)
-            reaped.append(pid)
-        return reaped
-    try:
-        while True:
-            try:
-                pid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if pid == 0:
-                break
-            _record_worker_exit(pid, status)
-            reaped.append(pid)
-    except Exception:
-        pass
+    for pid, proc in list(_live_worker_procs.items()):
+        returncode = proc.poll()
+        if returncode is None:
+            continue
+        _record_worker_exit(pid, _wait_status_from_returncode(returncode))
+        _live_worker_procs.pop(pid, None)
+        reaped.append(pid)
     return reaped
 
 
@@ -2993,8 +2982,7 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
         )
     # Intentionally NOT closing log_f: the child keeps writing after return;
     # the OS-level FD stays open in the child until it exits.
-    if _kb._IS_WINDOWS:
-        _live_worker_procs[proc.pid] = proc
+    _live_worker_procs[proc.pid] = proc
     return proc.pid
 
 

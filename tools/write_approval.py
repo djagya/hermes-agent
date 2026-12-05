@@ -878,8 +878,8 @@ class GateDecision:
         prompt). ``message`` explains why; surface it to the agent.
       * ``stage``  — do not write; the caller should stage the payload via
         ``stage_write`` (gate on, and no inline prompt is available — gateway,
-        background review, script, or any skill write). ``message`` is the
-        user-facing "staged for approval" note.
+        background review, script, or any skill write). The caller stages the
+        record, then replies with :func:`staged_message`, which names its id.
     """
 
     __slots__ = ("allow", "blocked", "message", "stage")
@@ -916,14 +916,21 @@ def _slash_review_surface() -> bool:
 
 
 def _staged(subsystem: str) -> GateDecision:
-    command = f"/{subsystem} pending"
+    return GateDecision(stage=True)
+
+
+def staged_message(subsystem: str, record_id: str, reason: str = "") -> str:
+    """The reply for a staged write: why it was staged, its record id and the exact commands that
+    review and approve it."""
+    review = f"/skills diff {record_id}" if subsystem == SKILLS else f"/{subsystem} pending"
+    commands = f"{review}, then /{subsystem} approve {record_id}"
     if _slash_review_surface():
-        where = f"review with {command}"
+        where = f"review with {commands}"
     else:
         where = (f"pending records live in {_pending_dir(subsystem)} "
-                 f"(review from an interactive CLI session with {command})")
-    return GateDecision(stage=True, message=(f"Staged for approval ({subsystem}.write_approval is on). "
-                                             f"Not yet saved — {where}."))
+                 f"(from an interactive CLI session: {commands})")
+    reason = reason or f"{subsystem}.write_approval is on"
+    return f"Staged for approval as {record_id} ({reason}). Not yet saved — {where}."
 
 
 def evaluate_gate(subsystem: str, *, inline_summary: str = "",

@@ -629,7 +629,7 @@ def test_managed_exec_raises_harness_cdp_timeout(tmp_path, monkeypatch):
     json.loads(bu_cli.browser_exec("print(1)", task_id="t1"))
     httpd.shutdown()
     posted = stdin_path.read_text()
-    assert "_hermes_ipc_timeout" in posted and posted.rstrip().endswith("print(1)")
+    assert "_hermes_ipc_timeout" in posted and posted.endswith(bu_cli._piped_script("x", "print(1)")[1:])
     # The agent works in the front tab: timeouts first, then the tab, then the code.
     assert posted.index("_hermes_ipc_timeout") < posted.index("_hermes_front_tab") < posted.index("print(1)")
 

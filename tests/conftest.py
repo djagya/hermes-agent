@@ -475,12 +475,16 @@ def _neutralize_kanban_memory_guard(request, monkeypatch):
     pre-guard behaviour every existing test was written against. Tests that
     exercise the guard itself opt out with
     ``@pytest.mark.real_memory_guard`` or patch the seam directly.
+
+    Each test also gets its own parked-worker table: a fake ``Popen`` one test
+    spawns must not reach the next test's reaper.
     """
-    if request.node.get_closest_marker("real_memory_guard"):
-        return
     try:
         from hermes_cli import kanban_db_dispatch as _kbd_mod
     except Exception:
+        return
+    monkeypatch.setattr(_kbd_mod, "_live_worker_procs", {}, raising=False)
+    if request.node.get_closest_marker("real_memory_guard"):
         return
     monkeypatch.setattr(_kbd_mod, "_system_memory_sample", dict, raising=False)
 

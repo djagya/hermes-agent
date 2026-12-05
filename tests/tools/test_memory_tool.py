@@ -992,6 +992,9 @@ class TestBackgroundReviewDeleteGate:
         assert result["staged"] is True
         assert result["proposal_staged"] is True
         assert result["pending_id"]
+        # The reply names the record and the command that applies it (Kimi r1 #6).
+        assert f"/memory approve {result['pending_id']}" in result["message"]
+        assert "background review may not delete" in result["message"]
         # Fail-closed: the standing rule is still on disk.
         assert "never create records without permission" in store._entries_for("memory")
         # The proposal itself landed in the pending store for the user to approve or discard.

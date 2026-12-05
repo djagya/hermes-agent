@@ -965,6 +965,9 @@ def test_dispatch_failure_opens_incident_and_delivers_failure_notice(
     record = execution_ledger.create_execution("job-dispatch", source="builtin")
     job = {"id": "job-dispatch", "execution_id": record["id"],
            "deliver": "telegram:123"}
+    # A job missing from the store counts as removed (its incidents resolve): stand in for it.
+    from cron import jobs as cron_jobs
+    monkeypatch.setattr(cron_jobs, "get_job", lambda _job_id: dict(job, enabled=True))
     assert scheduler.run_one_job(job, adapters=None) is True
 
     rows = incidents.list_incidents()
@@ -987,7 +990,7 @@ def test_dispatch_failure_opens_incident_and_delivers_failure_notice(
     assert len(incidents.list_incidents()) == 1
     assert len(delivered) == 1
     assert execution_ledger.get_execution(repeat["id"])["delivery_outcome"] == \
-        "suppressed_acked"
+        "suppressed_cooldown"
 
 
 @pytest.mark.parametrize("failing_stage", ["handoff", "claim_dispatch"])
