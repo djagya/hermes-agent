@@ -419,23 +419,31 @@ def _case(wrap: str, css: str = "", after: str = "", close: int = 1) -> str:
 
 
 _CLIP0 = '<div style="height:0;overflow:hidden{}">'
+# name -> (wrap, input css, wraps to close, shown): CSS clips by overflow only the boxes whose containing-block chain
+# holds the clipping box (CSS 2.1 §11.1.1). The first three escape a static clip; in the rest the containing block is
+# the clipping box or inside it.
+_CLIP_CASES = {
+    "adyen": (_CLIP0.format(""), "", 1, True),
+    "adyen_two_static": (_CLIP0.format("") * 2, "", 2, True),
+    "fixed_in_static": (_CLIP0.format(""), "position:fixed", 1, True),
+    "positioned": (_CLIP0.format(";position:relative"), "", 1, False),
+    "positioned_above_static": (_CLIP0.format(";position:relative") + _CLIP0.format(""), "", 2, False),
+    "relative_inside_clip": (_CLIP0.format("") + '<div style="position:relative">', "", 2, False),
+    "transformed": (_CLIP0.format(";transform:translateX(0)"), "", 1, False),
+    "filtered": (_CLIP0.format(";filter:blur(0)"), "", 1, False),
+    "contained": (_CLIP0.format(";contain:layout"), "", 1, False),
+    "will_change": (_CLIP0.format(";will-change:transform"), "", 1, False),
+    "fixed_transformed": (_CLIP0.format(";transform:translateX(0)"), "position:fixed", 1, False),
+    "fixed_filtered": (_CLIP0.format(";filter:blur(0)"), "position:fixed", 1, False),
+}
 # name -> (frame body, what the strict exposure rule must answer in a real layout). Every negative is otherwise the
-# Adyen shape, so the one property named is what hides it.
+# Adyen shape, so the one property named is what hides it. In the viewport the hit test at the centre also sees a
+# clip; ``_fold``: the same layout with the input below the fold of a tall page, where the rule leaves the hit test to
+# the per-setter check, so the containing-block walk alone decides.
 _EXPOSURE_CASES = {
-    # CSS: overflow clips a box only when the clipping box is on its containing-block chain (CSS 2.1 §11.1.1).
-    "adyen": (_case(_CLIP0.format("")), True),
-    "adyen_two_static": (_case(_CLIP0.format("") * 2, close=2), True),
-    "fixed_in_static": (_case(_CLIP0.format(""), "position:fixed"), True),
-    # The containing block is the clipping box or inside it: clipped.
-    "positioned": (_case(_CLIP0.format(";position:relative")), False),
-    "positioned_above_static": (_case(_CLIP0.format(";position:relative") + _CLIP0.format(""), close=2), False),
-    "relative_inside_clip": (_case(_CLIP0.format("") + '<div style="position:relative">', close=2), False),
-    "transformed": (_case(_CLIP0.format(";transform:translateX(0)")), False),
-    "filtered": (_case(_CLIP0.format(";filter:blur(0)")), False),
-    "contained": (_case(_CLIP0.format(";contain:layout")), False),
-    "will_change": (_case(_CLIP0.format(";will-change:transform")), False),
-    "fixed_transformed": (_case(_CLIP0.format(";transform:translateX(0)"), "position:fixed"), False),
-    "fixed_filtered": (_case(_CLIP0.format(";filter:blur(0)"), "position:fixed"), False),
+    **{name: (_case(wrap, css, close=close), shown) for name, (wrap, css, close, shown) in _CLIP_CASES.items()},
+    **{name + "_fold": (_case(wrap, css + ";top:200px", '<div style="height:2000px"></div>', close), shown)
+       for name, (wrap, css, close, shown) in _CLIP_CASES.items()},
     # The rule's other checks, on the escaping input.
     "covered": (_case(_CLIP0.format(""), after='<div style="position:fixed;inset:0;background:#fff"></div>'), False),
     "offscreen": (_case(_CLIP0.format(""), "left:-9999px"), False),
