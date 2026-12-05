@@ -711,7 +711,7 @@ _CARD_ONE_TAP = {"covered": True, "why": ["matched"], "labelled": 1, "other": 0,
 @pytest.mark.parametrize("verdict, reason", [("decline", "refused"), ("cancel", "timeout")])
 def test_a_declined_or_unanswered_card_still_records_what_it_offered(flow, verdict, reason):
     """D-1825 a (r2): the reason is on every result from the approval card on, the owner's Deny included."""
-    run, events = flow
+    run, _ = flow
     run.state["consent"], run.state["reason"] = verdict, reason
     assert run(cart=CART, approve_origins=[KPS])["one_tap"] == _CARD_ONE_TAP
 
