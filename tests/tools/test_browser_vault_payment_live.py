@@ -461,6 +461,7 @@ def _adyen_page(path, origins):
         return _adyen_field(query[2:])
     if route == "/adyen-merchant":
         return ('<meta charset="utf-8"><p>OTTO Payments GmbH</p><p>Gesamtbetrag 22,66 €</p>'
+                '<label for="holder">Name auf der Karte</label><input id="holder" name="holderName" autocomplete="cc-name">'
                 + "".join(f'<iframe title="{label}" src="{psp}/adyen-field?f={kind}" '
                           f'style="width:{width}px;height:40px;border:0;display:block"></iframe>'
                           for kind, (_token, label, width) in _ADYEN_SIZES.items()))
@@ -1315,10 +1316,10 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
 
 
 def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True, page="/kps-merchant",
-              frames="/WalletInput.jsp"):
+              frames="/WalletInput.jsp", approve=("psp",)):
     """The managed-mode seams (lease route, capture guard, A9 claim) faked around a real Chromium page; the
     unreviewed-destination switch on. Returns (first result, second result, consent kwargs, frame state by the last
-    query value of each frame whose URL holds ``frames``)."""
+    query value of each frame whose URL holds ``frames``). ``approve``: the origins (by role) the owner approves."""
     from agent.vault_store import VaultStore
     from tools.browser_supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
@@ -1350,7 +1351,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
         second = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"],
                                     cart={"items": [{"description": "Adult ticket", "quantity": 2}],
                                           "total": "22.66", "currency": "EUR"},
-                                    approve_origins=[origins["psp"]])
+                                    approve_origins=[origins[role] for role in approve])
     state = {}
     for t in _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]:
         if t["type"] == "iframe" and frames in t["url"]:
@@ -1441,14 +1442,15 @@ def test_strict_exposure_follows_containing_block_clipping_in_a_real_layout(paym
 
 
 def test_adyen_split_frames_fill_once_after_owner_approval(payment_browser, tmp_path, monkeypatch, caplog):
-    """dlz (12-05 OTTO/Adyen): the Adyen split card frames (each input escaping a zero-height static clip) are found
-    by discovery and filled once each after the owner's approval; the transparent autofill traps stay empty; no
-    submit."""
+    """dlz (12-05 OTTO/Adyen): the Adyen split card frames (each input escaping a zero-height static clip) and the
+    pay-by-link page's own holder-name field are found by discovery and filled once each after the owner's approval;
+    the transparent autofill traps stay empty; no submit."""
     first, raw, asked, state, sup = _kps_fill(payment_browser, tmp_path, monkeypatch, page="/adyen-merchant",
-                                              frames="/adyen-field")
+                                              frames="/adyen-field", approve=("merchant", "psp"))
     _sup, origins = payment_browser
     assert first["error_type"] == "payment_destination_approval_required", first
-    assert first["receiving"] == [{"origin": origins["psp"], "reviewed": False,
+    assert first["receiving"] == [{"origin": origins["merchant"], "reviewed": "merchant", "fields": ["cc-name"]},
+                                  {"origin": origins["psp"], "reviewed": False,
                                    "fields": ["cc-csc", "cc-exp", "cc-number"]}]
     out = json.loads(raw)
     assert out["success"] and out["retention_verified"] is True and out["destination_reviewed"] is False, out
@@ -1457,6 +1459,7 @@ def test_adyen_split_frames_fill_once_after_owner_approval(payment_browser, tmp_
     assert state["cvc"][0] == [CARD["cvc"]], state
     assert all(events == ["t:input", "t:change"] for _values, events in state.values()), state  # one write each
     assert state["expiry"][0][0].replace(" ", "") in ("07/35", "0735"), state
+    assert sup.evaluate_runtime("document.getElementById('holder').value")["result"] == "Ada Lovelace"
     assert sup.evaluate_runtime("!!window.submitted")["result"] is False
     for secret in (CARD["card_number"], CARD["cvc"]):
         assert secret not in raw and secret not in caplog.text
