@@ -1781,7 +1781,9 @@ def test_fill_auto_continues_on_a_re_mounted_field_and_keeps_its_stops(payment_b
         assert out["filled_fields"] == 1 and (again["count"], again["repairs"], again["refused"]) == (0, 0, refused), \
             (variant, out)
         # dlz (11-14): `window`: how the re-inspection that gave up spent its window (counts and fixed codes)
-        assert set(again) <= {"count", "repairs", "refused", "seen", "window"} and set(again.get("seen", {})) <= {origins["merchant"]}
+        # dlz (11-18): `found`: what an incomplete reading held (card field tokens, counts per drop reason)
+        assert set(again) <= {"count", "repairs", "refused", "seen", "window", "found"} and set(again.get("seen", {})) <= {origins["merchant"]}
+        assert set(again.get("found", {"tokens": ()})) >= {"tokens"} and isinstance(again.get("found", {}).get("tokens", []), list)
         assert "http" not in json.dumps(again.get("window", {})) and again["window"]["polls"] >= 1, (variant, again)
         # The one field written before the change keeps its value; the card number (last) and the promo field
         # never get one (relabel_swap: the CVC went into its field before that field's label became the promo's).
