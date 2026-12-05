@@ -325,7 +325,8 @@ def one_tap(facts: PaymentPromptFacts, inspected) -> dict:
     counts, never an amount. Computed once, when the card is built, from the inspection the card was built from
     (``inspected.cart_pins``), so the counts are the card's reading, not a later re-inspection's.
     ``covered``: the card offered one Pay press; on a fill that was written, ``browser_vault_payment._bound_tap``
-    makes it follow the binding (``matched`` when the total was bound, ``not_bound`` when it was not).
+    makes it follow the binding (``matched`` when the total was bound, ``not_bound`` when a card that offered Pay was
+    not bound; a fill-only card keeps its own ``why``).
     ``why``, the first rule of :func:`pays_once` that decided: ``no_total`` (no total stated; no counts);
     ``not_found`` (the stated total is not on the page);
     ``unclear`` / ``unlabelled`` / ``other_total`` (why the page check was ambiguous); ``merchant_page`` (matched only
