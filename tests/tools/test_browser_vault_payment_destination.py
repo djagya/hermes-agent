@@ -232,7 +232,7 @@ const getComputedStyle = win.getComputedStyle;
 const document = {defaultView: win, forms: []};
 const R = (l, t, w, h) => ({left: l, top: t, right: l + w, bottom: t + h, width: w, height: h});
 const node = (rect, css, parent, extra) => Object.assign({isConnected: true, assignedSlot: null, parentNode: null,
-  ownerDocument: document, css: css || {}, parentElement: parent || null, getBoundingClientRect: () => rect,
+  namespaceURI: 'http://www.w3.org/1999/xhtml', ownerDocument: document, css: css || {}, parentElement: parent || null, getBoundingClientRect: () => rect,
   getClientRects: () => rect.width > 0 ? [rect] : [], getRootNode: () => document}, extra || {});
 const html = node(R(0, 0, 1000, 9000), {}, null, {scrollWidth: 1000, scrollHeight: 9000});
 const body = node(R(0, 0, 1000, 9000), {}, html, {scrollWidth: 1000, scrollHeight: 9000});
