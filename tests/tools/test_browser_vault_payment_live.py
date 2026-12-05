@@ -388,15 +388,15 @@ def _fill_auto_page(path, origins):
 # dlz (12-05 OTTO incident): the Adyen hosted card shape (checkoutshopper-live.adyen.com, read on the box: field
 # metadata and geometry only). Each card field is its own frame whose viewport is the input's size; the input is
 # position:absolute inside a static DIV of height 0 with overflow hidden, BODY/HTML overflow hidden; the number frame
-# also carries Adyen's transparent cc-exp/cc-name autofill traps and its tabindex=-1 shift-tab catcher.
+# also carries Adyen's transparent cc-exp/cc-name autofill traps; every frame has its tabindex=-1 shift-tab catcher.
 _ADYEN_SIZES = {"number": ("cc-number", "Card number", 466), "expiry": ("cc-exp", "Expiry date", 237),
                 "cvc": ("cc-csc", "Security code", 237)}
 _ADYEN_BASE = "<style>html,body{margin:0;overflow:hidden}form{margin:0}</style>"
 _ADYEN_INPUT = ('<input id="{id}" type="text" autocomplete="{token}" aria-label="{label}" style="position:absolute;top:0;'
                 'left:0;width:100%;height:40px;box-sizing:border-box;border:0;padding:0 8px;{css}">')
-_ADYEN_TRAPS = ('<input id="shiftTabField" type="text" autocomplete="off" tabindex="-1" style="position:absolute;'
-                'left:0;top:0;width:4px;height:4px;border:0;padding:0">'
-                '<input id="acDtField" name="cc-exp" autocomplete="cc-exp" tabindex="-1" style="position:absolute;'
+_ADYEN_SHIFT_TAB = ('<input id="shiftTabField" type="text" autocomplete="off" tabindex="-1" style="position:absolute;'
+                    'left:0;top:0;width:4px;height:4px;border:0;padding:0">')
+_ADYEN_TRAPS = ('<input id="acDtField" name="cc-exp" autocomplete="cc-exp" tabindex="-1" style="position:absolute;'
                 'right:0;top:0;width:20px;height:10px;opacity:0">'
                 '<input id="acNmField" name="cc-name" autocomplete="cc-name" tabindex="-1" style="position:absolute;'
                 'right:0;bottom:0;width:20px;height:10px;opacity:0">')
@@ -408,7 +408,8 @@ _SEEN = ("<script>window.seen=[];for(const el of document.querySelectorAll('inpu
 def _adyen_field(kind: str) -> str:
     token, label, _width = _ADYEN_SIZES[kind]
     real = _ADYEN_INPUT.format(id="t", token=token, label=label, css="")
-    return (_ADYEN_BASE + '<div style="height:0;overflow:hidden">' + (_ADYEN_TRAPS if kind == "number" else "")
+    traps = _ADYEN_SHIFT_TAB + (_ADYEN_TRAPS if kind == "number" else "")
+    return (_ADYEN_BASE + '<div style="height:0;overflow:hidden">' + traps
             + real + "</div>" + _SEEN)
 
 
@@ -436,6 +437,9 @@ _CLIP_CASES = {
     "will_change": (_CLIP0.format(";will-change:transform"), "", 1, False),
     "fixed_transformed": (_CLIP0.format(";transform:translateX(0)"), "position:fixed", 1, False),
     "fixed_filtered": (_CLIP0.format(";filter:blur(0)"), "position:fixed", 1, False),
+    # A transformed root is the containing block of a fixed box (it scrolls into view with the page), unlike the
+    # root's UA view-transition-name: root, which the rule ignores.
+    "fixed_html_transform": ("<style>html{transform:translateX(0)}</style>" + _CLIP0.format(""), "position:fixed", 1, True),
     # Blink makes <foreignObject> (an SVG-namespace box, position static, every INERT property inert) a containing
     # block that clips: the absolute input below the fold of its zero-size box is not shown.
     "svg_fo": ('<svg width="300" height="2000"><foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml">',
@@ -455,6 +459,8 @@ _EXPOSURE_CASES = {
     **{name + "_fold": (_case(wrap, css + ";top:200px", '<div style="height:2000px"></div>', close),
                          _FOLD_SHOWN.get(name, shown)) for name, (wrap, css, close, shown) in _CLIP_CASES.items()},
     "adyen_live": (_case(_ADYEN_LIVE + _CLIP0.format("")), True),
+    # The root's overflow is not visible, so the body's own overflow clips the input moved below the body's 40px.
+    "adyen_live_fold": (_case(_ADYEN_LIVE + _CLIP0.format(""), ";top:200px", '<div style="height:2000px"></div>'), False),
     # The rule's other checks, on the escaping input.
     "covered": (_case(_CLIP0.format(""), after='<div style="position:fixed;inset:0;background:#fff"></div>'), False),
     "offscreen": (_case(_CLIP0.format(""), "left:-9999px"), False),
@@ -1467,9 +1473,9 @@ def test_adyen_split_frames_fill_once_after_owner_approval(payment_browser, tmp_
     assert out["success"] and out["retention_verified"] is True and out["destination_reviewed"] is False, out
     assert out["submitted"] is False and len(asked) == 1
     assert state["number"][0] == ["", "", "", CARD["card_number"]], state  # the shift-tab catcher and traps empty
-    assert state["cvc"][0] == [CARD["cvc"]], state
+    assert state["cvc"][0] == ["", CARD["cvc"]], state  # the catcher empty
     assert all(events == ["t:input", "t:change"] for _values, events in state.values()), state  # one write each
-    assert state["expiry"][0][0].replace(" ", "") in ("07/35", "0735"), state
+    assert state["expiry"][0][0] == "" and state["expiry"][0][1].replace(" ", "") in ("07/35", "0735"), state
     assert sup.evaluate_runtime("document.getElementById('holder').value")["result"] == "Ada Lovelace"
     assert sup.evaluate_runtime("!!window.submitted")["result"] is False
     for secret in (CARD["card_number"], CARD["cvc"]):
