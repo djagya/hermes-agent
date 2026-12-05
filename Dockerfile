@@ -7,7 +7,7 @@
 # dlz: every `FROM debian:` stage uses this one digest (the built libsqlite is
 # linked against its libc); tests/ci/test_dockerfile_debian_pin.py enforces it.
 FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS sqlite_build
-ARG DEBIAN_SNAPSHOT=20261124T215723Z
+ARG DEBIAN_SNAPSHOT=20261205T023315Z
 ARG SQLITE_AUTOCONF_VERSION=3530400
 ARG SQLITE_SHA256=0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c
 COPY docker/sera-toolbox/pin-debian-snapshot.sh /tmp/pin-debian-snapshot.sh
@@ -490,7 +490,8 @@ RUN npm install -g --prefix /usr/local --omit=dev \
 
 # clickup-mcp 1.8.0 (and 1.9.0) pin @modelcontextprotocol/sdk 1.15.1
 # exactly (CVE-2026-104850 fixed in 1.31.0; CVE-2026-111767/111768 in
-# 1.32.0); body-parser 2.4.0 is overridden for CVE-2026-111181. `npm install -g` ignores
+# 1.32.0); body-parser 2.4.0 is overridden for CVE-2026-111181 and cross-spawn
+# 7.1.0 for CVE-2026-137198/137199. `npm install -g` ignores
 # `overrides`, so install it from its lock project (SDK override,
 # integrity-hashed) with the shallow global layout, then move the package
 # dir into the global tree and link its bin the way `npm install -g` does.
@@ -505,7 +506,8 @@ RUN cp -r docker/sera-toolbox/clickup-mcp /tmp/clickup-mcp && \
     m=/usr/local/lib/node_modules/@hauptsache.net/clickup-mcp && \
     test "$(node -p "require('$m/package.json').version")" = 1.8.0 && \
     test "$(node -p "require('$m/node_modules/@modelcontextprotocol/sdk/package.json').version")" = 1.32.1 && \
-    test "$(node -p "require('$m/node_modules/body-parser/package.json').version")" = 2.4.0
+    test "$(node -p "require('$m/node_modules/body-parser/package.json').version")" = 2.4.0 && \
+    test "$(node -p "require('$m/node_modules/cross-spawn/package.json').version")" = 7.1.0
 
 # Wire the exec shim and install-method stamp.  Files under /opt/hermes are
 # already root-owned (COPY, dep assembly, npm install all run as root) and
@@ -715,7 +717,7 @@ ARG HERMES_GIT_SHA=
 LABEL HERMES_GIT_SHA="${HERMES_GIT_SHA}" \
       org.opencontainers.image.revision="${HERMES_GIT_SHA}"
 ARG HERMES_BOT_DESKTOP=0
-ARG DEBIAN_SNAPSHOT=20261124T215723Z
+ARG DEBIAN_SNAPSHOT=20261205T023315Z
 COPY docker/sera-toolbox/pin-debian-snapshot.sh /tmp/pin-debian-snapshot.sh
 RUN chmod 0755 /tmp/pin-debian-snapshot.sh && /tmp/pin-debian-snapshot.sh && \
     apt-get -o Acquire::Retries=3 update && \
