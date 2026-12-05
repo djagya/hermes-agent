@@ -842,6 +842,16 @@ class TestBrowserExec:
             "^",
         ]
 
+    def test_python_without_a_line_to_point_at_never_says_line_none(self, monkeypatch):
+        """A NUL byte fails compile() with no line number: the message must not read "at line None"."""
+        def touched(*_a, **_k):
+            raise AssertionError("the browser was touched")
+        monkeypatch.setattr(bu_cli, "_find_cli", touched)
+        monkeypatch.setattr(bu_cli, "_route_exec_current", touched)
+        error = json.loads(bu_cli.browser_exec("print(1)\x00\n"))["error"]
+        assert error.startswith("browser_exec: your Python does not compile (SyntaxError: ")
+        assert "None" not in error
+
     def test_traceback_keeps_user_line_numbers(self, tmp_path, monkeypatch):
         """The preambles run first, yet a runtime error in the user's code reports the user's own line."""
         monkeypatch.setenv("BH_AGENT_WORKSPACE", str(tmp_path))

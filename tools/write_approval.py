@@ -919,8 +919,9 @@ def _staged(subsystem: str) -> GateDecision:
     return GateDecision(stage=True)
 
 
-def staged_message(subsystem: str, record_id: str) -> str:
-    """The reply for a staged write: its record id and the exact commands that review and approve it."""
+def staged_message(subsystem: str, record_id: str, reason: str = "") -> str:
+    """The reply for a staged write: why it was staged, its record id and the exact commands that
+    review and approve it."""
     review = f"/skills diff {record_id}" if subsystem == SKILLS else f"/{subsystem} pending"
     commands = f"{review}, then /{subsystem} approve {record_id}"
     if _slash_review_surface():
@@ -928,7 +929,8 @@ def staged_message(subsystem: str, record_id: str) -> str:
     else:
         where = (f"pending records live in {_pending_dir(subsystem)} "
                  f"(from an interactive CLI session: {commands})")
-    return f"Staged for approval as {record_id} ({subsystem}.write_approval is on). Not yet saved — {where}."
+    reason = reason or f"{subsystem}.write_approval is on"
+    return f"Staged for approval as {record_id} ({reason}). Not yet saved — {where}."
 
 
 def evaluate_gate(subsystem: str, *, inline_summary: str = "",

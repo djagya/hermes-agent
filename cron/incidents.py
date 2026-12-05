@@ -13,6 +13,7 @@ the operator (``alerted_at`` = when the latest one did; the scheduler withholds 
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import sqlite3
 import threading
@@ -23,6 +24,8 @@ from typing import Any, Dict, Iterator, List, Optional
 from cron import executions as _executions
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
+
+logger = logging.getLogger(__name__)
 
 # Optional test override (mirrors ``cron.executions.EXECUTIONS_FILE``).
 EXECUTIONS_FILE: Optional[Path] = None
@@ -261,6 +264,8 @@ def set_incident_state(incident_id: str, state: str) -> bool:
         if row is None or row["state"] == "closed":
             return False
         if state == "alerted":
+            if row["state"] == "resolved":  # a late delivery mark never re-opens a resolved one
+                return False
             conn.execute(
                 "UPDATE cron_incidents SET state='alerted', alerted_at=? WHERE id=?",
                 (now, incident_id),
@@ -289,8 +294,7 @@ def ack_incident(incident_id: str) -> bool:
 
 
 def close_incidents_for_recovered_job(job_id: str) -> int:
-    """Mark every open incident for ``job_id`` ``resolved`` after a successful run (or once the job is
-    paused or removed, ``cron.jobs``); returns how many.
+    """Mark every open incident for ``job_id`` ``resolved`` after a successful run; returns how many.
     Without this the ledger only ever grows: a one-off failure (a config drift skip, a provider
     outage) stayed ``detected``/``alerted`` forever after the job recovered, so ``hermes cron
     incidents`` showed dozens of "open" incidents for jobs that had been green for weeks (32 of 32 on
@@ -305,6 +309,21 @@ def close_incidents_for_recovered_job(job_id: str) -> int:
             (now, str(job_id or "")),
         )
         return int(cursor.rowcount or 0)
+
+
+def resolve_incidents_if_stopped(job_id: str) -> None:
+    """A paused, disabled or removed job never runs green again, so resolve its open incidents now
+    (an operator's ``closed`` ack stays). ``pause_job``/``remove_job`` call it, and so does every
+    failing run right after recording its incident, which covers an auto-pause or a pause landing
+    while the run was in flight. Best-effort: errors log at debug."""
+    try:
+        from cron.jobs import get_job
+
+        job = get_job(job_id)
+        if job is None or not job.get("enabled", True):
+            close_incidents_for_recovered_job(job_id)
+    except Exception:
+        logger.debug("Failed to resolve incidents for stopped job %s", job_id, exc_info=True)
 
 
 def count_alerted_incidents(job_id: str) -> int:

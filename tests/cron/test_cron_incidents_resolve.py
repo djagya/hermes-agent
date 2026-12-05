@@ -74,3 +74,13 @@ def test_pausing_or_removing_a_job_resolves_its_open_incidents(monkeypatch, tmp_
     assert inc.get_incident(acked)["state"] == "closed"
     assert inc.get_incident(open_removed)["state"] == "resolved"
 
+
+def test_a_late_alert_mark_never_reopens_a_resolved_incident(monkeypatch, tmp_path):
+    """The durable queue marks an incident alerted when the ping leaves, which can be after the
+    job was paused (or ran green) and the incident resolved; that mark must not re-open it."""
+    inc = _point_db(monkeypatch, tmp_path)
+    inc_id, _ = inc.upsert_incident("job-1", "provider 503")
+    assert inc.close_incidents_for_recovered_job("job-1") == 1
+
+    assert inc.set_incident_state(inc_id, "alerted") is False
+    assert inc.get_incident(inc_id)["state"] == "resolved"

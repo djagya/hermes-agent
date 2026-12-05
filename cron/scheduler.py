@@ -400,11 +400,13 @@ def _upsert_incident_for_failure(
     cooldown (a ping already went out), else ``""``. Store errors log at debug; the caller delivers
     as if none existed."""
     try:
-        from cron.incidents import AGENT_REPORTED_FAILURE_TYPE, get_incident, upsert_incident
+        from cron.incidents import (
+            AGENT_REPORTED_FAILURE_TYPE, get_incident, resolve_incidents_if_stopped, upsert_incident)
 
         incident_id, _is_new = upsert_incident(
             job["id"], str(error or ""), job_name=job.get("name"), output_file=output_file,
             failure_type=AGENT_REPORTED_FAILURE_TYPE if agent_declared else None)
+        resolve_incidents_if_stopped(job["id"])  # paused or removed before this record
         incident = get_incident(incident_id)
         state = incident.get("state") if incident else None
         if state == "closed":

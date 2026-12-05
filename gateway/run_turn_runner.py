@@ -224,8 +224,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 self._approval_owner = (authority, owner_id, generation)
 
 
-    def _prompt_unreachable(self) -> bool:
-        """A session-chat turn that no viewer is attached to: the API server cannot push a prompt and
+    def _prompt_unreachable(self, capability: str) -> bool:
+        """A session-chat turn with no attached viewer holding ``capability`` (``session:approve``
+        for approvals, ``session:respond`` for clarify): the API server cannot push a prompt and
         that door's caller cannot answer one, so it would only wait out its timeout. Runs and streams
         answer theirs by request (``/v1/runs/{id}/approval``) and stay unaffected."""
         if not self._session_chat:
@@ -233,7 +234,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if self._approval_owner is None:
             return True
         authority, session_id, _ = self._approval_owner
-        return not authority.sessions[session_id].subscribers
+        live = authority.sessions.get(session_id)
+        if live is None:
+            return True
+        with live.event_stream.lock:
+            return not any(capability in actor.capabilities for actor in live.subscribers.values())
 
     def _publish_execution(self, event_type, payload):
         if self._approval_owner is not None:
@@ -661,7 +666,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from tools import clarify_gateway as clarify_mod
         import uuid
         ctx = self._ctx
-        if not ctx._status_adapter or self._prompt_unreachable():
+        if not ctx._status_adapter or self._prompt_unreachable('session:respond'):
             # Nothing can render the question: say so, or the batch's blank answers read as
             # user inactivity (#112684).
             return UNDELIVERED_NO_SURFACE, False
@@ -767,7 +772,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.wake import adapter_supports_push
         ctx = self._ctx
         adapter = ctx._status_adapter
-        if (self._approval_owner is None and not adapter_supports_push(adapter)) or self._prompt_unreachable():
+        if (self._approval_owner is None and not adapter_supports_push(adapter)) or self._prompt_unreachable('session:approve'):
             # Nobody can see a prompt here and nobody else answers it: refuse now, not at the timeout.
             raise _ExecApprovalDeclined("exec approval undeliverable: this surface cannot show a prompt")
         # Slack's assistant_threads_setStatus disables the compose box, so the user can't type

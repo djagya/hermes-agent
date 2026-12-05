@@ -28,6 +28,11 @@ def test_session_stream_approval_keyed_by_run_id_and_enqueued():
     asyncio.run(_go())
 
 
+def _viewer(*capabilities):
+    from gateway.session_contract import SessionActor
+    return SessionActor('viewer', 'default', frozenset(capabilities), 'ws-1')
+
+
 def _turn(owner, api, event):
     """The real TurnRunner for the executing API admission (its ``__init__`` reads the admission)."""
     from gateway.run_turn_runner import TurnRunner
@@ -64,9 +69,13 @@ async def test_unattended_session_chat_refuses_approval_and_clarify_at_once(api,
         _, session_id, generation = turn._approval_owner
         live = owner.sessions[session_id]
         pending = live.controls.snapshot(session_id, generation)
-        # A viewer attached to the session does see the prompt: the turn waits for it there.
-        live.subscribers['viewer'] = object()
-        return clarify, pending, turn._prompt_unreachable()
+        # Only an attached viewer that may answer a prompt makes it reachable (session:approve for
+        # approvals, session:respond for clarify); a read-only viewer still leaves the turn alone.
+        live.subscribers['reader'] = _viewer('session:read')
+        read_only = (turn._prompt_unreachable('session:approve'), turn._prompt_unreachable('session:respond'))
+        live.subscribers['approver'] = _viewer('session:read', 'session:approve')
+        approver = (turn._prompt_unreachable('session:approve'), turn._prompt_unreachable('session:respond'))
+        return clarify, pending, (read_only, approver)
     seen = {}
     _on_turn(owner, api, body, seen)
     app = web.Application()
@@ -74,10 +83,11 @@ async def test_unattended_session_chat_refuses_approval_and_clarify_at_once(api,
     async with TestClient(TestServer(app)) as client:
         response = await asyncio.wait_for(client.post('/api/sessions/peer-dm/chat', json={'message': 'hi'}), 10)
         assert response.status == 200, await response.text()
-    clarify, pending, attached_unreachable = seen['value']
+    clarify, pending, (read_only, approver) = seen['value']
     assert clarify == (UNDELIVERED_NO_SURFACE, False)
     assert pending == ()
-    assert attached_unreachable is False
+    assert read_only == (True, True)
+    assert approver == (False, True)
 
 
 @pytest.mark.asyncio

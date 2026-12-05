@@ -494,9 +494,12 @@ def _piped_script(prelude: str, code: str) -> str:
 
 def _syntax_error_text(e: SyntaxError) -> str:
     """The user's line, a caret under the fault and one sentence; nothing was sent to the browser."""
+    head = f"browser_exec: your Python does not compile ({type(e).__name__}: {e.msg})"
+    if not e.lineno:  # no line to point at (a NUL byte in the code)
+        return f"{head}.\nNothing ran and the browser was not touched; fix the code and retry."
     line = (e.text or "").rstrip("\n")
     caret = " " * max((e.offset or 1) - 1, 0) + "^"
-    return (f"browser_exec: your Python does not compile ({type(e).__name__}: {e.msg}) at line {e.lineno}:\n"
+    return (f"{head} at line {e.lineno}:\n"
             f"{line}\n{caret}\nNothing ran and the browser was not touched; fix that line and retry.")
 
 

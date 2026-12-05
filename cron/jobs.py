@@ -40,6 +40,7 @@ from cron.jobs_model_pin import _main_model_pin
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, store_health
+from cron.incidents import resolve_incidents_if_stopped
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -2270,19 +2271,8 @@ def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, A
         "paused_at": _hermes_now().isoformat(),
         "paused_reason": reason,
     })
-    if paused is not None:
-        _resolve_open_incidents(job["id"])
+    resolve_incidents_if_stopped(job["id"])
     return paused
-
-
-def _resolve_open_incidents(job_id: str) -> None:
-    """A paused or removed job runs no more, so no run will ever resolve its open incidents:
-    resolve them now (an operator's ``closed`` ack is left alone). Best-effort."""
-    try:
-        from cron.incidents import close_incidents_for_recovered_job
-        close_incidents_for_recovered_job(job_id)
-    except Exception:
-        logger.debug("Failed to resolve incidents for job %s", job_id, exc_info=True)
 
 
 def resume_job(job_id: str) -> Optional[dict[str, Any]]:
@@ -2436,7 +2426,7 @@ def remove_job(job_id: str) -> bool:
         _fence_key = f"{_current_cron_store().cron_dir.resolve()}::{canonical_id}"
         with _fire_fence_locks_guard:
             _fire_fence_locks.pop(_fence_key, None)
-    _resolve_open_incidents(canonical_id)
+    resolve_incidents_if_stopped(canonical_id)
     return True
 
 

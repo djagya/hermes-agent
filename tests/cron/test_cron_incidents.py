@@ -42,12 +42,13 @@ def _job(**overrides):
     return job
 
 
-def _tick_failing(job, tmp_path, deliveries, error="boom unrelated", *, settle=False):
+def _tick_failing(job, tmp_path, deliveries, error="boom unrelated", *, settle=False, during=None):
     """Run one run_one_job tick whose agent raises ``error`` (the failure
     path that composes the per-run failure ping). Mirrors the preflight alert-once
     harness so the incident gating is exercised through the real scheduler.
     ``settle=True`` emulates the durable queue's drain, which marks the incident
-    alerted once the ping has left the process (``drain_delivery_queue.send``)."""
+    alerted once the ping has left the process (``drain_delivery_queue.send``).
+    ``during`` runs inside the agent's turn, before it raises. A no_agent job runs no agent."""
 
     (tmp_path / "config.yaml").write_text(
         "platforms:\n  slack:\n    enabled: true\n    token: xoxb-test\n"
@@ -75,10 +76,16 @@ def _tick_failing(job, tmp_path, deliveries, error="boom unrelated", *, settle=F
          patch("cron.delivery_queue.enqueue", side_effect=fake_deliver), \
          patch("run_agent.AIAgent") as mock_agent_cls:
         mock_agent = MagicMock()
-        mock_agent.run_conversation.side_effect = RuntimeError(error)
+
+        def _turn(*_a, **_k):
+            if during is not None:
+                during()
+            raise RuntimeError(error)
+
+        mock_agent.run_conversation.side_effect = _turn
         mock_agent_cls.return_value = mock_agent
         sched.run_one_job(dict(job))
-        assert mock_agent.run_conversation.called
+        assert mock_agent.run_conversation.called != bool(job.get("no_agent"))
     return mock_agent_cls.called
 
 
@@ -453,6 +460,41 @@ def test_repeat_failure_alerts_once_then_reminds_after_cooldown(monkeypatch, tmp
         assert inc.count_incidents() == 1
 
 
+def _open_incidents(inc, job_id):
+    return [r for r in inc.list_incidents() if r["job_id"] == job_id and r["state"] in ("detected", "alerted")]
+
+
+def test_auto_pause_during_a_failing_run_leaves_no_open_incident(monkeypatch, tmp_path, cron_owner):
+    """ops review operations-2 (r1 review): _block_and_pause_job pauses before the same run
+    records its failure, so pause_job had nothing to resolve yet and the fresh incident stayed
+    open on a job that never runs again."""
+    inc = _point_db(monkeypatch, tmp_path)
+    deliveries = []
+    job = _job(no_agent=True, script=None)
+    with cron_jobs.use_cron_store(tmp_path):
+        cron_jobs.save_jobs([job])
+        _tick_failing(job, tmp_path, deliveries, settle=True)
+        assert cron_jobs.get_job(job["id"])["state"] == "paused"
+    assert inc.list_incidents(), "the failure is recorded"
+    assert _open_incidents(inc, job["id"]) == []
+
+
+def test_pausing_while_a_failing_run_is_in_flight_leaves_no_open_incident(
+        monkeypatch, tmp_path, cron_owner):
+    """The operator pauses while the run is failing: the pause lands before the run records its
+    incident (and the queue drain marks it alerted after), which must not leave it open."""
+    inc = _point_db(monkeypatch, tmp_path)
+    deliveries = []
+    job = _job()
+    with cron_jobs.use_cron_store(tmp_path):
+        cron_jobs.save_jobs([job])
+        _tick_failing(job, tmp_path, deliveries, settle=True,
+                      during=lambda: cron_jobs.pause_job(job["id"], reason="operator"))
+    assert len(deliveries) == 1
+    assert inc.list_incidents(), "the failure is recorded"
+    assert _open_incidents(inc, job["id"]) == []
+
+
 def test_ack_suppresses_alert_until_signature_changes(monkeypatch, tmp_path, cron_owner):
     inc = _point_db(monkeypatch, tmp_path)
     deliveries = []
@@ -578,6 +620,8 @@ def test_alerted_gate_honours_cooldown_opt_out_and_legacy_rows(monkeypatch, tmp_
     inc = _point_db(monkeypatch, tmp_path)
     monkeypatch.setattr(sched, "_failure_repeat_alert_hours", lambda: 6.0)
     job = _job()
+    # A job missing from the store counts as removed (its incidents resolve): stand in for it.
+    monkeypatch.setattr(cron_jobs, "get_job", lambda job_id: job)
     withheld, inc_id = sched._upsert_incident_for_failure(job, "repeat boom")
     assert withheld == "" and inc_id is not None
     sched._mark_incident_alerted(inc_id)
