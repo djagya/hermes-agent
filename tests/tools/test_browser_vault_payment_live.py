@@ -413,9 +413,10 @@ def _adyen_field(kind: str) -> str:
 
 
 def _case(wrap: str, css: str = "", after: str = "", close: int = 1) -> str:
-    """One exposure case frame: the target input (id t, the Adyen input's style plus ``css``) inside ``wrap``."""
+    """One exposure case frame: the target input (id t, the Adyen input's style plus ``css``) inside ``wrap``;
+    ``close``: the closing tags of ``wrap`` (a count of ``</div>``, or the string)."""
     return (_ADYEN_BASE + wrap + _ADYEN_INPUT.format(id="t", token="cc-number", label="Card number", css=css)
-            + "</div>" * close + after)
+            + (close if isinstance(close, str) else "</div>" * close) + after)
 
 
 _CLIP0 = '<div style="height:0;overflow:hidden{}">'
@@ -435,15 +436,25 @@ _CLIP_CASES = {
     "will_change": (_CLIP0.format(";will-change:transform"), "", 1, False),
     "fixed_transformed": (_CLIP0.format(";transform:translateX(0)"), "position:fixed", 1, False),
     "fixed_filtered": (_CLIP0.format(";filter:blur(0)"), "position:fixed", 1, False),
+    # Blink makes <foreignObject> (an SVG-namespace box, position static, every INERT property inert) a containing
+    # block that clips: the absolute input below the fold of its zero-size box is not shown.
+    "svg_fo": ('<svg width="300" height="2000"><foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml">',
+               "", "</div></foreignObject></svg>", False),
 }
+# A position:fixed input in a static 40px frame can never be scrolled into view below the fold: the viewport clips it.
+_FOLD_SHOWN = {"fixed_in_static": False}
+# The live OTTO/Adyen frame, from the box's computed styles: HTML and BODY position:absolute, overflow:hidden, sized
+# to the field (HTML keeps the UA view-transition-name: root), the input's parent DIV static, zero height, hidden.
+_ADYEN_LIVE = "<style>html,body{position:absolute;width:100%;height:40px}</style>"
 # name -> (frame body, what the strict exposure rule must answer in a real layout). Every negative is otherwise the
 # Adyen shape, so the one property named is what hides it. In the viewport the hit test at the centre also sees a
 # clip; ``_fold``: the same layout with the input below the fold of a tall page, where the rule leaves the hit test to
 # the per-setter check, so the containing-block walk alone decides.
 _EXPOSURE_CASES = {
     **{name: (_case(wrap, css, close=close), shown) for name, (wrap, css, close, shown) in _CLIP_CASES.items()},
-    **{name + "_fold": (_case(wrap, css + ";top:200px", '<div style="height:2000px"></div>', close), shown)
-       for name, (wrap, css, close, shown) in _CLIP_CASES.items()},
+    **{name + "_fold": (_case(wrap, css + ";top:200px", '<div style="height:2000px"></div>', close),
+                         _FOLD_SHOWN.get(name, shown)) for name, (wrap, css, close, shown) in _CLIP_CASES.items()},
+    "adyen_live": (_case(_ADYEN_LIVE + _CLIP0.format("")), True),
     # The rule's other checks, on the escaping input.
     "covered": (_case(_CLIP0.format(""), after='<div style="position:fixed;inset:0;background:#fff"></div>'), False),
     "offscreen": (_case(_CLIP0.format(""), "left:-9999px"), False),

@@ -1841,14 +1841,16 @@ _EXPOSED = r"""(e => {
     // dlz (12-05 Adyen): overflow clips a box only when the clipping box is on the box's containing-block chain
     // (CSS 2.1 §11.1.1): an absolutely positioned box escapes every static ancestor up to its containing block, a
     // fixed one every ancestor that is no containing block for fixed boxes. An ancestor is passed over only when
-    // each property that can make it a containing block holds its inert value; any other or missing value makes it
-    // one, so its clip is kept.
+    // it is an HTML element and each property that can make it a containing block holds its inert value; any
+    // other or missing value, and any element outside the HTML namespace (an SVG <foreignObject> is one), makes it
+    // one, so its clip is kept. clipPath, maskImage and webkitMaskBoxImageSource do not make a containing block:
+    // they are listed to keep the rule strict (an ancestor with one keeps its clip).
     const INERT = {transform: 'none', translate: 'none', rotate: 'none', scale: 'none', perspective: 'none',
       transformStyle: 'flat', offsetPath: 'none', filter: 'none', backdropFilter: 'none', contain: 'none',
       containerType: 'normal', contentVisibility: 'visible', willChange: 'auto', clipPath: 'none',
-      maskImage: 'none', viewTransitionName: 'none'};
-    // Whether the box styled `st` is on the chain of a box positioned `esc` below it.
-    const block = (st, esc) => (esc !== 'absolute' && esc !== 'fixed')
+      maskImage: 'none', webkitMaskBoxImageSource: 'none', viewTransitionName: 'none'};
+    // Whether the box n styled `st` is on the chain of a box positioned `esc` below it.
+    const block = (n, st, esc) => (esc !== 'absolute' && esc !== 'fixed') || n.namespaceURI !== 'http://www.w3.org/1999/xhtml'
       || (esc === 'absolute' && st.position !== 'static') || Object.keys(INERT).some(p => st[p] !== INERT[p]);
     const top = doc.documentElement, body = doc.body;
     let x0 = r.left, y0 = r.top, x1 = r.right, y1 = r.bottom, n = e, k = 0, unknown = false, esc = own.position;
@@ -1857,8 +1859,8 @@ _EXPOSED = r"""(e => {
       const st = n === e ? own : win.getComputedStyle(n);
       if (!(Number(st.opacity) > 0)) return false;
       const a = n.getBoundingClientRect();
-      const chain = n !== e && block(st, esc);
-      if (chain) esc = st.position;
+      const chain = n !== e && block(n, st, esc);
+      if (chain && n !== top) esc = st.position;  // the root's containing block is the viewport, whatever it holds
       if (chain && n !== top && n !== body && (st.overflowX !== 'visible' || st.overflowY !== 'visible'))
         cut([a.left, a.top, a.right, a.bottom]);
       if (st.clipPath && st.clipPath !== 'none') {
@@ -1869,6 +1871,8 @@ _EXPOSED = r"""(e => {
       n = n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null;
     }
     if (n) return null;
+    // A fixed box that no ancestor holds is placed in the viewport: nothing scrolls it into view.
+    if (esc === 'fixed') cut([0, 0, win.innerWidth, win.innerHeight]);
     if (!(x1 - x0 >= 4 && y1 - y0 >= 4)) return false;
     const sx = win.scrollX || 0, sy = win.scrollY || 0;
     const w = Math.max(top ? top.scrollWidth : 0, body ? body.scrollWidth : 0);
