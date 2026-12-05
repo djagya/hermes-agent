@@ -64,7 +64,7 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     assert result["success"], result
     child = json.loads(child_view.read_text(encoding="utf-8"))
     # dlz: browser_exec pre-binds ``workspace`` (fork #72) ahead of the caller's code.
-    assert child["stdin"] == bu._WORKSPACE_PREAMBLE + "print('payload')"
+    assert child["stdin"] == bu._piped_script(bu._WORKSPACE_PREAMBLE, "print('payload')")
     for key in ("PYTHONHOME", "OPENAI_API_KEY", "BROWSERBASE_API_KEY", "_HERMES_BU_PRIVATE_BROWSER",
                 "HERMES_BROWSER_CONTROL_KEY", "HERMES_BROWSER_CONTROL_KEY_FILE"):
         assert key not in child["env"]

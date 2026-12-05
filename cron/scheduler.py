@@ -392,27 +392,33 @@ def _repeat_alert_withheld(incident: dict) -> bool:
 
 def _upsert_incident_for_failure(
     job: dict, error: str, *, output_file: Optional[Any] = None, agent_declared: bool = False,
-) -> tuple[bool, Optional[str]]:
+) -> tuple[str, Optional[str]]:
     """Record a durable failure incident (grouped by job + error signature). Returns
-    ``(withheld, incident_id)``; withheld=True when the signature's incident is already ``closed``
-    (operator ack) or ``alerted`` inside the ``cron.failure_repeat_alert_hours`` cooldown (a ping
-    already went out) -> suppress the per-run ping. Store errors log at debug; the caller delivers
+    ``(withheld, incident_id)``; ``withheld`` names why the per-run ping is suppressed, as the
+    delivery outcome: ``suppressed_acked`` when the signature's incident is ``closed`` (operator
+    ack), ``suppressed_cooldown`` when it is ``alerted`` inside the ``cron.failure_repeat_alert_hours``
+    cooldown (a ping already went out), else ``""``. Store errors log at debug; the caller delivers
     as if none existed."""
     try:
-        from cron.incidents import AGENT_REPORTED_FAILURE_TYPE, get_incident, upsert_incident
+        from cron.incidents import (
+            AGENT_REPORTED_FAILURE_TYPE, get_incident, resolve_incidents_if_stopped, upsert_incident)
 
         incident_id, _is_new = upsert_incident(
             job["id"], str(error or ""), job_name=job.get("name"), output_file=output_file,
             failure_type=AGENT_REPORTED_FAILURE_TYPE if agent_declared else None)
+        resolve_incidents_if_stopped(job["id"])  # paused or removed before this record
         incident = get_incident(incident_id)
         state = incident.get("state") if incident else None
-        withheld = state == "closed" or (state == "alerted" and _repeat_alert_withheld(incident))
-        return withheld, incident_id
+        if state == "closed":
+            return "suppressed_acked", incident_id
+        if state == "alerted" and _repeat_alert_withheld(incident):
+            return "suppressed_cooldown", incident_id
+        return "", incident_id
     except Exception as exc:
         logger.debug(
             "Incident store unavailable for job %s (delivery unaffected): %s",
             job["id"], exc)
-        return False, None
+        return "", None
 
 
 def _resolve_incidents_for_recovered_job(job: dict) -> None:
@@ -3181,16 +3187,16 @@ def _transient_mark_kwargs(job: dict) -> dict:
 def _compose_run_delivery(
     job: dict, *, success: bool, error, final_response: str, output_file,
     agent_declared: bool = False,
-) -> tuple[str, bool, bool, bool, Optional[str]]:
+) -> tuple[str, bool, bool, str, Optional[str]]:
     """Text to deliver for a finished run. Returns ``(deliver_content, blocked_config,
-    silent_alert, incident_acked, failure_incident_id)``; ``silent_alert``: an alert-once marker
+    silent_alert, incident_withheld, failure_incident_id)``; ``silent_alert``: an alert-once marker
     says the operator was already told, deliver nothing. ``agent_declared``: *error* is the
     agent's own ``[CRON_FAILURE]`` evidence, delivered verbatim."""
     err = str(error) if error else ""
     # Failed jobs always deliver, except blocked-config runs, which alert on the reminder cadence.
     blocked_config_silent = BLOCKED_CONFIG_SILENT_MARKER in err
     blocked_config = blocked_config_silent or BLOCKED_CONFIG_MARKER in err
-    incident_acked = False
+    incident_withheld = ""
     failure_incident_id = None
     if blocked_config and not success:
         # Bypass the generic failure summarizer (its auth/timeout heuristics would mislabel this).
@@ -3214,10 +3220,10 @@ def _compose_run_delivery(
         # Record the job+error signature once; withhold the per-run ping while the operator
         # already acked it (closed) or was already told (alerted, inside the reminder cooldown).
         # Best-effort: a ledger failure never breaks delivery.
-        incident_acked, failure_incident_id = _upsert_incident_for_failure(
+        incident_withheld, failure_incident_id = _upsert_incident_for_failure(
             job, error or "", output_file=output_file, agent_declared=agent_declared
         )
-        if incident_acked:
+        if incident_withheld:
             deliver_content = ""
         elif _alert_withheld_by_policy(job):
             # Below the job's alert_after_consecutive_failures / alert_when_stale_minutes: the
@@ -3240,7 +3246,7 @@ def _compose_run_delivery(
                 # The one alert on entering a provider-window hold says so (#89376).
                 + hold_notice(job, job.get("_quota_hold_seconds"))
             )
-    return deliver_content, blocked_config, blocked_config_silent, incident_acked, failure_incident_id
+    return deliver_content, blocked_config, blocked_config_silent, incident_withheld, failure_incident_id
 
 
 class _FireClaimLostDuringSideEffect(Exception):
@@ -3323,7 +3329,7 @@ class _RunDelivery:
     # True when ``error`` is the agent's own ``[CRON_FAILURE]`` evidence rather than a runtime
     # error string, so composition must not run it through the provider-error heuristics.
     agent_declared: bool = False
-    incident_acked: bool = False
+    incident_withheld: str = ""
     failure_incident_id: Optional[str] = None
     side_effect_ownership_lost: bool = False
 
@@ -3355,7 +3361,7 @@ def _save_compose_deliver(
         )
 
     (
-        deliver_content, d.blocked_config, _silent_alert, d.incident_acked, d.failure_incident_id,
+        deliver_content, d.blocked_config, _silent_alert, d.incident_withheld, d.failure_incident_id,
     ) = _compose_run_delivery(
         job, success=d.success, error=d.error, final_response=final_response,
         output_file=output_file, agent_declared=d.agent_declared)
@@ -3444,9 +3450,9 @@ def _deliver_crash_failure(
         record_transient_network_incident(job, err_text)
         job["_transient_network"] = True
         return None, "suppressed"
-    incident_acked, failure_incident_id = _upsert_incident_for_failure(job, err_text)
-    if incident_acked:
-        return None, "suppressed_acked"
+    withheld, failure_incident_id = _upsert_incident_for_failure(job, err_text)
+    if withheld:
+        return None, withheld
     if _alert_withheld_by_policy(job):
         return None, "suppressed"
     delivery_error = None
@@ -3471,7 +3477,7 @@ def _deliver_crash_failure(
     )
     delivery_outcome = _classify_delivery_outcome(
         delivery_error=delivery_error, should_deliver=True, unresolved_origin=unresolved_origin,
-        normalized_deliver=normalized_deliver, incident_acked=False, success=False,
+        normalized_deliver=normalized_deliver, incident_withheld="", success=False,
         delivery_queued=job.get("last_delivery_queued"),
         notification_suppressed=bool(job.get("_notification_all_targets_suppressed")))
     if delivery_outcome in ("delivered", "not_configured"):

@@ -1139,6 +1139,21 @@ def test_staged_hint_names_the_pending_dir_on_headless_surfaces(hermes_home, mon
     assert wa.pending_count("memory") == 3
 
 
+def test_staged_skill_reply_names_record_id_and_commands(hermes_home):
+    """ops review sessions-1: the staged reply names the record and the exact commands, so the user
+    (or Sera relaying it) does not have to list pending writes to find what to approve."""
+    from tools import skill_manager_tool as smt
+    _set_approval("skills", True)
+    content = "---\nname: named\ndescription: Use when testing the staged reply.\n---\n# Named\nbody\n"
+    staged = json.loads(smt.skill_manage(action="create", name="named", content=content))
+    pid = staged["pending_id"]
+    assert f"Staged for approval as {pid} " in staged["message"], staged["message"]
+    assert f"/skills diff {pid}, then /skills approve {pid}" in staged["message"], staged["message"]
+    _set_approval("memory", True)
+    memory = _stage_one_memory_write("named reply fact")
+    assert f"/memory pending, then /memory approve {memory['pending_id']}" in memory["message"], memory["message"]
+
+
 def test_staged_hint_keeps_command_for_chat_gateway_platform(hermes_home, monkeypatch):
     _set_approval("memory", True)
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")

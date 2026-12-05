@@ -54,7 +54,8 @@ class ProactivePruneMixin:
         image-bearing tool results, except a pending round that fits the hard share (#92699). Only pass (2)'s floor is
         raised by ``proactive_prune_min_result_chars``; passes (1) and (3) keep their own fixed floors. The
         recent-tail protection applies to passes (2) and (3); pass (1) is tail-agnostic by design because
-        dedup is lossless.
+        dedup is lossless. Skill bodies are never demoted here: a demoted body makes the model reload the
+        skill on its next turn (ops review sessions-3); full compaction and pressure demotion still may.
         """
         if not self.would_proactively_prune(current_tokens):
             return messages, 0
@@ -74,9 +75,8 @@ class ProactivePruneMixin:
             return messages, 0
         pruned_msgs, pruned_count = self._prune_old_tool_results(
             messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=None, min_prune_chars=self.proactive_prune_min_result_chars,
+            keep_skill_bodies=True,
         )
-        from agent.context_compressor_tail import with_pruned_row_skill_safety_rule
-        pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
         if not pruned_count:
             # No-op contract: return the INPUT object so callers can gate on `result is not input`.
             self._warn_reclamation_no_op("prune:nothing_eligible", current_tokens)

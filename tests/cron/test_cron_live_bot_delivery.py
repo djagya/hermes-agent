@@ -99,7 +99,7 @@ def test_result_records_pending_until_terminal_receipt(tmp_path, monkeypatch):
     assert queued and next(iter(queued.values()))["status"] == "queued"
     assert delivery._sched._classify_delivery_outcome(
         delivery_error=error, delivery_queued=queued, should_deliver=True, unresolved_origin=False,
-        normalized_deliver="bot-chat", incident_acked=False, success=True) == "queued"
+        normalized_deliver="bot-chat", incident_withheld="", success=True) == "queued"
     (key,) = authority.records
     assert next(iter(queued.values()))["delivery_id"] == key
     authority.publish(key, status="settled", reply="done")

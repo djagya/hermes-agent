@@ -1,13 +1,10 @@
 """A compacted transcript carries the Skill Safety Rule exactly once.
 
-Prune-only attaches the rule to a ``skill_view`` prune stub (it has no handoff to ride) and protects the tail by row
-count; a later full compaction keeps the tail by token budget, so that ruled stub can survive beside a handoff that
-gets the rule too.
+Prune-only never demotes a ``skill_view`` body (ops review sessions-3: a demoted body made the model reload the skill
+on its next turn), so it adds no marker and no rule; a later full compaction demotes the body and rules the handoff.
 """
 
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from agent.context_compressor import SKILL_PRUNED_MARKER_PREFIX, ContextCompressor
 from agent.context_compressor_tail import SKILL_SAFETY_RULE
@@ -36,24 +33,17 @@ def _transcript():
     return messages
 
 
-@pytest.mark.parametrize("fork_recency", [False, True])
-def test_prune_only_then_full_compaction_keeps_one_skill_safety_rule(fork_recency):
-    # dlz: the fork's volume recency (djagya/hermes-agent#99) keeps the just-loaded pdf body through
-    # prune-only, so upstream's ruled-stub scenario only arises with it off (budget 0 = fixed window).
-    # With it on, prune-only leaves no marker and no rule; the full compaction still ends with one.
-    budget = patch("agent.context_compressor.recent_skill_token_budget", return_value=0)
+def test_prune_only_keeps_old_skill_body_full_compaction_demotes_it():
+    # Look-back budget 0: the pdf body is older than the 10-message window and the volume recency, which
+    # before this rule let prune-only turn it into a ruled stub.
     with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
         comp = ContextCompressor(
             model="test/model", quiet_mode=True, threshold_percent=0.5, protect_first_n=2, protect_last_n=4,
             proactive_prune_tokens=48_000, proactive_prune_min_result_chars=8_000,
         )
-    if fork_recency:
+    with patch("agent.context_compressor.recent_skill_token_budget", return_value=0):
         pruned, count = comp.prune_tool_results_only(_transcript(), current_tokens=120_000)
-        assert count and "P" * 9000 in _texts(pruned) and SKILL_SAFETY_RULE not in _texts(pruned)
-    else:
-        with budget:
-            pruned, count = comp.prune_tool_results_only(_transcript(), current_tokens=120_000)
-        assert count and _texts(pruned).count(SKILL_SAFETY_RULE) == 1
+    assert count and "P" * 9000 in _texts(pruned) and SKILL_SAFETY_RULE not in _texts(pruned)
 
     response = MagicMock()
     response.choices = [MagicMock()]
