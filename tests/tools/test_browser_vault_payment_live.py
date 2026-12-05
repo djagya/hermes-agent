@@ -385,6 +385,86 @@ def _fill_auto_page(path, origins):
     return None
 
 
+# dlz (12-05 OTTO incident): the Adyen hosted card shape (checkoutshopper-live.adyen.com, read on the box: field
+# metadata and geometry only). Each card field is its own frame whose viewport is the input's size; the input is
+# position:absolute inside a static DIV of height 0 with overflow hidden, BODY/HTML overflow hidden; the number frame
+# also carries Adyen's transparent cc-exp/cc-name autofill traps and its tabindex=-1 shift-tab catcher.
+_ADYEN_SIZES = {"number": ("cc-number", "Card number", 466), "expiry": ("cc-exp", "Expiry date", 237),
+                "cvc": ("cc-csc", "Security code", 237)}
+_ADYEN_BASE = "<style>html,body{margin:0;overflow:hidden}form{margin:0}</style>"
+_ADYEN_INPUT = ('<input id="{id}" type="text" autocomplete="{token}" aria-label="{label}" style="position:absolute;top:0;'
+                'left:0;width:100%;height:40px;box-sizing:border-box;border:0;padding:0 8px;{css}">')
+_ADYEN_TRAPS = ('<input id="shiftTabField" type="text" autocomplete="off" tabindex="-1" style="position:absolute;'
+                'left:0;top:0;width:4px;height:4px;border:0;padding:0">'
+                '<input id="acDtField" name="cc-exp" autocomplete="cc-exp" tabindex="-1" style="position:absolute;'
+                'right:0;top:0;width:20px;height:10px;opacity:0">'
+                '<input id="acNmField" name="cc-name" autocomplete="cc-name" tabindex="-1" style="position:absolute;'
+                'right:0;bottom:0;width:20px;height:10px;opacity:0">')
+_SEEN = ("<script>window.seen=[];for(const el of document.querySelectorAll('input,select')){"
+         "el.addEventListener('input',()=>seen.push(el.id+':input'));"
+         "el.addEventListener('change',()=>seen.push(el.id+':change'))}</script>")
+
+
+def _adyen_field(kind: str) -> str:
+    token, label, _width = _ADYEN_SIZES[kind]
+    real = _ADYEN_INPUT.format(id="t", token=token, label=label, css="")
+    return (_ADYEN_BASE + '<div style="height:0;overflow:hidden">' + (_ADYEN_TRAPS if kind == "number" else "")
+            + real + "</div>" + _SEEN)
+
+
+def _case(wrap: str, css: str = "", after: str = "", close: int = 1) -> str:
+    """One exposure case frame: the target input (id t, the Adyen input's style plus ``css``) inside ``wrap``."""
+    return (_ADYEN_BASE + wrap + _ADYEN_INPUT.format(id="t", token="cc-number", label="Card number", css=css)
+            + "</div>" * close + after)
+
+
+_CLIP0 = '<div style="height:0;overflow:hidden{}">'
+# name -> (frame body, what the strict exposure rule must answer in a real layout). Every negative is otherwise the
+# Adyen shape, so the one property named is what hides it.
+_EXPOSURE_CASES = {
+    # CSS: overflow clips a box only when the clipping box is on its containing-block chain (CSS 2.1 §11.1.1).
+    "adyen": (_case(_CLIP0.format("")), True),
+    "adyen_two_static": (_case(_CLIP0.format("") * 2, close=2), True),
+    "fixed_in_static": (_case(_CLIP0.format(""), "position:fixed"), True),
+    # The containing block is the clipping box or inside it: clipped.
+    "positioned": (_case(_CLIP0.format(";position:relative")), False),
+    "positioned_above_static": (_case(_CLIP0.format(";position:relative") + _CLIP0.format(""), close=2), False),
+    "relative_inside_clip": (_case(_CLIP0.format("") + '<div style="position:relative">', close=2), False),
+    "transformed": (_case(_CLIP0.format(";transform:translateX(0)")), False),
+    "filtered": (_case(_CLIP0.format(";filter:blur(0)")), False),
+    "contained": (_case(_CLIP0.format(";contain:layout")), False),
+    "will_change": (_case(_CLIP0.format(";will-change:transform")), False),
+    "fixed_transformed": (_case(_CLIP0.format(";transform:translateX(0)"), "position:fixed"), False),
+    "fixed_filtered": (_case(_CLIP0.format(";filter:blur(0)"), "position:fixed"), False),
+    # The rule's other checks, on the escaping input.
+    "covered": (_case(_CLIP0.format(""), after='<div style="position:fixed;inset:0;background:#fff"></div>'), False),
+    "offscreen": (_case(_CLIP0.format(""), "left:-9999px"), False),
+    "transparent": (_case(_CLIP0.format(""), "opacity:0"), False),  # Adyen's acDtField/acNmField traps
+    "transparent_parent": (_case(_CLIP0.format(";opacity:0")), False),
+    "invisible": (_case(_CLIP0.format(""), "visibility:hidden"), False),
+    "honeypot": (_case(_CLIP0.format(""), "width:1px;height:1px"), False),
+}
+
+
+def _adyen_page(path, origins):
+    psp, route = origins.get("psp", ""), path.split("?")[0]
+    query = path.split("?", 1)[1] if "?" in path else ""
+    if route == "/adyen-field" and query[2:] in _ADYEN_SIZES:
+        return _adyen_field(query[2:])
+    if route == "/adyen-merchant":
+        return ('<meta charset="utf-8"><p>OTTO Payments GmbH</p><p>Gesamtbetrag 22,66 €</p>'
+                + "".join(f'<iframe title="{label}" src="{psp}/adyen-field?f={kind}" '
+                          f'style="width:{width}px;height:40px;border:0;display:block"></iframe>'
+                          for kind, (_token, label, width) in _ADYEN_SIZES.items()))
+    if route == "/exposure-case" and query[2:] in _EXPOSURE_CASES:
+        return _EXPOSURE_CASES[query[2:]][0]
+    if route == "/exposure-table":
+        return ('<div style="display:flex;flex-wrap:wrap;gap:4px">'
+                + "".join(f'<iframe id="{name}" src="/exposure-case?c={name}" style="width:300px;height:40px;border:0">'
+                          "</iframe>" for name in _EXPOSURE_CASES) + "</div>")
+    return None
+
+
 def _provider_page(path, origins):
     psp = origins.get("psp", "")
     merchants = {
@@ -457,7 +537,7 @@ def payment_browser(tmp_path, record_property):
             }.get(self.path) or _shopify_page(self.path, origins) or _paypal_page(self.path, origins) \
                 or _payone_page(self.path, origins) or _kps_page(self.path, origins) \
                 or _datatrans_page(self.path, origins) or _fill_auto_page(self.path, origins) \
-                or _provider_page(self.path, origins) or FIELDS
+                or _provider_page(self.path, origins) or _adyen_page(self.path, origins) or FIELDS
             body = (
                 '<!doctype html><form onsubmit="window.submitted=true;return false">'
                 + body
@@ -1226,9 +1306,11 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
     assert sup.evaluate_runtime("!!window.submitted")["result"] is False
 
 
-def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True):
+def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True, page="/kps-merchant",
+              frames="/WalletInput.jsp"):
     """The managed-mode seams (lease route, capture guard, A9 claim) faked around a real Chromium page; the
-    unreviewed-destination switch on. Returns (first result, second result, consent kwargs, frame state)."""
+    unreviewed-destination switch on. Returns (first result, second result, consent kwargs, frame state by the last
+    query value of each frame whose URL holds ``frames``)."""
     from agent.vault_store import VaultStore
     from tools.browser_supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
@@ -1254,7 +1336,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
             on_consent(sup, origins)
         return "accept"
 
-    navigate(sup, origins["merchant"] + "/kps-merchant")
+    navigate(sup, origins["merchant"] + page)
     with patch("tools.approval_prompt.request_elicitation_consent", side_effect=consent):
         first = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
         second = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"],
@@ -1263,7 +1345,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
                                     approve_origins=[origins["psp"]])
     state = {}
     for t in _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]:
-        if t["type"] == "iframe" and "/WalletInput.jsp" in t["url"]:
+        if t["type"] == "iframe" and frames in t["url"]:
             fsid = _schedule(sup._cdp("Target.attachToTarget", {"targetId": t["targetId"], "flatten": True}),
                              sup._loop, timeout=10)["result"]["sessionId"]
             try:
@@ -1331,6 +1413,46 @@ def test_kps_like_form_navigated_during_consent_writes_nothing(payment_browser, 
     assert out["error_type"] == "payment_page_changed", out
     assert all(v in ("", "01", "2026") for values, _seen in state.values() for v in values), state
     print("RECEIPT kps_like navigated_during_consent=REFUSED zero_writes=PASS")
+
+
+def test_strict_exposure_follows_containing_block_clipping_in_a_real_layout(payment_browser):
+    """dlz (12-05 OTTO/Adyen): the strict exposure rule on real Chromium layouts. An input that escapes a static
+    overflow-hidden ancestor (its containing block is above it) is shown and accepted; a clipping box that is, or
+    holds, the input's containing block (positioned, transformed, filtered, contained, will-change; for a fixed input
+    only the transform-like ones) still hides it, and every other check of the rule still rejects."""
+    from tools import browser_supervisor_payment as sp
+
+    sup, origins = payment_browser
+    navigate(sup, origins["merchant"] + "/exposure-table")
+    got = sup.evaluate_runtime(
+        "(() => { const f = " + sp._EXPOSED + "; return Object.fromEntries([...document.querySelectorAll('iframe')]"
+        ".map(i => [i.id, f(i.contentDocument.getElementById('t'))])); })()")
+    assert got.get("ok"), got
+    assert got["result"] == {name: expected for name, (_html, expected) in _EXPOSURE_CASES.items()}
+    print("RECEIPT exposure containing_block_clipping real_layout cases=" + str(len(_EXPOSURE_CASES)))
+
+
+def test_adyen_split_frames_fill_once_after_owner_approval(payment_browser, tmp_path, monkeypatch, caplog):
+    """dlz (12-05 OTTO/Adyen): the Adyen split card frames (each input escaping a zero-height static clip) are found
+    by discovery and filled once each after the owner's approval; the transparent autofill traps stay empty; no
+    submit."""
+    first, raw, asked, state, sup = _kps_fill(payment_browser, tmp_path, monkeypatch, page="/adyen-merchant",
+                                              frames="/adyen-field")
+    _sup, origins = payment_browser
+    assert first["error_type"] == "payment_destination_approval_required", first
+    assert first["receiving"] == [{"origin": origins["psp"], "reviewed": False,
+                                   "fields": ["cc-csc", "cc-exp", "cc-number"]}]
+    out = json.loads(raw)
+    assert out["success"] and out["retention_verified"] is True and out["destination_reviewed"] is False, out
+    assert out["submitted"] is False and len(asked) == 1
+    assert state["number"][0] == ["", "", "", CARD["card_number"]], state  # the shift-tab catcher and traps empty
+    assert state["cvc"][0] == [CARD["cvc"]], state
+    assert all(events == ["t:input", "t:change"] for _values, events in state.values()), state  # one write each
+    assert state["expiry"][0][0].replace(" ", "") in ("07/35", "0735"), state
+    assert sup.evaluate_runtime("!!window.submitted")["result"] is False
+    for secret in (CARD["card_number"], CARD["cvc"]):
+        assert secret not in raw and secret not in caplog.text
+    print("RECEIPT adyen_split unreviewed=APPROVAL_REQUIRED_THEN_FILLED traps=EMPTY no_submit=PASS")
 
 
 def _dtx_values(sup):
