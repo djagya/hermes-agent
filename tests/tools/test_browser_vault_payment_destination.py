@@ -765,7 +765,7 @@ def test_a_bound_total_is_recorded_covered_even_if_the_cards_read_said_off(flow,
     total anyway: the record follows the binding, ``covered: true``."""
     import tools.payment_consent_prompt as pcp
 
-    run, events = flow
+    run, _ = flow
     run.state["bind"] = True
     real = pcp.pays_once
     reads = []
