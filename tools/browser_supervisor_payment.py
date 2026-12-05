@@ -1844,15 +1844,10 @@ _EXPOSED = r"""(e => {
       transformStyle: 'flat', offsetPath: 'none', filter: 'none', backdropFilter: 'none', contain: 'none',
       containerType: 'normal', contentVisibility: 'visible', willChange: 'auto', clipPath: 'none',
       maskImage: 'none', webkitMaskBoxImageSource: 'none', viewTransitionName: 'none'};
-    const top = doc.documentElement, body = doc.body;
-    // Whether the box n styled `st` is on the chain of a box positioned `esc` below it (the root's UA
-    // view-transition-name: root makes no containing block).
+    // Whether the box n styled `st` is on the chain of a box positioned `esc` below it.
     const block = (n, st, esc) => (esc !== 'absolute' && esc !== 'fixed') || n.namespaceURI !== 'http://www.w3.org/1999/xhtml'
-      || (esc === 'absolute' && st.position !== 'static')
-      || Object.keys(INERT).some(p => st[p] !== INERT[p] && !(n === top && p === 'viewTransitionName' && st[p] === 'root'));
-    // The root's overflow, or the body's when the root's is visible, is the viewport's, not a clip.
-    const hs = top && win.getComputedStyle(top);
-    const bodyVp = hs && hs.overflowX === 'visible' && hs.overflowY === 'visible';
+      || (esc === 'absolute' && st.position !== 'static') || Object.keys(INERT).some(p => st[p] !== INERT[p]);
+    const top = doc.documentElement, body = doc.body;
     let x0 = r.left, y0 = r.top, x1 = r.right, y1 = r.bottom, n = e, k = 0, unknown = false, esc = own.position;
     const cut = c => { x0 = Math.max(x0, c[0]); y0 = Math.max(y0, c[1]); x1 = Math.min(x1, c[2]); y1 = Math.min(y1, c[3]); };
     for (; n && k < 256; k++) {
@@ -1860,8 +1855,8 @@ _EXPOSED = r"""(e => {
       if (!(Number(st.opacity) > 0)) return false;
       const a = n.getBoundingClientRect();
       const chain = n !== e && block(n, st, esc);
-      if (chain) esc = st.position;
-      if (chain && n !== top && !(n === body && bodyVp) && (st.overflowX !== 'visible' || st.overflowY !== 'visible'))
+      if (chain && n !== top) esc = st.position;  // the root's containing block is the viewport, whatever it holds
+      if (chain && n !== top && n !== body && (st.overflowX !== 'visible' || st.overflowY !== 'visible'))
         cut([a.left, a.top, a.right, a.bottom]);
       if (st.clipPath && st.clipPath !== 'none') {
         const c = inset(String(st.clipPath), a);
