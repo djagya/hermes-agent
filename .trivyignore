@@ -19,3 +19,31 @@
 # Re-checked 2026-11-09: Trivy no longer flags zod 3.25.76 (GHSA still lists
 # < 4.6.6); kept dated to 2026-12-01 in case the DB is corrected.
 CVE-2023-54404 exp:2026-12-01
+
+# tar 7.5.22 (19 node-tar CVEs, HIGH), npm's own dependency. pm's npm 12.2.2
+# bundles it (see the header: the Dockerfile assembler replaces the npm inside
+# the Node tarball with that tree), so the same copy shows up under
+# node-26.13.1/lib/node_modules/npm and npm-12.2.2/lib/node_modules/npm; no
+# other copy of tar is in the image (trivy, 2026-12-05). Fixed in tar 8.0.0
+# (released 2026-12-05; CVE-2026-140242 also in 7.5.24) and no npm release
+# bundles either yet: npm 12.2.3 still depends on tar ^7.5.22. Re-check when
+# npm ships tar 8, then drop these rows.
+CVE-2026-140230 exp:2026-12-19
+CVE-2026-140231 exp:2026-12-19
+CVE-2026-140234 exp:2026-12-19
+CVE-2026-140235 exp:2026-12-19
+CVE-2026-140236 exp:2026-12-19
+CVE-2026-140238 exp:2026-12-19
+CVE-2026-140239 exp:2026-12-19
+CVE-2026-140240 exp:2026-12-19
+CVE-2026-140241 exp:2026-12-19
+CVE-2026-140242 exp:2026-12-19
+CVE-2026-140244 exp:2026-12-19
+CVE-2026-140245 exp:2026-12-19
+CVE-2026-140246 exp:2026-12-19
+CVE-2026-140247 exp:2026-12-19
+CVE-2026-140248 exp:2026-12-19
+CVE-2026-140249 exp:2026-12-19
+CVE-2026-140250 exp:2026-12-19
+CVE-2026-140251 exp:2026-12-19
+CVE-2026-140252 exp:2026-12-19
