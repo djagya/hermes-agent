@@ -232,7 +232,7 @@ const getComputedStyle = win.getComputedStyle;
 const document = {defaultView: win, forms: []};
 const R = (l, t, w, h) => ({left: l, top: t, right: l + w, bottom: t + h, width: w, height: h});
 const node = (rect, css, parent, extra) => Object.assign({isConnected: true, assignedSlot: null, parentNode: null,
-  ownerDocument: document, css: css || {}, parentElement: parent || null, getBoundingClientRect: () => rect,
+  namespaceURI: 'http://www.w3.org/1999/xhtml', ownerDocument: document, css: css || {}, parentElement: parent || null, getBoundingClientRect: () => rect,
   getClientRects: () => rect.width > 0 ? [rect] : [], getRootNode: () => document}, extra || {});
 const html = node(R(0, 0, 1000, 9000), {}, null, {scrollWidth: 1000, scrollHeight: 9000});
 const body = node(R(0, 0, 1000, 9000), {}, html, {scrollWidth: 1000, scrollHeight: 9000});
@@ -277,6 +277,11 @@ process.stdout.write(JSON.stringify({exposed: EXPOSED(el)}));
     # Codex B r2 #4: below the fold, a 10x10 copy inside the corner a rounded inset cuts away: unknown, not exposed.
     ({"rect": [2, 1502, 10, 10], "wrap": [0, 1500, 200, 200], "wrapCss": {"clipPath": "inset(0px round 100px)"}},
      None),
+    # 12-05 Adyen: an absolute input escapes a static clipping parent only when the parent's every containing-block
+    # property is known inert (test_strict_exposure_follows_containing_block_clipping_in_a_real_layout); a style
+    # that does not report them (here: none of them) keeps the clip.
+    ({"rect": [100, 100, 200, 30], "wrap": [100, 100, 200, 0], "css": {"position": "absolute"},
+      "wrapCss": {"position": "static", "overflowX": "hidden", "overflowY": "hidden"}}, False),
 ])
 def test_exposure_predicate_table(case, exposed):
     case = {"wrapCss": {}, "css": {}, "covered": False, **case}

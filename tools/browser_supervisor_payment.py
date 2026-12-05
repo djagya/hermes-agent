@@ -1795,8 +1795,8 @@ _OWNER_RENDERED = ("function(){const r=this.getBoundingClientRect();return this.
 # dlz (design v2 B2): what the user is actually shown, for a field or an owner <iframe> in its own document:
 # 1. connected, laid out, larger than 2 px each way; 2. checkVisibility (opacity, visibility, content-visibility),
 # own visibility visible and no legacy `clip`, and a non-zero opacity on it and every flat-tree ancestor;
-# 3. its rectangle cut by every ancestor that clips by overflow (not the root or body, whose overflow is the
-# viewport's) and by every clip-path inset() on it or an ancestor keeps 4x4 px; 4. that rectangle lies on the page
+# 3. its rectangle cut by every ancestor on its containing-block chain that clips by overflow (not the root or
+# body, whose overflow is the viewport's) and by every clip-path inset() on it or an ancestor keeps 4x4 px; 4. that rectangle lies on the page
 # (document coordinates inside the scroll size: a fixed-position offscreen copy fails); 5. when its centre is in the
 # viewport, the hit test there returns the element itself (an overlay fails; hit testing honours every clip);
 # a centre outside the viewport is left to the per-setter hit test.
@@ -1833,14 +1833,30 @@ _EXPOSED = r"""(e => {
       return [a.left + len(l, a.width), a.top + len(t, a.height), a.right - len(rr, a.width),
               a.bottom - len(b, a.height)];
     };
+    // dlz (12-05 Adyen): overflow clips a box only when the clipping box is on the box's containing-block chain
+    // (CSS 2.1 §11.1.1): an absolutely positioned box escapes every static ancestor up to its containing block.
+    // Only an absolute box escapes: every ancestor of any other box clips. An ancestor is passed over only when it
+    // is an HTML element, static, and each property that can make it a containing block holds its inert value; any
+    // other or missing value, and any element outside the HTML namespace (an SVG <foreignObject> is one), makes it
+    // one, so its clip is kept. clipPath, maskImage and webkitMaskBoxImageSource do not make a containing block:
+    // they are listed to keep the rule strict (an ancestor with one keeps its clip).
+    const INERT = {transform: 'none', translate: 'none', rotate: 'none', scale: 'none', perspective: 'none',
+      transformStyle: 'flat', offsetPath: 'none', filter: 'none', backdropFilter: 'none', contain: 'none',
+      containerType: 'normal', contentVisibility: 'visible', willChange: 'auto', clipPath: 'none',
+      maskImage: 'none', webkitMaskBoxImageSource: 'none', viewTransitionName: 'none'};
+    // Whether the box n styled `st` is on the chain of a box positioned `esc` below it.
+    const block = (n, st, esc) => esc !== 'absolute' || n.namespaceURI !== 'http://www.w3.org/1999/xhtml'
+      || st.position !== 'static' || Object.keys(INERT).some(p => st[p] !== INERT[p]);
     const top = doc.documentElement, body = doc.body;
-    let x0 = r.left, y0 = r.top, x1 = r.right, y1 = r.bottom, n = e, k = 0, unknown = false;
+    let x0 = r.left, y0 = r.top, x1 = r.right, y1 = r.bottom, n = e, k = 0, unknown = false, esc = own.position;
     const cut = c => { x0 = Math.max(x0, c[0]); y0 = Math.max(y0, c[1]); x1 = Math.min(x1, c[2]); y1 = Math.min(y1, c[3]); };
     for (; n && k < 256; k++) {
       const st = n === e ? own : win.getComputedStyle(n);
       if (!(Number(st.opacity) > 0)) return false;
       const a = n.getBoundingClientRect();
-      if (n !== e && n !== top && n !== body && (st.overflowX !== 'visible' || st.overflowY !== 'visible'))
+      const chain = n !== e && block(n, st, esc);
+      if (chain) esc = st.position;
+      if (chain && n !== top && n !== body && (st.overflowX !== 'visible' || st.overflowY !== 'visible'))
         cut([a.left, a.top, a.right, a.bottom]);
       if (st.clipPath && st.clipPath !== 'none') {
         const c = inset(String(st.clipPath), a);
