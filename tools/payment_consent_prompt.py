@@ -341,7 +341,7 @@ def one_tap(facts: PaymentPromptFacts, inspected) -> dict:
     try:
         counts = _page_match_reasons([(place, json.loads(pin)) for place, pin in inspected.cart_pins],
                                      inspected.cart[0])
-    except Exception:  # health: allow BLE001 -- read after the commit, which must not raise
+    except Exception:  # health: allow BLE001 -- a record must not stop the card or the fill
         return {"covered": covered, "why": ["unread"]}
     reasons, state = counts.pop("reasons"), facts.page_match.state
     if covered:

@@ -462,7 +462,7 @@ def test_every_card_fill_records_why_one_tap_did_or_did_not_cover_pay(pins, merc
     cart = StatedCart((CartItem("Order", 1),), "395.00", "EUR") if pins else None
     facts = facts_for_inspection(inspected, card_label="Test card", cart=cart)
     assert one_tap(facts, inspected) == expected
-    if pins:  # read after the commit: a reading it cannot use never raises
+    if pins:  # a reading it cannot use never raises (the record must not stop the card)
         inspected.cart_pins = (("merchant page", "{"),)
         assert one_tap(facts, inspected) == {"covered": expected["covered"], "why": ["unread"]}
 
