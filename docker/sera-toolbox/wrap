@@ -57,20 +57,70 @@ if ! command -v bwrap >/dev/null 2>&1; then
   exit 127
 fi
 
-cwd="$(pwd -P)"
-out_dir="${SERA_SANDBOX_OUT:-$cwd}"
-# Image WORKDIR is `/`. Never bind or size-walk `/` — that both
-# leaks the container and can delete /opt/hermes after a refuse.
-# The child-HOME / runtime root (/opt/data, terminal's default cwd)
-# is never bound either.
+lo_profile=""
 out_fallback=""
-case "$out_dir" in
-  /|/opt|/opt/hermes|/usr|/usr/local|/bin|/sbin|/opt/data|/opt/data/home|/opt/data/home/*)
-    out_dir="$(mktemp -d /tmp/sera-out.XXXXXX)"
-    out_fallback=1
-    ;;
-esac
-mkdir -p "$out_dir"
+cleanup() {
+  [ -z "$lo_profile" ] || drop_path "$lo_profile"
+  [ -z "$out_fallback" ] || drop_path "$out_dir"
+}
+trap cleanup EXIT
+
+# One root list for every host path the sandbox sees: the cwd, the output
+# dir and each input. Nothing else (`/`, the image, /opt/data and its
+# secrets) is mounted. A root dir itself counts, /tmp itself does not
+# (it would hide the sandbox's own /tmp).
+roots_msg="/opt/vault, /opt/data/{cache,workspaces,Downloads,deliveries,projects} or a /tmp subdirectory"
+in_roots() {
+  case "$1/" in
+    /opt/vault/*|/opt/data/cache/*|/opt/data/workspaces/*|/opt/data/Downloads/*|/opt/data/deliveries/*|/opt/data/projects/*|/tmp/?*) return 0 ;;
+  esac
+  return 1
+}
+# open_real PATH: open PATH on a new fd ($open_fd) and set $open_path to the
+# path of what was opened. The roots are checked on that path and bwrap binds
+# the fd (--ro-bind-fd/--bind-fd, which refuses when the path no longer names
+# that inode), so swapping a checked path for a symlink to a secret before
+# the bind cannot change what the sandbox sees.
+open_real() {
+  { exec {open_fd}<"$1"; } 2>/dev/null || return 1
+  open_path="$(readlink "/proc/$$/fd/$open_fd")"
+}
+close_fd() { local fd="$1"; exec {fd}<&-; }
+# Root wrap remaps to nobody (65534). World-chmod only disposable
+# scratch (/tmp). Never chmod the caller's live cwd (that made
+# /opt/vault 0777). hermes-uid wrap can write its own cwd; skip.
+_sera_scratch() {
+  case "$1" in
+    /tmp|/tmp/*|/var/tmp|/var/tmp/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The cwd is mounted only under the roots. From any other cwd (terminal's
+# default /opt/data, the image WORKDIR `/`) the parser starts in out_dir.
+cwd="$(pwd -P)"
+cwd_fd=""
+if open_real .; then
+  if in_roots "$open_path"; then cwd="$open_path" cwd_fd="$open_fd"; else close_fd "$open_fd"; fi
+fi
+# Output dir: SERA_SANDBOX_OUT, else a mounted cwd; checked by its real path.
+# Otherwise (or for a root wrap in a live cwd) a /tmp dir removed on exit.
+out_dir="" out_fd=""
+if [ -n "${SERA_SANDBOX_OUT:-}" ]; then
+  mkdir -p -- "$SERA_SANDBOX_OUT" 2>/dev/null || true
+  if open_real "$SERA_SANDBOX_OUT"; then out_dir="$open_path" out_fd="$open_fd"; fi
+elif [ -n "$cwd_fd" ]; then
+  out_dir="$cwd" out_fd="$cwd_fd"
+fi
+if [ -n "$out_dir" ] && { ! in_roots "$out_dir" || [ ! -d "/proc/$$/fd/$out_fd" ] \
+    || { [ "$(id -u)" -eq 0 ] && [ "$out_dir" = "$cwd" ] && ! _sera_scratch "$cwd"; }; }; then
+  [ "$out_fd" = "$cwd_fd" ] || close_fd "$out_fd"
+  out_dir=""
+fi
+if [ -z "$out_dir" ]; then
+  open_real "$(mktemp -d /tmp/sera-out.XXXXXX)"
+  out_dir="$open_path" out_fd="$open_fd" out_fallback=1
+fi
 
 # Tool-specific hardened flags. Extra caller flags still apply
 # except ffmpeg/ffprobe protocol_whitelist — wrap forces file-only.
@@ -78,7 +128,6 @@ extra=()
 lo_binds=()
 venv_binds=()
 store_binds=()
-lo_profile=""
 # Managed tools keep their binary in the pm store (python-<ver>, ffmpeg-<ver>)
 # and record that path as the wrapper origin. /usr is mounted; the store is not.
 case "$real" in
@@ -133,12 +182,6 @@ case "$tool" in
                  --ro-bind "$py_store" "$py_store")
     ;;
 esac
-cleanup() {
-  if [ -n "${lo_profile:-}" ]; then
-    drop_path "$lo_profile"
-  fi
-}
-trap cleanup EXIT
 if [ "$tool" = ffmpeg ] || [ "$tool" = ffprobe ]; then
   filtered=()
   skip_next=0
@@ -215,60 +258,63 @@ esac
 # temporarily unavailable"). Cap only inside bwrap: --rlimit-nproc
 # plus the inner `ulimit -u` after uid map.
 nproc_lim="${SERA_SANDBOX_NPROC:-$nproc_default}"
-# Root wrap remaps to nobody (65534). World-chmod only disposable
-# scratch (/tmp). Never chmod the caller's live cwd (that made
-# /opt/vault 0777). hermes-uid wrap can write its own cwd; skip.
-_sera_scratch() {
-  case "$1" in
-    /tmp|/tmp/*|/var/tmp|/var/tmp/*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
 if [ "$(id -u)" -eq 0 ]; then
-  out_abs="$(cd "$out_dir" && pwd -P)"
-  if [ "$out_abs" = "$cwd" ] && ! _sera_scratch "$cwd"; then
-    out_dir="$(mktemp -d /tmp/sera-out.XXXXXX)"
-    out_abs="$(cd "$out_dir" && pwd -P)"
-  fi
-  if _sera_scratch "$out_abs"; then
+  if _sera_scratch "$out_dir"; then
     chmod a+rwx "$out_dir" 2>/dev/null || true
   fi
   if [ -n "${lo_profile:-}" ]; then
     chmod -R a+rwx "$lo_profile" 2>/dev/null || true
   fi
 fi
-# Dedicated writable output bind. cwd is RO when it is not the out dir.
-# Never bind `/` (image WORKDIR) or the child-HOME / runtime root:
-# from there the parser starts in out_dir.
-out_abs="$(cd "$out_dir" && pwd -P)"
-fs_binds=(--bind "$out_dir" "$out_dir")
+# Writable output bind; a mounted cwd is read-only unless it is out_dir.
+fs_binds=()
 run_dir="$out_dir"
-case "$cwd" in
-  /|/opt/data|/opt/data/home|/opt/data/home/*) ;;
-  "$out_abs") fs_binds=(--bind "$cwd" "$cwd"); run_dir="$cwd" ;;
-  *) fs_binds=(--ro-bind "$cwd" "$cwd" --bind "$out_dir" "$out_dir"); run_dir="$cwd" ;;
-esac
-# Inputs: an absolute file argument is bound read-only at its own path
-# when its real path (symlinks resolved, so a link to a secret is
-# caught) lies under the document roots. Files already visible through
-# the cwd or out_dir bind keep that bind.
+if [ -n "$cwd_fd" ]; then
+  run_dir="$cwd"
+  [ "$out_fd" = "$cwd_fd" ] || fs_binds+=(--ro-bind-fd "$cwd_fd" "$cwd")
+fi
+fs_binds+=(--bind-fd "$out_fd" "$out_dir")
+refuse_input() {
+  echo "sera-toolbox: refusing input $1: inputs are files under ${roots_msg};" \
+    "outputs go to \$SERA_SANDBOX_OUT" >&2
+  exit 2
+}
+# Inputs: an absolute file argument is bound read-only at its own path when
+# what it opens (symlinks resolved, so a link to a secret is caught) lies
+# under the roots. Files already visible through the cwd or out_dir bind
+# keep that bind. /dev and /proc are mounted whole: only the stdio and fd
+# names pass.
 for arg in "$@"; do
-  case "$arg" in /dev/*|/proc/*|/sys/*) continue ;; /*) ;; *) continue ;; esac
-  in_real="$(realpath -e -- "$arg" 2>/dev/null)" || continue
-  [ -f "$in_real" ] || continue
-  if [ "$arg" = "$in_real" ]; then
-    case "$in_real" in "$out_abs"/*|"$run_dir"/*) continue ;; esac
-  fi
-  case "$in_real" in
-    /opt/vault/*|/opt/data/cache/*|/opt/data/workspaces/*|/opt/data/Downloads/*|/opt/data/deliveries/*|/opt/data/projects/*|/tmp/*)
-      fs_binds+=(--ro-bind "$in_real" "$arg")
-      ;;
-    /usr/*|/bin/*|/sbin/*|/lib/*|/lib64/*) ;;  # mounted read-only below
+  case "$arg" in
+    */..|*/../*) ;;
+    /dev/null|/dev/stdin|/dev/stdout|/dev/stderr|/dev/fd/*|/proc/self/fd/*|/sys/*) continue ;;
+  esac
+  case "$arg" in
+    /dev/*|/proc/*) refuse_input "$arg" ;;
+    /*) ;;
+    -*) continue ;;
     *)
-      echo "sera-toolbox: refusing input ${arg}: inputs are files under /opt/vault," \
-        "/opt/data/{cache,workspaces,Downloads,deliveries,projects} or /tmp; outputs go to \$SERA_SANDBOX_OUT" >&2
-      exit 2
+      # From an unmounted cwd the parser would call an existing file missing.
+      if [ -z "$cwd_fd" ] && [ -e "$cwd/$arg" ]; then
+        echo "sera-toolbox: cwd ${cwd} is not mounted; pass an absolute path under ${roots_msg}" >&2
+        exit 2
+      fi
+      continue
       ;;
+  esac
+  # Skip outputs-to-be and non-files (opening a FIFO would block).
+  [ -f "$arg" ] && open_real "$arg" || continue
+  if [ -f "/proc/$$/fd/$open_fd" ] && in_roots "$open_path"; then
+    if [ "$arg" = "$open_path" ]; then
+      case "$open_path" in "$out_dir"/*|"$run_dir"/*) close_fd "$open_fd"; continue ;; esac
+    fi
+    fs_binds+=(--ro-bind-fd "$open_fd" "$arg")
+    continue
+  fi
+  close_fd "$open_fd"
+  case "$open_path" in
+    /usr/*|/bin/*|/sbin/*|/lib/*|/lib64/*) ;;  # mounted read-only below
+    *) refuse_input "$arg" ;;
   esac
 done
 
@@ -509,7 +555,7 @@ if os.environ.get("SERA_SANDBOX_VERBOSE") == "1":
 PY
 drop_path "$tmp_before" || true
 if [ -n "$out_fallback" ] && [ -n "$(find "$out_dir" -type f -print -quit 2>/dev/null)" ]; then
-  echo "sera-toolbox: outputs are in ${out_dir} (set SERA_SANDBOX_OUT to choose)" >&2
+  echo "sera-toolbox: outputs discarded (no output dir); set SERA_SANDBOX_OUT to a directory under ${roots_msg}" >&2
 fi
 
 exit "$status"
