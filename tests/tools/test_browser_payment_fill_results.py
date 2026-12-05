@@ -511,7 +511,8 @@ def test_an_expired_saved_card_is_refused_with_its_code(monkeypatch):
                               get_meta=lambda handle: meta)
     out = json.loads(bvp.fill_payment(backend, meta, "task"))
     assert out == {"success": False, "error_type": "payment_fill_refused", "error": bvp._FILL_REFUSED,
-                   "failed_check": "card_check", "card_check": "card_expired"}
+                   "failed_check": "card_check", "card_check": "card_expired",
+                   "one_tap": {"covered": False, "why": ["no_total"]}}
 
 
 # --- D-0367 b: a released window masks only its slot's own browser results ----------------------------------------
