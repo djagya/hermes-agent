@@ -760,6 +760,25 @@ def test_the_record_follows_the_one_read_that_binds_the_total(flow, monkeypatch,
     assert out["one_tap"]["covered"] is (why == "matched") and out["one_tap"]["why"] == [why]
 
 
+def test_a_bound_total_is_recorded_covered_even_if_the_cards_read_said_off(flow, monkeypatch):
+    """Final review (Codex, Kimi): the card's own ``pays_once`` read failed or said off, the binding's read bound the
+    total anyway: the record follows the binding, ``covered: true``."""
+    import tools.payment_consent_prompt as pcp
+
+    run, events = flow
+    run.state["bind"] = True
+    real = pcp.pays_once
+    reads = []
+
+    def pays_once(facts):
+        reads.append(1)
+        return False if len(reads) == 1 else real(facts)
+
+    monkeypatch.setattr(pcp, "pays_once", pays_once)
+    out = run(cart=CART, approve_origins=[KPS])
+    assert out["one_tap"]["covered"] is True and out["one_tap"]["why"] == ["matched"]
+
+
 @pytest.mark.parametrize("off_at, read", [(1, False), (2, False), (3, False), (4, True)])
 def test_switching_off_withdraws_a_fill_in_progress(flow, off_at, read):
     """B6: off (or a changed policy generation) after the accept, in context, after the page checks (Codex B r1:

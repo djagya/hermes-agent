@@ -1151,9 +1151,12 @@ def _tap(facts, inspected) -> dict:
 
 def _bound_tap(card: dict, bound: bool) -> dict:
     """On a fill that was written, ``covered`` is whether the Approve bound one Pay press to the lock (the one
-    ``pays_once`` read of the binding): a card that offered Pay but whose fill failed or whose total was not bound
-    is ``covered: false, why: ["not_bound"]``."""
-    return {**card, "covered": False, "why": ["not_bound"]} if card["covered"] and not bound else card
+    ``pays_once`` read of the binding): a bound total is ``covered: true, why: ["matched"]`` (the card's counts
+    kept), and a card that offered Pay but whose fill failed or whose total was not bound is
+    ``covered: false, why: ["not_bound"]``."""
+    if bound:
+        return {**card, "covered": True, "why": ["matched"]}
+    return {**card, "covered": False, "why": ["not_bound"]} if card["covered"] else card
 
 
 def _dumps(out: dict, tap: dict) -> str:
