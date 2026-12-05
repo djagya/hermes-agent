@@ -320,14 +320,19 @@ def pays_once(facts: PaymentPromptFacts) -> bool:
 
 
 def one_tap(facts: PaymentPromptFacts, inspected) -> dict:
-    """D-1825 a: why the owner's Approve did or did not cover one Pay press (:func:`pays_once`), on every card fill
-    result (the tool result is kept in state.db; agent.log rotates). Fixed codes and counts, never an amount.
-    ``covered``; ``why``, the first rule of :func:`pays_once` that decided: ``no_total`` (no total stated);
-    ``not_found`` (the stated total is not on the page); ``unclear`` / ``unlabelled`` / ``other_total`` (why the page
-    check was ambiguous); ``merchant_page`` (matched only with the payment form's text, not on the merchant page
-    alone: :func:`_page_check`); ``pay_once_off`` (``vault.payment_pay_once``); ``matched`` (covered). With a total:
-    the page check's counts over the reading the approval card was built from (``inspected.cart_pins``). Never
-    raises (the fill result after the commit must say what was written): a reading it cannot use gives ``unread``."""
+    """D-1825 a: why the owner's Approve did or did not cover one Pay press (:func:`pays_once`), recorded on every fill
+    result from the approval card on (the tool result is kept in state.db; agent.log rotates). Fixed codes and
+    counts, never an amount. Computed once, when the card is built, from the inspection the card was built from
+    (``inspected.cart_pins``), so the counts are the card's reading, not a later re-inspection's.
+    ``covered``: the card offered one Pay press; on a fill that was written, ``browser_vault_payment._bound_tap``
+    lowers it to false with ``why: ["not_bound"]`` when the total was not bound to the lock.
+    ``why``, the first rule of :func:`pays_once` that decided: ``no_total`` (no total stated; no counts);
+    ``not_found`` (the stated total is not on the page); ``not_checked`` (the inspection bound no witness);
+    ``unclear`` / ``unlabelled`` / ``other_total`` (why the page check was ambiguous); ``merchant_page`` (matched only
+    with the payment form's text, not on the merchant page alone: :func:`_page_check`); ``pay_once_off``
+    (``vault.payment_pay_once``); ``matched`` (covered); ``unread`` (the pins could not be read; no counts).
+    With a total and a readable reading the counts ``labelled`` / ``other`` / ``stated`` / ``documents`` follow.
+    Never raises (the card must still go out): a reading it cannot use gives ``unread``."""
     if facts.cart is None:
         return {"covered": False, "why": ["no_total"]}
     from tools.browser_supervisor_payment_results import _page_match_reasons

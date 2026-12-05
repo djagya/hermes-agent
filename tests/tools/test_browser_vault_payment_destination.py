@@ -518,7 +518,8 @@ def flow(monkeypatch):
     """fill_payment on a managed lease: the reviewed pass refuses for coverage, the discovery pass returns a
     KPS-like inspection. Records every step; the switch is read through ``policy`` in order."""
     events, state = [], {"policy": [], "consent": "accept", "reason": "accepted", "cart_current": True,
-                         "guard": (True, ""), "inspection": _kps_inspection(), "reviewed": None}
+                         "guard": (True, ""), "inspection": _kps_inspection(), "reviewed": None,
+                         "bind": True}
 
     class Supervisor:
         def inspect_payment(self, merchant, *, bound_origins=(), frame_origins=(), unreviewed=False, cart=None,
@@ -577,6 +578,7 @@ def flow(monkeypatch):
     monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: events.append("claim"))
     monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
     monkeypatch.setattr(bvp, "destination_policy", policy)
+    monkeypatch.setattr("tools.browser_payment_surface.record_approved_total", lambda *a: state["bind"])
     monkeypatch.setattr("agent.redact.register_vault_redaction_value", lambda v: None)
     meta = SimpleNamespace(id="h", kind="payment", label="Synthetic Card", allowed_origins=(), origin=None,
                            payment_scope="confirmed_page", payment_frame_origins=())
@@ -649,8 +651,7 @@ def test_the_owner_card_names_the_unreviewed_destination_and_the_fill_runs_stric
     out = run(cart=CART, approve_origins=[KPS])
     assert out["success"] is True and out["destination_reviewed"] is False and out["submitted"] is False
     assert out["page_match"] == "matched" and out["cart_stated_by"] == "sera"
-    assert out["one_tap"] == {"covered": True, "why": ["matched"], "labelled": 1, "other": 0, "stated": 1,
-                              "documents": 1}  # D-1825 a: recorded on the fill result
+    assert out["one_tap"] == _CARD_ONE_TAP  # D-1825 a: recorded on the fill result
     kwargs = run.consent_calls[0]
     assert kwargs["surface"] == "vault-payment" and 1 <= kwargs["timeout_seconds"] <= 120
     facts = kwargs["payment"]
@@ -702,6 +703,61 @@ def test_no_approval_means_no_read_and_no_write(flow, verdict, reason, error_typ
     out = run(cart=CART, approve_origins=[KPS])
     assert out["error_type"] == error_type
     assert "resolve" not in events and not any(isinstance(e, tuple) and e[0] == "commit" for e in events)
+
+
+_CARD_ONE_TAP = {"covered": True, "why": ["matched"], "labelled": 1, "other": 0, "stated": 1, "documents": 1}
+
+
+@pytest.mark.parametrize("verdict, reason", [("decline", "refused"), ("cancel", "timeout")])
+def test_a_declined_or_unanswered_card_still_records_what_it_offered(flow, verdict, reason):
+    """D-1825 a (r2): the reason is on every result from the approval card on, the owner's Deny included."""
+    run, events = flow
+    run.state["consent"], run.state["reason"] = verdict, reason
+    assert run(cart=CART, approve_origins=[KPS])["one_tap"] == _CARD_ONE_TAP
+
+
+def test_one_tap_counts_are_the_cards_reading_not_the_re_inspections(flow, monkeypatch):
+    """r2: a re-render after the approval is accepted on the cart, the labelled amounts and ``unclear`` only, so its
+    occurrence and document counts can differ: the record keeps the reading the owner's card was built from."""
+    run, events = flow
+    from tools import browser_vault_tool
+
+    fresh = _kps_inspection()
+    fresh.cart_pins = (("merchant page", json.dumps({"labelled": [2266], "stated": 2, "state": "matched",
+                                                     "unclear": False})),
+                       ("payment form", json.dumps({"labelled": [2266], "stated": 1, "state": "matched",
+                                                    "unclear": False})))
+    sup = browser_vault_tool._ensure_supervisor("task")
+    fresh.owner = sup
+    sup.payment_is_current = lambda i: i is fresh  # the card's inspection is stale, its replacement current
+    sup.reinspect_payment = lambda prior: events.append("reinspect") or (fresh, "")
+    sup.arm_payment_auto = lambda i: True
+    out = run(cart=CART, approve_origins=[KPS])
+    assert out["success"] is True, out
+    assert "reinspect" in events  # the fill went on with the replacement reading
+    assert out["one_tap"] == _CARD_ONE_TAP
+
+
+@pytest.mark.parametrize("bind, flips, why", [(False, False, "not_bound"), (True, True, "not_bound"),
+                                              (True, False, "matched")])
+def test_the_record_follows_the_one_read_that_binds_the_total(flow, monkeypatch, bind, flips, why):
+    """r2: after the commit ``pays_once`` is read once, by the binding, and ``covered`` follows what it bound: a
+    switch turned off between the card and the binding, or a total that could not be bound, is not ``covered``."""
+    import tools.payment_consent_prompt as pcp
+
+    run, events = flow
+    run.state["bind"] = bind
+    real = pcp.pays_once
+
+    def pays_once(facts):
+        committed = any(isinstance(e, tuple) and e[0] == "commit" for e in events)
+        events.append("pays_once_after_commit" if committed else "pays_once_before_commit")
+        return False if committed and flips else real(facts)
+
+    monkeypatch.setattr(pcp, "pays_once", pays_once)
+    out = run(cart=CART, approve_origins=[KPS])
+    assert events.count("pays_once_after_commit") == 1
+    assert out["one_tap"]["covered"] is (why == "matched") and out["one_tap"]["why"] == [why]
 
 
 @pytest.mark.parametrize("off_at, read", [(1, False), (2, False), (3, False), (4, True)])
