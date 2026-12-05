@@ -1064,10 +1064,16 @@ _CLOSE_PARTIAL = ("Not every payment tab could be closed, and browser control ha
                   "user to end the lock.")
 _CLOSE_UNPROVEN = ("The payment tab was closed, but browser control has not yet confirmed the unlock. If browser "
                    "actions are still refused, ask the user.")
-# dlz (Opus r2): payment_close cannot know whether Pay was pressed (a 3-D Secure step may still be running).
-_CLOSE_DONE = ("The payment tab was closed without a confirmation. If Pay was already pressed (a 3-D Secure step "
-               "counts), the payment may still go through: tell the user, and do not pay again. After Pay the way "
-               "out is payment_done, not payment_close.")
+# The note after a proven close, keyed on ``pressed_in_lock`` (fork-v2-pay, NL-11-19-1: after payment_done's
+# not-reached answer the old single note sent Sera back to payment_done). None of them invites a new payment.
+_CLOSE_DONE = {
+    True: ("The payment tab was closed without a confirmation. Hermes pressed a payment control in this lock, which "
+           "may have been Pay, so the payment may still go through (also after a 3-D Secure step). Check the order or "
+           "the bank with the user, and do not pay again."),
+    None: ("The payment tab was closed without a confirmation. Hermes cannot tell whether Pay was pressed in this "
+           "lock: a press may have landed, so check the order or the bank with the user before any new payment."),
+    False: "The payment tab was closed without a confirmation. Hermes pressed nothing in this lock.",
+}
 
 
 def _owning_tabs(supervisor: Any) -> tuple[str, frozenset]:
@@ -1136,16 +1142,16 @@ def payment_close(supervisor: Any) -> dict:
             return _refusal("payment_close_busy", _CLOSE_BUSY, closed_tabs=0, lock_released=False)
         try:
             refill = way_out(supervisor, "")  # D-0961: read before the close ends the record
-            out = {**_close_admitted(supervisor, loop, release), "pressed_in_lock": pressed}
-            return {**out, "note": RETURNED_CLOSED} if refill and out.get("note") == _CLOSE_DONE else out
+            out = {**_close_admitted(supervisor, loop, release, pressed), "pressed_in_lock": pressed}
+            return {**out, "note": RETURNED_CLOSED} if refill and out.get("note") == _CLOSE_DONE[pressed] else out
         finally:
             end_close()
     finally:
         release()
 
 
-def _close_admitted(supervisor: Any, loop: Any, release) -> dict:
-    """payment_close once admitted, the claim lock held until ``release()``."""
+def _close_admitted(supervisor: Any, loop: Any, release, pressed: Optional[bool]) -> dict:
+    """payment_close once admitted, the claim lock held until ``release()``; ``pressed``: ``pressed_in_lock``."""
     from tools.browser_payment_surface import _page_tabs
 
     state, owning = _owning_tabs(supervisor)
@@ -1190,4 +1196,4 @@ def _close_admitted(supervisor: Any, loop: Any, release) -> dict:
               **({"new_tab": blank} if blank else {})}
     if closed < len(targets):
         return {**result, "error_type": "payment_close_failed", "error": _CLOSE_PARTIAL}
-    return {**result, "note": _CLOSE_DONE if released else _CLOSE_UNPROVEN}
+    return {**result, "note": _CLOSE_DONE[pressed] if released else _CLOSE_UNPROVEN}

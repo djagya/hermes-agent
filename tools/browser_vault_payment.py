@@ -1117,26 +1117,51 @@ def _record_approved_amount(supervisor, inspected, stated) -> None:
     record_approved_amount(supervisor, getattr(inspected, "page_id", None), stated.total, stated.currency)
 
 
-def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> None:
+def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> bool:
     """B1: a successful fill (``result``) whose card covered one Pay (``pays_once``: a stated total the page check matched)
     binds that total and the merchant top document to the payment lock; payment_click re-reads it before every
     press. Never raises (the result must still say what was written). r4 C8: a covered card whose total could not be
-    bound marks the lock unbound (every press refused, owner_go too); a fill-only card binds nothing (owner's go)."""
+    bound marks the lock unbound (every press refused, owner_go too); a fill-only card binds nothing (owner's go).
+    True only when the total was bound: the fill result's ``one_tap.covered`` follows it (:func:`_bound_tap`)."""
     if not result.get("success") or stated is None or facts is None:
-        return
+        return False
     try:
         from tools import browser_payment_surface as surface
         from tools.payment_consent_prompt import pays_once
 
         if not pays_once(facts):
-            return
+            return False
         if surface.record_approved_total(supervisor, *_cents(stated), tuple(inspected.tree[0][:2]),
                                          inspected.merchant_origin):
-            return
+            return True
         surface.mark_unbound(supervisor)
     except Exception as exc:  # health: allow BLE001 -- r4 C8: unbound, so every press of this lock is refused
         logger.info("approved total not bound to the payment lock (%s)", type(exc).__name__)
         _mark_unbound(supervisor)
+    return False
+
+
+def _tap(facts, inspected) -> dict:
+    """D-1825 a: the fill result's ``one_tap`` as the approval card offered it, read from the inspection the card was
+    built from (before any re-inspection); ``{}`` when the card could not be built."""
+    from tools.payment_consent_prompt import one_tap
+
+    return {} if facts is None else {"one_tap": one_tap(facts, inspected)}
+
+
+def _bound_tap(card: dict, bound: bool) -> dict:
+    """On a fill that was written, ``covered`` is whether the Approve bound one Pay press to the lock (the one
+    ``pays_once`` read of the binding): a bound total is ``covered: true, why: ["matched"]`` (the card's counts
+    kept), and a card that offered Pay but whose fill failed or whose total was not bound is
+    ``covered: false, why: ["not_bound"]``."""
+    if bound:
+        return {**card, "covered": True, "why": ["matched"]}
+    return {**card, "covered": False, "why": ["not_bound"]} if card["covered"] else card
+
+
+def _dumps(out: dict, tap: dict) -> str:
+    """A fill result as JSON with the card's ``one_tap`` (``tap``, empty before the card was built)."""
+    return json.dumps({**out, **tap})
 
 
 def _mark_unbound(supervisor) -> None:
@@ -1287,6 +1312,7 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
     if supervisor is None:
         return json.dumps({"success": False, "error_type": "supervisor_required", "error": _SUPERVISOR_REQUIRED})
     inspected = None
+    tap: dict = {}  # D-1825 a: ``one_tap``, on every result once the approval card is built
     # dlz (11-18): the step the fill is at, a fixed code a payment_fill_refused names (``failed_check``).
     at = {"step": "item_binding"}
     try:
@@ -1332,6 +1358,7 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
                                          **observe(supervisor))
         except Exception:  # health: allow BLE001 -- facts out of bounds: no prompt, no fill
             facts = None
+        tap.update(_tap(facts, inspected))
         consent = (request_payment_approval(facts, timeout_seconds=_remaining_seconds(inspected)) if facts is not None
                    else PaymentConsent("unavailable", "unavailable", UNAVAILABLE_FACTS))
         if not consent.accepted:
@@ -1340,12 +1367,12 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
             refusal = _consent_not_given(consent.verdict, consent.reason)
             if consent.detail:
                 refusal["error"] += " " + consent.detail
-            return json.dumps(refusal)
+            return _dumps(refusal, tap)
         if time.monotonic() >= inspected.expires_at:
-            return json.dumps(_expired())
+            return _dumps(_expired(), tap)
         # dlz (B6): the switch and its policy generation, re-read after the accept.
         if unreviewed and destination_policy() != policy:
-            return json.dumps(_disabled())
+            return _dumps(_disabled(), tap)
         # The card is resolved and written inside the backend's fill_context (a plugin backend's lock /
         # snapshot / manager session), entered only after consent; an item that changed meanwhile is
         # refused before any value is resolved.
@@ -1355,16 +1382,16 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
         with fill_context(backend):
             at["step"] = "item_check"
             if not _payment_item_current(backend, meta, bound_revision):
-                return json.dumps({"success": False, "error_type": "payment_item_changed", "error": _ITEM_CHANGED})
+                return _dumps({"success": False, "error_type": "payment_item_changed", "error": _ITEM_CHANGED}, tap)
             if unreviewed and destination_policy() != policy:  # B6, A6 step 7
-                return json.dumps(_disabled())
+                return _dumps(_disabled(), tap)
             # dlz: live ownership and page freshness inside the context, right before the card is read.
             # dlz (fill-auto): an armed fill whose form re-rendered during the approval goes on with a fresh inspection.
             at["step"] = "page_check"
             inspected, refreshed, refused = _approved_page(vault, task_id, supervisor, inspected, lease, unreviewed,
                                                            policy, auto)
             if refused:
-                return json.dumps(refused)
+                return _dumps(refused, tap)
             # Capture lock (control's CDP guard, then the local mark) BEFORE the card is read: both are
             # set-only and harmless if the fill stops later, and no card byte is read unless they hold.
             from tools.browser_payment_privacy import mark_payment_session
@@ -1372,22 +1399,22 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
             at["step"] = "capture_guard"
             refused, surface = _guard_capture(vault, task_id, lease, strict)
             if refused:
-                return json.dumps(refused)
+                return _dumps(refused, tap)
             mark_payment_session(task_id, surface)
             # dlz: the freshness pass, the guard and the backend context can outlast the window: last check
             # before any secret is read.
             if time.monotonic() >= inspected.expires_at:
-                return json.dumps(_expired())
+                return _dumps(_expired(), tap)
             at["step"] = "payment_lock"
             refused = _claim_and_readmit(vault, task_id, supervisor, inspected, lease)
             if refused:
-                return json.dumps(refused)
+                return _dumps(refused, tap)
             at["step"] = "card_read"
             _record_approved_amount(supervisor, inspected, stated)
             # Never resolve at inspection/list time, on decline or on stale consent.
             raw, verdict = _resolve_card(backend, meta, bound_revision)
             if raw is None:
-                return json.dumps(_unreadable_card(verdict, _post_claim_locked(vault, supervisor)))
+                return _dumps(_unreadable_card(verdict, _post_claim_locked(vault, supervisor)), tap)
             at["step"] = "card_check"
             secret = validate_card(raw)
             from_agent = _apply_supplied(secret, supplied)  # before the window opens: a supplied holder is masked too
@@ -1399,58 +1426,60 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
                 try:
                     fills = _document_fills(inspected, secret)
                 except ExpiryOptionUnmatched:
-                    return json.dumps(_lock_aware({
+                    return _dumps(_lock_aware({
                         "success": False,
                         "error_type": "payment_expiry_option_unmatched",
                         "error": _EXPIRY_UNMATCHED,
-                    }, _post_claim_locked(vault, supervisor)))
+                    }, _post_claim_locked(vault, supervisor)), tap)
                 if fills is None:
-                    return json.dumps(_lock_aware({
+                    return _dumps(_lock_aware({
                         "success": False,
                         "error_type": "payment_fields_incomplete",
                         "error": _FIELDS_INCOMPLETE,
-                    }, _post_claim_locked(vault, supervisor)))
+                    }, _post_claim_locked(vault, supervisor)), tap)
                 # Commit fence: a takeover or lease loss while the card was read stops here, before any write.
                 at["step"] = "commit_fence"
                 refused = _ownership_refusal(vault, task_id, supervisor, inspected, lease)
                 if refused:
                     _lock_aware(refused, _post_claim_locked(vault, supervisor))
                     refused["error"] += _READ_NOT_WRITTEN
-                    return json.dumps(refused)
+                    return _dumps(refused, tap)
                 if time.monotonic() >= inspected.expires_at:
                     out = _lock_aware(_expired(), _post_claim_locked(vault, supervisor))
                     out["error"] += _READ_NOT_WRITTEN
-                    return json.dumps(out)
+                    return _dumps(out, tap)
                 if unreviewed and destination_policy() != policy:  # B6, A6 step 16: the commit fence
-                    return json.dumps(_lock_aware(_disabled(after_read=True), _post_claim_locked(vault, supervisor)))
+                    return _dumps(_lock_aware(_disabled(after_read=True), _post_claim_locked(vault, supervisor)), tap)
                 window.committing()  # from here a card value may be in the page: only control's unlock releases it
             at["step"] = "commit"
             result = _commit(vault, supervisor, inspected, fills, strict, secret, unreviewed, auto, refreshed,
                              task_id, lease)
             at["step"] = "result"
-            _bind_approved_total(supervisor, inspected, stated, facts, result)
+            bound = _bind_approved_total(supervisor, inspected, stated, facts, result)
             _log_commit(result)
             locked = _post_claim_locked(vault, supervisor)
             _commit_text(result, locked=locked)
-            return json.dumps(_describe_result(result, backend, inspected, fills, prompt, bound_revision,
-                                               unreviewed, stated, locked, from_agent))
+            described = _describe_result(result, backend, inspected, fills, prompt, bound_revision, unreviewed,
+                                         stated, locked, from_agent)
+            tap["one_tap"] = _bound_tap(tap["one_tap"], bound)
+            return _dumps(described, tap)
     except BackendError as exc:
         if type(exc) is BackendError:  # unclassified op failure: keep the opaque refusal below
-            return json.dumps(_fill_refused(at["step"]))
-        return json.dumps(exc.result())
+            return _dumps(_fill_refused(at["step"]), tap)
+        return _dumps(exc.result(), tap)
     except PaymentDestinationError as exc:
         # dlz: typed refusals carry fixed text and sanitized detail (origins, field tokens, counts) only.
-        return json.dumps({**exc.detail, "success": False, "error_type": exc.error_type, "error": str(exc)})
+        return _dumps({**exc.detail, "success": False, "error_type": exc.error_type, "error": str(exc)}, tap)
     except PaymentPolicyError as exc:
-        return json.dumps({
+        return _dumps({
             "success": False,
             "error_type": "payment_policy_refused",
             "error": str(exc) + "; inspect the checkout and request fresh consent.",
-        })
+        }, tap)
     except Exception as exc:  # health: allow BLE001 -- op/JS/transport text can hold values: the step and a fixed code only
         # op/JS/transport exceptions can contain values. Do not interpolate them (the step and a check's own fixed
         # code only).
-        return json.dumps(_fill_refused(at["step"], getattr(exc, "code", "") if isinstance(exc, CardInvalid) else ""))
+        return _dumps(_fill_refused(at["step"], getattr(exc, "code", "") if isinstance(exc, CardInvalid) else ""), tap)
     finally:
         if inspected is not None and not inspected.consumed:
             try:

@@ -411,13 +411,60 @@ def test_the_re_inspection_stop_result_and_log_line_carry_the_record(caplog):
     assert "tokens cc-name" in caplog.text and "frames_cardless=2" in caplog.text
 
 
-def test_an_ambiguous_page_check_logs_reason_codes_and_counts_never_amounts():
+def test_an_ambiguous_page_check_gives_reason_codes_and_counts_never_amounts():
     pins = [("merchant page", {"state": "ambiguous", "labelled": [32765, 1999], "stated": 2, "unclear": False}),
             ("payment form", {"state": "ambiguous", "labelled": [], "stated": 1, "unclear": True})]
     assert rs._page_match_reasons(pins, 32765) == {"reasons": ["unclear", "other_total"], "labelled": 2, "other": 1,
                                                    "stated": 3, "documents": 2}
     only_stated = [("merchant page", {"state": "ambiguous", "labelled": [], "stated": 1, "unclear": False})]
     assert rs._page_match_reasons(only_stated, 32765)["reasons"] == ["unlabelled"]
+
+
+def _pin(state, labelled=(), stated=0, unclear=False):
+    return json.dumps({"state": state, "labelled": list(labelled), "stated": stated, "unclear": unclear},
+                      sort_keys=True)
+
+
+@pytest.mark.parametrize("pins, merchant, switch, expected", [
+    # D-1825 a: the first rule of pays_once that decided, with the page check's counts (never an amount)
+    (None, "matched", True, {"covered": False, "why": ["no_total"]}),
+    ({"merchant page": _pin("matched", [39500], 1)}, "matched", True,
+     {"covered": True, "why": ["matched"], "labelled": 1, "other": 0, "stated": 1, "documents": 1}),
+    ({"merchant page": _pin("matched", [39500], 1)}, "matched", False,
+     {"covered": False, "why": ["pay_once_off"], "labelled": 1, "other": 0, "stated": 1, "documents": 1}),
+    ({"merchant page": _pin("not_found")}, "not_found", True,
+     {"covered": False, "why": ["not_found"], "labelled": 0, "other": 0, "stated": 0, "documents": 1}),
+    # 12-02 arturesh (sessions-5): the total seen 3 times, never beside a total keyword
+    ({"merchant page": _pin("ambiguous", stated=3)}, "ambiguous", True,
+     {"covered": False, "why": ["unlabelled"], "labelled": 0, "other": 0, "stated": 3, "documents": 1}),
+    ({"merchant page": _pin("ambiguous", [39500, 42000], 1)}, "ambiguous", True,
+     {"covered": False, "why": ["other_total"], "labelled": 2, "other": 1, "stated": 1, "documents": 1}),
+    ({"merchant page": _pin("ambiguous", [39500], 1, unclear=True)}, "ambiguous", True,
+     {"covered": False, "why": ["unclear"], "labelled": 1, "other": 0, "stated": 1, "documents": 1}),
+    # matched only with the payment form's text: Pay rests on the merchant page alone (r4 C6)
+    ({"merchant page": _pin("not_found"), "payment form": _pin("matched", [39500], 1)}, "not_found", True,
+     {"covered": False, "why": ["merchant_page"], "labelled": 1, "other": 0, "stated": 1, "documents": 2}),
+])
+def test_every_card_fill_records_why_one_tap_did_or_did_not_cover_pay(pins, merchant, switch, expected, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from tools.browser_supervisor_payment_amount import _page_match
+    from tools.payment_consent_prompt import CartItem, StatedCart, facts_for_inspection, one_tap
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"vault": {"payment_pay_once": switch}})
+    readings = [(place, json.loads(pin)) for place, pin in (pins or {}).items()]
+    inspected = SimpleNamespace(
+        operation_id="c" * 32, merchant_origin=MERCHANT, expires_at=time.monotonic() + 100,
+        documents=(SimpleNamespace(origin=PSP, controls=(SimpleNamespace(token="cc-number"),)),),
+        page_match=_page_match(readings, 39500) if pins else ("not_checked", ""), merchant_match=merchant,
+        cart=(39500, "EUR") if pins else None, cart_pins=tuple(sorted((pins or {}).items())))
+    cart = StatedCart((CartItem("Order", 1),), "395.00", "EUR") if pins else None
+    facts = facts_for_inspection(inspected, card_label="Test card", cart=cart)
+    assert one_tap(facts, inspected) == expected
+    if pins:  # a reading it cannot use never raises (the record must not stop the card)
+        inspected.cart_pins = (("merchant page", "{"),)
+        assert one_tap(facts, inspected) == {"covered": expected["covered"], "why": ["unread"]}
 
 
 def test_payment_fill_refused_names_the_step_and_the_card_check():
@@ -464,7 +511,8 @@ def test_an_expired_saved_card_is_refused_with_its_code(monkeypatch):
                               get_meta=lambda handle: meta)
     out = json.loads(bvp.fill_payment(backend, meta, "task"))
     assert out == {"success": False, "error_type": "payment_fill_refused", "error": bvp._FILL_REFUSED,
-                   "failed_check": "card_check", "card_check": "card_expired"}
+                   "failed_check": "card_check", "card_check": "card_expired",
+                   "one_tap": {"covered": False, "why": ["no_total"]}}
 
 
 # --- D-0367 b: a released window masks only its slot's own browser results ----------------------------------------

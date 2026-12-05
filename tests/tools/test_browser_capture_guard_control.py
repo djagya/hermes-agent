@@ -156,8 +156,8 @@ def test_card_fill_fails_closed_when_the_guard_is_not_set(fill, answer, optional
     out = run(answer)
     assert ("commit" in events) is filled
     if not filled:
-        assert out == {"success": False, "error_type": "payment_capture_guard_unavailable",
-                       "error": out["error"]} and "local-mark" not in events and "resolve" not in events
+        assert out == {"success": False, "error_type": "payment_capture_guard_unavailable", "error": out["error"],
+                       "one_tap": {"covered": False, "why": ["no_total"]}} and "local-mark" not in events and "resolve" not in events
 
 
 def test_strict_fill_ignores_the_rollout_exception_and_needs_a_managed_browser(fill):
