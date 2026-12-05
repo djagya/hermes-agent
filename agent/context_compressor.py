@@ -3272,8 +3272,7 @@ class ContextCompressor(
 
     def _prune_old_tool_results(
         self, messages: list[dict[str, Any]], protect_tail_count: int,
-        protect_tail_tokens: int | None = None, min_prune_chars: int = _PRUNE_MIN_CHARS,
-        keep_skill_bodies: bool = False,
+        protect_tail_tokens: int | None = None, min_prune_chars: int = _PRUNE_MIN_CHARS, keep_skill_bodies: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """Project old tool-result bodies to bounded summaries without rewriting tool-call arguments.
         Returns ``(messages, count)``; token budget (when given) takes priority over the
@@ -3290,12 +3289,10 @@ class ContextCompressor(
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
         pruned = self._dedupe_tool_results(result)
-        # Just-loaded / tail-referenced skills keep full skill_view bodies through the ordinary passes.
-        # Without this, a skill loaded moments before a compaction can be demoted to metadata while the
-        # model still believes its instructions are in context. See #32106.
-        protected_skills = (
-            {skill.lower() for _idx, skill in _skill_view_call_sites(result)} if keep_skill_bodies
-            else _collect_protected_skill_names(result, prune_boundary, recent_skill_token_budget(self, TAIL_MAX_CONTEXT_FRACTION)))
+        # Skills the model still follows keep full skill_view bodies through the ordinary passes (#32106): every one
+        # in the proactive prune (keep_skill_bodies), else the just-loaded / tail-referenced ones.
+        protected_skills = ({skill.lower() for _idx, skill in _skill_view_call_sites(result)} if keep_skill_bodies
+                            else _collect_protected_skill_names(result, prune_boundary, recent_skill_token_budget(self, TAIL_MAX_CONTEXT_FRACTION)))
         # Pass 2: summarize old tool results. Tool-call arguments are canonical execution
         # records and are never rewritten; summary input is bounded separately by
         # _render_tool_call_for_summary().

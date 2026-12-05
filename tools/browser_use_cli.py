@@ -1227,7 +1227,8 @@ def _with_dialogs(result_json: str, dialogs: Optional[dict]) -> str:
 
 
 def _bridge_or_usage_error(code: str, **bridge_args) -> Optional[str]:
-    """A pinned bridge call's result, the usage error for a call with no code, or None for code."""
+    """A pinned bridge call's result, the usage error for a call with no code or code that does not
+    compile (nothing ran: no lease, daemon or dialog arming), or None for code."""
     from agent.redact import redact_sensitive_text
     from tools.browser_managed_bridge import dispatch_browser_exec
     from tools.registry import tool_error, tool_result
@@ -1237,6 +1238,10 @@ def _bridge_or_usage_error(code: str, **bridge_args) -> Optional[str]:
         return redact_sensitive_text(tool_result(bridge_result), force=True, vault="browser")
     if not code or not code.strip():
         return tool_error("No code provided. Pass Python that uses the pre-imported helpers, e.g. new_tab(\"https://example.com\") then print(page_info()).")
+    try:
+        compile(code, _USER_CODE_FILE, "exec")
+    except SyntaxError as e:
+        return tool_error(_syntax_error_text(e))
     return None
 
 
@@ -1256,10 +1261,6 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     )
     if early is not None:
         return early
-    try:
-        compile(code, _USER_CODE_FILE, "exec")
-    except SyntaxError as e:  # nothing ran: no lease, daemon or dialog arming for code that cannot run
-        return tool_error(_syntax_error_text(e))
 
     # Unmanaged: a card fill blocks capture for the whole profile. Managed: the slot control
     # grants this call is checked in dispatch(), so a re-route is checked too.
