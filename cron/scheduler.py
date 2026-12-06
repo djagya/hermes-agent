@@ -700,9 +700,9 @@ def _is_cron_silence_response(text: str) -> bool:
     return is_autonomous_silence_response(text)
 
 # An ``OPERATOR: <fault>`` line is for the operator's failure watch (read from the saved output),
-# not for the chat. Markdown list/quote/emphasis marks around the word are tolerated, as the
+# not for the chat. Markdown list/emphasis marks around the word are tolerated, as the
 # watch's own reader does (scripts/pylib/monolith/cron_watch.py).
-_OPERATOR_LINE = re.compile(r"^[ \t>*_`-]*OPERATOR\b[*_`]*:.*(?:\n|\Z)", re.MULTILINE)
+_OPERATOR_LINE = re.compile(r"^[ \t*_`-]*OPERATOR\b[*_`]*:.*(?:\n|\Z)", re.MULTILINE)
 
 
 def _without_operator_lines(text: str) -> str:
@@ -3247,11 +3247,12 @@ def _compose_run_delivery(
             # heuristics would re-diagnose it ("timed out" -> blame the model service, "401" ->
             # "sign in again") and attach the wrong remediation. Deliver the evidence as-is.
             from cron.scheduler_failure_copy import generic_failure_notice
+            evidence = _without_operator_lines(err).strip()
             _notice = generic_failure_notice(
                 job.get("name") or job["id"], job["id"],
-                _without_operator_lines(err).strip().rstrip("."),
+                evidence.rstrip(".") or "Cron agent reported failure",
             )
-            deliver_content = _notice + _failure_alert_tail(job, error, _notice)
+            deliver_content = _notice + _failure_alert_tail(job, evidence, _notice)
         else:
             from cron.quota_hold import hold_notice
             _notice = _summarize_cron_failure_for_delivery(job, error)

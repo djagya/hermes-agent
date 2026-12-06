@@ -128,7 +128,7 @@ def _archive_answer(archive: str) -> str | None:
     delivery lane itself suppresses). ``None`` makes the caller fall through to an older archive
     instead of injecting prompt noise the job already has."""
     answer = _archive_response(archive)
-    if answer and "## Response" in archive and _sched._is_cron_silence_response(answer):
+    if answer and _sched._is_cron_silence_response(answer):
         return None
     return answer
 

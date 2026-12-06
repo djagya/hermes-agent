@@ -9,7 +9,7 @@ import cron.jobs as cron_jobs
 import cron.scheduler as sched
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
-    _RESPONSE_TERMINATOR,
+    _RESPONSE_TERMINATOR, _archive_answer,
 )
 
 
@@ -71,6 +71,11 @@ def test_silent_script_and_wake_false_docs_are_none(store, doc):
     assert cron_jobs._last_answer_tail("j3c") is None
 
 
+def test_archive_answer_judges_a_silent_script_doc_as_none():
+    doc = "# Cron Job: s\n\n**Mode:** no_agent\n\nchecked things\n[SILENT]\n"
+    assert _archive_answer(doc) is None
+
+
 def test_newest_file_by_mtime_not_by_name(store):
     import os
     out = cron_jobs._job_output_dir("j3d")
@@ -112,7 +117,9 @@ def test_list_jobs_entries_carry_the_field(store):
 @pytest.mark.parametrize("response, delivered", [
     ("OPERATOR: Gmail login expired", ""),
     ("**OPERATOR:** Gmail login expired", ""),
-    ("- `OPERATOR`: Gmail login expired\n> OPERATOR: second", ""),
+    ("- `OPERATOR`: Gmail login expired\n**OPERATOR:** second", ""),
+    # Quoted lines stay in the chat: the watch (cron_watch.operator_lines) does not match them either.
+    ("> OPERATOR: quoted", "> OPERATOR: quoted"),
     ("Inbox ok.\nOPERATOR: Gmail login expired", "Inbox ok."),
     ("Inbox ok.\nOPERATOR: a\nThree mails.", "Inbox ok.\nThree mails."),
     ("[SILENT]\nOPERATOR: Gmail login expired", "[SILENT]"),
@@ -133,6 +140,25 @@ def test_agent_declared_failure_notice_drops_operator_lines():
         error="login expired\nOPERATOR: Gmail login expired",
         final_response="", output_file=None, agent_declared=True)
     assert "login expired" in content
+    assert "OPERATOR" not in content
+
+
+def test_alert_tail_error_line_never_leaks_an_operator_line():
+    job = {"id": "j", "name": "n", "alert_after_consecutive_failures": 1, "failure_streak": 0}
+    content, *_ = sched._compose_run_delivery(
+        job, success=False, error="login expired\nOPERATOR: Gmail login expired",
+        final_response="", output_file=None, agent_declared=True)
+    assert "login expired" in content
+    assert "Failed 1 run in a row" in content
+    assert "OPERATOR" not in content
+
+
+def test_failure_with_only_an_operator_line_still_notifies():
+    content, *_ = sched._compose_run_delivery(
+        {"id": "j", "name": "n"}, success=False,
+        error=sched._cron_failure_marker_error("[CRON_FAILURE]\nOPERATOR: x"),
+        final_response="", output_file=None, agent_declared=True)
+    assert "Cron 'n' failed: Cron agent reported failure. See the full run" in content
     assert "OPERATOR" not in content
 
 
