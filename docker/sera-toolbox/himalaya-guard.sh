@@ -379,15 +379,13 @@ def _unique(directory: Path, name: str) -> Path:
     return candidate
 
 
-def broker_run(args: list[str]) -> int:
-    """Run a read or draft write in the broker, as mailsend, on this process's stdio.
+def run_request(args: list[str]) -> tuple[dict, list[str], list[str], list[str]]:
+    """The broker's run request for a command line, and its --attach, -o/--output and download --dir paths.
 
-    The request is typed: the command words and the other arguments, which the broker
-    checks against its grammar; --attach files go as fds under their names; a download
-    or -o/--output comes back and is written here, as Sera, where the caller asked.
+    The request is typed: the canonical command words and the other arguments, which
+    the broker checks against its grammar; the paths stay here, with Sera.
     """
-    clean = strip_globals(args)
-    if normalize(clean[0]) == "batch-read":
+    if normalize(strip_globals(args)[0]) == "batch-read":
         command = ["batch-read"]
     else:
         family, path, _ = command_path(args)
@@ -396,16 +394,26 @@ def broker_run(args: list[str]) -> int:
     rest, attach = _take([t for i, t in enumerate(args) if i not in words], "--attach")
     rest, outputs = _take(rest, "-o", "--output")
     rest, dirs = _take(rest, "-d", "--dir") if command == ["attachment", "download"] else (rest, [])
+    request = {
+        "op": "run", "command": command, "argv": rest, "attachments": [os.path.basename(a) for a in attach],
+        "output": bool(outputs), "write_approved": approved(WRITE_ENV),
+    }
+    return request, attach, outputs, dirs
+
+
+def broker_run(args: list[str]) -> int:
+    """Run a read or draft write in the broker, as mailsend, on this process's stdio.
+
+    --attach files go as fds (opened here, as Sera); a download or -o/--output comes
+    back and is written here, as Sera, where the caller asked.
+    """
+    request, attach, outputs, dirs = run_request(args)
     fds = [0, 1, 2]
     for name in attach:
         try:
             fds.append(os.open(name, os.O_RDONLY | os.O_NONBLOCK))
         except OSError as exc:
             die(f"cannot read the attachment {name!r}: {exc.strerror}")
-    request = {
-        "op": "run", "command": command, "argv": rest, "attachments": [os.path.basename(a) for a in attach],
-        "output": bool(outputs), "write_approved": approved(WRITE_ENV),
-    }
     sys.stdout.flush()
     reply = broker_call(request, fds, "nothing was run")
     if "exit" not in reply:
