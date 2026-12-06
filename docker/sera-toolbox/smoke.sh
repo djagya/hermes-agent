@@ -302,8 +302,8 @@ else
 fi
 
 # Mail broker: its user and boot service exist; run as mailsend, it runs a read with its
-# own config (not the caller's) and refuses a send that has no card approval (the old
-# HIMALAYA_SEND_APPROVED=1 path included).
+# own config (not the caller's), refuses an option outside its grammar, and refuses a send
+# that has no card approval (the old HIMALAYA_SEND_APPROVED=1 path included).
 if ! id mailsend >/dev/null 2>&1 \
    || [ ! -x /etc/s6-overlay/s6-rc.d/mail-broker/run ] \
    || [ ! -e /etc/s6-overlay/user-bundles.d/user/contents.d/mail-broker ]; then
@@ -324,6 +324,15 @@ if read_out="$(HIMALAYA_BROKER_SOCKET="$broker_dir/b.sock" himalaya account list
 else
   echo "BAD himalaya read through the mail broker: $read_out" >&2
   fail=1
+fi
+if grammar_out="$(HIMALAYA_BROKER_SOCKET="$broker_dir/b.sock" himalaya -c "$broker_dir/c.toml" account list 2>&1)"; then
+  echo "BAD himalaya ran an option outside the mail broker's grammar: $grammar_out" >&2
+  fail=1
+else
+  case "$grammar_out" in
+    *"account list has no option '-c'"*) echo "OK himalaya option outside the grammar refused" ;;
+    *) echo "BAD himalaya grammar refusal: $grammar_out" >&2; fail=1 ;;
+  esac
 fi
 printf 'From: a@example.com\r\nTo: b@example.com\r\nSubject: s\r\n\r\nx\r\n' > "$broker_dir/m.eml"
 zero_sha=0000000000000000000000000000000000000000000000000000000000000000

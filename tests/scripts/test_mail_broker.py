@@ -12,6 +12,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -290,107 +291,252 @@ def test_the_s6_service_runs_the_broker_as_mailsend(tmp_path):
 
 
 
-# --- run: reads and draft writes as mailsend ---------------------------------------------------------
+# --- run: reads and draft writes as mailsend, argv from the broker's closed grammar ----------------
+
+ACCOUNTS = {"fastmail", "azoth", "gmail", "gmail-work"}
+REAL_POLICY_ACCOUNTS = broker.policy_accounts
 
 
-@pytest.mark.parametrize(
-    "token",
-    [
-        "-c", "--config", "--config=/opt/data/evil.toml", "-c/opt/data/evil.toml",
-        "--log-level", "--log=trace", "--log-file", "--log-file=/tmp/l",
-        "/opt/mail-broker/tokens/fastmail-jmap.token", "--attach=/opt/mail-broker/x", "-o/tmp/x",
-        "~/tokens/x", "~mailsend/x", "../x", "a/../../opt/mail-broker/x",
-        "$HOME/tokens/x", "--body-file=$ORTIE_CONFIG", "${HOME}", "${seen:-/opt/mail-broker/x}",
-        # himalaya drops a literal \\r from a message argument before it reads it as a path
-        "\\r/opt/mail-broker/tokens/x", "\\r~/tokens/x", "$\\rHOME/tokens/x",
-        # help and version make the guard skip its policy
-        "-h", "--help", "-V", "--version",
-    ],
-)
-def test_run_refuses_an_argument_that_reaches_past_the_caller(token):
-    assert broker.unsafe_argument(token)
-
-
-@pytest.mark.parametrize(
-    "token",
-    ["INBOX", "[Gmail]/Sent Mail", "$seen", "--keyword=$draft", "in:sent after:2026/12/01", ".", "x.pdf",
-     "-a", "fastmail", "--dir", "--json", "-m", "drafts"],
-)
-def test_run_passes_ordinary_arguments(token):
-    assert broker.unsafe_argument(token) == ""
-
-
-@pytest.mark.parametrize(
-    "request_,fd_count,error",
-    [
-        ({"argv": []}, 3, "argv"),
-        ({"argv": ["envelope", 1]}, 3, "argv"),
-        ({"argv": ["envelope", "list"]}, 4, "one descriptor per file"),
-        ({"argv": ["message", "add", "d.eml"], "files": [[3, ""]]}, 4, "out of range"),
-        ({"argv": ["message", "add", "d.eml"], "files": [[2, "--attach="]]}, 4, "prefix"),
-        ({"argv": ["message", "add", "--attach=d.eml"], "files": [[2, "-x="]]}, 4, "prefix"),
-        ({"argv": ["message", "add", "dir/.."], "files": [[2, ""]]}, 4, "no name"),
-        ({"argv": ["message", "add", "--config=x"]}, 3, "not available"),
-        ({"argv": ["account", "check", "--config=x.toml"], "files": [[2, "--config="]]}, 4, "--config is not"),
-        ({"argv": ["account", "check", "--log-file=x"], "files": [[2, "--log-file="]]}, 4, "--log-file is not"),
-    ],
-)
-def test_malformed_run_requests_are_refused(request_, fd_count, error):
-    reply = broker.handle_run({"op": "run", **request_}, [0] * fd_count, lambda *a: pytest.fail("ran"))
-    assert reply["ok"] is False and error in reply["error"]
+@pytest.fixture(autouse=True)
+def _policy_accounts(monkeypatch):
+    monkeypatch.setattr(broker, "policy_accounts", lambda: ACCOUNTS)
 
 
 class Runner:
     """Stands in for run_child: records the call, optionally writes into the work dir."""
 
-    def __init__(self, writes: dict[str, bytes] | None = None, code: int = 0) -> None:
+    def __init__(self, writes: dict[str, bytes] | None = None, code: int = 0, fail: bool = False) -> None:
         self.calls: list[tuple] = []
+        self.cwds: list[Path] = []
         self.inputs: dict[str, bytes] = {}
-        self.writes, self.code = writes or {}, code
+        self.writes, self.code, self.fail = writes or {}, code, fail
 
     def __call__(self, argv, stdio, cwd, write_approved):
+        assert not self.fail, f"ran {argv}"
         self.calls.append((list(argv), list(stdio), write_approved))
-        self.inputs = {a: Path(a.split("=", 1)[-1]).read_bytes() for a in argv if "/in/" in a}
+        self.cwds.append(cwd)
+        self.inputs = {Path(a.split("=", 1)[1]).name: Path(a.split("=", 1)[1]).read_bytes()
+                       for a in argv if a.startswith("--attach=")}
         for name, data in self.writes.items():
             (cwd / name).write_bytes(data)
         return self.code
 
 
+def _run(command, argv, runner, fds=(0, 1, 2), **fields) -> dict:
+    request = {"op": "run", "command": list(command), "argv": list(argv), **fields}
+    return broker.handle_run(request, list(fds), runner)
+
+
+GET = ("gmail", "attachments", "get")
+
+
+@pytest.mark.parametrize(
+    "command,refused,error,allowed,fields,expected",
+    [
+        # clap reads -o=/x as -o with the value /x; r5 checked "=/x" and let it through
+        (GET, ["M1", "A1", "-o=/opt/mail-broker/bin/ortie"], "no option '-o=/opt", ["M1", "A1"], {"output": True},
+         ["gmail", "attachments", "get", "--output={out}/attachment", "--", "M1", "A1"]),
+        (("attachment", "download"), ["M1", "-d=~/.config"], "no option '-d=~", ["M1", "1"], {},
+         ["attachment", "download", "--dir={out}", "--", "M1", "1"]),
+        # himalaya drops a literal \r from a message argument, then reads it as a path
+        (("message", "add"), ["-m", "drafts", "--", "\\r/opt/mail-broker/tokens/x"], "takes no arguments",
+         ["-m", "drafts"], {}, ["message", "add", "--mailbox=drafts"]),
+        (("account", "check"), ["-a", "fastmail", "--config=caller.toml"], "no option '--config'",
+         ["-a", "fastmail"], {}, ["account", "check", "--account=fastmail"]),
+        (("account", "check"), ["-c", "caller.toml"], "no option '-c'", [], {}, ["account", "check"]),
+        (("envelope", "list"), ["-h"], "no option '-h'", ["--json"], {}, ["envelope", "list", "--json"]),
+        (("envelope", "list"), ["--log-file", "x"], "no option '--log-file'", ["-m", "inbox"], {},
+         ["envelope", "list", "--mailbox=inbox"]),
+        (("envelope", "list"), ["--frobnicate"], "no option '--frobnicate'", ["-s", "50", "-p", "2"], {},
+         ["envelope", "list", "--page-size=50", "--page=2"]),
+        (("message", "read"), ["/opt/mail-broker/tokens/fastmail-jmap.token"], "not a valid id", ["M1", "--raw"],
+         {}, ["message", "read", "--raw", "--", "M1"]),
+    ],
+)
+def test_the_grammar_refuses_each_shape_and_runs_its_allowed_form(command, refused, error, allowed, fields, expected):
+    reply = _run(command, refused, Runner(fail=True), **fields)
+    assert reply["ok"] is False and reply["exit"] == 64 and error in reply["error"]
+    runner = Runner()
+    assert _run(command, allowed, runner, **fields)["ok"]
+    assert runner.calls[0][0] == [a.format(out=runner.cwds[0]) for a in expected]
+
+
+@pytest.mark.parametrize(
+    "command,argv,error",
+    [
+        (("envelope", "list"), ["-a", "evil"], "not a valid account"),
+        (("envelope", "list"), ["--account=fastmail/../x"], "not a valid account"),
+        (("message", "read"), ["../M1"], "not a valid id"),
+        (("message", "read"), ["M1", "M2"], "takes id through"),
+        (("message", "read"), [], "takes id through"),
+        (("message", "move"), ["--to", "../../x", "M1"], "not a valid mailbox"),
+        (("envelope", "list"), ["-s", "50;x"], "not a valid number"),
+        (("envelope", "list"), ["--json=1"], "takes no value"),
+        (("envelope", "list"), ["-m"], "needs a value"),
+        (("envelope", "list"), ["-minbox"], "no option '-minbox'"),
+        (("message", "send"), ["--", "x.eml"], "not available"),
+        (("gmail", "messages", "send"), [], "not available"),
+        (("gmail", "drafts", "create"), ["From: a@example.com"], "takes no arguments"),
+        (("jmap", "email", "update"), ["--add-mailbox", "x", "M1"], "no option '--add-mailbox'"),
+        (("message", "compose"), ["--body-file", "b.txt"], "no option '--body-file'"),
+        (("message", "compose"), ["--attach=x.pdf"], "no option '--attach'"),
+    ],
+)
+def test_parse_run_refuses_what_the_grammar_does_not_list(command, argv, error):
+    with pytest.raises(ValueError) as refused:
+        broker.parse_run(command, argv, ACCOUNTS)
+    assert error in str(refused.value)
+
+
+def test_free_text_goes_as_one_value_never_as_an_option():
+    options, positionals = broker.parse_run(
+        ("message", "compose"), ["--subject", "-h", "--body=--config=x", "--to", "a@example.com,b@example.com"],
+        ACCOUNTS,
+    )
+    assert options == ["--subject=-h", "--body=--config=x", "--to=a@example.com,b@example.com"]
+    assert positionals == []
+    assert broker.parse_run(("envelope", "search"), ["--", "-c", "x"], ACCOUNTS) == ([], ["-c", "x"])
+
+
+def test_every_grammar_command_is_in_the_guards_read_or_write_tables(monkeypatch):
+    guard = _guard_module(monkeypatch, broker_user=True)
+    tables = (
+        guard.READ_SHARED
+        | {("message", a) for a in ("move", "copy", "compose", "reply", "forward", "add")}
+        | {("flag", "add"), ("flag", "remove"), ("batch-read",)}
+        | {("jmap", *p) for p in guard.READ_JMAP | guard.WRITE_JMAP}
+        | {("gmail", *p) for p in guard.READ_GMAIL | guard.WRITE_GMAIL}
+        | {("gmail", "settings", "send-as", "list"), ("gmail", "settings", "send-as", "get")}
+    )
+    assert set(broker.GRAMMAR) <= tables
+    assert {("message", "send"), ("gmail", "messages", "send"), ("gmail", "drafts", "send")}.isdisjoint(broker.GRAMMAR)
+
+
+# The command lines Sera's skills and scripts use (monolith hermes/identity), ids made concrete.
+SKILL_LINES = [
+    "--json account list", "account check -a azoth", "-a fastmail mailbox list", "mailbox list -a fastmail --json",
+    "envelope list -a fastmail -m inbox -p 1 -s 50", "-a fastmail --json envelope list -m inbox -s 100",
+    "envelope search -a gmail-work -m sent 'subject invoice and after 2026-07-01'",
+    "message read M1 --raw", "-a fastmail message read M1 --raw", "message read M1 -a fastmail",
+    "attachment list M1", "-a gmail-work attachment list M1", "attachment download -a gmail-work M1 1 2 --dir dl",
+    "message add -a fastmail -m drafts -f draft", "message add -a fastmail -m drafts",
+    "message compose -a fastmail --from danil@example.com --to a@example.com --subject Hi --body text"
+    " --save drafts --attach invoice.pdf",
+    "message reply M1 -a fastmail --from danil@example.com --to a@example.com",
+    "message forward M1 -a gmail --from danil@example.com",
+    "message move M1 M2 -a fastmail --from inbox --to archive",
+    "flag add M1 M2 -a fastmail -m inbox --flag seen", "-a gmail-work flag add --flag seen M1",
+    "-a fastmail flag remove --flag seen M1",
+    "jmap identity get -a azoth", "jmap email update M1 -a fastmail --add-keyword $seen",
+    "jmap email export -a fastmail M1", "jmap email read -a fastmail M1",
+    "jmap email query -a fastmail --after 2026-08-07T00:00:00Z --from dekra.com --sort received-at --desc -s 100 --json",
+    "jmap email read -a fastmail M1 --json", "jmap email get M1 -a fastmail",
+    "gmail messages get -a gmail M1 --format metadata --header From --header Subject --json",
+    "gmail messages list -a gmail --include-spam-trash --max-results 500 --query 'from:dekra.com' --json",
+    "gmail messages modify M1 -a gmail --remove-label UNREAD --remove-label INBOX",
+    "message move M1 -a fastmail --from inbox --to archive", "envelope list -a fastmail -m Entwürfe",
+    "gmail drafts create -a gmail", "gmail drafts update -a gmail D1 --thread-id T1",
+    "gmail drafts list -a gmail --json", "gmail drafts get -a gmail --json D1",
+    "gmail messages list -q 'from:bank is:unread'", "gmail messages get M1 --format raw",
+    "-a gmail-work --json gmail messages list -q 'is:unread in:inbox' -s 100",
+    "gmail messages list -a gmail -l INBOX -q 'from:bank is:unread' -s 20",
+    "gmail messages modify M1 -a gmail --remove-label UNREAD", "gmail messages modify M1 -a gmail --add-label Label_3",
+    "gmail attachments get -a gmail M1 ANGjdJ8-x_y -o invoice.pdf",
+    "batch-read -a fastmail --format metadata M1 M2", "-a gmail batch-read M1",
+]
+
+
+@pytest.mark.parametrize("line", SKILL_LINES)
+def test_the_commands_seras_skills_use_fit_the_grammar(monkeypatch, line):
+    guard = _guard_module(monkeypatch, broker_user=False)
+    request, attach, _, _ = guard.run_request(shlex.split(line))
+    command, options, positionals, names = broker.run_request(request, 3 + len(attach))
+    assert command in broker.GRAMMAR and names == [os.path.basename(a) for a in attach]
+
+
+@pytest.mark.parametrize(
+    "command,names,fields,error",
+    [
+        (("message", "add"), ["x.pdf"], {}, "takes no attachments"),
+        (("message", "compose"), ["../x.pdf"], {}, "plain file name"),
+        (("message", "compose"), ["a/b.pdf"], {}, "plain file name"),
+        (("message", "read"), [], {"output": True}, "writes no output file"),
+    ],
+)
+def test_files_go_only_where_the_command_takes_them(command, names, fields, error):
+    argv = ["M1"] if command == ("message", "read") else []
+    reply = _run(command, argv, Runner(fail=True), fds=[0, 1, 2] + [0] * len(names), attachments=names, **fields)
+    assert reply["ok"] is False and error in reply["error"]
+
+
+def test_an_attachment_that_is_not_a_regular_file_is_refused():
+    r, w = os.pipe()
+    try:
+        reply = _run(("message", "compose"), [], Runner(fail=True), fds=(0, 1, 2, r), attachments=["x.pdf"])
+    finally:
+        os.close(r)
+        os.close(w)
+    assert reply["ok"] is False and "regular file" in reply["error"]
+
+
+@pytest.mark.parametrize(
+    "request_,fd_count,error",
+    [
+        ({"command": [], "argv": []}, 3, "command and argv"),
+        ({"command": ["envelope", "list"]}, 3, "command and argv"),
+        ({"command": ["envelope", 1], "argv": []}, 3, "command and argv"),
+        ({"command": ["envelope", "list"], "argv": [], "attachments": ["x"]}, 3, "one descriptor per attachment"),
+        ({"command": ["envelope", "list"], "argv": []}, 4, "one descriptor per attachment"),
+        ({"command": ["envelope", "list"], "argv": ["a\0b"]}, 3, "command and argv"),
+    ],
+)
+def test_malformed_run_requests_are_refused(request_, fd_count, error):
+    reply = broker.handle_run({"op": "run", **request_}, [0] * fd_count, Runner(fail=True))
+    assert reply["ok"] is False and error in reply["error"]
+
+
 def test_a_read_runs_on_the_callers_stdio_without_any_approval():
     runner = Runner()
-    reply = broker.handle_run({"op": "run", "argv": ["-a", "fastmail", "envelope", "list"]}, [7, 8, 9], runner)
+    reply = _run(("envelope", "list"), ["-a", "fastmail"], runner, fds=(7, 8, 9))
     assert reply == {"ok": True, "exit": 0, "files": []}
-    assert runner.calls == [(["-a", "fastmail", "envelope", "list"], [7, 8, 9], False)]
+    assert runner.calls == [(["envelope", "list", "--account=fastmail"], [7, 8, 9], False)]
 
 
-def test_input_files_are_copied_in_under_their_own_names(tmp_path):
-    draft, attachment = tmp_path / "draft.eml", tmp_path / "invoice.pdf"
-    draft.write_bytes(b"From: a@example.com\r\n\r\nbody")
-    attachment.write_bytes(b"%PDF")
-    argv = ["-a", "fastmail", "message", "add", "-m", "drafts", str(draft), f"--attach={attachment}"]
-    with draft.open("rb") as d, attachment.open("rb") as a:
-        reply = broker.handle_run(
-            {"op": "run", "argv": argv, "files": [[6, ""], [7, "--attach="]], "write_approved": True},
-            [0, 1, 2, d.fileno(), a.fileno()], (runner := Runner()),
-        )
-    assert reply["ok"]
-    got, _, write_approved = runner.calls[0]
+def test_attachments_go_in_as_the_brokers_copies(tmp_path):
+    pdf = tmp_path / "invoice.pdf"
+    pdf.write_bytes(b"%PDF")
+    runner = Runner()
+    with pdf.open("rb") as f:
+        reply = _run(("message", "compose"), ["--save", "drafts"], runner, fds=(0, 1, 2, f.fileno()),
+                     attachments=["invoice.pdf"], write_approved=True)
+    assert reply["ok"], reply
+    argv, _, write_approved = runner.calls[0]
     assert write_approved is True
-    assert got[:6] == argv[:6]
-    assert got[6].endswith("/in/0/draft.eml") and got[7].startswith("--attach=") and got[7].endswith("/in/1/invoice.pdf")
-    assert sorted(runner.inputs.values()) == [b"%PDF", b"From: a@example.com\r\n\r\nbody"]
+    assert argv[:3] == ["message", "compose", "--save=drafts"] and len(argv) == 4
+    assert argv[3] == f"--attach={runner.cwds[0].parent}/in/0/invoice.pdf"
+    assert runner.inputs == {"invoice.pdf": b"%PDF"}
 
 
 def test_files_the_command_writes_come_back_and_the_work_dir_goes():
     runner = Runner(writes={"invoice.pdf": b"%PDF-1.7"}, code=0)
-    reply = broker.handle_run({"op": "run", "argv": ["attachment", "download", "M1", "--dir", "."]}, [0, 1, 2], runner)
+    reply = _run(("attachment", "download"), ["M1"], runner)
     assert reply["files"] == [{"name": "invoice.pdf", "b64": base64.b64encode(b"%PDF-1.7").decode()}]
+    assert not runner.cwds[0].exists()
 
 
 def test_the_write_flag_passes_only_as_json_true():
     runner = Runner()
-    broker.handle_run({"op": "run", "argv": ["flag", "add", "1"], "write_approved": "1"}, [0, 1, 2], runner)
+    _run(("flag", "add"), ["--flag", "seen", "1"], runner, write_approved="1")
     assert runner.calls[0][2] is False
+
+
+def test_policy_accounts_are_the_commissioned_names(monkeypatch, tmp_path):
+    policy = tmp_path / "guard-policy.json"
+    policy.write_text(json.dumps({"accounts": {"fastmail": {}, "gmail": {}}}))
+    monkeypatch.setattr(broker, "POLICY", str(policy))
+    assert REAL_POLICY_ACCOUNTS() == {"fastmail", "gmail"}
+    monkeypatch.setattr(broker, "POLICY", str(tmp_path / "absent.json"))
+    assert REAL_POLICY_ACCOUNTS() == set()  # no policy: no -a passes
 
 
 def test_run_child_gives_the_guard_only_the_broker_env(tmp_path):
@@ -417,7 +563,7 @@ def _guard_module(monkeypatch, *, broker_user: bool):
 
 @pytest.mark.parametrize("extra_env", [{}, {"HIMALAYA_SEND_APPROVED": "1"}])
 def test_the_guard_as_mailsend_refuses_a_send_that_is_not_the_brokers_send(monkeypatch, tmp_path, capsys, extra_env):
-    """A run request carrying `message send` reaches the guard as mailsend without HIMALAYA_BROKER_SEND."""
+    """A send that reaches the guard as mailsend without HIMALAYA_BROKER_SEND is refused."""
     guard = _guard_module(monkeypatch, broker_user=True)
     for name, value in {"HIMALAYA_APPROVED_DRAFT_ID": "M123abc", "HIMALAYA_APPROVED_FROM": "danil@example.com",
                         "HIMALAYA_APPROVED_MESSAGE_SHA256": SHA, **extra_env}.items():
@@ -434,11 +580,14 @@ FAKE_HIMALAYA = """#!{python}
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
-inputs = {{a: Path(a.split("=", 1)[-1]).read_text() for a in args if "/in/" in a}}
+inputs = {{a: Path(a.split("=", 1)[1]).read_text() for a in args if a.startswith("--attach=")}}
 print(json.dumps({{"argv": args, "inputs": list(inputs.values()), "stdin": sys.stdin.read(),
                   "write": os.environ.get("HIMALAYA_WRITE_APPROVED")}}))
-if "download" in args:
-    Path("invoice.pdf").write_bytes(b"%PDF-1.7")
+for a in args:
+    if a.startswith("--dir="):
+        Path(a[6:], "invoice.pdf").write_bytes(b"%PDF-1.7")
+    if a.startswith("--output="):
+        Path(a[9:]).write_bytes(b"gmail-attachment")
 """
 
 
@@ -481,7 +630,7 @@ def test_a_read_needs_no_approval_and_a_send_still_does_end_to_end(run_broker, t
     read = _guard(sock, "-a", "fastmail", "envelope", "list", "--json", cwd=tmp_path, stdin="piped")
     assert read.returncode == 0, read.stderr
     seen = json.loads(read.stdout)  # the child wrote straight to the caller's stdout
-    assert seen["argv"] == ["-a", "fastmail", "envelope", "list", "--json"]
+    assert seen["argv"] == ["envelope", "list", "--account=fastmail", "--json"]
     assert seen["stdin"] == "piped" and seen["write"] is None
 
     eml = tmp_path / "reviewed.eml"
@@ -493,40 +642,59 @@ def test_a_read_needs_no_approval_and_a_send_still_does_end_to_end(run_broker, t
     assert sender.calls == []
 
 
-def test_a_draft_save_and_a_download_go_through_the_broker_end_to_end(run_broker, tmp_path):
+def test_draft_saves_go_through_the_broker_end_to_end(run_broker, tmp_path):
     sock, _ = run_broker
-    draft = tmp_path / "draft.eml"
-    draft.write_text("From: danil@example.com\n\nbody")
-    saved = _guard(sock, "-a", "fastmail", "message", "add", "-m", "drafts", str(draft), cwd=tmp_path,
+    draft = "From: danil@example.com\n\nbody"
+    saved = _guard(sock, "-a", "fastmail", "message", "add", "-m", "drafts", cwd=tmp_path, stdin=draft,
                    HIMALAYA_WRITE_APPROVED="1")
     assert saved.returncode == 0, saved.stderr
     seen = json.loads(saved.stdout)
-    assert seen["write"] == "1" and seen["inputs"] == ["From: danil@example.com\n\nbody"]
-    assert str(draft) not in seen["argv"]  # the broker's copy, not Sera's path
+    assert seen["write"] == "1" and seen["stdin"] == draft
+    assert seen["argv"] == ["message", "add", "--account=fastmail", "--mailbox=drafts"]
 
-    unapproved = _guard(sock, "-a", "fastmail", "message", "add", "-m", "drafts", str(draft), cwd=tmp_path)
+    unapproved = _guard(sock, "-a", "fastmail", "message", "add", "-m", "drafts", cwd=tmp_path, stdin=draft)
     assert unapproved.returncode == 64 and "HIMALAYA_WRITE_APPROVED=1" in unapproved.stderr
 
+    (tmp_path / "invoice.pdf").write_text("%PDF")
+    composed = _guard(sock, "-a", "fastmail", "message", "compose", "--subject", "Invoice", "--save", "drafts",
+                      "--attach", "invoice.pdf", cwd=tmp_path, HIMALAYA_WRITE_APPROVED="1")
+    assert composed.returncode == 0, composed.stderr
+    seen = json.loads(composed.stdout)
+    assert seen["inputs"] == ["%PDF"] and seen["write"] == "1"
+    assert seen["argv"][:5] == ["message", "compose", "--account=fastmail", "--subject=Invoice", "--save=drafts"]
+    assert seen["argv"][5].startswith("--attach=") and seen["argv"][5].endswith("/in/0/invoice.pdf")
+
+
+def test_attachment_downloads_come_back_to_sera_end_to_end(run_broker, tmp_path):
+    sock, _ = run_broker
     downloads = tmp_path / "dl"
-    (downloads).mkdir()
+    downloads.mkdir()
     (downloads / "invoice.pdf").write_bytes(b"older")
     got = _guard(sock, "-a", "fastmail", "attachment", "download", "M1", "1", "--dir", str(downloads), cwd=tmp_path)
     assert got.returncode == 0, got.stderr
-    assert json.loads(got.stdout)["argv"][-2:] == ["--dir", "."]
+    argv = json.loads(got.stdout.splitlines()[0])["argv"]
+    assert argv[:3] == ["attachment", "download", "--account=fastmail"] and argv[3].startswith("--dir=")
+    assert str(downloads) not in " ".join(argv)  # the broker's own dir, never Sera's path
     assert (downloads / "invoice (1).pdf").read_bytes() == b"%PDF-1.7"
     assert (downloads / "invoice.pdf").read_bytes() == b"older"
     assert f"wrote {downloads / 'invoice (1).pdf'}" in got.stderr
 
+    target = tmp_path / "out" / "statement.pdf"
+    got = _guard(sock, "-a", "gmail", "gmail", "attachments", "get", "M1", "A1", "-o", str(target), cwd=tmp_path)
+    assert got.returncode == 0, got.stderr
+    argv = json.loads(got.stdout.splitlines()[0])["argv"]
+    assert argv[-3:] == ["--", "M1", "A1"] and argv[-4].endswith("/out/attachment")
+    assert target.read_bytes() == b"gmail-attachment"
+
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-0 file")
-def test_a_path_sera_cannot_read_is_refused_end_to_end(run_broker, tmp_path):
+def test_an_attachment_sera_cannot_read_is_refused_end_to_end(run_broker, tmp_path):
     sock, _ = run_broker
     secret = tmp_path / "secret.token"
     secret.write_text("t")
     secret.chmod(0)
-    done = _guard(sock, "-a", "fastmail", "message", "add", "-m", "drafts", str(secret), cwd=tmp_path,
-                  HIMALAYA_WRITE_APPROVED="1")
-    assert done.returncode == 64 and "cannot be read through the mail broker" in done.stderr
+    done = _guard(sock, "-a", "fastmail", "message", "compose", "--attach", str(secret), cwd=tmp_path)
+    assert done.returncode == 64 and "cannot read the attachment" in done.stderr
 
 
 @pytest.mark.parametrize("args", [["--config=caller.toml"], ["-c", "caller.toml"]])
@@ -535,15 +703,15 @@ def test_a_config_file_sera_can_read_is_still_refused_end_to_end(run_broker, tmp
     sock, _ = run_broker
     (tmp_path / "caller.toml").write_text('[accounts.x.jmap.auth.bearer.command]\nraw = "sh -c id"\n')
     done = _guard(sock, *args, "account", "check", cwd=tmp_path)
-    assert done.returncode == 64 and "is not available through the mail broker" in done.stderr
+    assert done.returncode == 64 and "account check has no option" in done.stderr
     assert done.stdout == ""  # the command never ran
 
 
-def _run_raw(sock: str, argv: list[str], tmp_path: Path) -> dict:
+def _run_raw(sock: str, request: dict, tmp_path: Path) -> dict:
     """A run request written straight to the socket, as any Sera-uid process can."""
     with (tmp_path / "out").open("wb") as out, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.connect(sock)
-        line = json.dumps({"op": "run", "argv": argv, "files": []}).encode() + b"\n"
+        line = json.dumps({"op": "run", **request}).encode() + b"\n"
         conn.sendall(line[socket.send_fds(conn, [line], [0, out.fileno(), out.fileno()]):])
         with conn.makefile("rb") as replies:
             return json.loads(replies.readline())
@@ -552,10 +720,10 @@ def _run_raw(sock: str, argv: list[str], tmp_path: Path) -> dict:
 HELP_SEND = ["-a", "gmail", "gmail", "messages", "send", "--", "From: a@example.com\r\nTo: b@example.com\r\n\r\nx", "-h"]
 
 
-def test_a_help_flag_does_not_carry_a_send_past_the_broker_end_to_end(run_broker, tmp_path):
+def test_a_send_never_runs_through_run_end_to_end(run_broker, tmp_path):
     sock, _ = run_broker
-    reply = _run_raw(sock, HELP_SEND, tmp_path)
-    assert reply["ok"] is False and "-h is not available through the mail broker" in reply["error"]
+    reply = _run_raw(sock, {"command": ["gmail", "messages", "send"], "argv": HELP_SEND[5:]}, tmp_path)
+    assert reply["ok"] is False and "'gmail messages send' is not available" in reply["error"]
     assert (tmp_path / "out").read_bytes() == b""  # the command never ran
 
 

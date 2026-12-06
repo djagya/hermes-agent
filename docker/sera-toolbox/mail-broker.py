@@ -212,7 +212,7 @@ VALUE = {
     "date": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9:.]{2,15}(Z|[+-][0-9]{2}:[0-9]{2})?)?"),
     "word": re.compile(_WORD),  # enum values, flags, header names
     "keyword": re.compile(r"\$?" + _WORD),
-    "mailbox": re.compile(r"(?!.*\.\.)[A-Za-z0-9_\[][A-Za-z0-9_ .&+()\[\]/-]{0,127}"),  # alias, name, label
+    "mailbox": re.compile(r"(?!.*\.\.)[\w\[][\w .&+()\[\]/-]{0,127}"),  # alias, name or label
     "text": re.compile(r"[^\0]*"),  # free text: subject, body, addresses, search query
 }
 
