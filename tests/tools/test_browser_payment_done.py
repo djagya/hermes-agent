@@ -422,6 +422,20 @@ def test_a_pay_link_checkout_never_counts_a_page_the_sender_rule_does_not_prove(
     assert not sup.sent("Runtime.evaluate") and not sup.sent("Target.closeTarget")
 
 
+@pytest.mark.parametrize("history, sender", [
+    (SENT_BACK, SHOP),
+    (_history(SHOP + "/checkout", PAYLINK + "/p/tok", PAYLINK + "/p/tok2", SHOP + "/thanks"), SHOP),  # a run of checkout entries
+    (_history(SHOP + "/checkout", PAYLINK + "/p/tok", OTHER_SITE + "/thanks"), ""),  # current entry not on the sender
+    (_history(SHOP + "/checkout", PAYLINK + "/p/tok"), ""),  # still on the checkout
+    (_history(SHOP + "/checkout", PAYLINK + "/p/tok", SHOP + "/thanks", current=1), ""),  # went back to the checkout
+])
+def test_sender_is_the_origin_before_the_checkout_run_when_the_tab_is_back_on_it(monkeypatch, history, sender):
+    # the unit that owns the rule, read on its own: _safe_top's origin test would also refuse a third origin
+    sup = _paid_on_pay_link([LINK_CHECKOUT], monkeypatch, history)
+    payment = next(iter(done._PAYMENTS[sup].values()))
+    assert done._wait(done._sender(sup, "sid", payment), sup._loop, timeout=5) == sender
+
+
 def test_the_sender_rule_applies_to_the_payment_tab_only(monkeypatch):
     # another tab (the detection's new-tab path) on the sending shop's origin is judged on the checkout's origin only
     sup = _paid_on_pay_link([SHOP_RETURN], monkeypatch)
