@@ -1,8 +1,11 @@
-#!/bin/sh
+#!/command/with-contenv sh
+# shellcheck shell=sh
 # Mail send broker (docker/sera-toolbox/mail-broker.py) as its own user, mailsend.
-# Plain sh, not with-contenv: the broker must not inherit the container env.
-# The socket dir is world-searchable; the broker checks each mint's peer and
-# each send's approval itself.
+# The broker hands its children an explicit env, never this one. The socket dir
+# is world-searchable: the broker checks each mint's peer and each send's
+# approval itself. Without root there is no mailsend switch and no broker, so
+# sends fail closed; sleep keeps s6 from restarting the slot in a loop.
 set -e
+[ "$(id -u)" = 0 ] || exec sleep infinity
 install -d -o mailsend -g mailsend -m 0755 /run/hermes-mail
-exec /command/s6-setuidgid mailsend /opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker
+exec s6-setuidgid mailsend /opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker

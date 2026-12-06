@@ -93,7 +93,9 @@ def test_profile_gateway_scandir_is_supervised_unprivileged(tmp_path: Path) -> N
 
     gateway_scandir = str(S6ServiceManager().scandir)
     log = tmp_path / "calls.log"
-    bindir = _fake_bin(tmp_path, log, {"id": "0", "s6-setuidgid": "", "s6-svscan": "", "sleep": ""})
+    bindir = _fake_bin(
+        tmp_path, log, {"id": "0", "s6-setuidgid": "", "s6-svscan": "", "sleep": "", "install": ""}
+    )
     rc_dir = DOCKER_DIR / "s6-rc.d"
     runners = sorted(rc_dir.glob("*/run"))
 

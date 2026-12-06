@@ -259,3 +259,26 @@ def test_send_fails_closed_when_the_broker_is_down(tmp_path):
     done = _guard_send(str(tmp_path / "absent.sock"), eml, digest)
     assert done.returncode == 64
     assert "mail send broker unavailable" in done.stderr and "nothing was sent" in done.stderr
+
+
+def test_the_s6_service_runs_the_broker_as_mailsend(tmp_path):
+    """The broker must run as its own user: as root it would be more than needed, as hermes
+    the credentials would be Sera's again."""
+    log = tmp_path / "calls.log"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, out in {"id": "0", "install": "", "s6-setuidgid": ""}.items():
+        (bindir / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\necho {out}\n')
+        (bindir / name).chmod(0o755)
+    run = ROOT / "docker/s6-rc.d/mail-broker/run"
+    done = subprocess.run(
+        ["sh", str(run)], env={"PATH": f"{bindir}:/usr/bin:/bin"},
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text().splitlines()
+    assert "install -d -o mailsend -g mailsend -m 0755 /run/hermes-mail" in calls
+    assert calls[-1] == (
+        "s6-setuidgid mailsend /opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker"
+    )
+    assert (ROOT / "docker/user-bundles.d/user/contents.d/mail-broker").exists()
