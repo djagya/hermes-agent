@@ -9,8 +9,8 @@ runtime's way out after the Pay click, on the supervisor's own (native) socket:
    not a payment-provider or approved card origin. payment-done-paylink: on the payment tab after a recorded Pay
    press, also the origin of the page the tab came from before its first page on the checkout's origin, when the tab
    moved forward from the checkout to it (``_sender``: a pay-by-link page returning to the shop): there only a
-   thank-you sentence or an order number counts, and the sender's own page is a checkout. With none of this payment's card documents and no card-field frame
-   in its tree, fully loaded and unchanged over two polls. Payment-provider and 3-D Secure pages in between are
+   thank-you sentence counts (never an order number), and the sender's own page is a checkout. With none of this
+   payment's card documents and no card-field frame in its tree, fully loaded and unchanged over two polls. Payment-provider and 3-D Secure pages in between are
    waited through. A single-page shop's checkout document counts too once it never held a card
    field and every claimed card frame is gone. build F r2 (``browser_payment_order_evidence``): never
    a document whose full text has failure wording, or that still shows the pressed Pay element itself;
@@ -599,10 +599,10 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
             return "wait", {**seen, "reason": "loading"}, None
         pay = pay_press(sup)
         # A provider returns to the sender after a cancel or a decline too, often to its checkout page, which carries
-        # ordinary order wording: there only a thank-you sentence or an order number counts, and the sender's own page
-        # is a checkout.
+        # ordinary order wording: there only a thank-you sentence counts (an order number proves nothing), and the
+        # sender's own page is a checkout.
         evidence, reason = await order_evidence(sup, sid, tree[0], _checkout_like(tree[0], payment, page, pay, sender),
-                                                pay, need_wording=bool(sender), strong_only=bool(sender))
+                                                pay, strong_only=bool(sender))
         if evidence is None:  # build F: no order evidence on this document yet: look again
             return "settling", {**seen, "reason": reason}, key
         if await sup._payment_tree(sid, child_sessions) != tree:  # build G2: the document scanned is still this one

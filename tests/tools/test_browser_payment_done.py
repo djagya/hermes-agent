@@ -431,6 +431,17 @@ def test_a_decline_back_on_the_shops_pages_with_checkout_service_text_is_not_don
     _not_done(sup, "no_order_wording")
 
 
+@pytest.mark.parametrize("text", [
+    # a cancelled return to the shop: support text that names an order number is no order
+    "Please choose another payment method. For support, please have your order number ready.",
+    # pay links are made for orders that already exist: an order-status page after a refused press shows the number
+    "Bestellnummer 12345 · Zahlung ausstehend",
+])
+def test_a_pay_link_return_with_only_an_order_number_is_not_done(monkeypatch, text):
+    # codex final review MEDIUM: on the sender path only the thank-you sentence counts, never an order number
+    _not_done(_paid_on_pay_link([LINK_CHECKOUT, SHOP_RETURN], monkeypatch, text=text), "no_order_wording")
+
+
 def test_a_pay_link_return_to_the_senders_own_checkout_page_is_a_checkout_even_with_order_wording(monkeypatch):
     # the entry before the pay link is the shop's checkout: back on it, an enabled purchase button means no order
     history = _history(SHOP + "/cart", SHOP + "/checkout", PAYLINK + "/p/tok", SHOP + "/checkout?paymentError=1")

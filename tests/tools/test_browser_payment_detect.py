@@ -243,6 +243,7 @@ STRONG_PHRASES = {
     "Bestellnummer: 4711", "Your order number is 77", "Numéro de commande : 77", "Número de pedido 77",
     "Numero d'ordine 77", "Bestelnummer 77", "Vielen Dank für Ihre Bestellung!", "Thank you for your order",
 }
+THANKS_PHRASES = {"Vielen Dank für Ihre Bestellung!", "Thank you for your order"}  # the sentence alone, no number
 SERVICE_TEXT = [  # Opus HIGH 1: ordinary checkout text that reads as order wording but is no confirmation
     "Nach Absenden der Bestellung erhalten Sie eine Bestellbestätigung per E-Mail.",
     "Your payment is processed securely by Stripe.", "Once your order has been placed you will receive an email.",
@@ -264,12 +265,13 @@ FAILURE_PHRASES = [
 
 @pytest.mark.parametrize("text", ORDER_PHRASES)
 def test_order_phrases(text):
-    assert evidence.wording("", text) == {"order": True, "failure": False, "strong": text in STRONG_PHRASES}
+    assert evidence.wording("", text) == {"order": True, "failure": False, "strong": text in STRONG_PHRASES,
+                                          "thanks": text in THANKS_PHRASES}
 
 
 @pytest.mark.parametrize("text", SERVICE_TEXT)
 def test_checkout_service_text_is_order_wording_but_never_strong(text):
-    assert evidence.wording("", text) == {"order": True, "failure": False, "strong": False}
+    assert evidence.wording("", text) == {"order": True, "failure": False, "strong": False, "thanks": False}
 
 
 @pytest.mark.parametrize("text", NOT_ORDER)
@@ -300,7 +302,7 @@ def test_failure_phrases(text):
 ])
 def test_service_text_on_a_real_thank_you_page_is_no_failure(text):
     """F r3 (Opus final M2): ordinary service text is not failure wording; the order wording still counts."""
-    assert evidence.wording("", text) == {"order": True, "failure": False, "strong": True}
+    assert evidence.wording("", text) == {"order": True, "failure": False, "strong": True, "thanks": True}
 
 
 _SCAN_DOM = r"""
@@ -324,9 +326,9 @@ def test_the_page_script_scans_all_visible_text_and_no_form_value():
     script = _SCAN_DOM.replace("SCAN", evidence.SCAN_JS) + "process.stdout.write(JSON.stringify({" + ", ".join(
         f"{json.dumps(k)}: scan('Sunday', {v})" for k, v in cases.items()) + "}));"
     out = _node(script)
-    assert out["past the excerpt"] == {"order": True, "failure": False, "strong": False}
+    assert out["past the excerpt"] == {"order": True, "failure": False, "strong": False, "thanks": False}
     for key in ("in a textarea", "hidden", "editable"):
-        assert out[key] == {"order": False, "failure": False, "strong": False}, key
+        assert out[key] == {"order": False, "failure": False, "strong": False, "thanks": False}, key
     assert out["failure"]["failure"] is True and out["accented"]["failure"] is True
     phrases = _node(_SCAN_DOM.replace("SCAN", evidence.SCAN_JS) + "process.stdout.write(JSON.stringify(" + json.dumps(
         ORDER_PHRASES + SERVICE_TEXT + NOT_ORDER + FAILURE_PHRASES) + ".map(t => scan('', [E('P', [T(t)])]))));")
