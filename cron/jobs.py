@@ -2070,15 +2070,21 @@ ANSWER_TAIL_CHARS = 4000
 
 def _last_answer_tail(job_id: str) -> Optional[str]:
     """The end of the job's newest saved run answer (agent: its response; script: its output
-    doc), for read-only consumers of /api/jobs such as the operator's failure watch. Never raises."""
+    doc), for read-only consumers of /api/jobs such as the operator's failure watch. A silent
+    answer still counts when it carries an ``OPERATOR:`` line. Never raises."""
     try:
-        files = sorted(_job_output_dir(job_id).glob("*.md"))
+        files = sorted(_job_output_dir(job_id).glob("*.md"), key=lambda f: f.stat().st_mtime)
         if not files:
             return None
-        from cron.scheduler_prompt import _archive_answer  # lazy: scheduler_prompt imports scheduler
+        # lazy: scheduler_prompt imports scheduler
+        from cron.scheduler import _OPERATOR_LINE, _is_cron_silence_response
+        from cron.scheduler_prompt import _archive_response, _is_silent_audit
 
-        answer = _archive_answer(files[-1].read_text(encoding="utf-8", errors="replace"))
-        return answer[-ANSWER_TAIL_CHARS:] if answer else None
+        doc = files[-1].read_text(encoding="utf-8", errors="replace")
+        answer = None if _is_silent_audit(doc) else _archive_response(doc)
+        if not answer or (_is_cron_silence_response(answer) and not _OPERATOR_LINE.search(answer)):
+            return None
+        return answer[-ANSWER_TAIL_CHARS:]
     except Exception:  # a read-only field must never break /api/jobs
         logger.debug("last_answer_tail unavailable for job %s", job_id, exc_info=True)
         return None

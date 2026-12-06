@@ -51,6 +51,36 @@ def test_silent_run_is_none(store):
     assert cron_jobs._last_answer_tail("j3") is None
 
 
+@pytest.mark.parametrize("response", [
+    "[SILENT]\nOPERATOR: Gmail login expired",
+    "OPERATOR: Gmail login expired\n[SILENT]",
+    "NO_REPLY\nOPERATOR: Gmail login expired",
+])
+def test_silent_answer_with_an_operator_line_keeps_the_tail(store, response):
+    _save("j3b", _agent_doc("p", response))
+    assert "OPERATOR: Gmail login expired" in cron_jobs._last_answer_tail("j3b")
+
+
+@pytest.mark.parametrize("doc", [
+    "# Cron Job: s\n\n**Job ID:** j\n**Status:** silent\n\nscript said nothing\n",
+    "# Cron Job: s\n\nScript gate returned `wakeAgent=false`\n",
+    "# Cron Job: s\n\n**Status:** no_change\n",
+])
+def test_silent_script_and_wake_false_docs_are_none(store, doc):
+    _save("j3c", doc)
+    assert cron_jobs._last_answer_tail("j3c") is None
+
+
+def test_newest_file_by_mtime_not_by_name(store):
+    import os
+    _save("j3d", _agent_doc("p", "old answer"))
+    _save("j3d", _agent_doc("p", "new answer"))
+    older, newer = sorted(cron_jobs._job_output_dir("j3d").glob("*.md"))
+    os.utime(older, (2_000_000_000, 2_000_000_000))  # sorts first by name, newest by mtime
+    os.utime(newer, (1_000_000_000, 1_000_000_000))
+    assert cron_jobs._last_answer_tail("j3d") == "old answer"
+
+
 def test_no_output_dir_is_none(store):
     assert cron_jobs._last_answer_tail("never-ran") is None
 
@@ -93,6 +123,15 @@ def test_compose_strips_operator_lines(response, delivered):
     content, *_ = sched._compose_run_delivery(
         {"id": "j"}, success=True, error=None, final_response=response, output_file=None)
     assert content == delivered
+
+
+def test_agent_declared_failure_notice_drops_operator_lines():
+    content, *_ = sched._compose_run_delivery(
+        {"id": "j", "name": "n"}, success=False,
+        error="login expired\nOPERATOR: Gmail login expired",
+        final_response="", output_file=None, agent_declared=True)
+    assert "login expired" in content
+    assert "OPERATOR" not in content
 
 
 def _run_delivery(response: str, tmp_path):

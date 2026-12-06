@@ -3248,7 +3248,8 @@ def _compose_run_delivery(
             # "sign in again") and attach the wrong remediation. Deliver the evidence as-is.
             from cron.scheduler_failure_copy import generic_failure_notice
             _notice = generic_failure_notice(
-                job.get("name") or job["id"], job["id"], err.strip().rstrip("."),
+                job.get("name") or job["id"], job["id"],
+                _without_operator_lines(err).strip().rstrip("."),
             )
             deliver_content = _notice + _failure_alert_tail(job, error, _notice)
         else:
