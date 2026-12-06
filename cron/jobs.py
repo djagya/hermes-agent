@@ -2079,7 +2079,8 @@ def _last_answer_tail(job_id: str) -> Optional[str]:
 
         answer = _archive_answer(files[-1].read_text(encoding="utf-8", errors="replace"))
         return answer[-ANSWER_TAIL_CHARS:] if answer else None
-    except Exception:
+    except Exception:  # a read-only field must never break /api/jobs
+        logger.debug("last_answer_tail unavailable for job %s", job_id, exc_info=True)
         return None
 
 
