@@ -5,9 +5,11 @@ connection until each owning payment tab is destroyed. ``browser_vault action=pa
 runtime's way out after the Pay click, on the supervisor's own (native) socket:
 
 1. Wait, bounded, for the payment tab's top document to be a new document on the shop's origin
-   (the checkout's merchant; ``expected_origin`` only when the checkout ran on a provider's own page) that is not a payment-provider or approved
-   card origin, with none of this payment's card documents and no card-field frame in its tree,
-   fully loaded and unchanged over two polls. Payment-provider and 3-D Secure pages in between are
+   (the checkout's merchant; ``expected_origin`` only when the checkout ran on a provider's own card origin) that is
+   not a payment-provider or approved card origin. payment-done-paylink: on the payment tab after a recorded Pay
+   press, also the origin of the page that sent the tab to the checkout (``_sender``: a pay-by-link page returning
+   to the shop), there only with order wording. With none of this payment's card documents and no card-field frame
+   in its tree, fully loaded and unchanged over two polls. Payment-provider and 3-D Secure pages in between are
    waited through. A single-page shop's checkout document counts too once it never held a card
    field and every claimed card frame is gone. build F r2 (``browser_payment_order_evidence``): never
    a document whose full text has failure wording, or that still shows the pressed Pay element itself;
@@ -440,8 +442,9 @@ _NOT_REACHED_ASK = "ask the user (payment_close closes the payment tab and ends 
 _TAB_GONE = ("The payment tab is no longer open, so there is no confirmation page to read. Nothing was done. "
              "lock_released says whether browser control has unlocked the browser; check the order with the "
              "shop or the user's email.")
-_IGNORED = ("expected_origin was ignored: it applies only when the checkout ran on a payment provider's own page. "
-            "The confirmation was looked for on the checkout's own origin.")
+_IGNORED = ("expected_origin was ignored: it applies only when the checkout ran on a payment provider's own card "
+            "page. The confirmation was looked for on the checkout's own origin and, after a Pay press, on the site "
+            "that sent the payment tab to the checkout.")
 _NO_NEW_TAB = ("The confirmation was read, but a new tab could not be opened, so the payment tab was left open and "
                "the browser stays locked. Use text and links; call payment_close or ask the user to end the lock.")
 _CLOSE_FAILED = ("The confirmation was read and a new tab opened, but closing the payment tab failed, and browser "
@@ -536,6 +539,30 @@ async def _snapshot(sup: Any, sid: str, frame_id: str) -> Any:
     return (reply.get("result") or {}).get("value")
 
 
+async def _sender(sup: Any, sid: str, payment: _Payment) -> str:
+    """payment-done-paylink (OTTO 12-06, an Adyen pay-by-link page): the origin of the page that sent the payment tab
+    to its checkout, read from the tab's own session history, when the tab has since moved forward from the checkout
+    and its current entry is on that origin; '' otherwise. Only a real top-level navigation of this tab writes an
+    entry, and a page can add or rewrite entries of its own origin only, never one before itself: the entry right
+    before the checkout's run is the site that started the payment, never a page that came later."""
+    try:
+        reply = (await sup._cdp("Page.getNavigationHistory", session_id=sid))["result"]
+        entries, current = reply["entries"], reply["currentIndex"]
+        origins = [_url_origin(entry.get("url")) for entry in entries]
+    except Exception as exc:  # health: allow BLE001 -- no sender: the checkout's origin alone decides
+        logger.info("payment_done: tab history not read (%s)", type(exc).__name__)
+        return ""
+    if type(current) is not int or not 0 <= current < len(origins):
+        return ""
+    last = max((i for i, origin in enumerate(origins) if origin == payment.merchant), default=current)
+    if last >= current:  # the checkout is not behind the current entry (also: went back in history)
+        return ""
+    first = last
+    while first and origins[first - 1] == payment.merchant:
+        first -= 1
+    return origins[first - 1] if first and origins[first - 1] == origins[current] else ""
+
+
 async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[tuple],
                  target: Optional[str] = None) -> tuple:
     """One look at the payment tab (or ``target``: a tab where the payment detection saw the confirmation):
@@ -556,17 +583,23 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
             tree = await sup._payment_tree(sid, child_sessions)
         except PaymentPolicyError:  # too many frames or nesting: never judged safe
             return "wait", seen, None
-        if not _safe_top(tree, payment, expected) and not (
+        shop = expected  # payment-done-paylink: or the site that sent the payment tab to a provider's checkout
+        if (target == payment.tab and expected == payment.merchant and tree and len(tree[0]) == 5
+                and tree[0][3] != expected and pay_press(sup) is not None):
+            shop = await _sender(sup, sid, payment) or expected
+        if not _safe_top(tree, payment, shop) and not (
                 target == payment.tab and _detected_here(detected(sup), tree, payment, expected)):
             return "wait", {**seen, "reason": "not_shop_page"}, None
         key = (tree[0][0], tree[0][1])
         if key != previous:
             return "settling", {**seen, "reason": "loading"}, key
-        page = _valid_snapshot(await _snapshot(sup, sid, tree[0][0]), expected)
+        page = _valid_snapshot(await _snapshot(sup, sid, tree[0][0]), shop)
         if page is None or await sup._payment_tree(sid, child_sessions) != tree:
             return "wait", {**seen, "reason": "loading"}, None
         pay = pay_press(sup)
-        evidence, reason = await order_evidence(sup, sid, tree[0], _checkout_like(tree[0], payment, page, pay), pay)
+        # A provider returns to the sender after a cancel or a decline too: there a new document needs order wording.
+        evidence, reason = await order_evidence(sup, sid, tree[0], _checkout_like(tree[0], payment, page, pay), pay,
+                                                need_wording=shop != expected)
         if evidence is None:  # build F: no order evidence on this document yet: look again
             return "settling", {**seen, "reason": reason}, key
         if await sup._payment_tree(sid, child_sessions) != tree:  # build G2: the document scanned is still this one

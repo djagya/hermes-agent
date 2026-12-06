@@ -100,6 +100,8 @@ class FakeSup:
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}
         if method == "Page.getFrameTree":
             return frame_tree(self.tree)
+        if method == "Page.getNavigationHistory":
+            return getattr(self, "history", {})
         if method == "Target.createTarget":
             return {"targetId": "NEWTAB"}
         if method == "Target.closeTarget":
@@ -346,6 +348,101 @@ def test_expected_origin_is_ignored_on_a_shop_checkout_and_says_so(origin):
     out = done.payment_done(sup, origin)
     assert out["success"] is True and out["expected_origin_ignored"] is True and "ignored" in out["expected_origin_note"]
     assert "expected_origin_ignored" not in done.payment_done(_paid([CONFIRM]))
+
+
+# payment-done-paylink (OTTO 12-06): the shop's checkout submit sends the tab to a provider's pay-by-link page (not a
+# card origin; the card fields sit in the provider's frames); after Pay the provider sends the same tab back to the shop.
+PAYLINK = "https://pay.link.test"
+LINK_CARDS = "https://cards.link.test"
+LINK_CHECKOUT = (("TOP", "L0", PAYLINK + "/p/tok", PAYLINK, ""), ("CARD", "LC", LINK_CARDS + "/field", LINK_CARDS, "TOP"))
+SHOP_RETURN = (("TOP", "L5", SHOP + "/thanks?order=77", SHOP, ""),)
+OTHER_SITE = "https://other.test"
+OTHER_RETURN = (("TOP", "L5", OTHER_SITE + "/thanks?order=77", OTHER_SITE, ""),)
+
+
+def _history(*urls, current=-1):
+    return {"currentIndex": current % len(urls), "entries": [{"id": i, "url": u} for i, u in enumerate(urls)]}
+
+
+SENT_BACK = _history(SHOP + "/cart", SHOP + "/checkout", PAYLINK + "/p/tok", "https://acs.bank.test/challenge",
+                     SHOP + "/thanks?order=77")
+
+
+def _paid_on_pay_link(trees, monkeypatch, history=SENT_BACK, pressed=True):
+    sup = FakeSup(trees)
+    done.record_payment(sup, SimpleNamespace(page_id="TAB", merchant_origin=PAYLINK, tree=LINK_CHECKOUT,
+                                             unreviewed_origins=(LINK_CARDS,),
+                                             documents=(SimpleNamespace(frame_id="CARD", origin=LINK_CARDS),)))
+    sup.history = history
+    press = {"caption": "Pay", "frame": "TOP", "loader": "L0", "node": None, "key": PAYLINK + "/p/tok"}
+    monkeypatch.setattr(done, "pay_press", lambda _sup: press if pressed else None)
+    return sup
+
+
+def test_a_pay_link_checkout_is_confirmed_on_the_shop_that_sent_the_tab_there(monkeypatch):
+    # the OTTO call: Sera named the shop; the checkout's own origin is no card origin, so expected_origin is ignored
+    sup = _paid_on_pay_link([LINK_CHECKOUT, ACS, SHOP_RETURN], monkeypatch)
+    out = done.payment_done(sup, SHOP)
+    assert out["success"] is True and out["lock_released"] is True and out["payment_tab_closed"] is True
+    assert out["url"] == SHOP + "/thanks?order=77" and out["order_evidence"] == "new_document"
+    assert out["expected_origin_ignored"] is True and "sent the payment tab" in out["expected_origin_note"]
+    assert {c[3] for c in sup.sent("Runtime.evaluate")} == {SHOP_RETURN}  # never the pay link or the bank page
+
+
+@pytest.mark.parametrize("text, reason", [
+    ("Zahlung fehlgeschlagen. Bitte versuchen Sie es erneut.", "failure_wording"),  # the shop's decline page
+    ("Your basket: 2 items", "no_order_wording"),  # a cancel lands on the shop too: a new document alone proves nothing
+])
+def test_a_pay_link_return_to_the_shop_without_an_order_is_not_done(monkeypatch, text, reason):
+    sup = _paid_on_pay_link([LINK_CHECKOUT, SHOP_RETURN], monkeypatch)
+    sup.page.update(text=text, title="Shop")
+    out = done.payment_done(sup)
+    assert out["error_type"] == "payment_confirmation_not_reached" and out["reason"] == reason
+    assert out["lock_released"] is False and not sup.sent("Target.closeTarget")
+
+
+@pytest.mark.parametrize("trees, history, pressed", [
+    # a "thank you" on a third origin the provider redirected to: not the site that sent the tab to the checkout
+    ([LINK_CHECKOUT, OTHER_RETURN], _history(SHOP + "/checkout", PAYLINK + "/p/tok", OTHER_SITE + "/thanks?order=77"),
+     True),
+    # the third origin sent the tab to the shop first: the entry right before the checkout is still the shop's
+    ([LINK_CHECKOUT, OTHER_RETURN], _history(OTHER_SITE + "/", SHOP + "/checkout", PAYLINK + "/p/tok",
+                                             OTHER_SITE + "/thanks?order=77"), True),
+    ([LINK_CHECKOUT, SHOP_RETURN], SENT_BACK, False),  # no Pay press recorded in this lock
+    # the tab went back in history to the shop's own page: never reached forward from the checkout
+    ([LINK_CHECKOUT, SHOP_RETURN], _history(SHOP + "/checkout", PAYLINK + "/p/tok", current=0), True),
+    ([LINK_CHECKOUT, SHOP_RETURN], _history(PAYLINK + "/p/tok", SHOP + "/thanks?order=77"), True),  # nothing sent it
+    ([LINK_CHECKOUT, SHOP_RETURN], {"entries": "x"}, True),  # an unreadable history
+])
+def test_a_pay_link_checkout_never_counts_a_page_the_sender_rule_does_not_prove(monkeypatch, trees, history, pressed):
+    sup = _paid_on_pay_link(trees, monkeypatch, history, pressed)
+    sup.page.update(url=trees[-1][0][2], origin=trees[-1][0][3])
+    out = done.payment_done(sup, SHOP)
+    assert out["error_type"] == "payment_confirmation_not_reached" and out["reason"] == "not_shop_page"
+    assert not sup.sent("Runtime.evaluate") and not sup.sent("Target.closeTarget")
+
+
+def test_the_sender_rule_applies_to_the_payment_tab_only(monkeypatch):
+    # another tab (the detection's new-tab path) on the sending shop's origin is judged on the checkout's origin only
+    sup = _paid_on_pay_link([SHOP_RETURN], monkeypatch)
+    payment = next(iter(done._PAYMENTS[sup].values()))
+    state, info, _key = done._wait(done._probe(sup, payment, PAYLINK, None, "OTHER"), sup._loop, timeout=5)
+    assert (state, info.get("reason")) == ("wait", "not_shop_page")
+    state, _info, _key = done._wait(done._probe(sup, payment, PAYLINK, None), sup._loop, timeout=5)
+    assert state == "settling"  # the same document in the payment tab itself
+
+
+def test_a_shop_hosted_checkout_is_unchanged_by_the_sender_rule(monkeypatch):
+    # the checkout's own origin decides as before: a new document there needs no order wording, and the site that
+    # sent the tab to the shop's checkout is never read while the tab is on the shop
+    sup = _paid([CHECKOUT, ACS, CONFIRM])
+    sup.history = _history("https://search.test/", SHOP + "/checkout", SHOP + "/thanks?order=77")
+    monkeypatch.setattr(done, "pay_press", lambda _sup: {"caption": "Pay", "frame": "TOP", "loader": "L0",
+                                                         "node": None, "key": SHOP + "/checkout"})
+    sup.page.update(text="Your tickets", title="Tickets")
+    out = done.payment_done(sup)
+    assert out["success"] is True and out["order_evidence"] == "new_document"
+    assert [c[3] for c in sup.sent("Page.getNavigationHistory")] == [ACS]  # off the shop's origin only
 
 
 def test_tab_gone_is_typed_and_checks_the_lock():
