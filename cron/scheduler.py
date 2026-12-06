@@ -702,7 +702,7 @@ def _is_cron_silence_response(text: str) -> bool:
 # An ``OPERATOR: <fault>`` line is for the operator's failure watch (read from the saved output),
 # not for the chat. Markdown list/quote/emphasis marks around the word are tolerated, as the
 # watch's own reader does (scripts/pylib/monolith/cron_watch.py).
-_OPERATOR_LINE = re.compile(r"^[ \t>*_`-]*OPERATOR\b[*_`]*:.*(?:\n|\Z)", re.M)
+_OPERATOR_LINE = re.compile(r"^[ \t>*_`-]*OPERATOR\b[*_`]*:.*(?:\n|\Z)", re.MULTILINE)
 
 
 def _without_operator_lines(text: str) -> str:
