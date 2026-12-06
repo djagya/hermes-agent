@@ -224,10 +224,13 @@ async def judge(sup: Any, sid: str, row: tuple, scan: dict, checkout: bool, pay:
 
 
 async def order_evidence(sup: Any, sid: str, row: tuple, checkout: bool, pay: Optional[dict],
-                         need_wording: bool = False) -> tuple:
-    """``(evidence, reason)`` (``judge``) for the document ``row``, scanned here (payment_done's read)."""
+                         need_wording: bool = False, strong_only: bool = False) -> tuple:
+    """``(evidence, reason)`` (``judge``) for the document ``row``, scanned here (payment_done's read).
+    ``strong_only``: only a thank-you sentence or an order number counts as order wording."""
     scan = await scan_document(sup, sid, row)
     if scan is None:
         return None, "page_unread"
+    if strong_only:
+        scan = {**scan, "order": scan["strong"]}
     evidence, reason, _strong = await judge(sup, sid, row, scan, checkout, pay, need_wording)
     return evidence, reason

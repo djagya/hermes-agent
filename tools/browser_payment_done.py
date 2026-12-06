@@ -540,27 +540,26 @@ async def _snapshot(sup: Any, sid: str, frame_id: str) -> Any:
 
 
 async def _sender(sup: Any, sid: str, payment: _Payment) -> str:
-    """payment-done-paylink (OTTO 12-06, an Adyen pay-by-link page): the origin of the page that sent the payment tab
-    to its checkout, read from the tab's own session history, when the tab has since moved forward from the checkout
-    and its current entry is on that origin; '' otherwise. Only a real top-level navigation of this tab writes an
-    entry, and a page can add or rewrite entries of its own origin only, never one before itself: the entry right
-    before the checkout's run is the site that started the payment, never a page that came later."""
+    """payment-done-paylink (OTTO 12-06, an Adyen pay-by-link page): the URL of the page that sent the payment tab to
+    its checkout, read from the tab's own session history; '' unless the tab has moved forward from the checkout (no
+    checkout entry at or after the current one) to a page on that page's origin. The sender is the entry before the
+    FIRST entry on the checkout's origin, so a checkout the tab never left its own site for (a shop-hosted one, a
+    retry through a bank page) has none. Only a real top-level navigation of this tab writes an entry, and a page can
+    add or rewrite entries of its own origin only, never one before itself: that entry is the site that started the
+    payment, never a page that came later."""
     try:
         reply = (await sup._cdp("Page.getNavigationHistory", session_id=sid))["result"]
         entries, current = reply["entries"], reply["currentIndex"]
         origins = [_url_origin(entry.get("url")) for entry in entries]
+        first = origins.index(payment.merchant)  # ValueError: the tab never showed the checkout
+        last = len(origins) - 1 - origins[::-1].index(payment.merchant)
+        sender = entries[first - 1]["url"] if first else ""
     except Exception as exc:  # health: allow BLE001 -- no sender: the checkout's origin alone decides
         logger.info("payment_done: tab history not read (%s)", type(exc).__name__)
         return ""
-    if type(current) is not int or not 0 <= current < len(origins):
+    if type(current) is not int or not last < current < len(origins):
         return ""
-    last = max((i for i, origin in enumerate(origins) if origin == payment.merchant), default=current)
-    if last >= current:  # the checkout is not behind the current entry (also: went back in history)
-        return ""
-    first = last
-    while first and origins[first - 1] == payment.merchant:
-        first -= 1
-    return origins[first - 1] if first and origins[first - 1] == origins[current] else ""
+    return sender if origins[current].startswith("https://") and _url_origin(sender) == origins[current] else ""
 
 
 async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[tuple],
@@ -583,10 +582,11 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
             tree = await sup._payment_tree(sid, child_sessions)
         except PaymentPolicyError:  # too many frames or nesting: never judged safe
             return "wait", seen, None
-        shop = expected  # payment-done-paylink: or the site that sent the payment tab to a provider's checkout
+        sender = ""  # payment-done-paylink: the page that sent the payment tab to a provider's checkout, or ''
         if (target == payment.tab and expected == payment.merchant and tree and len(tree[0]) == 5
                 and tree[0][3] != expected and pay_press(sup) is not None):
-            shop = await _sender(sup, sid, payment) or expected
+            sender = await _sender(sup, sid, payment)
+        shop = _url_origin(sender) or expected
         if not _safe_top(tree, payment, shop) and not (
                 target == payment.tab and _detected_here(detected(sup), tree, payment, expected)):
             return "wait", {**seen, "reason": "not_shop_page"}, None
@@ -597,9 +597,11 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
         if page is None or await sup._payment_tree(sid, child_sessions) != tree:
             return "wait", {**seen, "reason": "loading"}, None
         pay = pay_press(sup)
-        # A provider returns to the sender after a cancel or a decline too: there a new document needs order wording.
-        evidence, reason = await order_evidence(sup, sid, tree[0], _checkout_like(tree[0], payment, page, pay), pay,
-                                                need_wording=shop != expected)
+        # A provider returns to the sender after a cancel or a decline too, often to its checkout page, which carries
+        # ordinary order wording: there only a thank-you sentence or an order number counts, and the sender's own page
+        # is a checkout.
+        evidence, reason = await order_evidence(sup, sid, tree[0], _checkout_like(tree[0], payment, page, pay, sender),
+                                                pay, need_wording=bool(sender), strong_only=bool(sender))
         if evidence is None:  # build F: no order evidence on this document yet: look again
             return "settling", {**seen, "reason": reason}, key
         if await sup._payment_tree(sid, child_sessions) != tree:  # build G2: the document scanned is still this one
@@ -645,11 +647,11 @@ def payment_tabs(supervisor: Any) -> frozenset:
         return frozenset(_PAYMENTS.get(supervisor) or {})
 
 
-def _checkout_like(row: tuple, payment: _Payment, page: dict, pay: Optional[dict]) -> bool:
+def _checkout_like(row: tuple, payment: _Payment, page: dict, pay: Optional[dict], sender: str = "") -> bool:
     """build F r2: the candidate is the checkout's own document or the Pay press's (``pay``: ``pay_press``), or sits
-    at the origin + path of either (a document there proves nothing by itself)."""
+    at the origin + path of either or of the ``sender`` page (a document there proves nothing by itself)."""
     loaders = {payment.loader} | ({pay["loader"]} if pay else set())
-    keys = payment.checkouts | ({pay["key"]} if pay and pay["key"] else set())
+    keys = payment.checkouts | ({pay["key"]} if pay and pay["key"] else set()) | ({_checkout_key(sender)} - {""})
     return row[1] in loaders or _checkout_key(page["url"]) in keys
 
 
