@@ -450,7 +450,7 @@ SKILL_LINES = [
 def test_the_commands_seras_skills_use_fit_the_grammar(monkeypatch, line):
     guard = _guard_module(monkeypatch, broker_user=False)
     request, attach, _, _ = guard.run_request(shlex.split(line))
-    command, options, positionals, names = broker.run_request(request, 3 + len(attach))
+    command, _options, _positionals, names = broker.run_request(request, 3 + len(attach))
     assert command in broker.GRAMMAR and names == [os.path.basename(a) for a in attach]
 
 
