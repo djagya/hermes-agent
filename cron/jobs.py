@@ -2065,6 +2065,24 @@ def resolve_job_ref(ref: str) -> Optional[dict[str, Any]]:
     return _normalize_job_record(name_matches[0])
 
 
+ANSWER_TAIL_CHARS = 4000
+
+
+def _last_answer_tail(job_id: str) -> Optional[str]:
+    """The end of the job's newest saved run answer (agent: its response; script: its output
+    doc), for read-only consumers of /api/jobs such as the operator's failure watch. Never raises."""
+    try:
+        files = sorted(_job_output_dir(job_id).glob("*.md"))
+        if not files:
+            return None
+        from cron.scheduler_prompt import _archive_answer  # lazy: scheduler_prompt imports scheduler
+
+        answer = _archive_answer(files[-1].read_text(encoding="utf-8", errors="replace"))
+        return answer[-ANSWER_TAIL_CHARS:] if answer else None
+    except Exception:
+        return None
+
+
 def list_jobs(include_disabled: bool = False) -> list[dict[str, Any]]:
     """List all jobs, optionally including disabled ones."""
     jobs = [_normalize_job_record(j) for j in load_jobs()]
@@ -2080,6 +2098,7 @@ def list_jobs(include_disabled: bool = False) -> list[dict[str, Any]]:
     for job in jobs:
         job["latest_execution"] = latest.get(job.get("id", ""))
         job["live_execution"] = live.get(job.get("id", ""))
+        job["last_answer_tail"] = _last_answer_tail(job.get("id", ""))
     return jobs
 
 

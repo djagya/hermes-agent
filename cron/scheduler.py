@@ -699,6 +699,18 @@ def _is_cron_silence_response(text: str) -> bool:
 
     return is_autonomous_silence_response(text)
 
+# An ``OPERATOR: <fault>`` line is for the operator's failure watch (read from the saved output),
+# not for the chat. Markdown list/quote/emphasis marks around the word are tolerated, as the
+# watch's own reader does (scripts/pylib/monolith/cron_watch.py).
+_OPERATOR_LINE = re.compile(r"^[ \t>*_`-]*OPERATOR\b[*_`]*:.*(?:\n|\Z)", re.M)
+
+
+def _without_operator_lines(text: str) -> str:
+    """The text to deliver: *text* minus its ``OPERATOR:`` lines (the saved output keeps them)."""
+    stripped = _OPERATOR_LINE.sub("", text)
+    return stripped.strip() if stripped != text else text
+
+
 # Persistent pool for parallel cron jobs: tick() submits and returns; long jobs never block it.
 # Keyed by profile home: one host gateway multiplexes every profile, and ``max_parallel_jobs`` is a
 # per-profile config key — a single process-global pool is sized by whichever profile ticked first
@@ -3204,7 +3216,8 @@ def _compose_run_delivery(
         from cron.scheduler_failure_copy import blocked_config_notice
         deliver_content = blocked_config_notice(job.get("name") or job["id"], _pf_text)
     elif success:
-        deliver_content = final_response
+        # OPERATOR lines never reach the chat; nothing else left means nothing to deliver.
+        deliver_content = _without_operator_lines(final_response)
         # No "recovered" ping: the incident ledger closes, the log keeps the streak (owner 2026-11-15).
         if int(job.get("failure_streak") or 0) > 0:
             logger.info("Job '%s': recovered after %s failed run(s)", job["id"], job.get("failure_streak"))
