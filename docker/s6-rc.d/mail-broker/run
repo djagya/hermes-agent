@@ -1,0 +1,8 @@
+#!/bin/sh
+# Mail send broker (docker/sera-toolbox/mail-broker.py) as its own user, mailsend.
+# Plain sh, not with-contenv: the broker must not inherit the container env.
+# The socket dir is world-searchable; the broker checks each mint's peer and
+# each send's approval itself.
+set -e
+install -d -o mailsend -g mailsend -m 0755 /run/hermes-mail
+exec /command/s6-setuidgid mailsend /opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker
