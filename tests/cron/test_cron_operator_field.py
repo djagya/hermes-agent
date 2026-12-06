@@ -73,12 +73,14 @@ def test_silent_script_and_wake_false_docs_are_none(store, doc):
 
 def test_newest_file_by_mtime_not_by_name(store):
     import os
-    _save("j3d", _agent_doc("p", "old answer"))
-    _save("j3d", _agent_doc("p", "new answer"))
-    older, newer = sorted(cron_jobs._job_output_dir("j3d").glob("*.md"))
-    os.utime(older, (2_000_000_000, 2_000_000_000))  # sorts first by name, newest by mtime
-    os.utime(newer, (1_000_000_000, 1_000_000_000))
-    assert cron_jobs._last_answer_tail("j3d") == "old answer"
+    out = cron_jobs._job_output_dir("j3d")
+    out.mkdir(parents=True)
+    by_name_first, by_name_last = out / "2026-01-01_00-00-00.md", out / "2026-12-31_00-00-00.md"
+    by_name_first.write_text(_agent_doc("p", "newest by mtime"))
+    by_name_last.write_text(_agent_doc("p", "newest by name"))
+    os.utime(by_name_first, (2_000_000_000, 2_000_000_000))
+    os.utime(by_name_last, (1_000_000_000, 1_000_000_000))
+    assert cron_jobs._last_answer_tail("j3d") == "newest by mtime"
 
 
 def test_no_output_dir_is_none(store):
