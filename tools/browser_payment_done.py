@@ -7,8 +7,9 @@ runtime's way out after the Pay click, on the supervisor's own (native) socket:
 1. Wait, bounded, for the payment tab's top document to be a new document on the shop's origin
    (the checkout's merchant; ``expected_origin`` only when the checkout ran on a provider's own card origin) that is
    not a payment-provider or approved card origin. payment-done-paylink: on the payment tab after a recorded Pay
-   press, also the origin of the page that sent the tab to the checkout (``_sender``: a pay-by-link page returning
-   to the shop), there only with order wording. With none of this payment's card documents and no card-field frame
+   press, also the origin of the page the tab came from before its first page on the checkout's origin, when the tab
+   moved forward from the checkout to it (``_sender``: a pay-by-link page returning to the shop): there only a
+   thank-you sentence or an order number counts, and the sender's own page is a checkout. With none of this payment's card documents and no card-field frame
    in its tree, fully loaded and unchanged over two polls. Payment-provider and 3-D Secure pages in between are
    waited through. A single-page shop's checkout document counts too once it never held a card
    field and every claimed card frame is gone. build F r2 (``browser_payment_order_evidence``): never
