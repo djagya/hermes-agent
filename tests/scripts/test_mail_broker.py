@@ -747,3 +747,23 @@ def test_a_returned_file_name_that_is_not_a_plain_name_is_not_written(monkeypatc
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()) == ["dl/in/ok.pdf"]
     err = capsys.readouterr().err
     assert "unsafe name '../x'" in err and "unsafe name 'sub/y'" in err
+
+
+def test_jmap_secret_takes_a_0600_regular_file_and_refuses_anything_else(monkeypatch, tmp_path, capsys):
+    """Contract with the monolith's move script (scripts/move-mail-credentials.sh): it must leave every
+    policy secret_file 0600 and regular, the same rule as the box's secret-file-read (exactly 0600, no symlink)."""
+    guard = _guard_module(monkeypatch, broker_user=True)
+    token = tmp_path / "fastmail.token"
+    token.write_text("tok\n")
+    token.chmod(0o600)
+    assert guard.jmap_secret({"secret_file": str(token)}) == "tok"
+    link = tmp_path / "link.token"
+    link.symlink_to(token)
+    refused = {"0640": token, "0644": token, "symlink": link}
+    for name, path in refused.items():
+        if name != "symlink":
+            token.chmod(int(name, 8))
+        with pytest.raises(SystemExit) as done:
+            guard.jmap_secret({"secret_file": str(path)})
+        assert done.value.code == 64, name
+        assert "missing, symlinked, or too permissive" in capsys.readouterr().err, name
