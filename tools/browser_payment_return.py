@@ -279,7 +279,7 @@ async def _wording(sup: Any) -> Optional[dict]:
 def observe(sup: Any) -> dict:
     """Before a card fill's approval card is built (tool thread): the card's facts of a return
     (``PaymentPromptFacts.returned`` and ``pay_presses``), ``{}`` when neither ``sup`` nor its task has a returned one.
-    ``returned``: the one bounded, value-free read of the payment tab's top document (two booleans leave the page):
+    ``returned``: the one bounded, value-free read of the payment tab's top document (only booleans leave the page):
     ``"seen"`` (order wording), ``"not_seen"``, ``"new"`` (none seen, on a new checkout), or ``"unread"`` (failed or
     timed out; not read again); ``"ordered"``,
     unread, once an order was detected in this payment (a fresh checkout would read as none).

@@ -3,7 +3,7 @@
 ``_safe_top`` and the value-free snapshot.
 
 - A separate value-free scan of the whole rendered text (title and visible text, no form control, editable region,
-  frame or hidden subtree; not the bounded snapshot) answers two booleans: order wording found, failure wording found.
+  frame or hidden subtree; not the bounded snapshot) answers four booleans: order, failure, strong (thank-you sentence or order number), thanks (sentence only).
 - Failure or negation wording ("Zahlung fehlgeschlagen", "keine Bestellung aufgegeben", "payment declined") is never
   a confirmation, on any path.
 - The pressed Pay control itself (its document, ``backendNodeId`` resolving to a connected, rendered element) still
@@ -99,7 +99,7 @@ FAILURE = _py(FAILURE_SRC)
 
 # Runs in a fresh isolated world of the candidate document: the title and every visible text node (open shadow roots
 # included; form controls, editable regions, frames, scripts and hidden subtrees skipped, as in the snapshot) up to
-# far larger bounds than the snapshot's excerpt. Only two booleans leave the page.
+# far larger bounds than the snapshot's excerpt. Only four booleans leave the page.
 SCAN_JS = r"""(() => {
   const ORDER = new RegExp(%ORDER%, 'iu'), FAILURE = new RegExp(%FAILURE%, 'iu'), STRONG = new RegExp(%STRONG%, 'iu'),
     THANKS = new RegExp(%THANKS%, 'iu');
