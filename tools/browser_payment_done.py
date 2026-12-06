@@ -5,9 +5,12 @@ connection until each owning payment tab is destroyed. ``browser_vault action=pa
 runtime's way out after the Pay click, on the supervisor's own (native) socket:
 
 1. Wait, bounded, for the payment tab's top document to be a new document on the shop's origin
-   (the checkout's merchant; ``expected_origin`` only when the checkout ran on a provider's own page) that is not a payment-provider or approved
-   card origin, with none of this payment's card documents and no card-field frame in its tree,
-   fully loaded and unchanged over two polls. Payment-provider and 3-D Secure pages in between are
+   (the checkout's merchant; ``expected_origin`` only when the checkout ran on a provider's own card origin) that is
+   not a payment-provider or approved card origin. payment-done-paylink: on the payment tab after a recorded Pay
+   press, also the origin of the page the tab came from before its first page on the checkout's origin, when the tab
+   moved forward from the checkout to it (``_sender``: a pay-by-link page returning to the shop): there only a
+   thank-you sentence counts (never an order number), and the sender's own page is a checkout. With none of this
+   payment's card documents and no card-field frame in its tree, fully loaded and unchanged over two polls. Payment-provider and 3-D Secure pages in between are
    waited through. A single-page shop's checkout document counts too once it never held a card
    field and every claimed card frame is gone. build F r2 (``browser_payment_order_evidence``): never
    a document whose full text has failure wording, or that still shows the pressed Pay element itself;
@@ -440,8 +443,9 @@ _NOT_REACHED_ASK = "ask the user (payment_close closes the payment tab and ends 
 _TAB_GONE = ("The payment tab is no longer open, so there is no confirmation page to read. Nothing was done. "
              "lock_released says whether browser control has unlocked the browser; check the order with the "
              "shop or the user's email.")
-_IGNORED = ("expected_origin was ignored: it applies only when the checkout ran on a payment provider's own page. "
-            "The confirmation was looked for on the checkout's own origin.")
+_IGNORED = ("expected_origin was ignored: it applies only when the checkout ran on a payment provider's own card "
+            "page. The confirmation was looked for on the checkout's own origin and, after a Pay press, on the site "
+            "that sent the payment tab to the checkout.")
 _NO_NEW_TAB = ("The confirmation was read, but a new tab could not be opened, so the payment tab was left open and "
                "the browser stays locked. Use text and links; call payment_close or ask the user to end the lock.")
 _CLOSE_FAILED = ("The confirmation was read and a new tab opened, but closing the payment tab failed, and browser "
@@ -536,6 +540,29 @@ async def _snapshot(sup: Any, sid: str, frame_id: str) -> Any:
     return (reply.get("result") or {}).get("value")
 
 
+async def _sender(sup: Any, sid: str, payment: _Payment) -> str:
+    """payment-done-paylink (OTTO 12-06, an Adyen pay-by-link page): the URL of the page that sent the payment tab to
+    its checkout, read from the tab's own session history; '' unless the tab has moved forward from the checkout (no
+    checkout entry at or after the current one) to a page on that page's origin. The sender is the entry before the
+    FIRST entry on the checkout's origin, so a checkout the tab never left its own site for (a shop-hosted one, a
+    retry through a bank page) has none. Only a real top-level navigation of this tab writes an entry, and a page can
+    add or rewrite entries of its own origin only, never one before itself: that entry is the site that started the
+    payment, never a page that came later."""
+    try:
+        reply = (await sup._cdp("Page.getNavigationHistory", session_id=sid))["result"]
+        entries, current = reply["entries"], reply["currentIndex"]
+        origins = [_url_origin(entry.get("url")) for entry in entries]
+        first = origins.index(payment.merchant)  # ValueError: the tab never showed the checkout
+        last = len(origins) - 1 - origins[::-1].index(payment.merchant)
+        sender = entries[first - 1]["url"] if first else ""
+    except Exception as exc:  # health: allow BLE001 -- no sender: the checkout's origin alone decides
+        logger.info("payment_done: tab history not read (%s)", type(exc).__name__)
+        return ""
+    if type(current) is not int or not last < current < len(origins):
+        return ""
+    return sender if origins[current].startswith("https://") and _url_origin(sender) == origins[current] else ""
+
+
 async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[tuple],
                  target: Optional[str] = None) -> tuple:
     """One look at the payment tab (or ``target``: a tab where the payment detection saw the confirmation):
@@ -556,17 +583,26 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
             tree = await sup._payment_tree(sid, child_sessions)
         except PaymentPolicyError:  # too many frames or nesting: never judged safe
             return "wait", seen, None
-        if not _safe_top(tree, payment, expected) and not (
+        sender = ""  # payment-done-paylink: the page that sent the payment tab to a provider's checkout, or ''
+        if (target == payment.tab and expected == payment.merchant and tree and len(tree[0]) == 5
+                and tree[0][3] != expected and pay_press(sup) is not None):
+            sender = await _sender(sup, sid, payment)
+        shop = _url_origin(sender) or expected
+        if not _safe_top(tree, payment, shop) and not (
                 target == payment.tab and _detected_here(detected(sup), tree, payment, expected)):
             return "wait", {**seen, "reason": "not_shop_page"}, None
         key = (tree[0][0], tree[0][1])
         if key != previous:
             return "settling", {**seen, "reason": "loading"}, key
-        page = _valid_snapshot(await _snapshot(sup, sid, tree[0][0]), expected)
+        page = _valid_snapshot(await _snapshot(sup, sid, tree[0][0]), shop)
         if page is None or await sup._payment_tree(sid, child_sessions) != tree:
             return "wait", {**seen, "reason": "loading"}, None
         pay = pay_press(sup)
-        evidence, reason = await order_evidence(sup, sid, tree[0], _checkout_like(tree[0], payment, page, pay), pay)
+        # A provider returns to the sender after a cancel or a decline too, often to its checkout page, which carries
+        # ordinary order wording: there only a thank-you sentence counts (an order number proves nothing), and the
+        # sender's own page is a checkout.
+        evidence, reason = await order_evidence(sup, sid, tree[0], _checkout_like(tree[0], payment, page, pay, sender),
+                                                pay, strong_only=bool(sender))
         if evidence is None:  # build F: no order evidence on this document yet: look again
             return "settling", {**seen, "reason": reason}, key
         if await sup._payment_tree(sid, child_sessions) != tree:  # build G2: the document scanned is still this one
@@ -612,11 +648,11 @@ def payment_tabs(supervisor: Any) -> frozenset:
         return frozenset(_PAYMENTS.get(supervisor) or {})
 
 
-def _checkout_like(row: tuple, payment: _Payment, page: dict, pay: Optional[dict]) -> bool:
+def _checkout_like(row: tuple, payment: _Payment, page: dict, pay: Optional[dict], sender: str = "") -> bool:
     """build F r2: the candidate is the checkout's own document or the Pay press's (``pay``: ``pay_press``), or sits
-    at the origin + path of either (a document there proves nothing by itself)."""
+    at the origin + path of either or of the ``sender`` page (a document there proves nothing by itself)."""
     loaders = {payment.loader} | ({pay["loader"]} if pay else set())
-    keys = payment.checkouts | ({pay["key"]} if pay and pay["key"] else set())
+    keys = payment.checkouts | ({pay["key"]} if pay and pay["key"] else set()) | ({_checkout_key(sender)} - {""})
     return row[1] in loaders or _checkout_key(page["url"]) in keys
 
 

@@ -1679,7 +1679,7 @@ BROWSER_VAULT_SCHEMA = {
                                     "Never put a password or other long-lived secret here."},
             "expected_origin": {"type": "string",
                                 "description": "Mandatory with code: the page's origin (scheme://host[:port]). The fill is refused unless it matches exactly. "
-                                               "payment_done only: the shop's HTTPS origin, needed (and honoured) only when the checkout ran on a payment provider's own page; otherwise ignored (the result says so)."},
+                                               "payment_done only: the shop's HTTPS origin, needed (and honoured) only when the checkout ran on a payment provider's card page; otherwise ignored (the result says so). A pay-by-link page's return to the shop that sent the tab there is found without it."},
             "backend": {"type": "string", "enum": ["onepassword", "bitwarden"], "description": "unlock only."},
             "label": {"type": "string", "description": "save_login / reset_password: short site name (default: the host)."},
             "target": {"type": "string", "enum": ["browser", "preview"],

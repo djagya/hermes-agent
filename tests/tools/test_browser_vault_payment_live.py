@@ -486,6 +486,11 @@ def _adyen_page(path, origins):
                 + "".join(f'<iframe title="{label}" src="{psp}/adyen-field?f={kind}" '
                           f'style="width:{width}px;height:40px;border:0;display:block"></iframe>'
                           for kind, (_token, label, width) in _ADYEN_SIZES.items()))
+    if route == "/shop-checkout":  # the shop's own checkout: ordinary service text and its purchase button
+        return ('<meta charset="utf-8"><p>Nach Absenden der Bestellung erhalten Sie eine E-Mail.</p>'
+                '<button type="button">Zahlungspflichtig bestellen</button>')
+    if route == "/shop-thanks":
+        return '<meta charset="utf-8"><p>Vielen Dank für Ihre Bestellung. Bestellnummer 77</p>'
     if route == "/exposure-case" and query[2:] in _EXPOSURE_CASES:
         return _EXPOSURE_CASES[query[2:]][0]
     if route == "/exposure-table":
@@ -1485,6 +1490,46 @@ def test_adyen_split_frames_fill_once_after_owner_approval(payment_browser, tmp_
     for secret in (CARD["card_number"], CARD["cvc"]):
         assert secret not in raw and secret not in caplog.text
     print("RECEIPT adyen_split unreviewed=APPROVAL_REQUIRED_THEN_FILLED traps=EMPTY no_submit=PASS")
+
+
+def _pay_link_probe(payment_browser, monkeypatch, landing):
+    """The shop's checkout sends the tab to a pay-by-link page on the other origin, the provider sends it back to
+    ``landing`` on the shop: payment_done's two looks at the payment tab (real history, frame tree and wording scan)."""
+    from types import SimpleNamespace
+
+    from tools import browser_payment_done as done
+    from tools.browser_supervisor import _schedule
+
+    sup, origins = payment_browser
+    shop, link = origins["merchant"], origins["psp"]
+    navigate(sup, shop + "/shop-checkout")
+    navigate(sup, link + "/adyen-merchant")
+    sid = sup._page_session_id
+    tab = _schedule(sup._cdp("Target.getTargetInfo", session_id=sid), sup._loop, timeout=10)["result"]["targetInfo"]
+    tree = _schedule(sup._payment_tree(sid, {}), sup._loop, timeout=10)
+    done.record_payment(sup, SimpleNamespace(page_id=tab["targetId"], merchant_origin=link, tree=tree,
+                                             unreviewed_origins=(), documents=()))
+    payment = next(iter(done._PAYMENTS[sup].values()))
+    press = {"caption": "Pay", "frame": tree[0][0], "loader": tree[0][1], "node": None,
+             "key": done._checkout_key(link + "/adyen-merchant")}
+    monkeypatch.setattr(done, "pay_press", lambda _sup: press)
+    navigate(sup, shop + landing)
+    state, info, key = _schedule(done._probe(sup, payment, link, None), sup._loop, timeout=30)
+    assert state == "settling" and info["reason"] == "loading", (state, info)  # a safe document, first sighting
+    return _schedule(done._probe(sup, payment, link, key), sup._loop, timeout=30)
+
+
+def test_pay_link_return_to_the_sending_shop_with_a_thank_you_is_done(payment_browser, monkeypatch):
+    """payment-done-paylink (OTTO 12-06): real Chromium history after the shop's checkout sent the tab to the
+    pay-by-link page; the strong sentence on the shop's next page is the confirmation."""
+    state, page, _key = _pay_link_probe(payment_browser, monkeypatch, "/shop-thanks")
+    assert state == "ready" and page["order_evidence"] == "new_document", (state, page)
+
+
+def test_pay_link_return_to_the_shops_checkout_with_service_text_is_not_done(payment_browser, monkeypatch):
+    """The provider's decline lands back on the shop's checkout: service wording and the purchase button, no order."""
+    state, info, _key = _pay_link_probe(payment_browser, monkeypatch, "/shop-checkout")
+    assert state == "settling" and info["reason"] == "no_order_wording", (state, info)
 
 
 def _dtx_values(sup):

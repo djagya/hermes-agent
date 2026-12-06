@@ -3,7 +3,7 @@
 ``_safe_top`` and the value-free snapshot.
 
 - A separate value-free scan of the whole rendered text (title and visible text, no form control, editable region,
-  frame or hidden subtree; not the bounded snapshot) answers two booleans: order wording found, failure wording found.
+  frame or hidden subtree; not the bounded snapshot) answers four booleans: order, failure, strong (thank-you sentence or order number), thanks (sentence only).
 - Failure or negation wording ("Zahlung fehlgeschlagen", "keine Bestellung aufgegeben", "payment declined") is never
   a confirmation, on any path.
 - The pressed Pay control itself (its document, ``backendNodeId`` resolving to a connected, rendered element) still
@@ -57,6 +57,9 @@ ORDER_SRC = (rf"(?<!%L%)(?:(?:{_NOUN})(?:\s+(?:{_FILL})){{0,4}}\s+(?:{_VERB})|{_
 # thank-you-for-your-order sentence or an order number counts on the document the press was made on, and only when it
 # was not there before the press.
 STRONG_SRC = rf"(?<!%L%)(?:{_THANKS}|{_NUMBER})(?!%L%)"
+# The thank-you sentence alone (payment_done's pay-link return, where an order number proves nothing: the order exists
+# before the press and a cancelled return page asks for "your order number" in its support text).
+THANKS_SRC = rf"(?<!%L%)(?:{_THANKS})(?!%L%)"
 FAILURE_SRC = (
     r"(?<!%L%)(?:fehlgeschlagen|abgelehnt|abgebrochen|zahlungsfehler|keine bestellung|"
     # build G1 (Opus L3): not "bestätigt" / "bearbeitet" alone ("E-Mail-Adresse ist noch nicht bestätigt",
@@ -91,13 +94,15 @@ def _py(src: str) -> re.Pattern:
 
 ORDER = _py(ORDER_SRC)
 STRONG = _py(STRONG_SRC)
+THANKS = _py(THANKS_SRC)
 FAILURE = _py(FAILURE_SRC)
 
 # Runs in a fresh isolated world of the candidate document: the title and every visible text node (open shadow roots
 # included; form controls, editable regions, frames, scripts and hidden subtrees skipped, as in the snapshot) up to
-# far larger bounds than the snapshot's excerpt. Only two booleans leave the page.
+# far larger bounds than the snapshot's excerpt. Only four booleans leave the page.
 SCAN_JS = r"""(() => {
-  const ORDER = new RegExp(%ORDER%, 'iu'), FAILURE = new RegExp(%FAILURE%, 'iu'), STRONG = new RegExp(%STRONG%, 'iu');
+  const ORDER = new RegExp(%ORDER%, 'iu'), FAILURE = new RegExp(%FAILURE%, 'iu'), STRONG = new RegExp(%STRONG%, 'iu'),
+    THANKS = new RegExp(%THANKS%, 'iu');
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION',
     'OPTGROUP', 'DATALIST', 'IFRAME', 'FRAME', 'FRAMESET', 'OBJECT', 'EMBED', 'CANVAS']);
   const shown = (el) => { const s = getComputedStyle(el); return !s || (s.display !== 'none' && s.visibility !== 'hidden'); };
@@ -122,10 +127,11 @@ SCAN_JS = r"""(() => {
   const root = document.body || document.documentElement;
   if (root) walk(root, 0);
   const text = out.join(' ').replace(/\s+/g, ' ');
-  return {order: ORDER.test(text), failure: FAILURE.test(text), strong: STRONG.test(text)};
+  return {order: ORDER.test(text), failure: FAILURE.test(text), strong: STRONG.test(text), thanks: THANKS.test(text)};
 })()""".replace("%ORDER%", json.dumps(ORDER_SRC.replace("%L%", r"[\p{L}\p{N}]"))).replace(
     "%FAILURE%", json.dumps(FAILURE_SRC.replace("%L%", r"[\p{L}\p{N}]"))).replace(
-    "%STRONG%", json.dumps(STRONG_SRC.replace("%L%", r"[\p{L}\p{N}]")))
+    "%STRONG%", json.dumps(STRONG_SRC.replace("%L%", r"[\p{L}\p{N}]"))).replace(
+    "%THANKS%", json.dumps(THANKS_SRC.replace("%L%", r"[\p{L}\p{N}]")))
 
 # On the pressed Pay element (resolved by its backendNodeId): still connected and rendered.
 _SHOWN = r"""function(){ if (!this.isConnected) return false; const r = this.getBoundingClientRect();
@@ -137,11 +143,12 @@ def wording(title: str, text: str) -> dict:
     """The scan's answer for a title and text (the page script's regexes, in Python): tests and fakes."""
     joined = " ".join(f"{title} {text}".split())
     return {"order": bool(ORDER.search(joined)), "failure": bool(FAILURE.search(joined)),
-            "strong": bool(STRONG.search(joined))}
+            "strong": bool(STRONG.search(joined)), "thanks": bool(THANKS.search(joined))}
 
 
 async def _scan(sup: Any, sid: str, frame_id: str) -> Optional[dict]:
-    """``{"order", "failure", "strong": bool}`` from ``SCAN_JS``, or None when it is not exactly that (unread)."""
+    """``{"order", "failure", "strong", "thanks": bool}`` from ``SCAN_JS``, or None when it is not exactly that
+    (unread)."""
     try:
         ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": frame_id, "worldName": "hermes-payment-done"},
                               session_id=sid))["result"]["executionContextId"]
@@ -151,7 +158,7 @@ async def _scan(sup: Any, sid: str, frame_id: str) -> Optional[dict]:
         logger.info("payment_done: order wording not read (%s)", type(exc).__name__)
         return None
     value = (reply.get("result") or {}).get("value") if not reply.get("exceptionDetails") else None
-    if not (isinstance(value, dict) and set(value) == {"order", "failure", "strong"}
+    if not (isinstance(value, dict) and set(value) == {"order", "failure", "strong", "thanks"}
             and all(type(v) is bool for v in value.values())):
         return None
     return value
@@ -192,7 +199,7 @@ async def _purchase_button_listed(sup: Any, sid: str, row: tuple) -> bool:
 
 async def scan_document(sup: Any, sid: str, row: tuple) -> Optional[dict]:
     """The value-free wording scan of the document ``row`` (``(frame id, loader, ...)``): ``{"order", "failure",
-    "strong"}`` booleans, or None (unread)."""
+    "strong", "thanks"}`` booleans, or None (unread)."""
     return await _scan(sup, sid, row[0])
 
 
@@ -224,10 +231,14 @@ async def judge(sup: Any, sid: str, row: tuple, scan: dict, checkout: bool, pay:
 
 
 async def order_evidence(sup: Any, sid: str, row: tuple, checkout: bool, pay: Optional[dict],
-                         need_wording: bool = False) -> tuple:
-    """``(evidence, reason)`` (``judge``) for the document ``row``, scanned here (payment_done's read)."""
+                         strong_only: bool = False) -> tuple:
+    """``(evidence, reason)`` (``judge``) for the document ``row``, scanned here (payment_done's read).
+    ``strong_only``: only a thank-you-for-your-order sentence counts as order wording (never an order number), and a
+    new document needs it too."""
     scan = await scan_document(sup, sid, row)
     if scan is None:
         return None, "page_unread"
-    evidence, reason, _strong = await judge(sup, sid, row, scan, checkout, pay, need_wording)
+    if strong_only:
+        scan = {**scan, "order": scan["thanks"]}
+    evidence, reason, _strong = await judge(sup, sid, row, scan, checkout, pay, need_wording=strong_only)
     return evidence, reason
