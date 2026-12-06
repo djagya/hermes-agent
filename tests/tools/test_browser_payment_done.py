@@ -476,6 +476,8 @@ def test_a_pay_link_checkout_never_counts_a_page_the_sender_rule_does_not_prove(
     (_history(SHOP + "/cart", SHOP + "/checkout", "https://acs.bank.test/c", SHOP + "/checkout?retry=1",
               "https://acs.bank.test/c"), ""),
     (_history(SHOP + "/checkout", PAYLINK + "/p/tok", "http://shop.test/thanks"), ""),  # plain http is never a shop
+    # sender and return both on plain http: refused by the https clause itself, not the origin match
+    (_history("http://shop.test/checkout", PAYLINK + "/p/tok", "http://shop.test/thanks"), ""),
 ])
 def test_sender_is_the_page_before_the_first_checkout_entry_when_the_tab_is_back_on_its_origin(
         monkeypatch, history, sender):
