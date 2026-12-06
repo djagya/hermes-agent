@@ -2080,7 +2080,7 @@ def _last_answer_tail(job_id: str) -> Optional[str]:
         from cron.scheduler import _OPERATOR_LINE, _is_cron_silence_response
         from cron.scheduler_prompt import _archive_response, _is_silent_audit
 
-        doc = files[-1].read_text(encoding="utf-8", errors="replace")
+        doc = files[-1].read_text(encoding="utf-8-sig", errors="replace")
         answer = None if _is_silent_audit(doc) else _archive_response(doc)
         if not answer or (_is_cron_silence_response(answer) and not _OPERATOR_LINE.search(answer)):
             return None
