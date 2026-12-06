@@ -315,7 +315,7 @@ chown mailsend "$broker_dir"
 install -d -o mailsend -g mailsend -m 0700 /opt/mail-broker/.config /opt/mail-broker/.config/himalaya
 printf '[accounts.smokebox]\ndefault = true\n' > /opt/mail-broker/.config/himalaya/config.toml
 chown mailsend /opt/mail-broker/.config/himalaya/config.toml
-s6-setuidgid mailsend /opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker --socket "$broker_dir/b.sock" &
+s6-setuidgid mailsend env HOME=/opt/mail-broker /opt/hermes/.venv/bin/python3 -I /usr/local/libexec/hermes-mail-broker --socket "$broker_dir/b.sock" &
 broker_pid=$!
 for _ in $(seq 50); do [ -S "$broker_dir/b.sock" ] && break; sleep 0.1; done
 if read_out="$(HIMALAYA_BROKER_SOCKET="$broker_dir/b.sock" himalaya account list 2>&1)" \

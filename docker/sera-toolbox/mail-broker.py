@@ -22,9 +22,9 @@ on a unix socket:
 
 A script with Sera's uid can neither mint (its process is not the gateway) nor
 send directly (it cannot read the credentials), nor make the broker read a file
-Sera cannot: run refuses config/log options, absolute or `..` paths, `~` and the
-child's own variables, so a command names only the files Sera passed or the
-work dir.
+Sera cannot: run refuses config/log/help options (also when their value is a file),
+absolute or `..` paths, `~` and the child's own variables, so a command names only
+the files Sera passed or the work dir.
 """
 from __future__ import annotations
 
@@ -67,8 +67,9 @@ _DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{3,256}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LONG_PREFIX = re.compile(r"--[a-z][a-z0-9-]*=")
 _VARIABLE = re.compile(r"\$(\{|[A-Za-z0-9_]+)")
-# himalaya reads its config and writes logs (which can hold tokens) where these say.
-_RUN_DENIED_OPTS = ("--config", "--log-level", "--log", "--log-file")
+# himalaya reads its config (which can name token commands) and writes logs (which can
+# hold tokens) where these say; help and version make the guard skip its policy.
+_RUN_DENIED_OPTS = frozenset({"-c", "--config", "--log-level", "--log", "--log-file", "-h", "--help", "-V", "--version"})
 
 Key = tuple[str, str, str, str]
 
@@ -201,24 +202,29 @@ def _refuse(message: str) -> dict:
     return {"ok": False, "exit": 64, "error": message}
 
 
+def denied_option(token: str) -> str:
+    """The refusal when token is an option the broker never passes, even with its value as a file."""
+    name = token.split("=", 1)[0] if token.startswith("--") else "-c" if token.startswith("-c") else token
+    return f"{name[:20]} is not available through the mail broker" if name in _RUN_DENIED_OPTS else ""
+
+
 def unsafe_argument(token: str) -> str:
     """Why the broker will not pass this argument to a command run as mailsend, or "".
 
     mailsend can read the credentials, so an argument must not make himalaya read a
-    file the caller could not (it shell-expands `~` and `$VAR` in paths), take its
+    file the caller could not (it shell-expands `~` and `$VAR` in paths, and drops
+    literal `\\r` from a message argument before it reads it as a path), take its
     config from elsewhere, or log (logs can carry tokens). Relative names resolve
     in the empty work dir only mailsend can write.
     """
-    if token in _RUN_DENIED_OPTS or token.startswith(tuple(f"{o}=" for o in _RUN_DENIED_OPTS)) or (
-        token.startswith("-c") and not token.startswith("--")
-    ):
-        return f"{token.split('=', 1)[0][:20]} is not available through the mail broker"
+    if error := denied_option(token):
+        return error
     values = [token]
     if token.startswith("--") and "=" in token:
         values.append(token.split("=", 1)[1])
     elif token.startswith("-") and not token.startswith("--") and len(token) > 2:
         values.append(token[2:])
-    for value in values:
+    for value in values + [v.replace("\\r", "") for v in values]:
         if value.startswith(("/", "~")) or ".." in Path(value).parts:
             return (
                 f"the path {value!r} cannot be read through the mail broker; "
@@ -257,7 +263,8 @@ def run_arguments(request: dict, fd_count: int) -> tuple[list[str], list[tuple[i
         files.append((index, prefix))
     taken = {i for i, _ in files}
     for i, token in enumerate(argv):
-        if i not in taken and (error := unsafe_argument(token)):
+        # A file's own path becomes the broker's copy; its option name is checked all the same.
+        if error := (denied_option(token) if i in taken else unsafe_argument(token)):
             raise ValueError(error)
     return list(argv), files
 
