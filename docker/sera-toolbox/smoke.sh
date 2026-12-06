@@ -301,8 +301,9 @@ else
   esac
 fi
 
-# Mail send broker: its user and boot service exist, and a running broker refuses a
-# send that has no card approval (the old HIMALAYA_SEND_APPROVED=1 path included).
+# Mail broker: its user and boot service exist; run as mailsend, it runs a read with its
+# own config (not the caller's) and refuses a send that has no card approval (the old
+# HIMALAYA_SEND_APPROVED=1 path included).
 if ! id mailsend >/dev/null 2>&1 \
    || [ ! -x /etc/s6-overlay/s6-rc.d/mail-broker/run ] \
    || [ ! -e /etc/s6-overlay/user-bundles.d/user/contents.d/mail-broker ]; then
@@ -310,9 +311,20 @@ if ! id mailsend >/dev/null 2>&1 \
   fail=1
 fi
 broker_dir="$(mktemp -d)"
-/opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker --socket "$broker_dir/b.sock" &
+chown mailsend "$broker_dir"
+install -d -o mailsend -g mailsend -m 0700 /opt/mail-broker/.config /opt/mail-broker/.config/himalaya
+printf '[accounts.smokebox]\ndefault = true\n' > /opt/mail-broker/.config/himalaya/config.toml
+chown mailsend /opt/mail-broker/.config/himalaya/config.toml
+s6-setuidgid mailsend /opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker --socket "$broker_dir/b.sock" &
 broker_pid=$!
 for _ in $(seq 50); do [ -S "$broker_dir/b.sock" ] && break; sleep 0.1; done
+if read_out="$(HIMALAYA_BROKER_SOCKET="$broker_dir/b.sock" himalaya account list 2>&1)" \
+   && [[ "$read_out" == *smokebox* ]]; then
+  echo "OK himalaya read through the mail broker"
+else
+  echo "BAD himalaya read through the mail broker: $read_out" >&2
+  fail=1
+fi
 printf 'From: a@example.com\r\nTo: b@example.com\r\nSubject: s\r\n\r\nx\r\n' > "$broker_dir/m.eml"
 zero_sha=0000000000000000000000000000000000000000000000000000000000000000
 if send_out="$(HIMALAYA_BROKER_SOCKET="$broker_dir/b.sock" HIMALAYA_SEND_APPROVED=1 \
@@ -328,7 +340,7 @@ else
   esac
 fi
 kill "$broker_pid" 2>/dev/null || true
-rm -rf "$broker_dir"
+rm -rf "$broker_dir" /opt/mail-broker/.config
 
 # Downloaded CLIs: file(1) + --version, not --version alone.
 for name in gh op; do

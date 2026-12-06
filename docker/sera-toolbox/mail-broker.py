@@ -13,9 +13,18 @@ on a unix socket:
   `himalaya`). Consumes the matching approval once, then runs the guard as
   mailsend, which checks the bytes against the sha256, the From header and the
   server-side draft before it sends.
+- run {argv, files, write_approved} with the caller's stdin, stdout and stderr
+  (and one fd per input file) passed as SCM_RIGHTS: every read and draft write.
+  Runs the guard as mailsend with the caller's stdio, in an empty work dir, so
+  output streams as before; input files are copied in under their own names and
+  files the command writes there come back in the reply. The guard as mailsend
+  refuses a send here (only `send` marks a consumed approval).
 
 A script with Sera's uid can neither mint (its process is not the gateway) nor
-send directly (it cannot read the credentials).
+send directly (it cannot read the credentials), nor make the broker read a file
+Sera cannot: run refuses config/log options, absolute or `..` paths, `~` and the
+child's own variables, so a command names only the files Sera passed or the
+work dir.
 """
 from __future__ import annotations
 
@@ -29,7 +38,9 @@ import re
 import socket
 import socketserver
 import struct
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Callable
@@ -40,6 +51,8 @@ GUARD = "/usr/local/bin/himalaya"
 TTL_SECONDS = 600
 SEND_TIMEOUT_SECONDS = 900
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
+MAX_RUN_FILES = 32
+WRITE_ENV = "HIMALAYA_WRITE_APPROVED"
 NO_APPROVAL = (
     "no card approval for this exact message (account, draft id, From, sha256). An approval "
     "is created only when Danil taps the one-time approval on the send card, and it sends "
@@ -52,6 +65,10 @@ EXPIRED = (
 _ACCOUNT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{3,256}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_LONG_PREFIX = re.compile(r"--[a-z][a-z0-9-]*=")
+_VARIABLE = re.compile(r"\$(\{|[A-Za-z0-9_]+)")
+# himalaya reads its config and writes logs (which can hold tokens) where these say.
+_RUN_DENIED_OPTS = ("--config", "--log-level", "--log", "--log-file")
 
 Key = tuple[str, str, str, str]
 
@@ -109,12 +126,13 @@ def _argv(proc: Path, pid: int) -> list[str]:
 
 
 def peer_is_gateway(pid: int, accepted_at: int, proc: Path = Path("/proc")) -> bool:
-    """True when pid is a Hermes gateway that s6 runs for a gateway-<profile> slot.
+    """True when pid is the default profile's Hermes gateway, the one s6 runs as gateway-default.
 
-    The slot's run script execs `hermes [-p P] gateway run`, so the gateway is the
-    direct child of `s6-supervise gateway-<profile>`. Terminal and execute_code
-    commands are the gateway's descendants, never s6-supervise's children. A
-    process that started after the connection was accepted holds a reused pid.
+    The slot's run script execs `hermes gateway run`, so the gateway is the direct
+    child of `s6-supervise gateway-default`. Terminal and execute_code commands are
+    the gateway's descendants, never s6-supervise's children. The other profiles'
+    gateways (builders, research) do not send Danil's mail. A process that started
+    after the connection was accepted holds a reused pid.
     """
     try:
         stat = (proc / str(pid) / "stat").read_text()
@@ -127,29 +145,35 @@ def peer_is_gateway(pid: int, accepted_at: int, proc: Path = Path("/proc")) -> b
     if started > accepted_at:
         return False
     runs_gateway = ("gateway", "run") in itertools.pairwise(argv)
-    slot = parent[1] if len(parent) > 1 else ""
-    supervised = (
-        os.path.basename(parent[0]) == "s6-supervise"
-        and slot.startswith("gateway-")
-        and "/" not in slot
-    )
+    supervised = os.path.basename(parent[0]) == "s6-supervise" and parent[1:2] == ["gateway-default"]
     return runs_gateway and supervised
 
 
-def run_guard(key: Key, raw: bytes) -> tuple[int, bytes, bytes]:
-    """Send through the image guard as mailsend, with only the broker's paths in its env."""
-    account, draft_id, sender, sha256 = key
-    env = {
+def child_env(**extra: str) -> dict[str, str]:
+    """The guard's whole env as mailsend: the broker's paths, never the caller's env."""
+    return {
         "PATH": "/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin",
         "HOME": HOME,
         "XDG_CONFIG_HOME": f"{HOME}/.config",
         "HIMALAYA_GUARD_POLICY": f"{HOME}/.config/himalaya/guard-policy.json",
         "ORTIE_BIN": f"{HOME}/bin/ortie",
         "ORTIE_CONFIG": f"{HOME}/.config/ortie/config.toml",
-        "HIMALAYA_APPROVED_DRAFT_ID": draft_id,
-        "HIMALAYA_APPROVED_FROM": sender,
-        "HIMALAYA_APPROVED_MESSAGE_SHA256": sha256,
+        **extra,
     }
+
+
+_RUN_ENV_NAMES = frozenset(child_env()) | {WRITE_ENV}
+
+
+def run_guard(key: Key, raw: bytes) -> tuple[int, bytes, bytes]:
+    """Send through the image guard as mailsend; HIMALAYA_BROKER_SEND marks the consumed approval."""
+    account, draft_id, sender, sha256 = key
+    env = child_env(
+        HIMALAYA_APPROVED_DRAFT_ID=draft_id,
+        HIMALAYA_APPROVED_FROM=sender,
+        HIMALAYA_APPROVED_MESSAGE_SHA256=sha256,
+        HIMALAYA_BROKER_SEND="1",
+    )
     try:
         done = subprocess.run(
             [GUARD, "-a", account, "message", "send"],
@@ -160,8 +184,111 @@ def run_guard(key: Key, raw: bytes) -> tuple[int, bytes, bytes]:
     return done.returncode, done.stdout, done.stderr
 
 
+def run_child(argv: list[str], stdio: list[int], cwd: Path, write_approved: bool, program: str = GUARD) -> int:
+    """Run the guard as mailsend on the caller's stdin/stdout/stderr; returns its exit status."""
+    env = child_env(**({WRITE_ENV: "1"} if write_approved else {}))
+    try:
+        return subprocess.run(
+            [program, *argv], stdin=stdio[0], stdout=stdio[1], stderr=stdio[2],
+            env=env, cwd=cwd, timeout=SEND_TIMEOUT_SECONDS, check=False,
+        ).returncode
+    except subprocess.TimeoutExpired:
+        os.write(stdio[2], b"himalaya: mail broker: the command timed out\n")
+        return 124
+
+
 def _refuse(message: str) -> dict:
     return {"ok": False, "exit": 64, "error": message}
+
+
+def unsafe_argument(token: str) -> str:
+    """Why the broker will not pass this argument to a command run as mailsend, or "".
+
+    mailsend can read the credentials, so an argument must not make himalaya read a
+    file the caller could not (it shell-expands `~` and `$VAR` in paths), take its
+    config from elsewhere, or log (logs can carry tokens). Relative names resolve
+    in the empty work dir only mailsend can write.
+    """
+    if token in _RUN_DENIED_OPTS or token.startswith(tuple(f"{o}=" for o in _RUN_DENIED_OPTS)) or (
+        token.startswith("-c") and not token.startswith("--")
+    ):
+        return f"{token.split('=', 1)[0][:20]} is not available through the mail broker"
+    values = [token]
+    if token.startswith("--") and "=" in token:
+        values.append(token.split("=", 1)[1])
+    elif token.startswith("-") and not token.startswith("--") and len(token) > 2:
+        values.append(token[2:])
+    for value in values:
+        if value.startswith(("/", "~")) or ".." in Path(value).parts:
+            return (
+                f"the path {value!r} cannot be read through the mail broker; "
+                "name a file you can read and the guard passes it along"
+            )
+        for match in _VARIABLE.finditer(value):
+            if match[1] == "{" or match[1] in _RUN_ENV_NAMES:
+                return f"{value!r} names a broker variable; write the value out"
+    return ""
+
+
+def run_arguments(request: dict, fd_count: int) -> tuple[list[str], list[tuple[int, str]]]:
+    """argv and its input files [(argv index, `--opt=` prefix or "")] of a run request.
+
+    Raises ValueError with the refusal.
+    """
+    argv = request.get("argv")
+    if not isinstance(argv, list) or not argv or not all(isinstance(t, str) and "\0" not in t for t in argv):
+        raise ValueError("run needs argv as a list of strings")
+    raw_files = request.get("files") or []
+    if not isinstance(raw_files, list) or len(raw_files) > MAX_RUN_FILES:
+        raise ValueError("run files must be a list of [argv index, prefix]")
+    if fd_count != 3 + len(raw_files):
+        raise ValueError("run needs stdin, stdout, stderr and one descriptor per file")
+    files: list[tuple[int, str]] = []
+    for item in raw_files:
+        if not (isinstance(item, list) and len(item) == 2 and isinstance(item[0], int) and isinstance(item[1], str)):
+            raise ValueError("run files must be a list of [argv index, prefix]")
+        index, prefix = item
+        if not 0 <= index < len(argv) or index in {i for i, _ in files}:
+            raise ValueError("run file index out of range")
+        if prefix and not _LONG_PREFIX.fullmatch(prefix) or not argv[index].startswith(prefix):
+            raise ValueError("run file prefix does not match its argument")
+        if os.path.basename(argv[index][len(prefix):]) in {"", ".", ".."}:
+            raise ValueError("run file has no name")
+        files.append((index, prefix))
+    taken = {i for i, _ in files}
+    for i, token in enumerate(argv):
+        if i not in taken and (error := unsafe_argument(token)):
+            raise ValueError(error)
+    return list(argv), files
+
+
+def handle_run(
+    request: dict, fds: list[int], run: Callable[[list[str], list[int], Path, bool], int],
+) -> dict:
+    """Run one read or draft write as mailsend; the caller's fds are closed by the caller."""
+    try:
+        argv, files = run_arguments(request, len(fds))
+    except ValueError as exc:
+        return _refuse(str(exc))
+    try:
+        with tempfile.TemporaryDirectory(prefix="mail-run-") as work:
+            out = Path(work, "out")
+            out.mkdir()
+            for n, (index, prefix) in enumerate(files):
+                target = Path(work, "in", str(n), os.path.basename(argv[index][len(prefix):]))
+                target.parent.mkdir(parents=True)
+                with open(fds[3 + n], "rb", closefd=False) as src, target.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                argv[index] = prefix + str(target)
+            code = run(argv, fds[:3], out, request.get("write_approved") is True)
+            written = [
+                {"name": p.name, "b64": base64.b64encode(p.read_bytes()).decode()}
+                for p in sorted(out.iterdir())
+                if p.is_file() and not p.is_symlink()
+            ]
+    except OSError as exc:
+        return {"ok": False, "exit": 70, "error": f"mail broker could not run the command: {exc}"}
+    return {"ok": code == 0, "exit": code, "files": written}
 
 
 def handle_request(
@@ -216,28 +343,50 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         is_gateway: Callable[[socket.socket, int], bool],
         send: Callable[[Key, bytes], tuple[int, bytes, bytes]],
         ticks: Callable[[], int] = boot_ticks,
+        run: Callable[[list[str], list[int], Path, bool], int] = run_child,
     ):
-        self.ledger, self.is_gateway, self.send, self.ticks = ledger, is_gateway, send, ticks
+        self.ledger, self.is_gateway, self.send, self.ticks, self.run = ledger, is_gateway, send, ticks, run
         super().__init__(path, _Handler)
 
 
-class _Handler(socketserver.StreamRequestHandler):
+def read_request(conn: socket.socket) -> tuple[bytes, list[int]]:
+    """One JSON line and the fds sent with its first bytes."""
+    data, fds, _flags, _addr = socket.recv_fds(conn, 1 << 16, 3 + MAX_RUN_FILES)
+    chunks, size = [data], len(data)
+    while data and b"\n" not in data:
+        data = conn.recv(1 << 20)
+        chunks.append(data)
+        size += len(data)
+        if size > MAX_REQUEST_BYTES:
+            break
+    return b"".join(chunks).split(b"\n", 1)[0], fds
+
+
+class _Handler(socketserver.BaseRequestHandler):
     server: Broker
 
     def handle(self) -> None:
         accepted_at = self.server.ticks()
+        fds: list[int] = []
         try:
-            request = json.loads(self.rfile.readline(MAX_REQUEST_BYTES))
-        except ValueError as exc:
+            line, fds = read_request(self.request)
+            request = json.loads(line)
+        except (OSError, ValueError) as exc:
             reply = _refuse(f"bad request: {exc}")
         else:
-            reply = handle_request(
-                request,
-                self.server.ledger,
-                lambda: self.server.is_gateway(self.request, accepted_at),
-                self.server.send,
-            )
-        self.wfile.write(json.dumps(reply).encode() + b"\n")
+            if isinstance(request, dict) and request.get("op") == "run":
+                reply = handle_run(request, fds, self.server.run)
+            else:
+                reply = handle_request(
+                    request,
+                    self.server.ledger,
+                    lambda: self.server.is_gateway(self.request, accepted_at),
+                    self.server.send,
+                )
+        finally:
+            for fd in fds:
+                os.close(fd)
+        self.request.sendall(json.dumps(reply).encode() + b"\n")
 
 
 def _gateway_peer(conn: socket.socket, accepted_at: int) -> bool:
@@ -250,7 +399,7 @@ def main(argv: list[str] | None = None) -> None:
     path = Path(parser.parse_args(argv).socket)
     path.unlink(missing_ok=True)
     server = Broker(str(path), Ledger(), _gateway_peer, run_guard)
-    path.chmod(0o666)  # any local user may ask; mint is checked per peer, send per approval
+    path.chmod(0o666)  # any local user may ask; mint is checked per peer, send per approval, run per argument
     server.serve_forever()
 
 

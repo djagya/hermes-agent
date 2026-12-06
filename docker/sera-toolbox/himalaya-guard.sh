@@ -6,10 +6,11 @@ Public command policy:
 - reads are allowed;
 - mailbox/draft writes require HIMALAYA_WRITE_APPROVED=1;
 - outbound requires a verified server-side draft plus Danil's one-time card
-  approval for that exact message, held by the mail send broker
-  (mail-broker.py): run as Sera, the guard hands a send to the broker; the
-  broker runs it again as `mailsend`, the only user that can read the
-  provider credentials, and only then does the guard send;
+  approval for that exact message, held by the mail broker (mail-broker.py);
+- run as Sera, the guard hands every command to the broker, which runs it
+  again as `mailsend`, the only user that can read the provider credentials:
+  reads and draft writes at once (stdio and input files passed along, written
+  files copied back), a send only after it consumed the card approval;
 - destructive/provider-settings operations are absent from the permitted surface.
 
 The guard intentionally fails closed on unknown commands.
@@ -26,6 +27,7 @@ from pathlib import Path
 import pwd
 import re
 import socket
+import stat
 import subprocess
 import sys
 from typing import Iterable
@@ -42,6 +44,9 @@ POLICY_PATH = Path(os.environ.get("HIMALAYA_GUARD_POLICY", "/opt/data/.config/hi
 ORTIE = os.environ.get("ORTIE_BIN", "/opt/data/.local/bin/ortie")
 ORTIE_CONFIG = os.environ.get("ORTIE_CONFIG", "/opt/data/.config/ortie/config.toml")
 BROKER_USER = "mailsend"
+BROKER_SEND_ENV = "HIMALAYA_BROKER_SEND"
+HELP_FLAGS = {"-h", "--help", "-V", "--version"}
+ID_SHAPED = re.compile(r"[A-Za-z0-9_-]+")
 BROKER_SOCKET = os.environ.get("HIMALAYA_BROKER_SOCKET", "/run/hermes-mail/broker.sock")
 DEFAULT_GMAIL_BATCH_URL = "https://gmail.googleapis.com/batch"
 DEFAULT_GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1"
@@ -316,22 +321,122 @@ def broker_send(args: list[str]) -> int:
         "sha256": expected_hash,
         "raw_b64": base64.b64encode(raw_message_bytes(tail)[0]).decode(),
     }
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(960)
-            conn.connect(BROKER_SOCKET)
-            conn.sendall(json.dumps(request).encode() + b"\n")
-            with conn.makefile("rb") as replies:
-                reply = json.loads(replies.readline() or b"{}")
-    except (OSError, ValueError) as exc:
-        die(f"mail send broker unavailable ({exc}); nothing was sent")
-    if reply.get("error"):
-        die(str(reply["error"]))
+    reply = broker_call(request, [], "nothing was sent")
     if "exit" not in reply:
         die("mail send broker returned no result; the outcome is uncertain, check Sent before any retry", code=75)
     sys.stdout.buffer.write(base64.b64decode(reply.get("stdout") or ""))
     sys.stdout.buffer.flush()
     sys.stderr.buffer.write(base64.b64decode(reply.get("stderr") or ""))
+    return int(reply["exit"])
+
+
+def broker_call(request: dict, fds: list[int], unavailable: str) -> dict:
+    """One JSON line (with fds) to the mail broker and its reply; a refusal exits here."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(BROKER_SOCKET)
+            line = json.dumps(request).encode() + b"\n"
+            sent = socket.send_fds(conn, [line], fds) if fds else 0
+            conn.sendall(line[sent:])
+            with conn.makefile("rb") as replies:
+                reply = json.loads(replies.readline() or b"{}")
+    except (OSError, ValueError) as exc:
+        die(f"mail send broker unavailable ({exc}); {unavailable}")
+    if reply.get("error"):
+        die(str(reply["error"]), code=int(reply.get("exit") or 64))
+    return reply
+
+
+def _drop_option(args: list[str], *names: str) -> list[str]:
+    out: list[str] = []
+    skip = False
+    for token in args:
+        if skip:
+            skip = False
+        elif token in names:
+            skip = True
+        elif not token.startswith(tuple(n + "=" for n in names if n.startswith("--"))):
+            out.append(token)
+    return out
+
+
+def _readable_file(value: str) -> int | None:
+    """An fd on value when it names a regular file this user can read."""
+    try:
+        fd = os.open(value, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        return fd
+    os.close(fd)
+    return None
+
+
+def _unique(directory: Path, name: str) -> Path:
+    """Like himalaya's download: name, else "stem (n).ext"."""
+    candidate = directory / name
+    stem, dot, ext = name.rpartition(".")
+    if not stem:
+        stem, dot, ext = name, "", ""
+    n = 0
+    while candidate.exists() and n < 1024:
+        n += 1
+        candidate = directory / f"{stem} ({n}){dot}{ext}"
+    return candidate
+
+
+def broker_run(args: list[str]) -> int:
+    """Run a read or draft write in the broker, as mailsend, on this process's stdio.
+
+    Files named in the arguments go along as fds (the broker copies them in under
+    their names); files the command writes (attachment download, -o/--output) come
+    back and are written here, as Sera.
+    """
+    argv = list(args)
+    clean = strip_globals(args)
+    dest_dir = None
+    if len(clean) > 1 and normalize(clean[0]) == "attachment" and normalize(clean[1]) == "download":
+        dirs = option_values(clean[2:], {"-d", "--dir"})
+        dest_dir = Path(dirs[-1]).expanduser() if dirs else Path.home() / "Downloads"
+        argv = _drop_option(argv, "-d", "--dir") + ["--dir", "."]
+    outputs: dict[str, Path] = {}
+    passed = set()
+    for i, token in enumerate(argv):
+        if token in {"-o", "--output"} and i + 1 < len(argv):
+            target = Path(argv[i + 1]).expanduser()
+            argv[i + 1] = target.name
+            outputs[target.name] = target
+            passed.add(i + 1)
+        elif token.startswith("--output="):
+            target = Path(token.split("=", 1)[1]).expanduser()
+            argv[i] = f"--output={target.name}"
+            outputs[target.name] = target
+            passed.add(i)
+    files: list[list] = []
+    fds = [0, 1, 2]
+    for i, token in enumerate(argv):
+        prefix, value = ("", token)
+        if token.startswith("--") and "=" in token:
+            prefix, value = token.split("=", 1)[0] + "=", token.split("=", 1)[1]
+        elif token.startswith("-"):
+            continue
+        if i in passed or ID_SHAPED.fullmatch(value) or (fd := _readable_file(value)) is None:
+            continue
+        fds.append(fd)
+        files.append([i, prefix])
+    request = {"op": "run", "argv": argv, "files": files, "write_approved": approved(WRITE_ENV)}
+    sys.stdout.flush()
+    reply = broker_call(request, fds, "nothing was run")
+    if "exit" not in reply:
+        die("mail broker returned no result", code=75)
+    for item in reply.get("files") or []:
+        name = Path(str(item.get("name") or "")).name
+        if name in {"", ".", ".."}:
+            continue
+        target = outputs.get(name) or _unique(dest_dir or Path.cwd(), name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(base64.b64decode(item.get("b64") or ""))
+        print(f"himalaya: wrote {target}", file=sys.stderr)
     return int(reply["exit"])
 
 
@@ -1077,13 +1182,16 @@ def main() -> None:
         print(f"himalaya: real binary missing or not executable: {REAL}", file=sys.stderr)
         raise SystemExit(127)
     clean = strip_globals(args)
-    if clean and normalize(clean[0]) == "batch-read":
-        raise SystemExit(run_batch_read(args))
-    kind = validate_policy(args)
+    batch = bool(clean) and normalize(clean[0]) == "batch-read"
+    kind = "read" if batch else validate_policy(args)
     require_authority(kind)
+    if not is_broker() and not HELP_FLAGS.intersection(args):
+        raise SystemExit(broker_send(args) if kind == "send" else broker_run(args))
+    if batch:
+        raise SystemExit(run_batch_read(args))
     stdin_data = None
-    if kind == "send" and not is_broker():
-        raise SystemExit(broker_send(args))
+    if kind == "send" and not approved(BROKER_SEND_ENV):
+        die("outbound runs only in the mail broker's send, after Danil's card approval")
     if kind == "send":
         family, path, tail = command_path(args)
         account, expected_from, account_policy, sender_policy = approved_sender(args)
