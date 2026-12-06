@@ -9,8 +9,9 @@ Public command policy:
   approval for that exact message, held by the mail broker (mail-broker.py);
 - run as Sera, the guard hands every command to the broker, which runs it
   again as `mailsend`, the only user that can read the provider credentials:
-  reads and draft writes at once (stdio and input files passed along, written
-  files copied back), a send only after it consumed the card approval;
+  reads and draft writes at once, with arguments only from the broker's closed
+  grammar (stdio passed along, --attach files as fds, downloads and -o/--output
+  written back here as Sera), a send only after it consumed the card approval;
 - destructive/provider-settings operations are absent from the permitted surface.
 
 The guard intentionally fails closed on unknown commands.
@@ -27,7 +28,6 @@ from pathlib import Path
 import pwd
 import re
 import socket
-import stat
 import subprocess
 import sys
 from typing import Iterable
@@ -46,7 +46,6 @@ ORTIE_CONFIG = os.environ.get("ORTIE_CONFIG", "/opt/data/.config/ortie/config.to
 BROKER_USER = "mailsend"
 BROKER_SEND_ENV = "HIMALAYA_BROKER_SEND"
 HELP_FLAGS = {"-h", "--help", "-V", "--version"}
-ID_SHAPED = re.compile(r"[A-Za-z0-9_-]+")
 BROKER_SOCKET = os.environ.get("HIMALAYA_BROKER_SOCKET", "/run/hermes-mail/broker.sock")
 DEFAULT_GMAIL_BATCH_URL = "https://gmail.googleapis.com/batch"
 DEFAULT_GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1"
@@ -137,8 +136,9 @@ def normalize(word: str) -> str:
     return ALIASES.get(low, low)
 
 
-def strip_globals(args: list[str]) -> list[str]:
-    out: list[str] = []
+def _command_indices(args: list[str]) -> list[int]:
+    """Where the tokens that are not global options (or their values) are."""
+    out: list[int] = []
     i = 0
     while i < len(args):
         token = args[i]
@@ -150,9 +150,13 @@ def strip_globals(args: list[str]) -> list[str]:
         if token in GLOBAL_FLAG_OPTS or token.startswith(GLOBAL_EQ_PREFIXES):
             i += 1
             continue
-        out.append(token)
+        out.append(i)
         i += 1
     return out
+
+
+def strip_globals(args: list[str]) -> list[str]:
+    return [args[i] for i in _command_indices(args)]
 
 
 def global_value(args: list[str], *names: str) -> str | None:
@@ -347,29 +351,19 @@ def broker_call(request: dict, fds: list[int], unavailable: str) -> dict:
     return reply
 
 
-def _drop_option(args: list[str], *names: str) -> list[str]:
-    out: list[str] = []
-    skip = False
-    for token in args:
-        if skip:
-            skip = False
-        elif token in names:
-            skip = True
-        elif not token.startswith(tuple(n + "=" for n in names if n.startswith("--"))):
-            out.append(token)
-    return out
-
-
-def _readable_file(value: str) -> int | None:
-    """An fd on value when it names a regular file this user can read."""
-    try:
-        fd = os.open(value, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError:
-        return None
-    if stat.S_ISREG(os.fstat(fd).st_mode):
-        return fd
-    os.close(fd)
-    return None
+def _take(args: list[str], *names: str) -> tuple[list[str], list[str]]:
+    """args without the options names (and their values), and those values."""
+    rest: list[str] = []
+    values: list[str] = []
+    tokens = iter(args)
+    for token in tokens:
+        if token in names:
+            values.append(next(tokens, ""))
+        elif token.startswith("--") and token.partition("=")[0] in names:
+            values.append(token.partition("=")[2])
+        else:
+            rest.append(token)
+    return rest, values
 
 
 def _unique(directory: Path, name: str) -> Path:
@@ -388,53 +382,41 @@ def _unique(directory: Path, name: str) -> Path:
 def broker_run(args: list[str]) -> int:
     """Run a read or draft write in the broker, as mailsend, on this process's stdio.
 
-    Files named in the arguments go along as fds (the broker copies them in under
-    their names); files the command writes (attachment download, -o/--output) come
-    back and are written here, as Sera.
+    The request is typed: the command words and the other arguments, which the broker
+    checks against its grammar; --attach files go as fds under their names; a download
+    or -o/--output comes back and is written here, as Sera, where the caller asked.
     """
-    argv = list(args)
     clean = strip_globals(args)
-    dest_dir = None
-    if len(clean) > 1 and normalize(clean[0]) == "attachment" and normalize(clean[1]) == "download":
-        dirs = option_values(clean[2:], {"-d", "--dir"})
-        dest_dir = Path(dirs[-1]).expanduser() if dirs else Path.home() / "Downloads"
-        argv = _drop_option(argv, "-d", "--dir") + ["--dir", "."]
-    outputs: dict[str, Path] = {}
-    passed = set()
-    for i, token in enumerate(argv):
-        if token in {"-o", "--output"} and i + 1 < len(argv):
-            target = Path(argv[i + 1]).expanduser()
-            argv[i + 1] = target.name
-            outputs[target.name] = target
-            passed.add(i + 1)
-        elif token.startswith("--output="):
-            target = Path(token.split("=", 1)[1]).expanduser()
-            argv[i] = f"--output={target.name}"
-            outputs[target.name] = target
-            passed.add(i)
-    files: list[list] = []
+    if normalize(clean[0]) == "batch-read":
+        command = ["batch-read"]
+    else:
+        family, path, _ = command_path(args)
+        command = [family, *path]
+    words = set(_command_indices(args)[: len(command)])
+    rest, attach = _take([t for i, t in enumerate(args) if i not in words], "--attach")
+    rest, outputs = _take(rest, "-o", "--output")
+    rest, dirs = _take(rest, "-d", "--dir") if command == ["attachment", "download"] else (rest, [])
     fds = [0, 1, 2]
-    for i, token in enumerate(argv):
-        prefix, value = ("", token)
-        if token.startswith("--") and "=" in token:
-            prefix, value = token.split("=", 1)[0] + "=", token.split("=", 1)[1]
-        elif token.startswith("-"):
-            continue
-        if i in passed or ID_SHAPED.fullmatch(value) or (fd := _readable_file(value)) is None:
-            continue
-        fds.append(fd)
-        files.append([i, prefix])
-    request = {"op": "run", "argv": argv, "files": files, "write_approved": approved(WRITE_ENV)}
+    for name in attach:
+        try:
+            fds.append(os.open(name, os.O_RDONLY | os.O_NONBLOCK))
+        except OSError as exc:
+            die(f"cannot read the attachment {name!r}: {exc.strerror}")
+    request = {
+        "op": "run", "command": command, "argv": rest, "attachments": [os.path.basename(a) for a in attach],
+        "output": bool(outputs), "write_approved": approved(WRITE_ENV),
+    }
     sys.stdout.flush()
     reply = broker_call(request, fds, "nothing was run")
     if "exit" not in reply:
         die("mail broker returned no result", code=75)
+    dest = Path(dirs[-1]).expanduser() if dirs else Path.home() / "Downloads"
     for item in reply.get("files") or []:
         name = str(item.get("name") or "")
         if name in {"", ".", ".."} or Path(name).name != name:
             print(f"himalaya: skipped a returned file with an unsafe name {name!r}", file=sys.stderr)
             continue
-        target = outputs.get(name) or _unique(dest_dir or Path.cwd(), name)
+        target = Path(outputs[-1]).expanduser() if outputs else _unique(dest, name)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(base64.b64decode(item.get("b64") or ""))
         print(f"himalaya: wrote {target}", file=sys.stderr)
@@ -766,6 +748,9 @@ def parse_batch_args(args: list[str]) -> tuple[str, str, list[str]]:
             fmt = token.split("=", 1)[1].lower()
             i += 1
             continue
+        if token == "--":
+            ids.extend(clean[i + 1:])
+            break
         if token.startswith("-"):
             die(f"unknown batch-read option {token!r}")
         ids.append(token)
@@ -1116,9 +1101,6 @@ def run_batch_read(args: list[str]) -> int:
     if account in {"gmail", "gmail-work"}:
         return gmail_batch_read(account, fmt, ids)
     forwarded = ["-a", account]
-    config = global_value(args, "-c", "--config")
-    if config:
-        forwarded[:0] = ["-c", config]
     if "--json" in args:
         forwarded.append("--json")
     return subprocess.run([REAL, *forwarded, "jmap", "email", "get", *ids]).returncode
