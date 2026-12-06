@@ -744,11 +744,13 @@ RUN chmod 0755 /tmp/pin-debian-snapshot.sh && /tmp/pin-debian-snapshot.sh && \
     fi && \
     rm -rf /var/lib/apt/lists/*
 # mailsend: the mail send broker's own user (s6 service mail-broker). It alone reads the
-# provider credentials, bind-mounted at /opt/mail-broker (mode 0700, outside the hermes-chowned
-# /opt/data), so Sera's uid can send mail only through the broker and a card approval.
+# provider credentials, bind-mounted at /opt/mail-broker (root:10050 0750, outside the
+# hermes-chowned /opt/data; the monolith's move-mail-credentials.sh chowns 0:10050), so Sera's
+# uid can send mail only through the broker and a card approval. Group id 10050 is explicit.
 RUN useradd -u 10000 -m -d /opt/data hermes && \
-    useradd --system -u 10050 -U -M -d /opt/mail-broker -s /usr/sbin/nologin mailsend && \
-    install -d -o mailsend -g mailsend -m 0700 /opt/mail-broker && \
+    groupadd --system -g 10050 mailsend && \
+    useradd --system -u 10050 -g mailsend -M -d /opt/mail-broker -s /usr/sbin/nologin mailsend && \
+    install -d -o root -g mailsend -m 0750 /opt/mail-broker && \
     mkdir -p /tmp/.X11-unix /tmp/hermes-runtime && \
     chmod 1777 /tmp/.X11-unix && chmod 0700 /tmp/hermes-runtime
 COPY --from=assembled_build /opt/hermes /opt/hermes
