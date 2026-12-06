@@ -13,18 +13,19 @@ on a unix socket:
   `himalaya`). Consumes the matching approval once, then runs the guard as
   mailsend, which checks the bytes against the sha256, the From header and the
   server-side draft before it sends.
-- run {argv, files, write_approved} with the caller's stdin, stdout and stderr
-  (and one fd per input file) passed as SCM_RIGHTS: every read and draft write.
-  Runs the guard as mailsend with the caller's stdio, in an empty work dir, so
-  output streams as before; input files are copied in under their own names and
-  files the command writes there come back in the reply. The guard as mailsend
-  refuses a send here (only `send` marks a consumed approval).
+- run {command, argv, attachments, output, write_approved} with the caller's stdin,
+  stdout and stderr (and one fd per attachment) passed as SCM_RIGHTS: every read and
+  draft write. The broker builds himalaya's argv from its closed grammar (GRAMMAR):
+  the command and each option must be on its list and each value must match its
+  type; anything else is refused. It runs the guard as mailsend on the caller's
+  stdio in an empty work dir: attachments go in as its own copies, downloads and
+  -o/--output go to files it names there and come back in the reply. The guard as
+  mailsend refuses a send here (only `send` marks a consumed approval).
 
 A script with Sera's uid can neither mint (its process is not the gateway) nor
-send directly (it cannot read the credentials), nor make the broker read a file
-Sera cannot: run refuses config/log/help options (also when their value is a file),
-absolute or `..` paths, `~` and the child's own variables, so a command names only
-the files Sera passed or the work dir.
+send directly (it cannot read the credentials), nor make the broker read or write
+a file of its choosing: no caller value reaches himalaya as a path or as an option
+the grammar does not list.
 """
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ from pathlib import Path
 import re
 import socket
 import socketserver
+import stat
 import struct
 import shutil
 import subprocess
@@ -48,6 +50,7 @@ from typing import Callable
 SOCKET = "/run/hermes-mail/broker.sock"
 HOME = "/opt/mail-broker"
 GUARD = "/usr/local/bin/himalaya"
+POLICY = f"{HOME}/.config/himalaya/guard-policy.json"
 TTL_SECONDS = 600
 SEND_TIMEOUT_SECONDS = 900
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
@@ -65,11 +68,6 @@ EXPIRED = (
 _ACCOUNT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{3,256}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_LONG_PREFIX = re.compile(r"--[a-z][a-z0-9-]*=")
-_VARIABLE = re.compile(r"\$(\{|[A-Za-z0-9_]+)")
-# himalaya reads its config (which can name token commands) and writes logs (which can
-# hold tokens) where these say; help and version make the guard skip its policy.
-_RUN_DENIED_OPTS = frozenset({"-c", "--config", "--log-level", "--log", "--log-file", "-h", "--help", "-V", "--version"})
 
 Key = tuple[str, str, str, str]
 
@@ -156,14 +154,12 @@ def child_env(**extra: str) -> dict[str, str]:
         "PATH": "/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin",
         "HOME": HOME,
         "XDG_CONFIG_HOME": f"{HOME}/.config",
-        "HIMALAYA_GUARD_POLICY": f"{HOME}/.config/himalaya/guard-policy.json",
+        "HIMALAYA_GUARD_POLICY": POLICY,
         "ORTIE_BIN": f"{HOME}/bin/ortie",
         "ORTIE_CONFIG": f"{HOME}/.config/ortie/config.toml",
         **extra,
     }
 
-
-_RUN_ENV_NAMES = frozenset(child_env()) | {WRITE_ENV}
 
 
 def run_guard(key: Key, raw: bytes) -> tuple[int, bytes, bytes]:
@@ -202,71 +198,193 @@ def _refuse(message: str) -> dict:
     return {"ok": False, "exit": 64, "error": message}
 
 
-def denied_option(token: str) -> str:
-    """The refusal when token is an option the broker never passes, even with its value as a file."""
-    name = token.split("=", 1)[0] if token.startswith("--") else "-c" if token.startswith("-c") else token
-    return f"{name[:20]} is not available through the mail broker" if name in _RUN_DENIED_OPTS else ""
+# --- run: the closed grammar of what a caller may ask himalaya for ------------------------------
+# Deny by default. The broker builds himalaya's argv itself: a command from GRAMMAR, options from
+# its list (each value matched by its type and passed as `--name=value`, so it is never read as
+# another option), positionals by type after `--`. No caller value is ever a path: attachments
+# come in as fds and go to himalaya as the broker's copies, downloads and -o/--output go to files
+# the broker names in its work dir and come back in the reply.
+
+_WORD = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"
+VALUE = {
+    "id": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,1023}"),
+    "number": re.compile(r"[0-9]{1,9}"),
+    "date": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9:.]{2,15}(Z|[+-][0-9]{2}:[0-9]{2})?)?"),
+    "word": re.compile(_WORD),  # enum values, flags, header names
+    "keyword": re.compile(r"\$?" + _WORD),
+    "mailbox": re.compile(r"(?!.*\.\.)[A-Za-z0-9_\[][A-Za-z0-9_ .&+()\[\]/-]{0,127}"),  # alias, name, label
+    "text": re.compile(r"[^\0]*"),  # free text: subject, body, addresses, search query
+}
 
 
-def unsafe_argument(token: str) -> str:
-    """Why the broker will not pass this argument to a command run as mailsend, or "".
-
-    mailsend can read the credentials, so an argument must not make himalaya read a
-    file the caller could not (it shell-expands `~` and `$VAR` in paths, and drops
-    literal `\\r` from a message argument before it reads it as a path), take its
-    config from elsewhere, or log (logs can carry tokens). Relative names resolve
-    in the empty work dir only mailsend can write.
-    """
-    if error := denied_option(token):
-        return error
-    values = [token]
-    if token.startswith("--") and "=" in token:
-        values.append(token.split("=", 1)[1])
-    elif token.startswith("-") and not token.startswith("--") and len(token) > 2:
-        values.append(token[2:])
-    for value in values + [v.replace("\\r", "") for v in values]:
-        if value.startswith(("/", "~")) or ".." in Path(value).parts:
-            return (
-                f"the path {value!r} cannot be read through the mail broker; "
-                "name a file you can read and the guard passes it along"
-            )
-        for match in _VARIABLE.finditer(value):
-            if match[1] == "{" or match[1] in _RUN_ENV_NAMES:
-                return f"{value!r} names a broker variable; write the value out"
-    return ""
+def _options(*specs: str) -> dict[str, tuple[str, str | None]]:
+    """{"-m": ("--mailbox", "mailbox"), "--mailbox": (...)} from "-m/--mailbox:mailbox"; no type = a flag."""
+    table: dict[str, tuple[str, str | None]] = {}
+    for spec in specs:
+        names, _, kind = spec.partition(":")
+        for name in names.split("/"):
+            table[name] = (names.split("/")[-1], kind or None)
+    return table
 
 
-def run_arguments(request: dict, fd_count: int) -> tuple[list[str], list[tuple[int, str]]]:
-    """argv and its input files [(argv index, `--opt=` prefix or "")] of a run request.
+GLOBAL_OPTIONS = _options("-a/--account:account", "--json")
+_MAILBOX = "-m/--mailbox:mailbox"
+_ENVELOPES = (_MAILBOX, "-p/--page:number", "-s/--page-size:number", "-w/--max-width:number", "-r/--recipient",
+              "--has-attachment")
+_COMPOSE = ("--from:text", "-t/--to:text", "--cc:text", "--bcc:text", "-s/--subject:text", "--body:text",
+            "--signature:text", "--save:mailbox")
+_REPLY = (*_COMPOSE, _MAILBOX, "-P/--posting-style:word", "-Q/--quote-headline:text")
+_MOVE = _options("-f/--from:mailbox", "-t/--to:mailbox")
+_FLAGS = _options(_MAILBOX, "-f/--flag:word")
+_JMAP_PAGE = ("--sort:word", "--desc", "-s/--page-size:number", "-p/--page:number")
+_GMAIL_LIST = ("-q/--query:text", "-s/--max-results:number", "--page-token:id", "--include-spam-trash")
+_LABELS = _options("--add-label:mailbox", "--remove-label:mailbox")
+_GET = _options("--format:word", "--header:word")
+_NONE = _options()
+# Command -> (options, positional types; a last type ending in * or + repeats). Every command is in
+# the guard's read or write tables; sends never come here (see handle_request), messages go on stdin.
+GRAMMAR: dict[tuple[str, ...], tuple[dict[str, tuple[str, str | None]], tuple[str, ...]]] = {
+    ("account", "list"): (_NONE, ()),
+    ("account", "check"): (_NONE, ()),
+    ("mailbox", "list"): (_options("--counts", "-w/--max-width:number"), ()),
+    ("envelope", "list"): (_options(*_ENVELOPES), ()),
+    ("envelope", "search"): (_options(*_ENVELOPES), ("text*",)),
+    ("message", "read"): (_options(_MAILBOX, "--raw"), ("id",)),
+    ("attachment", "list"): (_options(_MAILBOX, "-i/--inline"), ("id",)),
+    ("attachment", "download"): (_options(_MAILBOX), ("id", "id*")),
+    ("message", "move"): (_MOVE, ("id+",)),
+    ("message", "copy"): (_MOVE, ("id+",)),
+    ("message", "compose"): (_options(*_COMPOSE), ()),
+    ("message", "reply"): (_options(*_REPLY), ("id",)),
+    ("message", "forward"): (_options(*_REPLY), ("id",)),
+    ("message", "add"): (_FLAGS, ()),
+    ("flag", "add"): (_FLAGS, ("id+",)),
+    ("flag", "remove"): (_FLAGS, ("id+",)),
+    ("jmap", "mailbox", "get"): (_NONE, ("id+",)),
+    ("jmap", "mailbox", "query"): (_options("--parent-id:id", "--role:word", "--custom-role:word", "--name:text",
+                                            "--subscribed", "--has-any-role", *_JMAP_PAGE), ()),
+    ("jmap", "mailbox", "create"): (_options("--parent-id:id", "--subscribe"), ("text",)),
+    ("jmap", "mailbox", "update"): (_options("--name:text", "--parent-id:id", "--role:word", "--custom-role:word",
+                                             "--sort-order:number", "--subscribe", "--unsubscribe"), ("id",)),
+    ("jmap", "email", "get"): (_NONE, ("id+",)),
+    ("jmap", "email", "query"): (_options("-m/--mailbox:id", "--before:date", "--after:date", "--min-size:number",
+                                          "--max-size:number", "--has-keyword:keyword", "--not-keyword:keyword",
+                                          "--has-attachment", "--text:text", "--from:text", "--to:text",
+                                          "--subject:text", "--body:text", *_JMAP_PAGE), ()),
+    ("jmap", "email", "read"): (_options("--html"), ("id+",)),
+    ("jmap", "email", "export"): (_NONE, ("id",)),
+    ("jmap", "email", "parse"): (_NONE, ("id+",)),  # blob ids
+    ("jmap", "email", "update"): (_options("--add-keyword:keyword", "--remove-keyword:keyword",
+                                           "--keywords:keyword"), ("id+",)),
+    ("jmap", "email", "import"): (_options("--mailbox-id:id", "--keyword:keyword", "--received-at:date"), ()),
+    ("jmap", "thread", "get"): (_NONE, ("id+",)),
+    ("jmap", "identity", "get"): (_NONE, ("id*",)),
+    ("jmap", "submission", "get"): (_NONE, ("id+",)),
+    ("jmap", "submission", "query"): (_options("--undo-status:word", "--before:date", "--after:date",
+                                               "-s/--page-size:number", "-p/--page:number"), ()),
+    ("jmap", "vacation-response", "get"): (_NONE, ()),
+    ("gmail", "profile", "get"): (_NONE, ()),
+    ("gmail", "labels", "list"): (_NONE, ()),
+    ("gmail", "labels", "get"): (_NONE, ("id+",)),
+    ("gmail", "labels", "create"): (_NONE, ("text",)),
+    ("gmail", "labels", "update"): (_NONE, ("id", "text")),
+    ("gmail", "messages", "list"): (_options(*_GMAIL_LIST, "-l/--label:mailbox"), ()),
+    ("gmail", "messages", "get"): (_GET, ("id",)),
+    ("gmail", "messages", "modify"): (_LABELS, ("id",)),
+    ("gmail", "messages", "batch-modify"): (_LABELS, ("id+",)),
+    ("gmail", "attachments", "get"): (_NONE, ("id", "id")),
+    ("gmail", "drafts", "list"): (_options(*_GMAIL_LIST), ()),
+    ("gmail", "drafts", "get"): (_options("--format:word"), ("id",)),
+    ("gmail", "drafts", "create"): (_options("--thread-id:id"), ()),
+    ("gmail", "drafts", "update"): (_options("--thread-id:id"), ("id",)),
+    ("gmail", "threads", "list"): (_options(*_GMAIL_LIST, "-l/--label:mailbox"), ()),
+    ("gmail", "threads", "get"): (_GET, ("id",)),
+    ("gmail", "threads", "modify"): (_LABELS, ("id",)),
+    ("gmail", "history", "list"): (_options("--start-history-id:id", "--label-id:mailbox", "--history-type:word",
+                                            "-s/--max-results:number", "--page-token:id"), ()),
+    ("gmail", "settings", "send-as", "list"): (_NONE, ()),
+    ("gmail", "settings", "send-as", "get"): (_NONE, ("text",)),  # an address
+    ("batch-read",): (_options("--format:word"), ("id+",)),
+}
+ATTACHING = {("message", "compose"), ("message", "reply"), ("message", "forward")}
+DOWNLOAD = ("attachment", "download")
+OUTPUT = ("gmail", "attachments", "get")
 
-    Raises ValueError with the refusal.
-    """
-    argv = request.get("argv")
-    if not isinstance(argv, list) or not argv or not all(isinstance(t, str) and "\0" not in t for t in argv):
-        raise ValueError("run needs argv as a list of strings")
-    raw_files = request.get("files") or []
-    if not isinstance(raw_files, list) or len(raw_files) > MAX_RUN_FILES:
-        raise ValueError("run files must be a list of [argv index, prefix]")
-    if fd_count != 3 + len(raw_files):
-        raise ValueError("run needs stdin, stdout, stderr and one descriptor per file")
-    files: list[tuple[int, str]] = []
-    for item in raw_files:
-        if not (isinstance(item, list) and len(item) == 2 and isinstance(item[0], int) and isinstance(item[1], str)):
-            raise ValueError("run files must be a list of [argv index, prefix]")
-        index, prefix = item
-        if not 0 <= index < len(argv) or index in {i for i, _ in files}:
-            raise ValueError("run file index out of range")
-        if prefix and not _LONG_PREFIX.fullmatch(prefix) or not argv[index].startswith(prefix):
-            raise ValueError("run file prefix does not match its argument")
-        if os.path.basename(argv[index][len(prefix):]) in {"", ".", ".."}:
-            raise ValueError("run file has no name")
-        files.append((index, prefix))
-    taken = {i for i, _ in files}
-    for i, token in enumerate(argv):
-        # A file's own path becomes the broker's copy; its option name is checked all the same.
-        if error := (denied_option(token) if i in taken else unsafe_argument(token)):
-            raise ValueError(error)
-    return list(argv), files
+
+def policy_accounts() -> set[str]:
+    """The commissioned account names (the guard policy's); none when it cannot be read."""
+    try:
+        return set(json.loads(Path(POLICY).read_text())["accounts"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def _check(kind: str, value: str, what: str, accounts: set[str]) -> None:
+    if not (value in accounts if kind == "account" else VALUE[kind].fullmatch(value)):
+        raise ValueError(f"{what} {value[:60]!r} is not a valid {kind} for the mail broker")
+
+
+def parse_run(command: tuple[str, ...], argv: list[str], accounts: set[str]) -> tuple[list[str], list[str]]:
+    """The canonical options and the positionals of a run of command; ValueError names what is refused."""
+    name = " ".join(command)[:60]
+    if command not in GRAMMAR:
+        raise ValueError(f"{name!r} is not available through the mail broker")
+    table, types = GRAMMAR[command]
+    table = {**GLOBAL_OPTIONS, **table}
+    options: list[str] = []
+    positionals: list[str] = []
+    tokens = iter(argv)
+    for token in tokens:
+        if token == "--":
+            positionals.extend(tokens)
+        elif not token.startswith("-"):
+            positionals.append(token)
+        else:
+            option, eq, value = token.partition("=") if token.startswith("--") else (token, "", "")
+            if option not in table:
+                raise ValueError(f"{name} has no option {option[:40]!r} through the mail broker")
+            long, kind = table[option]
+            if kind is None:
+                if eq:
+                    raise ValueError(f"{long} takes no value")
+                options.append(long)
+                continue
+            if not eq and (value := next(tokens, None)) is None:
+                raise ValueError(f"{long} needs a value")
+            _check(kind, value, long, accounts)
+            options.append(f"{long}={value}")
+    fixed, repeat = (types[:-1], types[-1][:-1]) if types and types[-1][-1] in "*+" else (types, "")
+    least = len(fixed) + (1 if types and types[-1].endswith("+") else 0)
+    if len(positionals) < least or (not repeat and len(positionals) > len(fixed)):
+        usage = " ".join(types) or "no arguments"
+        raise ValueError(
+            f"{name} takes {usage} through the mail broker; a message goes on stdin, a file as --attach"
+        )
+    for n, value in enumerate(positionals):
+        _check(fixed[n] if n < len(fixed) else repeat, value, "argument", accounts)
+    return options, positionals
+
+
+def _strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(t, str) and "\0" not in t for t in value)
+
+
+def run_request(request: dict, fd_count: int) -> tuple[tuple[str, ...], list[str], list[str], list[str]]:
+    """(command, options, positionals, attachment names) of a run request; ValueError is the refusal."""
+    command, argv, names = request.get("command"), request.get("argv"), request.get("attachments") or []
+    if not (_strings(command) and command and _strings(argv)):
+        raise ValueError("run needs command and argv as lists of strings")
+    if not _strings(names) or len(names) > MAX_RUN_FILES or fd_count != 3 + len(names):
+        raise ValueError("run needs stdin, stdout, stderr and one descriptor per attachment")
+    command = tuple(command)
+    if names and command not in ATTACHING:
+        raise ValueError(f"{' '.join(command)[:60]} takes no attachments")
+    if any(n in {"", ".", ".."} or os.path.basename(n) != n for n in names):
+        raise ValueError("an attachment needs a plain file name")
+    if request.get("output") is True and command != OUTPUT:
+        raise ValueError(f"{' '.join(command)[:60]} writes no output file")
+    options, positionals = parse_run(command, argv, policy_accounts())
+    return command, options, positionals, names
 
 
 def handle_run(
@@ -274,19 +392,26 @@ def handle_run(
 ) -> dict:
     """Run one read or draft write as mailsend; the caller's fds are closed by the caller."""
     try:
-        argv, files = run_arguments(request, len(fds))
-    except ValueError as exc:
+        command, options, positionals, names = run_request(request, len(fds))
+        if any(not stat.S_ISREG(os.fstat(fd).st_mode) for fd in fds[3:]):
+            raise ValueError("an attachment must be a regular file")
+    except (ValueError, OSError) as exc:
         return _refuse(str(exc))
     try:
         with tempfile.TemporaryDirectory(prefix="mail-run-") as work:
             out = Path(work, "out")
             out.mkdir()
-            for n, (index, prefix) in enumerate(files):
-                target = Path(work, "in", str(n), os.path.basename(argv[index][len(prefix):]))
+            for n, name in enumerate(names):
+                target = Path(work, "in", str(n), name)
                 target.parent.mkdir(parents=True)
                 with open(fds[3 + n], "rb", closefd=False) as src, target.open("wb") as dst:
                     shutil.copyfileobj(src, dst)
-                argv[index] = prefix + str(target)
+                options.append(f"--attach={target}")
+            if command == DOWNLOAD:
+                options.append(f"--dir={out}")
+            if request.get("output") is True:
+                options.append(f"--output={out / 'attachment'}")
+            argv = [*command, *options, *(["--", *positionals] if positionals else [])]
             code = run(argv, fds[:3], out, request.get("write_approved") is True)
             written = [
                 {"name": p.name, "b64": base64.b64encode(p.read_bytes()).decode()}
@@ -406,7 +531,7 @@ def main(argv: list[str] | None = None) -> None:
     path = Path(parser.parse_args(argv).socket)
     path.unlink(missing_ok=True)
     server = Broker(str(path), Ledger(), _gateway_peer, run_guard)
-    path.chmod(0o666)  # any local user may ask; mint is checked per peer, send per approval, run per argument
+    path.chmod(0o666)  # any local user may ask; mint is checked per peer, send per approval, run per grammar
     server.serve_forever()
 
 
