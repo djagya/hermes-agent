@@ -162,6 +162,16 @@ def test_failure_with_only_an_operator_line_still_notifies():
     assert "OPERATOR" not in content
 
 
+def test_failing_script_notice_and_alert_tail_drop_operator_lines():
+    job = {"id": "j", "name": "n", "no_agent": True, "alert_after_consecutive_failures": 1,
+           "failure_streak": 0}
+    error = "Script exited with code 1\nstderr:\nboom: bad token\nstdout:\nOPERATOR: Gmail login expired"
+    content, *_ = sched._compose_run_delivery(
+        job, success=False, error=error, final_response="", output_file=None)
+    assert "boom: bad token" in content
+    assert "OPERATOR" not in content
+
+
 def _run_delivery(response: str, tmp_path):
     job = {"id": "opjob", "name": "op", "deliver": "telegram:123"}
     d = sched._RunDelivery(job=job, success=True, error=None)
