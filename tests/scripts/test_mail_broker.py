@@ -282,8 +282,9 @@ def test_the_s6_service_runs_the_broker_as_mailsend(tmp_path):
     assert done.returncode == 0, done.stderr
     calls = log.read_text().splitlines()
     assert "install -d -o mailsend -g mailsend -m 0755 /run/hermes-mail" in calls
-    assert calls[-1] == (
-        "s6-setuidgid mailsend /opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker"
+    assert calls[-1] == (  # its own HOME and -I: nothing Sera can write is imported
+        "s6-setuidgid mailsend env HOME=/opt/mail-broker /opt/hermes/.venv/bin/python3 -I "
+        "/usr/local/libexec/hermes-mail-broker"
     )
     assert (ROOT / "docker/user-bundles.d/user/contents.d/mail-broker").exists()
 
@@ -300,6 +301,10 @@ def test_the_s6_service_runs_the_broker_as_mailsend(tmp_path):
         "/opt/mail-broker/tokens/fastmail-jmap.token", "--attach=/opt/mail-broker/x", "-o/tmp/x",
         "~/tokens/x", "~mailsend/x", "../x", "a/../../opt/mail-broker/x",
         "$HOME/tokens/x", "--body-file=$ORTIE_CONFIG", "${HOME}", "${seen:-/opt/mail-broker/x}",
+        # himalaya drops a literal \\r from a message argument before it reads it as a path
+        "\\r/opt/mail-broker/tokens/x", "\\r~/tokens/x", "$\\rHOME/tokens/x",
+        # help and version make the guard skip its policy
+        "-h", "--help", "-V", "--version",
     ],
 )
 def test_run_refuses_an_argument_that_reaches_past_the_caller(token):
@@ -326,6 +331,8 @@ def test_run_passes_ordinary_arguments(token):
         ({"argv": ["message", "add", "--attach=d.eml"], "files": [[2, "-x="]]}, 4, "prefix"),
         ({"argv": ["message", "add", "dir/.."], "files": [[2, ""]]}, 4, "no name"),
         ({"argv": ["message", "add", "--config=x"]}, 3, "not available"),
+        ({"argv": ["account", "check", "--config=x.toml"], "files": [[2, "--config="]]}, 4, "--config is not"),
+        ({"argv": ["account", "check", "--log-file=x"], "files": [[2, "--log-file="]]}, 4, "--log-file is not"),
     ],
 )
 def test_malformed_run_requests_are_refused(request_, fd_count, error):
@@ -520,3 +527,55 @@ def test_a_path_sera_cannot_read_is_refused_end_to_end(run_broker, tmp_path):
     done = _guard(sock, "-a", "fastmail", "message", "add", "-m", "drafts", str(secret), cwd=tmp_path,
                   HIMALAYA_WRITE_APPROVED="1")
     assert done.returncode == 64 and "cannot be read through the mail broker" in done.stderr
+
+
+@pytest.mark.parametrize("args", [["--config=caller.toml"], ["-c", "caller.toml"]])
+def test_a_config_file_sera_can_read_is_still_refused_end_to_end(run_broker, tmp_path, args):
+    """A himalaya config can name token commands, which would run as mailsend with the credentials."""
+    sock, _ = run_broker
+    (tmp_path / "caller.toml").write_text('[accounts.x.jmap.auth.bearer.command]\nraw = "sh -c id"\n')
+    done = _guard(sock, *args, "account", "check", cwd=tmp_path)
+    assert done.returncode == 64 and "is not available through the mail broker" in done.stderr
+    assert done.stdout == ""  # the command never ran
+
+
+def _run_raw(sock: str, argv: list[str], tmp_path: Path) -> dict:
+    """A run request written straight to the socket, as any Sera-uid process can."""
+    with (tmp_path / "out").open("wb") as out, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.connect(sock)
+        line = json.dumps({"op": "run", "argv": argv, "files": []}).encode() + b"\n"
+        conn.sendall(line[socket.send_fds(conn, [line], [0, out.fileno(), out.fileno()]):])
+        with conn.makefile("rb") as replies:
+            return json.loads(replies.readline())
+
+
+HELP_SEND = ["-a", "gmail", "gmail", "messages", "send", "--", "From: a@example.com\r\nTo: b@example.com\r\n\r\nx", "-h"]
+
+
+def test_a_help_flag_does_not_carry_a_send_past_the_broker_end_to_end(run_broker, tmp_path):
+    sock, _ = run_broker
+    reply = _run_raw(sock, HELP_SEND, tmp_path)
+    assert reply["ok"] is False and "-h is not available through the mail broker" in reply["error"]
+    assert (tmp_path / "out").read_bytes() == b""  # the command never ran
+
+
+def test_the_guard_as_mailsend_checks_its_policy_despite_a_help_flag(monkeypatch, capsys):
+    guard = _guard_module(monkeypatch, broker_user=True)
+    monkeypatch.delenv("HIMALAYA_BROKER_SEND", raising=False)
+    monkeypatch.setattr(sys, "argv", ["himalaya", *HELP_SEND])
+    with pytest.raises(SystemExit) as done:
+        guard.main()
+    assert done.value.code == 64
+    assert "only in the mail broker's send" in capsys.readouterr().err
+
+
+def test_a_returned_file_name_that_is_not_a_plain_name_is_not_written(monkeypatch, tmp_path, capsys):
+    """himalaya sanitises attachment names itself; the client still writes only plain names."""
+    guard = _guard_module(monkeypatch, broker_user=False)
+    files = [{"name": n, "b64": base64.b64encode(b"x").decode()} for n in ("../x", "sub/y", "ok.pdf")]
+    monkeypatch.setattr(guard, "broker_call", lambda request, fds, unavailable: {"exit": 0, "files": files})
+    downloads = tmp_path / "dl" / "in"
+    assert guard.broker_run(["-a", "fastmail", "attachment", "download", "M1", "--dir", str(downloads)]) == 0
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()) == ["dl/in/ok.pdf"]
+    err = capsys.readouterr().err
+    assert "unsafe name '../x'" in err and "unsafe name 'sub/y'" in err

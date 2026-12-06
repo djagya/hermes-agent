@@ -430,8 +430,9 @@ def broker_run(args: list[str]) -> int:
     if "exit" not in reply:
         die("mail broker returned no result", code=75)
     for item in reply.get("files") or []:
-        name = Path(str(item.get("name") or "")).name
-        if name in {"", ".", ".."}:
+        name = str(item.get("name") or "")
+        if name in {"", ".", ".."} or Path(name).name != name:
+            print(f"himalaya: skipped a returned file with an unsafe name {name!r}", file=sys.stderr)
             continue
         target = outputs.get(name) or _unique(dest_dir or Path.cwd(), name)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1124,7 +1125,8 @@ def run_batch_read(args: list[str]) -> int:
 
 
 def validate_policy(args: list[str]) -> str:
-    if any(a in {"-h", "--help", "-V", "--version"} for a in args):
+    # Help runs locally as Sera; as mailsend it is no shortcut past the policy.
+    if not is_broker() and HELP_FLAGS.intersection(args):
         return "read"
     family, path, tail = command_path(args)
 

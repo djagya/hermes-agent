@@ -8,4 +8,5 @@
 set -e
 [ "$(id -u)" = 0 ] || exec sleep infinity
 install -d -o mailsend -g mailsend -m 0755 /run/hermes-mail
-exec s6-setuidgid mailsend /opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker
+# Its own HOME and -I: no Sera-writable dir, user site-packages or PYTHON* variable loads.
+exec s6-setuidgid mailsend env HOME=/opt/mail-broker /opt/hermes/.venv/bin/python3 -I /usr/local/libexec/hermes-mail-broker
