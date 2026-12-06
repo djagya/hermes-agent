@@ -5,7 +5,11 @@
 Public command policy:
 - reads are allowed;
 - mailbox/draft writes require HIMALAYA_WRITE_APPROVED=1;
-- outbound requires a verified server-side draft plus HIMALAYA_SEND_APPROVED=1;
+- outbound requires a verified server-side draft plus Danil's one-time card
+  approval for that exact message, held by the mail send broker
+  (mail-broker.py): run as Sera, the guard hands a send to the broker; the
+  broker runs it again as `mailsend`, the only user that can read the
+  provider credentials, and only then does the guard send;
 - destructive/provider-settings operations are absent from the permitted surface.
 
 The guard intentionally fails closed on unknown commands.
@@ -19,7 +23,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
+import socket
 import subprocess
 import sys
 from typing import Iterable
@@ -29,13 +35,14 @@ from urllib.request import Request, urlopen
 
 REAL = os.environ.get("HIMALAYA_REAL_BIN", "/usr/local/bin/himalaya.real")
 WRITE_ENV = "HIMALAYA_WRITE_APPROVED"
-SEND_ENV = "HIMALAYA_SEND_APPROVED"
 APPROVED_FROM_ENV = "HIMALAYA_APPROVED_FROM"
 APPROVED_HASH_ENV = "HIMALAYA_APPROVED_MESSAGE_SHA256"
 APPROVED_DRAFT_ENV = "HIMALAYA_APPROVED_DRAFT_ID"
 POLICY_PATH = Path(os.environ.get("HIMALAYA_GUARD_POLICY", "/opt/data/.config/himalaya/guard-policy.json"))
 ORTIE = os.environ.get("ORTIE_BIN", "/opt/data/.local/bin/ortie")
 ORTIE_CONFIG = os.environ.get("ORTIE_CONFIG", "/opt/data/.config/ortie/config.toml")
+BROKER_USER = "mailsend"
+BROKER_SOCKET = os.environ.get("HIMALAYA_BROKER_SOCKET", "/run/hermes-mail/broker.sock")
 DEFAULT_GMAIL_BATCH_URL = "https://gmail.googleapis.com/batch"
 DEFAULT_GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1"
 GMAIL_BATCH_URL = os.environ.get("HIMALAYA_GMAIL_BATCH_URL", DEFAULT_GMAIL_BATCH_URL)
@@ -279,8 +286,53 @@ def validate_shared(action: str, tokens: list[str]) -> str:
 def require_authority(kind: str) -> None:
     if kind == "write" and not approved(WRITE_ENV):
         die(f"mailbox/draft write requires {WRITE_ENV}=1 for this exact command")
-    if kind == "send" and not approved(SEND_ENV):
-        die(f"outbound requires {SEND_ENV}=1 for this exact command")
+
+
+def is_broker() -> bool:
+    """True when the mail send broker runs this guard (as its own user)."""
+    try:
+        return os.geteuid() == pwd.getpwnam(BROKER_USER).pw_uid
+    except KeyError:
+        return False
+
+
+def broker_send(args: list[str]) -> int:
+    """Hand a send to the broker, which sends only a message Danil approved on the card."""
+    _, _, tail = command_path(args)
+    account = global_value(args, "-a", "--account")
+    if not account:
+        die("outbound requires an explicit -a/--account")
+    sender = os.environ.get(APPROVED_FROM_ENV, "").strip()
+    if not sender:
+        die(f"outbound requires {APPROVED_FROM_ENV}=<approved address>")
+    expected_hash = os.environ.get(APPROVED_HASH_ENV, "").strip().lower()
+    if not expected_hash:
+        die(f"outbound requires {APPROVED_HASH_ENV}=<approved RFC 5322 SHA-256>")
+    request = {
+        "op": "send",
+        "account": account,
+        "draft_id": approved_draft_id(),
+        "from": sender,
+        "sha256": expected_hash,
+        "raw_b64": base64.b64encode(raw_message_bytes(tail)[0]).decode(),
+    }
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(960)
+            conn.connect(BROKER_SOCKET)
+            conn.sendall(json.dumps(request).encode() + b"\n")
+            with conn.makefile("rb") as replies:
+                reply = json.loads(replies.readline() or b"{}")
+    except (OSError, ValueError) as exc:
+        die(f"mail send broker unavailable ({exc}); nothing was sent")
+    if reply.get("error"):
+        die(str(reply["error"]))
+    if "exit" not in reply:
+        die("mail send broker returned no result; the outcome is uncertain, check Sent before any retry", code=75)
+    sys.stdout.buffer.write(base64.b64decode(reply.get("stdout") or ""))
+    sys.stdout.buffer.flush()
+    sys.stderr.buffer.write(base64.b64decode(reply.get("stderr") or ""))
+    return int(reply["exit"])
 
 
 def load_policy() -> dict:
@@ -1030,6 +1082,8 @@ def main() -> None:
     kind = validate_policy(args)
     require_authority(kind)
     stdin_data = None
+    if kind == "send" and not is_broker():
+        raise SystemExit(broker_send(args))
     if kind == "send":
         family, path, tail = command_path(args)
         account, expected_from, account_policy, sender_policy = approved_sender(args)

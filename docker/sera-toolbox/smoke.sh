@@ -290,7 +290,7 @@ case "$himalaya_ver" in
   *v2.0.0*) echo "OK himalaya $himalaya_ver" ;;
   *) echo "BAD himalaya version: $himalaya_ver" >&2; fail=1 ;;
 esac
-unset HIMALAYA_WRITE_APPROVED HIMALAYA_SEND_APPROVED || true
+unset HIMALAYA_WRITE_APPROVED || true
 if himalaya_out="$(himalaya message move 1 --to INBOX 2>&1)"; then
   echo "himalaya write must refuse without HIMALAYA_WRITE_APPROVED=1: $himalaya_out" >&2
   fail=1
@@ -300,6 +300,35 @@ else
     *) echo "BAD himalaya write refusal: $himalaya_out" >&2; fail=1 ;;
   esac
 fi
+
+# Mail send broker: its user and boot service exist, and a running broker refuses a
+# send that has no card approval (the old HIMALAYA_SEND_APPROVED=1 path included).
+if ! id mailsend >/dev/null 2>&1 \
+   || [ ! -x /etc/s6-overlay/s6-rc.d/mail-broker/run ] \
+   || [ ! -e /etc/s6-overlay/user-bundles.d/user/contents.d/mail-broker ]; then
+  echo "BAD mail-broker: mailsend user or s6 service missing" >&2
+  fail=1
+fi
+broker_dir="$(mktemp -d)"
+/opt/hermes/.venv/bin/python3 /usr/local/libexec/hermes-mail-broker --socket "$broker_dir/b.sock" &
+broker_pid=$!
+for _ in $(seq 50); do [ -S "$broker_dir/b.sock" ] && break; sleep 0.1; done
+printf 'From: a@example.com\r\nTo: b@example.com\r\nSubject: s\r\n\r\nx\r\n' > "$broker_dir/m.eml"
+zero_sha=0000000000000000000000000000000000000000000000000000000000000000
+if send_out="$(HIMALAYA_BROKER_SOCKET="$broker_dir/b.sock" HIMALAYA_SEND_APPROVED=1 \
+    HIMALAYA_APPROVED_DRAFT_ID=M123abc HIMALAYA_APPROVED_FROM=a@example.com \
+    HIMALAYA_APPROVED_MESSAGE_SHA256="$zero_sha" \
+    himalaya -a fastmail message send -- "$broker_dir/m.eml" 2>&1)"; then
+  echo "himalaya send must refuse without a card approval: $send_out" >&2
+  fail=1
+else
+  case "$send_out" in
+    *"no card approval for this exact message"*) echo "OK himalaya send refused without a card approval" ;;
+    *) echo "BAD himalaya send refusal: $send_out" >&2; fail=1 ;;
+  esac
+fi
+kill "$broker_pid" 2>/dev/null || true
+rm -rf "$broker_dir"
 
 # Downloaded CLIs: file(1) + --version, not --version alone.
 for name in gh op; do
