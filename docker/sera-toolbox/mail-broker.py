@@ -161,14 +161,19 @@ def canonical_sha256(raw: bytes) -> str:
     return hashlib.sha256(re.sub(rb"(?<!\r)\n", b"\r\n", raw)).hexdigest()
 
 
+def _one_line(value: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f\u0085\u2028\u2029]", " ", value)
+
+
 def card_text(key: Key, raw: bytes) -> str:
     """What the owner approves: the message as the provider will get it (ValueError: unreadable headers)."""
     account, draft_id, _, sha256 = key
     try:
         message = BytesParser(policy=email_policy).parsebytes(raw)
         repeated = [name for name in ("From", "To", "Cc", "Bcc", "Subject") if len(message.get_all(name) or []) > 1]
-        headers = {name: str(message.get(name) or "") for name in ("From", "To", "Cc", "Bcc", "Subject")}
-        attachments = [str(part.get_filename()) for part in message.iter_attachments() if part.get_filename()]
+        # one card line per header: a decoded line break or control character must not fake another line
+        headers = {name: _one_line(str(message.get(name) or "")) for name in ("From", "To", "Cc", "Bcc", "Subject")}
+        attachments = [_one_line(str(part.get_filename())) for part in message.iter_attachments() if part.get_filename()]
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
     if repeated:  # the card would show only the first of them

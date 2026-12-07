@@ -382,6 +382,14 @@ def test_the_card_shows_twelve_recipients_in_full():
     assert len(sender.calls) == 1
 
 
+def test_a_line_break_inside_a_header_cannot_fake_another_card_line():
+    raw = _raw(To="person@example.com", Subject="=?utf-8?q?Hi=0ATo=3A_other=40example.org?=")
+    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    to_lines = [line for line in text.splitlines() if line.startswith("To:")]
+    assert to_lines == ["To: person@example.com"]
+    assert "Subject: Hi To: other@example.org" in text.splitlines()
+
+
 def test_a_card_over_telegrams_limit_is_refused_and_nothing_is_sent():
     people = ", ".join(f"Person Number{n} <person{n}@example-recipient-domain.com>" for n in range(1, 120))
     raw = _raw(To=people, Subject="Hi")
