@@ -11,7 +11,7 @@ result, a log line or an error. It is registered like any pure-digit vault value
 masked for 15 minutes, never an exact mask), and the filling task's browser results keep masking runs of its length
 outside currency amounts until the task's browser cleanup (agent/redact_vault.py). A card security code (a card
 field anywhere on the page, or card words in the field's own text), a postal code, a one-time code and a password
-are never taken. A NEW PIN is made only when the field's own text says the customer chooses it here
+are never taken. A NEW PIN is made only when the field's own label says the customer chooses it here
 (:func:`may_create_pin`); any other PIN field gets the item's saved PIN or nothing. For 15 minutes after the fill (and
 while the filling task holds its PIN mask), every task of the profile gets no screenshot image: browser_exec, browser_cdp
 captures and the desktop capture refuse or withhold it. Non-bank accounts only, like reset_password.
@@ -45,19 +45,15 @@ _PASSWORD = re.compile(r"\w*(?:password|passwort|kennwort|passphrase)")
 _POSTAL = re.compile(r"\b(?:postleitzahl|plz|zip|postal\w*|post\s*code|pin\s*code)\b")
 _ADDRESS_AUTOCOMPLETE = ("postal-code", "street-address", "address-line1", "address-line2", "address-line3",
                          "address-level1", "address-level2", "country", "country-name")
-# On the PIN field's own text (accents folded): the customer chooses the code here, in present-tense or imperative
+# On the PIN field's own label (accents folded): the customer chooses the code here, in present-tense or imperative
 # words. Past or held wording ("Ihre bei der Registrierung gewählte PIN", "festgelegt", "the PIN you set") matches none.
-_CHOOSE_ANYWHERE = re.compile(          # counts in the label and in the aria-describedby hint
+_CHOOSE_HERE = re.compile(
     r"\bwahlbar\w*|\bwunsch\s*(?:\w*kennzahl|pin|code)\b"                     # "frei wählbare", Wunschkennzahl, Wunsch-PIN
     r"|\bfestlegen\b|\blegen\s+sie\s+(?:\w+\s+){0,6}?fest\b"                   # "(legen Sie ...) fest(legen)"
-    r"|\bvergeben\s+sie\b|\b(?:kennzahl|pin)\s+(?:wahlen|vergeben)\b"           # "vergeben Sie", "Kennzahl wählen"
+    r"|\bvergeben\s+sie\b|\bwahlen\s+sie\b|\b(?:kennzahl|pin)\s+(?:wahlen|vergeben)\b"
+    r"|\bneue[nr]?\s+(?:\w*kennzahl|\w*pin)\b|\bnew\s+(?:\w+\s+)?pin\b"
     r"|\b(?:choose|create|set|pick)\s+(?:up\s+)?(?:(?:a|an|your)\s+(?:new\s+)?(?:\d+\s+digit\s+)?(?:\w+\s+)?"
     r"(?:pin|code)|pin)\b")                                                      # "Create a PIN", "Set PIN"
-# Only in the label itself: a hint beside a sign-in field says "wählen Sie 'PIN vergessen'" or "request a new PIN".
-_CHOOSE_IN_LABEL = re.compile(r"\bwahlen\s+sie\b|\bneue[nr]?\s+(?:\w*kennzahl|\w*pin)\b|\bnew\s+(?:\w+\s+)?pin\b")
-# Text that sends the customer elsewhere to get or reset the code: it is no evidence in the label or the hint.
-_ELSEWHERE = re.compile(r"\bforgot\w*|\bvergessen\w*|\banfordern\b|\brequest\w*|\breset\b|\bzurucksetzen\b"
-                        r"|\w*portal\b|\bapp\b|\bvertragsabschluss\b|\bbei\s+der\b")
 _DIGIT_PATTERN = re.compile(r"\^?(?:\\d|\[0-9\])\{(\d{1,2})(,(\d{0,2}))?\}\$?")
 
 # Why no field was taken (``reason``): the code-like fields the page has instead.
@@ -130,14 +126,15 @@ def choose_pin_field(controls: list[LoginControl]) -> tuple[Optional[LoginContro
     return None, next((r for r in REASONS[1:-1] if r in found), "no_pin_field")
 
 
-def may_create_pin(field: LoginControl) -> bool:
-    """Whether set_pin may make a NEW PIN for the PIN ``field``: its own text (``label``: labels, aria-label and
-    -labelledby, placeholder, title; plus its aria-describedby text) says the customer chooses the code here (a hint
-    that sends the customer to a portal, an app or "forgot" never counts). The form around it, its links, headings
-    and the page never count. Any other PIN field asks for the one the user already
+def may_create_pin(field: LoginControl, others: list[LoginControl]) -> bool:
+    """Whether set_pin may make a NEW PIN for the PIN ``field``: only its own label (labels, aria-label and
+    -labelledby, placeholder, title) says the customer chooses the code here, and no other control in its form (the
+    page, for a formless input) is a sign-in field (autocomplete ``username`` or ``current-password``). Hint text,
+    links, headings and the page's wording never count. Any other PIN field asks for the one the user already
     has: only the item's saved PIN may go there, since a new one would lock the user out."""
-    label, text = _normalize_text(field.label), _normalize_text(f"{field.label} {field.described}")
-    return not _ELSEWHERE.search(text) and bool(_CHOOSE_ANYWHERE.search(text) or _CHOOSE_IN_LABEL.search(label))
+    sign_in = any(o is not field and o.form_index == field.form_index
+                  and {"username", "current-password"} & set(o.autocomplete.lower().split()) for o in others)
+    return not sign_in and bool(_CHOOSE_HERE.search(_normalize_text(field.label)))
 
 
 def _refuse(error_type: str, error: str, **extra: Any) -> str:
@@ -232,7 +229,7 @@ def set_pin(handle: str, task_id: Optional[str], *, label: str = "", rotate: boo
         return _refuse("pin_field_not_found", _NOT_FOUND[reason] + _NOTHING, reason=reason)
     if account._inspected_origin(field) != origin:
         return _refuse("origin_changed", "The page left the site this call was bound to before it was read." + _NOTHING)
-    create = may_create_pin(field)
+    create = may_create_pin(field, controls)
     if not create:
         try:
             held = bool(handle) and not rotate and backend.customer_pin(handle) is not None
@@ -297,7 +294,7 @@ def _saved_pin(backend: Any, handle: str, origin: str, label: str, length: int, 
 
 
 def _identity(c: LoginControl) -> tuple:
-    return (c.name, c.label, c.described, c.type, c.autocomplete, c.form_index, c.max_length, c.pattern, c.page_url,
+    return (c.name, c.label, c.type, c.autocomplete, c.form_index, c.max_length, c.pattern, c.page_url,
             c.form_action)
 
 

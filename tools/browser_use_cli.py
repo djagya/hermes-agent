@@ -536,10 +536,10 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
         return None
 
 
-def _fresh_screenshots(stdout: str, since: float) -> list[str]:
-    """The screenshot paths printed during this exec that exist and were written after the exec started."""
+def _fresh_screenshots(output: str, since: float) -> list[str]:
+    """The screenshot paths printed (stdout or stderr) during this exec that exist and were written since it started."""
     fresh = []
-    for path in dict.fromkeys(_IMAGE_PATH_RE.findall(stdout or "")):
+    for path in dict.fromkeys(_IMAGE_PATH_RE.findall(output)):
         try:
             if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
                 fresh.append(path)
@@ -1505,7 +1505,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if managed and (_VAULT_ROUTES.get(task_id or "default") or {}).get("error"):
         result["supervisor"] = _SUPERVISOR_UNAVAILABLE_NOTE
     _apply_control_capture_refusal(result, managed)
-    return _with_screenshot(result, _fresh_screenshots(proc.stdout, started), task_id)
+    return _with_screenshot(result, _fresh_screenshots(f"{proc.stdout or ''}\n{proc.stderr or ''}", started), task_id)
 
 
 _HEADER_BASE = (

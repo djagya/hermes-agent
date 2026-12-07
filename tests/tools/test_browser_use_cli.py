@@ -748,6 +748,21 @@ class TestNativeScreenshots:
         finally:
             clear_vault_redaction_values()
 
+    def test_a_screenshot_path_printed_only_to_stderr_is_deleted_and_leaves_the_result(self, tmp_path, monkeypatch):
+        # vault-pin r9: a traceback or a print(..., file=sys.stderr) quoting the path leaves no reachable file
+        from agent.redact_vault import clear_vault_redaction_values
+
+        shot = self._shot(tmp_path)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\necho "saved {shot}" >&2\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        self._fill_pin(monkeypatch)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task"))
+            assert not os.path.exists(shot) and shot not in json.dumps(held) and "screenshot_path" not in held
+            assert "saved [screenshot withheld" in held["stderr"] and "screenshot_withheld" in held
+        finally:
+            clear_vault_redaction_values()
+
     def test_a_screenshot_stays_and_keeps_its_path_in_another_profile(self, tmp_path, monkeypatch):
         from agent import redact_vault
 

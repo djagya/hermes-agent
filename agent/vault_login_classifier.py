@@ -264,8 +264,6 @@ class LoginControl:
     search: bool = False
     # The input's ``pattern`` attribute (set_pin reads a digits-only length from it), "" without one.
     pattern: str = ""
-    # The text of the input's aria-describedby targets (set_pin reads a "choose your PIN" hint there), "" without.
-    described: str = ""
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> LoginControl:
@@ -292,7 +290,6 @@ class LoginControl:
             readonly=raw.get("readonly") is True,
             search=raw.get("search") is True,
             pattern=str(raw.get("pattern") or "")[:200],
-            described=str(raw.get("describedBy") or "")[:500],
         )
 
 
@@ -1379,11 +1376,10 @@ _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
     const style = getComputedStyle(element);
     if (style.display === "none" || style.visibility === "hidden" || element.getClientRects().length === 0) return [];
     const labels = element.labels ? Array.from(element.labels, (l) => l.textContent || "") : [];
-    const idsText = (attr) => (element.getAttribute(attr) || "")
+    const ariaText = (element.getAttribute("aria-labelledby") || "")
       .split(/\\s+/).filter(Boolean)
       .map((id) => { const r = element.getRootNode(); const n = (r.getElementById ? r.getElementById(id) : null) || document.getElementById(id); return n ? (n.textContent || "") : ""; })
       .join(" ");
-    const ariaText = idsText("aria-labelledby");
     const resolvedFormIndex = element.form ? forms.indexOf(element.form) : -1;
     return [{
       autocomplete: element.autocomplete || "",
@@ -1410,7 +1406,6 @@ _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
       readonly: element.readOnly === true,
       search: search(element),
       pattern: element.getAttribute("pattern") || "",
-      describedBy: idsText("aria-describedby"),
     }];
   });
   return JSON.stringify(out);
