@@ -108,9 +108,11 @@ class TestVaultRedactionByAudience:
         finally:
             redact.clear_vault_redaction_values()
 
-    def test_a_lasting_customer_pin_keeps_its_length_mask_for_the_life_of_the_process(self, monkeypatch):
-        # set_pin (D-1989 a): a PIN the site keeps is no 15-minute login code. Every audience that masks digits
-        # still masks it at t+901 s and a day on; an ordinary login value beside it still lapses.
+    def test_a_lasting_customer_pin_keeps_an_exact_mask_while_its_length_mask_lapses(self, monkeypatch):
+        # set_pin (D-1989 a): a PIN the site keeps is no 15-minute login code. At t+0 every 4-digit run is dotted
+        # (the usual length mask); at t+901 s and a day on only the PIN's own digits are, in every audience that
+        # masks digits, and a year or a price of the same length reads as written. An ordinary login value beside
+        # it lapses completely.
         from agent import redact, redact_vault
 
         clock = [1000.0]
@@ -119,12 +121,52 @@ class TestVaultRedactionByAudience:
             redact.clear_vault_redaction_values()
             redact.register_vault_redaction_value("4711", lasting=True)
             redact.register_vault_redaction_value("90210")
-            for elapsed in (0.0, redact_vault.LOGIN_MASK_S + 1, 86400.0):
+            for elapsed in (0.0, redact_vault.LOGIN_MASK_S - 1, redact_vault.LOGIN_MASK_S + 1, 86400.0):
                 clock[0] = 1000.0 + elapsed
+                lapsed = elapsed > redact_vault.LOGIN_MASK_S
                 for audience in ("model", "browser", "log"):
                     assert redact.redact_registered_vault_values("pin 4711 end", audience=audience) == "pin •••• end"
-                expected = "zip •••••" if elapsed == 0.0 else "zip 90210"
-                assert redact.redact_registered_vault_values("zip 90210", audience="model") == expected
+                    assert redact.redact_registered_vault_values("in 2026", audience=audience) == (
+                        "in 2026" if lapsed else "in ••••")
+                assert redact.redact_registered_vault_values("zip 90210", audience="model") == (
+                    "zip 90210" if lapsed else "zip •••••")
+                # authored text (tool-call arguments) is never digit-masked
+                assert redact.redact_registered_vault_values("pin 4711", audience="authored") == "pin 4711"
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_a_lasting_pin_is_masked_as_a_digit_run_of_its_own_never_inside_a_longer_one(self, monkeypatch):
+        # The rule: the PIN's digits are masked where they stand between non-digits (also next to a dot or a
+        # dash, or in a spaced group); a longer digit run that contains them is another number and is not split.
+        from agent import redact, redact_vault
+
+        clock = [1000.0]
+        monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
+        try:
+            redact.clear_vault_redaction_values()
+            redact.register_vault_redaction_value("4711", lasting=True)
+            clock[0] += redact_vault.LOGIN_MASK_S + 1
+            for audience in ("model", "browser", "log"):
+                scrub = lambda t: redact.redact_registered_vault_values(t, audience=audience)  # noqa: E731
+                assert scrub("call 0494711123 or 47110") == "call 0494711123 or 47110"
+                assert scrub("code=4711; 4711,4711") == "code=••••; ••••,••••"
+                assert scrub("+49 4711 12") == "+49 •••• 12"
+                assert scrub("2026 and 4711") == "2026 and ••••"
+            assert redact.redact_number(4711) == "••••"
+            assert redact.redact_number(2026) == 2026
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_a_lasting_flag_changes_nothing_for_a_value_without_it(self, monkeypatch):
+        from agent import redact, redact_vault
+
+        clock = [1000.0]
+        monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
+        try:
+            redact.clear_vault_redaction_values()
+            redact.register_vault_redaction_value("4711")
+            clock[0] += redact_vault.LOGIN_MASK_S + 1
+            assert redact.redact_registered_vault_values("pin 4711", audience="model") == "pin 4711"
         finally:
             redact.clear_vault_redaction_values()
 

@@ -954,7 +954,7 @@ def _filled_count(parsed: Any, most: int) -> Optional[int]:
 
 def _register_redactions(values: Any, *, lasting: bool = False) -> Optional[str]:
     """Register every secret value for output scrubbing BEFORE it touches the page; a refusal if that fails.
-    ``lasting``: a pure-digit value keeps its length mask for the life of the process (a customer PIN)."""
+    ``lasting``: a pure-digit value keeps an exact mask for the life of the process (a customer PIN)."""
     from agent.redact import register_vault_redaction_value
 
     try:

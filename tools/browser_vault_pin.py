@@ -7,10 +7,10 @@ label, and only then is the PIN made: the item's saved "Customer PIN" if it has 
 retry, a new one only on ``rotate``), else a new digits-only code that is saved to the item (a new Login item in
 the Hermes vault without a handle) BEFORE anything reaches the page. What is filled is what 1Password reads back;
 the field's pixels are masked first and retention is checked by length inside the page. The code is never in a
-result, a log line or an error, and its length mask lasts as long as the gateway process (a restart empties the
-redaction registry). A card security code (any card field on the page), a postal code, a one-time code and a
-password are never taken; a sign-in form's PIN is only filled from the item, never made. Non-bank accounts only,
-like reset_password.
+result, a log line or an error, and its exact digits stay masked (as a digit run of their own) as long as the
+gateway process (a restart empties the redaction registry); its length mask is the usual 15 minutes. A card
+security code (any card field on the page), a postal code, a one-time code and a password are never taken; a
+sign-in form's PIN is only filled from the item, never made. Non-bank accounts only, like reset_password.
 
 The digits come from :mod:`secrets`: ``op`` generates only an item's built-in password (``--generate-password``),
 never a named field, and the PIN must not replace a login's password.

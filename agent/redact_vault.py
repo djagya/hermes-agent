@@ -16,11 +16,13 @@ dlz: the scrub depends on who reads the text (``audience``, :func:`redact_regist
   value of length L masks, EVERY digit run of exactly L digits is masked digit for digit (L >= 12, a card
   number: every run of L or more, spaced or dashed groups counted together), and the output is the same
   whatever the value is. A pure-digit login secret masks for ``LOGIN_MASK_S`` after its registration (a
-  one-time code for its TTL), then leaves the length classes. A pure-digit value the model supplied itself
+  one-time code for its TTL), then leaves the length classes. A lasting value (a customer PIN the site keeps,
+  ``lasting=True``) leaves them the same way, but its exact digits stay masked as a digit run of their own for the
+  life of the process, in the ``model``, ``browser`` and ``log`` audiences (a longer run containing them is not). A pure-digit value the model supplied itself
   is never registered (it knows it; masking it would answer "does my guess equal the PIN?").
 * ``log`` (log files, not model-visible): every non-digit value is replaced exactly; a pure-digit value is
   length-masked during its window and then not scrubbed at all (an exact scrub of a PIN would let logs answer
-  "is it 4711?"); the card windows still mask by length.
+  "is it 4711?"), except a lasting value, which stays exactly masked; the card windows still mask by length.
 * ``authored`` (persisted text the model wrote: tool-call arguments): only values with a non-digit
   character, so the JSON stays valid and a reload marks nothing.
 
@@ -44,7 +46,6 @@ import contextlib
 import contextvars
 import itertools
 import json
-import math
 import re
 import threading
 import time
@@ -88,10 +89,10 @@ class _Entry:
     """One registered value: permanent and expiring registrations kept apart (a TTL never shortens a
     permanent one), and how long a pure-digit value masks by length."""
 
-    __slots__ = ("known", "mask_until", "permanent", "until")
+    __slots__ = ("known", "lasting", "mask_until", "permanent", "until")
 
     def __init__(self):
-        self.permanent, self.until, self.mask_until, self.known = False, 0.0, 0.0, True
+        self.permanent, self.until, self.mask_until, self.known, self.lasting = False, 0.0, 0.0, True, False
 
     def alive(self, now: float) -> bool:
         return self.permanent or self.until > now
@@ -113,8 +114,10 @@ def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s
     A pure-digit value masks by length for ``LOGIN_MASK_S`` (or its TTL, if shorter); with
     ``length_mask=False`` (an identifier such as a numeric username) it is not scrubbed by any audience. A
     pure-digit ``known_to_model`` value (a code the model typed) is not registered at all. ``lasting`` (a customer
-    PIN the site keeps for good) masks a pure-digit value by length for the life of the process instead of
-    ``LOGIN_MASK_S``; a gateway restart empties the registry, so the mask ends there.
+    PIN the site keeps for good) adds an exact mask for the life of the process (a gateway restart empties the
+    registry): any occurrence of those digits as a digit run of their own is dotted for the model, browser and log
+    audiences. Its length mask is the ordinary ``LOGIN_MASK_S`` window, so other numbers of that length are readable
+    again afterwards.
     """
     if not isinstance(value, str) or not value:
         return
@@ -138,9 +141,9 @@ def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s
             else:
                 entry.until = max(entry.until, now + max(0.0, float(ttl_s)))
             if digits and length_mask:
-                life = (math.inf if lasting else LOGIN_MASK_S) if ttl_s is None \
-                    else min(LOGIN_MASK_S, max(0.0, float(ttl_s)))
+                life = LOGIN_MASK_S if ttl_s is None else min(LOGIN_MASK_S, max(0.0, float(ttl_s)))
                 entry.mask_until = max(entry.mask_until, now + life)
+                entry.lasting = entry.lasting or (lasting and ttl_s is None)
             bucket[v] = entry
         while len(bucket) > _VAULT_REDACTION_MAX_PER_PROFILE:  # model-typed values go first, then the oldest
             del bucket[next((v for v, e in bucket.items() if e.known), next(iter(bucket)))]
@@ -356,6 +359,11 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
         text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", CARD_PLACEHOLDER, text, flags=re.IGNORECASE)
     if nondigit_only or audience == "authored":
         return text
+    # a lasting value (a customer PIN) stays masked wherever it stands as a digit run of its own, whatever its age; a
+    # longer run that merely contains it (a phone number) is another number and is left to the length rules
+    pins = sorted((v for v, e in bucket.items() if e.lasting), key=len, reverse=True)
+    if pins:
+        text = re.sub(rf"(?<!\d)(?:{'|'.join(map(re.escape, pins))})(?!\d)", lambda m: "•" * len(m.group(0)), text)
     declared = _BROWSER_SLOT.get() is not None  # a result that declares no slot keeps the full masking
     lengths = {n for digit_lengths, _names, released in windows if not released or audience == "log" or not declared
                for n in digit_lengths}
