@@ -336,7 +336,13 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": "missing `action`"})
     if action == "capture" or args.get("capture_after"):
         if (refused := _capture_refusal()) is not None:
-            return refused
+            if action == "capture":
+                return refused
+            reply = json.loads(refused)  # the action itself never ran: say so, or a click reads as done
+            reply["action_performed"] = False
+            reply["error"] = (f"The {action} was NOT performed, because capture_after asks for a screenshot that is "
+                              f"blocked right now. Retry the {action} without capture_after. {reply.get('error', '')}")
+            return json.dumps(reply)
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
     from tools.bot_desktop import lease as _bd_lease
