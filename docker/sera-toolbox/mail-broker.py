@@ -2,17 +2,16 @@
 """Mail send broker: the one process that can send Sera's mail.
 
 Runs as the `mailsend` user (s6 service `mail-broker`), which alone can read the
-provider credentials under /opt/mail-broker. One JSON line each way per connection
-on a unix socket:
+provider credentials and the approval bot's token under /opt/mail-broker. One JSON
+line each way per connection on a unix socket:
 
-- mint {account, draft_id, from, sha256}: accepted only from a Hermes gateway
-  process (kernel peer pid, see peer_is_gateway). The email-outbound-approval
-  plugin sends it when Danil taps the one-time approval on the send card. The
-  approval is for that exact message and lives 10 minutes.
 - send {account, draft_id, from, sha256, raw_b64}: from anyone (the image guard
-  `himalaya`). Consumes the matching approval once, then runs the guard as
-  mailsend, which checks the bytes against the sha256, the From header and the
-  server-side draft before it sends.
+  `himalaya`). The broker shows Danil its own approval card for that exact message
+  through its own Telegram bot (D-1925 a) and waits up to 10 minutes for his tap.
+  Approve sends it once: the guard runs as mailsend and checks the bytes against the
+  sha256, the From header and the server-side draft before it sends. Decline, no
+  tap, a tap from anyone else or on another card sends nothing. The reply comes on
+  the same connection, so the caller blocks until Danil answers.
 - run {command, argv, attachments, output, write_approved} with the caller's stdin,
   stdout and stderr (and one fd per attachment) passed as SCM_RIGHTS: every read and
   draft write. The broker builds himalaya's argv from its closed grammar (GRAMMAR):
@@ -20,54 +19,65 @@ on a unix socket:
   type; anything else is refused. It runs the guard as mailsend on the caller's
   stdio in an empty work dir: attachments go in as its own copies, downloads and
   -o/--output go to files it names there and come back in the reply. The guard as
-  mailsend refuses a send here (only `send` marks a consumed approval).
+  mailsend refuses a send here (only `send` marks an approved message).
 
-A script with Sera's uid can neither mint (its process is not the gateway) nor
-send directly (it cannot read the credentials), nor make the broker read or write
-a file of its choosing: no caller value reaches himalaya as a path or as an option
-the grammar does not list.
+A script with Sera's uid can neither approve (only Danil's tap on the broker's own
+bot counts, and only mailsend reads that bot's token) nor send directly (it cannot
+read the credentials), nor make the broker read or write a file of its choosing: no
+caller value reaches himalaya as a path or as an option the grammar does not list.
 """
 from __future__ import annotations
 
 import argparse
 import base64
-import itertools
+from email.parser import BytesParser
+import hashlib
+from email.policy import default as email_policy
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import socketserver
 import stat
-import struct
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
 from typing import Callable
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 SOCKET = "/run/hermes-mail/broker.sock"
 HOME = "/opt/mail-broker"
 GUARD = "/usr/local/bin/himalaya"
 POLICY = f"{HOME}/.config/himalaya/guard-policy.json"
+BOT_TOKEN = f"{HOME}/tokens/approval-bot.token"  # mailsend's own 0600 file
+BOT_USER = f"{HOME}/.config/approval-telegram-user"  # Danil's Telegram user id, root:mailsend 0640
+TELEGRAM_API = "https://api.telegram.org"
 TTL_SECONDS = 600
+POLL_SECONDS = 25  # getUpdates long poll
+CALL_SECONDS = 15  # every Bot API call is bounded by this plus its long poll
+RETRY_SECONDS = 5
 SEND_TIMEOUT_SECONDS = 900
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
 MAX_RUN_FILES = 32
 WRITE_ENV = "HIMALAYA_WRITE_APPROVED"
-NO_APPROVAL = (
-    "no card approval for this exact message (account, draft id, From, sha256). An approval "
-    "is created only when Danil taps the one-time approval on the send card, and it sends "
-    "once; HIMALAYA_* variables never authorize a send. Nothing was sent."
-)
+DECLINED = "Danil declined this email on the approval card. Nothing was sent."
 EXPIRED = (
-    "the card approval for this message expired (10 minutes). Nothing was sent; a new "
-    "send needs a new card."
+    "no tap on the mail approval card within 10 minutes. Nothing was sent; a new send "
+    "shows a new card."
+)
+BUSY = (
+    "another email is waiting for Danil's tap on the mail approval card; send this one "
+    "after that card is answered. Nothing was sent."
 )
 _ACCOUNT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{3,256}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_BOT_TOKEN = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{20,200}")
 
 Key = tuple[str, str, str, str]
 
@@ -89,63 +99,160 @@ def message_key(request: dict) -> tuple[Key | None, str]:
     return (account, draft_id, sender.casefold(), sha256), ""
 
 
-class Ledger:
-    """One-time approvals by exact message, each valid for TTL_SECONDS."""
-
-    def __init__(self, now: Callable[[], float] = time.monotonic, ttl: float = TTL_SECONDS):
-        self._now = now
-        self._ttl = ttl
-        self._lock = threading.Lock()
-        self._expires: dict[Key, float] = {}
-
-    def mint(self, key: Key) -> None:
-        with self._lock:
-            now = self._now()
-            # Keep a lapsed approval one more TTL so its send says "expired", not "none".
-            self._expires = {k: t for k, t in self._expires.items() if t + self._ttl > now}
-            self._expires[key] = now + self._ttl
-
-    def consume(self, key: Key) -> str:
-        """Remove the approval; "" when it was live, else the refusal."""
-        with self._lock:
-            expires = self._expires.pop(key, None)
-            now = self._now()
-        if expires is None:
-            return NO_APPROVAL
-        return "" if now < expires else EXPIRED
+# --- the approval card: the broker's own Telegram bot ------------------------------------------
 
 
-def boot_ticks() -> int:
-    """Now in /proc/<pid>/stat starttime units (clock ticks since boot)."""
-    return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
+class TelegramError(Exception):
+    pass
 
 
-def _argv(proc: Path, pid: int) -> list[str]:
-    return (proc / str(pid) / "cmdline").read_bytes().decode(errors="replace").split("\0")
+class Telegram:
+    """The approval bot's Bot API connector. Every call has a timeout; no error names the token."""
+
+    def __init__(self, token: str, opener: Callable = urlopen, base: str = TELEGRAM_API):
+        self._token, self._open, self._base = token, opener, base
+
+    def call(self, method: str, params: dict, poll: float = 0) -> object:
+        request = Request(
+            f"{self._base}/bot{self._token}/{method}",
+            data=json.dumps(params).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with self._open(request, timeout=poll + CALL_SECONDS) as response:
+                body = json.loads(response.read())
+        except HTTPError as exc:
+            raise TelegramError(f"{method}: HTTP {exc.code}") from None
+        except (OSError, ValueError) as exc:  # URLError and timeouts are OSError
+            raise TelegramError(f"{method}: {type(exc).__name__}") from None
+        if not isinstance(body, dict) or body.get("ok") is not True:
+            detail = str(body.get("description") or "" if isinstance(body, dict) else "")[:200]
+            raise TelegramError(f"{method}: {detail.replace(self._token, '<token>') or 'not ok'}")
+        return body.get("result")
 
 
-def peer_is_gateway(pid: int, accepted_at: int, proc: Path = Path("/proc")) -> bool:
-    """True when pid is the default profile's Hermes gateway, the one s6 runs as gateway-default.
-
-    The slot's run script execs `hermes gateway run`, so the gateway is the direct
-    child of `s6-supervise gateway-default`. Terminal and execute_code commands are
-    the gateway's descendants, never s6-supervise's children. The other profiles'
-    gateways (builders, research) do not send Danil's mail. A process that started
-    after the connection was accepted holds a reused pid.
-    """
+def approval_bot(token_path: str = BOT_TOKEN, user_path: str = BOT_USER) -> tuple[Telegram, int]:
+    """The bot and Danil's user id; ValueError says what is missing (the operator's host step)."""
+    fix = "the operator runs scripts/move-mail-credentials.sh --approval-bot on the box"
     try:
-        stat = (proc / str(pid) / "stat").read_text()
-        fields = stat[stat.rindex(")") + 2 :].split()
-        ppid, started = int(fields[1]), int(fields[19])
-        argv = _argv(proc, pid)
-        parent = _argv(proc, ppid)
-    except (OSError, ValueError, IndexError):
-        return False
-    if started > accepted_at:
-        return False
-    runs_gateway = ("gateway", "run") in itertools.pairwise(argv)
-    supervised = os.path.basename(parent[0]) == "s6-supervise" and parent[1:2] == ["gateway-default"]
-    return runs_gateway and supervised
+        fd = os.open(token_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise ValueError(f"the approval bot token {token_path} cannot be read ({exc.strerror}); {fix}") from None
+    with os.fdopen(fd) as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.geteuid():
+            raise ValueError(f"the approval bot token {token_path} must be mailsend's own file, mode 0600; {fix}")
+        token = handle.read().strip()
+    if not _BOT_TOKEN.fullmatch(token):
+        raise ValueError(f"the approval bot token {token_path} is not a bot token; {fix}")
+    try:
+        user = Path(user_path).read_text().strip()
+    except OSError as exc:
+        raise ValueError(f"Danil's Telegram user id {user_path} cannot be read ({exc.strerror}); {fix}") from None
+    if not user.isdigit():
+        raise ValueError(f"{user_path} must hold Danil's numeric Telegram user id; {fix}")
+    return Telegram(token), int(user)
+
+
+def canonical_sha256(raw: bytes) -> str:
+    """The guard's hash: bare LF made CRLF, as himalaya hands the message to the provider."""
+    return hashlib.sha256(re.sub(rb"(?<!\r)\n", b"\r\n", raw)).hexdigest()
+
+
+def card_text(key: Key, raw: bytes) -> str:
+    """What Danil approves: the message as the provider will get it (ValueError: unreadable headers)."""
+    account, draft_id, _, sha256 = key
+    try:
+        message = BytesParser(policy=email_policy).parsebytes(raw)
+        headers = {name: str(message.get(name) or "") for name in ("From", "To", "Cc", "Bcc", "Subject")}
+        attachments = [str(part.get_filename()) for part in message.iter_attachments() if part.get_filename()]
+    except Exception as exc:  # the email package raises many types on malformed headers
+        raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
+    lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 10 minutes.", "",
+             f"Account: {account}"]
+    lines += [f"{name}: {value[:400]}" for name, value in headers.items() if value or name in {"To", "Subject"}]
+    lines += [f"Attachments: {', '.join(attachments)[:400] or 'none'}", f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
+    return "\n".join(lines)
+
+
+class Approver:
+    """One card at a time; only Danil's tap on its buttons, within 10 minutes, lets the send run."""
+
+    def __init__(
+        self,
+        bot: Callable[[], tuple[Telegram, int]] = approval_bot,
+        now: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        nonce: Callable[[], str] = lambda: secrets.token_urlsafe(16),
+    ):
+        self._bot, self._now, self._sleep, self._nonce = bot, now, sleep, nonce
+        self._lock = threading.Lock()
+        self._offset = 0  # the next Bot API update id; older updates are never read twice
+
+    def send(self, text: str, run: Callable[[], tuple[int, bytes, bytes]]) -> dict:
+        """Show the card, wait for the tap, run the send on Approve; the reply for the caller."""
+        if not self._lock.acquire(blocking=False):
+            return _refuse(BUSY)
+        try:
+            try:
+                telegram, user = self._bot()
+            except ValueError as exc:
+                return _refuse(str(exc))
+            nonce = self._nonce()
+            buttons = [[{"text": "Approve", "callback_data": f"approve:{nonce}"},
+                        {"text": "Decline", "callback_data": f"decline:{nonce}"}]]
+            try:
+                card = telegram.call(
+                    "sendMessage", {"chat_id": user, "text": text, "reply_markup": {"inline_keyboard": buttons}}
+                )
+                card_id = card["message_id"]  # type: ignore[index]
+            except (TelegramError, TypeError, KeyError) as exc:
+                return _refuse(f"the mail approval card could not be shown ({exc}). Nothing was sent.")
+            choice, problem = self._wait(telegram, user, nonce, self._now() + TTL_SECONDS)
+            if choice == "approve":
+                code, out, err = run()
+                reply = {"ok": code == 0, "exit": code,
+                         "stdout": base64.b64encode(out).decode(), "stderr": base64.b64encode(err).decode()}
+                outcome = "Approved: sent." if code == 0 else f"Approved, but the send failed (exit {code})."
+            else:
+                reply = _refuse(DECLINED if choice == "decline" else EXPIRED + problem)
+                outcome = "Declined: not sent." if choice == "decline" else "No tap in 10 minutes: not sent."
+            try:  # close the card (no buttons left); the reply does not depend on it
+                telegram.call("editMessageText", {"chat_id": user, "message_id": card_id, "text": f"{text}\n\n{outcome}"})
+            except TelegramError:
+                pass
+            return reply
+        finally:
+            self._lock.release()
+
+    def _wait(self, telegram: Telegram, user: int, nonce: str, deadline: float) -> tuple[str, str]:
+        """("approve" | "decline" | "", why there was no answer) for this card's nonce."""
+        problem = ""
+        while (left := deadline - self._now()) > 0:
+            try:
+                updates = telegram.call(
+                    "getUpdates",
+                    {"offset": self._offset, "timeout": int(min(POLL_SECONDS, left)), "allowed_updates": ["callback_query"]},
+                    poll=POLL_SECONDS,
+                )
+            except TelegramError as exc:
+                problem = f" The approval bot could not reach Telegram ({exc})."
+                self._sleep(min(RETRY_SECONDS, left))
+                continue
+            for update in updates if isinstance(updates, list) else []:
+                self._offset = max(self._offset, int(update.get("update_id", 0)) + 1)
+                query = update.get("callback_query") or {}
+                action, _, tapped = str(query.get("data") or "").partition(":")
+                ours = tapped == nonce and action in {"approve", "decline"} and query.get("from", {}).get("id") == user
+                late = ours and self._now() >= deadline
+                note = "This card is closed or not yours." if not ours or late else ("Sending." if action == "approve" else "Declined.")
+                try:
+                    telegram.call("answerCallbackQuery", {"callback_query_id": str(query.get("id") or ""), "text": note})
+                except TelegramError:
+                    pass
+                if ours:
+                    return ("", "") if late else (action, "")
+        return "", problem
 
 
 def child_env(**extra: str) -> dict[str, str]:
@@ -163,7 +270,7 @@ def child_env(**extra: str) -> dict[str, str]:
 
 
 def run_guard(key: Key, raw: bytes) -> tuple[int, bytes, bytes]:
-    """Send through the image guard as mailsend; HIMALAYA_BROKER_SEND marks the consumed approval."""
+    """Send through the image guard as mailsend; HIMALAYA_BROKER_SEND marks Danil's approval."""
     account, draft_id, sender, sha256 = key
     env = child_env(
         HIMALAYA_APPROVED_DRAFT_ID=draft_id,
@@ -425,44 +532,31 @@ def handle_run(
 
 def handle_request(
     request: object,
-    ledger: Ledger,
-    from_gateway: Callable[[], bool],
+    approver: Approver,
     send: Callable[[Key, bytes], tuple[int, bytes, bytes]],
 ) -> dict:
+    """A send: checked here, then shown to Danil on the broker's card; it runs only on his Approve."""
     if not isinstance(request, dict):
         return _refuse("request must be a JSON object")
     op = request.get("op")
-    if op not in {"mint", "send"}:
+    if op != "send":
         return _refuse(f"unknown op {op!r}")
     key, error = message_key(request)
     if key is None:
         return _refuse(error)
-    if op == "mint":
-        if not from_gateway():
-            return _refuse("mint refused: only a Hermes gateway process may create a send approval")
-        ledger.mint(key)
-        return {"ok": True}
     try:
         raw = base64.b64decode(str(request.get("raw_b64") or ""), validate=True)
     except ValueError:
         return _refuse("send needs the message bytes as base64")
     if not raw:
         return _refuse("send needs the message bytes as base64")
-    error = ledger.consume(key)
-    if error:
-        return _refuse(error)
-    code, out, err = send(key, raw)
-    return {
-        "ok": code == 0,
-        "exit": code,
-        "stdout": base64.b64encode(out).decode(),
-        "stderr": base64.b64encode(err).decode(),
-    }
-
-
-def peer_pid(conn: socket.socket) -> int:
-    pid, _uid, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-    return pid
+    if canonical_sha256(raw) != key[3]:
+        return _refuse("the message bytes do not match HIMALAYA_APPROVED_MESSAGE_SHA256. Nothing was sent.")
+    try:
+        text = card_text(key, raw)
+    except ValueError as exc:
+        return _refuse(str(exc))
+    return approver.send(text, lambda: send(key, raw))
 
 
 class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -471,13 +565,11 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     def __init__(
         self,
         path: str,
-        ledger: Ledger,
-        is_gateway: Callable[[socket.socket, int], bool],
+        approver: Approver,
         send: Callable[[Key, bytes], tuple[int, bytes, bytes]],
-        ticks: Callable[[], int] = boot_ticks,
         run: Callable[[list[str], list[int], Path, bool], int] = run_child,
     ):
-        self.ledger, self.is_gateway, self.send, self.ticks, self.run = ledger, is_gateway, send, ticks, run
+        self.approver, self.send, self.run = approver, send, run
         super().__init__(path, _Handler)
 
 
@@ -498,7 +590,6 @@ class _Handler(socketserver.BaseRequestHandler):
     server: Broker
 
     def handle(self) -> None:
-        accepted_at = self.server.ticks()
         fds: list[int] = []
         try:
             line, fds = read_request(self.request)
@@ -509,20 +600,11 @@ class _Handler(socketserver.BaseRequestHandler):
             if isinstance(request, dict) and request.get("op") == "run":
                 reply = handle_run(request, fds, self.server.run)
             else:
-                reply = handle_request(
-                    request,
-                    self.server.ledger,
-                    lambda: self.server.is_gateway(self.request, accepted_at),
-                    self.server.send,
-                )
+                reply = handle_request(request, self.server.approver, self.server.send)
         finally:
             for fd in fds:
                 os.close(fd)
         self.request.sendall(json.dumps(reply).encode() + b"\n")
-
-
-def _gateway_peer(conn: socket.socket, accepted_at: int) -> bool:
-    return peer_is_gateway(peer_pid(conn), accepted_at)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -530,8 +612,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--socket", default=SOCKET)
     path = Path(parser.parse_args(argv).socket)
     path.unlink(missing_ok=True)
-    server = Broker(str(path), Ledger(), _gateway_peer, run_guard)
-    path.chmod(0o666)  # any local user may ask; mint is checked per peer, send per approval, run per grammar
+    server = Broker(str(path), Approver(), run_guard)
+    path.chmod(0o666)  # any local user may ask: a send waits for Danil's tap, a run is held to the grammar
     server.serve_forever()
 
 

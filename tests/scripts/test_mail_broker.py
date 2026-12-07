@@ -1,7 +1,8 @@
 """Mail send broker (docker/sera-toolbox/mail-broker.py) and the guard as its client.
 
-Every refusal of the one-time send approval has a named case here, with a stubbed clock;
-test_card_approval_sends_once_end_to_end and test_a_read_needs_no_approval_and_a_send_still_does_end_to_end
+Every refusal of a send has a named case here, with a stubbed clock and a fake Bot API
+at the connector (FakeBot stands in for Telegram; the connector's own tests stub urlopen);
+test_danils_approve_sends_once_end_to_end and test_a_read_needs_no_approval_and_a_send_still_does_end_to_end
 run the real guard against a real broker socket.
 """
 from __future__ import annotations
@@ -10,6 +11,7 @@ import base64
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shlex
@@ -21,6 +23,7 @@ import tempfile
 import threading
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
@@ -32,7 +35,29 @@ assert _spec.loader
 _spec.loader.exec_module(broker)
 
 SHA = "a" * 64
-MESSAGE = {"account": "fastmail", "draft_id": "M123abc", "from": "danil@example.com", "sha256": SHA}
+USER = 4242  # a made-up Telegram user id: Danil's, as the broker config holds it
+TOKEN = "123456:" + "T" * 35  # a made-up bot token
+
+
+def _message(**headers: str) -> bytes:
+    msg = EmailMessage()
+    msg["From"] = "danil@example.com"
+    msg["To"] = "person@example.com"
+    msg["Subject"] = headers.pop("Subject", "Reviewed")
+    for name, value in headers.items():
+        msg[name] = value
+    msg.set_content("Reviewed body")
+    return msg.as_bytes()
+
+
+def _digest(raw: bytes) -> str:
+    """By hand, not through the broker: bare LF made CRLF, then sha256."""
+    return hashlib.sha256(raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")).hexdigest()
+
+
+RAW = _message()
+MESSAGE = {"account": "fastmail", "draft_id": "M123abc", "from": "danil@example.com", "sha256": _digest(RAW)}
+KEY = ("fastmail", "M123abc", "danil@example.com", _digest(RAW))
 
 
 class Clock:
@@ -41,6 +66,9 @@ class Clock:
 
     def __call__(self) -> float:
         return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.t += seconds
 
 
 class Sender:
@@ -52,67 +80,287 @@ class Sender:
         return 0, b"sent M999\n", b""
 
 
-def _send(ledger, sender, **changes):
-    request = {"op": "send", **MESSAGE, "raw_b64": base64.b64encode(b"From: x\r\n\r\nbody").decode(), **changes}
-    return broker.handle_request(request, ledger, lambda: False, sender)
+class FakeBot:
+    """The approval bot's Bot API: records every call; getUpdates plays scripted taps.
+
+    batches: (seconds the answer takes, [(action, user id, nonce)]) per getUpdates; nonce "card"
+    is the card shown last. An update is delivered again until the broker's offset passes it.
+    With nothing scripted, a long poll returns empty after its timeout.
+    """
+
+    def __init__(self, clock: Clock, batches=(), fail=()):
+        self.clock, self.batches, self.fail = clock, list(batches), set(fail)
+        self.calls: list[tuple[str, dict]] = []
+        self.queue: list[dict] = []
+        self.next_id = 100
+        self.card = ""
+
+    def call(self, method: str, params: dict, poll: float = 0):
+        self.calls.append((method, params))
+        if method in self.fail:
+            raise broker.TelegramError(f"{method}: Bad Request")
+        if method == "sendMessage":
+            self.card = params["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":", 1)[1]
+            return {"message_id": 7}
+        if method != "getUpdates":
+            return True
+        self.queue = [u for u in self.queue if u["update_id"] >= params["offset"]]
+        if not self.queue and self.batches:
+            delay, taps = self.batches.pop(0)
+            self.clock.t += delay
+            for action, user, nonce in taps:
+                self.next_id += 1
+                data = f"{action}:{self.card if nonce == 'card' else nonce}"
+                self.queue.append({"update_id": self.next_id,
+                                   "callback_query": {"id": f"q{self.next_id}", "from": {"id": user}, "data": data}})
+        elif not self.queue:
+            self.clock.t += params["timeout"] or 1
+        return list(self.queue)
+
+    def methods(self) -> list[str]:
+        return [method for method, _ in self.calls]
+
+    def answers(self) -> list[str]:
+        return [params["text"] for method, params in self.calls if method == "answerCallbackQuery"]
 
 
-def _mint(ledger, from_gateway=True, **changes):
-    return broker.handle_request({"op": "mint", **MESSAGE, **changes}, ledger, lambda: from_gateway, Sender())
+def _approver(bot: FakeBot, clock: Clock) -> broker.Approver:
+    nonces = iter(f"nonce{n}" for n in range(1, 100))
+    return broker.Approver(bot=lambda: (bot, USER), now=clock, sleep=clock.sleep, nonce=lambda: next(nonces))
 
 
-def test_minted_approval_sends_once_and_a_replay_is_refused():
-    ledger, sender = broker.Ledger(Clock()), Sender()
-    assert _mint(ledger) == {"ok": True}
-    first = _send(ledger, sender)
-    assert first["ok"] and first["exit"] == 0
-    assert base64.b64decode(first["stdout"]) == b"sent M999\n"
-    assert sender.calls == [(("fastmail", "M123abc", "danil@example.com", SHA), b"From: x\r\n\r\nbody")]
-    replay = _send(ledger, sender)
-    assert replay == {"ok": False, "exit": 64, "error": broker.NO_APPROVAL}
-    assert len(sender.calls) == 1
+def _send(approver, sender, raw: bytes = RAW, **changes):
+    request = {"op": "send", **MESSAGE, "raw_b64": base64.b64encode(raw).decode(), **changes}
+    return broker.handle_request(request, approver, sender)
 
 
-def test_send_without_any_approval_is_refused():
-    ledger, sender = broker.Ledger(Clock()), Sender()
-    assert _send(ledger, sender)["error"] == broker.NO_APPROVAL
+def _setup(batches=(), fail=()):
+    clock = Clock()
+    bot = FakeBot(clock, batches, fail)
+    return clock, bot, _approver(bot, clock), Sender()
+
+
+def test_approve_sends_that_message_once_and_closes_the_card():
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    reply = _send(approver, sender)
+    assert reply["ok"] and reply["exit"] == 0
+    assert base64.b64decode(reply["stdout"]) == b"sent M999\n"
+    assert sender.calls == [(KEY, RAW)]
+    method, card = bot.calls[0]
+    assert method == "sendMessage" and card["chat_id"] == USER
+    assert card["reply_markup"] == {"inline_keyboard": [[
+        {"text": "Approve", "callback_data": "approve:nonce1"}, {"text": "Decline", "callback_data": "decline:nonce1"}]]}
+    assert bot.answers() == ["Sending."]
+    method, closed = bot.calls[-1]
+    assert method == "editMessageText" and closed["message_id"] == 7 and "reply_markup" not in closed
+    assert closed["text"].endswith("Approved: sent.")
+
+
+def test_decline_sends_nothing():
+    _, bot, approver, sender = _setup([(3, [("decline", USER, "card")])])
+    assert _send(approver, sender) == {"ok": False, "exit": 64, "error": broker.DECLINED}
+    assert sender.calls == []
+    assert bot.calls[-1][1]["text"].endswith("Declined: not sent.")
+
+
+@pytest.mark.parametrize("seconds,sent", [(599.9, True), (600, False), (700, False)])
+def test_a_tap_counts_only_within_ten_minutes_of_the_card(seconds, sent):
+    """700 s: a slow answer (the long poll returned late) that carries a tap made too late."""
+    _, bot, approver, sender = _setup([(seconds, [("approve", USER, "card")])])
+    reply = _send(approver, sender)
+    assert reply["ok"] is sent and len(sender.calls) == int(sent)
+    if not sent:
+        assert reply["error"] == broker.EXPIRED and bot.answers() == ["This card is closed or not yours."]
+
+
+def test_no_tap_within_ten_minutes_sends_nothing():
+    clock, bot, approver, sender = _setup()
+    assert _send(approver, sender)["error"] == broker.EXPIRED
+    assert sender.calls == [] and clock.t == 1600
+    assert bot.methods().count("getUpdates") == 24  # 25 s long polls, the window's last one cut to what is left
+    assert bot.calls[-1][1]["text"].endswith("No tap in 10 minutes: not sent.")
+
+
+def test_a_second_tap_sends_nothing_more_and_approves_no_later_card():
+    clock, bot, approver, sender = _setup([(3, [("approve", USER, "card"), ("approve", USER, "card")])])
+    assert _send(approver, sender)["ok"]
+    # The second tap of the first card is read while the next card waits: it approves nothing.
+    assert _send(approver, sender)["error"] == broker.EXPIRED
+    assert sender.calls == [(KEY, RAW)]
+    assert bot.answers() == ["Sending.", "This card is closed or not yours."]
+
+
+def test_a_tap_from_another_telegram_user_is_ignored():
+    _, bot, approver, sender = _setup([(3, [("approve", 999, "card")]), (3, [("decline", USER, "card")])])
+    assert _send(approver, sender)["error"] == broker.DECLINED
+    assert sender.calls == [] and bot.answers() == ["This card is closed or not yours.", "Declined."]
+
+
+@pytest.mark.parametrize("data", [("approve", USER, "forged"), ("send", USER, "card"), ("approve", USER, "")])
+def test_an_unknown_nonce_or_action_is_ignored(data):
+    _, _, approver, sender = _setup([(3, [data])])
+    assert _send(approver, sender)["error"] == broker.EXPIRED
     assert sender.calls == []
 
 
-def test_approval_expires_after_ten_minutes():
+def test_a_tap_on_another_messages_card_does_not_approve_this_one():
+    _, bot, approver, sender = _setup([(3, [("decline", USER, "card")]), (3, [("approve", USER, "nonce1")])])
+    assert _send(approver, sender, raw=_message(Subject="First"), sha256=_digest(_message(Subject="First")))["error"] \
+        == broker.DECLINED
+    assert _send(approver, sender)["error"] == broker.EXPIRED  # its card is nonce2; nonce1 was the first message's
+    assert sender.calls == []
+
+
+def test_a_telegram_error_showing_the_card_sends_nothing():
+    _, bot, approver, sender = _setup(fail={"sendMessage"})
+    reply = _send(approver, sender)
+    assert reply["ok"] is False
+    assert reply["error"] == "the mail approval card could not be shown (sendMessage: Bad Request). Nothing was sent."
+    assert sender.calls == [] and bot.methods() == ["sendMessage"]
+
+
+def test_telegram_errors_while_waiting_are_retried_until_the_window_closes():
+    clock, bot, approver, sender = _setup(fail={"getUpdates"})
+    reply = _send(approver, sender)
+    assert reply["error"] == broker.EXPIRED + " The approval bot could not reach Telegram (getUpdates: Bad Request)."
+    assert sender.calls == [] and clock.t == 1600
+    assert bot.methods().count("getUpdates") == 120  # one try every 5 s, no busy loop
+
+
+def test_a_hung_connector_is_bounded_and_ends_in_no_send():
+    """The opener stands in for a socket that never answers: urlopen raises its timeout."""
+    timeouts: list[float] = []
+
+    def hang(request, timeout):
+        timeouts.append(timeout)
+        if request.full_url.endswith("/sendMessage"):
+            return io.BytesIO(b'{"ok": true, "result": {"message_id": 7}}')
+        raise TimeoutError("timed out")
+
     clock = Clock()
-    ledger, sender = broker.Ledger(clock), Sender()
-    _mint(ledger)
-    clock.t += 600
-    assert _send(ledger, sender)["error"] == broker.EXPIRED
-    _mint(ledger)
-    clock.t += 599.9
-    assert _send(ledger, sender)["ok"]
+    approver = broker.Approver(bot=lambda: (broker.Telegram(TOKEN, opener=hang), USER), now=clock, sleep=clock.sleep)
+    sender = Sender()
+    reply = _send(approver, sender)
+    assert reply["error"] == broker.EXPIRED + " The approval bot could not reach Telegram (getUpdates: TimeoutError)."
+    assert sender.calls == []
+    assert timeouts[0] == broker.CALL_SECONDS and set(timeouts[1:-1]) == {broker.POLL_SECONDS + broker.CALL_SECONDS}
+
+
+def _opener(answer):
+    seen: list = []
+
+    def open_(request, timeout):
+        seen.append((request, timeout))
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(json.dumps(answer).encode())
+
+    return open_, seen
+
+
+def test_the_connector_posts_json_to_the_bots_method_with_a_timeout():
+    open_, seen = _opener({"ok": True, "result": [{"update_id": 1}]})
+    assert broker.Telegram(TOKEN, opener=open_).call("getUpdates", {"offset": 5}, poll=25) == [{"update_id": 1}]
+    request, timeout = seen[0]
+    assert request.full_url == f"https://api.telegram.org/bot{TOKEN}/getUpdates"
+    assert json.loads(request.data) == {"offset": 5} and timeout == 25 + broker.CALL_SECONDS
 
 
 @pytest.mark.parametrize(
-    "field,value",
-    [("sha256", "b" * 64), ("from", "other@example.com"), ("draft_id", "M124abc"), ("account", "azoth")],
+    "answer,error",
+    [
+        (HTTPError(f"https://api.telegram.org/bot{TOKEN}/sendMessage", 401, "Unauthorized", {}, None), "sendMessage: HTTP 401"),
+        ({"ok": False, "description": f"Bad Request: chat not found for bot{TOKEN}"},
+         "sendMessage: Bad Request: chat not found for bot<token>"),
+        ({"ok": False}, "sendMessage: not ok"),
+        (TimeoutError("timed out"), "sendMessage: TimeoutError"),
+        (ConnectionResetError(), "sendMessage: ConnectionResetError"),
+        ("not json", "sendMessage: not ok"),
+    ],
 )
-def test_send_of_another_message_is_refused_and_leaves_the_approval(field, value):
-    ledger, sender = broker.Ledger(Clock()), Sender()
-    _mint(ledger)
-    assert _send(ledger, sender, **{field: value})["error"] == broker.NO_APPROVAL
+def test_a_telegram_error_names_the_call_never_the_token(answer, error):
+    open_, _ = _opener(answer)
+    with pytest.raises(broker.TelegramError) as raised:
+        broker.Telegram(TOKEN, opener=open_).call("sendMessage", {"chat_id": USER, "text": "x"})
+    assert str(raised.value) == error and TOKEN not in str(raised.value)
+
+
+def _bot_files(tmp_path: Path, token: str = TOKEN, mode: int = 0o600, user: str | None = "4242\n"):
+    token_file, user_file = tmp_path / "approval-bot.token", tmp_path / "approval-telegram-user"
+    token_file.write_text(token + "\n")
+    token_file.chmod(mode)
+    if user is not None:
+        user_file.write_text(user)
+    return str(token_file), str(user_file)
+
+
+def test_the_approval_bot_reads_mailsends_own_token_and_danils_user_id(tmp_path):
+    telegram, user = broker.approval_bot(*_bot_files(tmp_path))
+    assert isinstance(telegram, broker.Telegram) and user == USER
+
+
+@pytest.mark.parametrize(
+    "change,error",
+    [
+        ("missing", "approval-bot.token cannot be read"),
+        ("symlink", "approval-bot.token cannot be read"),
+        ("0640", "must be mailsend's own file, mode 0600"),
+        ("0604", "must be mailsend's own file, mode 0600"),
+        ("not a token", "is not a bot token"),
+        ("no user", "Danil's Telegram user id"),
+        ("user name", "numeric Telegram user id"),
+    ],
+)
+def test_a_token_missing_or_with_the_wrong_mode_refuses_the_send_and_says_so(tmp_path, change, error):
+    token_file, user_file = _bot_files(
+        tmp_path,
+        token="not-a-token" if change == "not a token" else TOKEN,
+        mode={"0640": 0o640, "0604": 0o604}.get(change, 0o600),
+        user={"no user": None, "user name": "danil\n"}.get(change, "4242\n"),
+    )
+    if change == "missing":
+        os.unlink(token_file)
+    if change == "symlink":
+        os.rename(token_file, token_file + ".real")
+        os.symlink(token_file + ".real", token_file)
+    sender = Sender()
+    approver = broker.Approver(bot=lambda: broker.approval_bot(token_file, user_file))
+    reply = _send(approver, sender)
+    assert reply["ok"] is False and error in reply["error"]
+    assert "move-mail-credentials.sh --approval-bot" in reply["error"] and TOKEN not in reply["error"]
     assert sender.calls == []
-    assert _send(ledger, sender)["ok"]
 
 
-def test_from_matches_case_insensitively_like_the_guard():
-    ledger, sender = broker.Ledger(Clock()), Sender()
-    _mint(ledger, **{"from": "Danil@Example.com"})
-    assert _send(ledger, sender)["ok"]
+def test_one_card_at_a_time():
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    approver._lock.acquire()  # a card is waiting for Danil
+    assert _send(approver, sender)["error"] == broker.BUSY
+    assert bot.calls == [] and sender.calls == []
 
 
-def test_mint_from_a_process_that_is_not_the_gateway_is_refused():
-    ledger, sender = broker.Ledger(Clock()), Sender()
-    refused = _mint(ledger, from_gateway=False)
-    assert refused["ok"] is False and "only a Hermes gateway" in refused["error"]
-    assert _send(ledger, sender)["error"] == broker.NO_APPROVAL
+def test_bytes_that_do_not_match_their_sha256_show_no_card():
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    reply = _send(approver, sender, sha256=SHA)
+    assert "do not match HIMALAYA_APPROVED_MESSAGE_SHA256" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
+
+
+def test_the_card_names_the_exact_message():
+    msg = EmailMessage()
+    msg["From"] = "danil@example.com"
+    msg["To"] = "person@example.com"
+    msg["Cc"] = "copy@example.com"
+    msg["Bcc"] = "hidden@example.com"
+    msg["Subject"] = "Invoice"
+    msg.set_content("body")
+    msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="invoice.pdf")
+    raw = msg.as_bytes()
+    digest = _digest(raw)
+    text = broker.card_text(("fastmail", "M123abc", "danil@example.com", digest), raw)
+    for line in ["Account: fastmail", "From: danil@example.com", "To: person@example.com", "Cc: copy@example.com",
+                 "Bcc: hidden@example.com", "Subject: Invoice", "Attachments: invoice.pdf", "Draft: M123abc",
+                 f"sha256: {digest[:12]}"]:
+        assert line in text.splitlines()
 
 
 @pytest.mark.parametrize(
@@ -120,97 +368,45 @@ def test_mint_from_a_process_that_is_not_the_gateway_is_refused():
     [
         ([], "JSON object"),
         ({"op": "token", **MESSAGE}, "unknown op"),
-        ({"op": "mint", **MESSAGE, "sha256": "xyz"}, "invalid sha256"),
-        ({"op": "mint", **MESSAGE, "account": "-c /tmp/evil"}, "invalid account"),
-        ({"op": "mint", **MESSAGE, "draft_id": "../x"}, "invalid draft id"),
-        ({"op": "mint", **MESSAGE, "from": "nobody"}, "invalid From"),
+        ({"op": "mint", **MESSAGE}, "unknown op"),  # the old gateway mint is gone
+        ({"op": "send", **MESSAGE, "sha256": "xyz"}, "invalid sha256"),
+        ({"op": "send", **MESSAGE, "account": "-c /tmp/evil"}, "invalid account"),
+        ({"op": "send", **MESSAGE, "draft_id": "../x"}, "invalid draft id"),
+        ({"op": "send", **MESSAGE, "from": "nobody"}, "invalid From"),
         ({"op": "send", **MESSAGE, "raw_b64": ""}, "message bytes"),
         ({"op": "send", **MESSAGE, "raw_b64": "%%%"}, "message bytes"),
     ],
 )
 def test_malformed_requests_are_refused(request_, error):
-    reply = broker.handle_request(request_, broker.Ledger(Clock()), lambda: True, Sender())
+    _, bot, approver, sender = _setup()
+    reply = broker.handle_request(request_, approver, sender)
     assert reply["ok"] is False and error in reply["error"]
-
-
-# --- peer check over a fake /proc -------------------------------------------------------------------
-
-
-def _proc(tmp_path: Path, procs: dict[int, tuple[int, int, list[str]]]) -> Path:
-    """procs: pid -> (ppid, starttime ticks, argv)."""
-    for pid, (ppid, started, argv) in procs.items():
-        d = tmp_path / str(pid)
-        d.mkdir()
-        rest = ["S", str(ppid)] + ["0"] * 17 + [str(started)] + ["0"] * 10
-        (d / "stat").write_text(f"{pid} (proc name) " + " ".join(rest) + "\n")
-        (d / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
-    return tmp_path
-
-
-GATEWAY = ["/opt/hermes/.venv/bin/python", "/opt/hermes/.venv/bin/hermes", "gateway", "run", "--replace"]
-SUPERVISE = ["s6-supervise", "gateway-default"]
-
-
-@pytest.mark.parametrize(
-    "procs,pid,ok",
-    [
-        ({10: (1, 50, SUPERVISE), 20: (10, 60, GATEWAY)}, 20, True),
-        # another profile's gateway (builders, research) does not send Danil's mail
-        ({10: (1, 50, ["s6-supervise", "gateway-internalbuilder"]),
-          20: (10, 60, ["hermes", "-p", "internalbuilder", "gateway", "run"])}, 20, False),
-        # a terminal command: child of the gateway, not of s6-supervise
-        ({10: (1, 50, SUPERVISE), 20: (10, 60, GATEWAY), 30: (20, 70, ["python3", "-c", "gateway run"])}, 30, False),
-        # a copy of the gateway command line started by a script, not by s6
-        ({10: (1, 50, SUPERVISE), 20: (10, 60, GATEWAY), 30: (20, 70, GATEWAY)}, 30, False),
-        # s6-supervise of another slot, or of the gateway's logger
-        ({10: (1, 50, ["s6-supervise", "dashboard"]), 20: (10, 60, GATEWAY)}, 20, False),
-        ({10: (1, 50, ["s6-supervise", "gateway-default/log"]), 20: (10, 60, GATEWAY)}, 20, False),
-        # supervised, but not a gateway
-        ({10: (1, 50, SUPERVISE), 20: (10, 60, ["hermes", "dashboard"])}, 20, False),
-        # the pid was reused after the connection was accepted (accepted at tick 100)
-        ({10: (1, 50, SUPERVISE), 20: (10, 101, GATEWAY)}, 20, False),
-        # the peer is gone
-        ({10: (1, 50, SUPERVISE)}, 20, False),
-    ],
-)
-def test_only_the_s6_supervised_default_gateway_counts_as_the_gateway(tmp_path, procs, pid, ok):
-    assert broker.peer_is_gateway(pid, 100, proc=_proc(tmp_path, procs)) is ok
+    assert bot.calls == [] and sender.calls == []
 
 
 # --- end to end: the real guard as client of a real broker socket -----------------------------------
 
 
 def _eml(path: Path) -> str:
-    msg = EmailMessage()
-    msg["From"] = "danil@example.com"
-    msg["To"] = "person@example.com"
-    msg["Subject"] = "Reviewed"
-    msg.set_content("Reviewed body")
-    raw = msg.as_bytes()
-    path.write_bytes(raw)
-    return hashlib.sha256(raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")).hexdigest()
+    path.write_bytes(RAW)
+    return _digest(RAW)
 
 
 @pytest.fixture
 def live_broker():
+    """A broker on a real socket whose bot approves the first card and then stays silent."""
     sock_dir = tempfile.mkdtemp()  # short path: AF_UNIX paths are limited to ~104 bytes
     path = f"{sock_dir}/broker.sock"
+    clock = Clock()
+    bot = FakeBot(clock, [(3, [("approve", USER, "card")])])
     sender = Sender()
-    server = broker.Broker(path, broker.Ledger(Clock()), lambda conn, accepted_at: True, sender, ticks=lambda: 0)
+    server = broker.Broker(path, _approver(bot, clock), sender)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield path, sender
     server.shutdown()
     server.server_close()
     shutil.rmtree(sock_dir, ignore_errors=True)
-
-
-def _call(path: str, request: dict) -> dict:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.connect(path)
-        conn.sendall(json.dumps(request).encode() + b"\n")
-        with conn.makefile("rb") as replies:
-            return json.loads(replies.readline())
 
 
 def _guard_send(sock: str, eml: Path, digest: str, **extra_env) -> subprocess.CompletedProcess:
@@ -229,32 +425,38 @@ def _guard_send(sock: str, eml: Path, digest: str, **extra_env) -> subprocess.Co
     )
 
 
-def test_card_approval_sends_once_end_to_end(live_broker, tmp_path):
+def test_danils_approve_sends_once_end_to_end(live_broker, tmp_path):
     sock, sender = live_broker
     eml = tmp_path / "reviewed.eml"
     digest = _eml(eml)
-    # The exact line the email-outbound-approval plugin sends on a one-time tap.
-    mint = {"op": "mint", "account": "fastmail", "draft_id": "M123abc", "from": "danil@example.com", "sha256": digest}
-    assert _call(sock, mint) == {"ok": True}
-
     sent = _guard_send(sock, eml, digest)
     assert sent.returncode == 0, sent.stderr
     assert sent.stdout == "sent M999\n"
-    assert sender.calls == [(("fastmail", "M123abc", "danil@example.com", digest), eml.read_bytes())]
+    assert "waiting for Danil's tap on the mail approval card" in sent.stderr
+    assert sender.calls == [(("fastmail", "M123abc", "danil@example.com", digest), RAW)]
 
-    replay = _guard_send(sock, eml, digest)
-    assert replay.returncode == 64
-    assert "no card approval for this exact message" in replay.stderr
+    again = _guard_send(sock, eml, digest)  # a new card, and no tap on it
+    assert again.returncode == 64
+    assert "no tap on the mail approval card within 10 minutes" in again.stderr
     assert len(sender.calls) == 1
 
 
-def test_the_old_env_variable_path_is_refused(live_broker, tmp_path):
-    sock, sender = live_broker
-    eml = tmp_path / "reviewed.eml"
-    digest = _eml(eml)
-    done = _guard_send(sock, eml, digest, HIMALAYA_SEND_APPROVED="1")
-    assert done.returncode == 64
-    assert "HIMALAYA_* variables never authorize a send" in done.stderr
+def test_the_old_env_variable_path_is_refused(tmp_path):
+    sock_dir = tempfile.mkdtemp()
+    path = f"{sock_dir}/broker.sock"
+    clock = Clock()
+    sender = Sender()
+    server = broker.Broker(path, _approver(FakeBot(clock), clock), sender)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        eml = tmp_path / "reviewed.eml"
+        done = _guard_send(path, eml, _eml(eml), HIMALAYA_SEND_APPROVED="1")
+    finally:
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
+    assert done.returncode == 64 and "no tap on the mail approval card" in done.stderr
     assert sender.calls == []
 
 
@@ -599,8 +801,9 @@ def run_broker(tmp_path):
     sock_dir = tempfile.mkdtemp()
     path = f"{sock_dir}/broker.sock"
     sender = Sender()
+    clock = Clock()
     server = broker.Broker(
-        path, broker.Ledger(Clock()), lambda conn, accepted_at: True, sender, ticks=lambda: 0,
+        path, _approver(FakeBot(clock), clock), sender,
         run=lambda argv, stdio, cwd, w: broker.run_child(argv, stdio, cwd, w, program=str(fake)),
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -638,7 +841,7 @@ def test_a_read_needs_no_approval_and_a_send_still_does_end_to_end(run_broker, t
     send = _guard(sock, "-a", "fastmail", "message", "send", "--", str(eml), cwd=tmp_path,
                   HIMALAYA_APPROVED_DRAFT_ID="M123abc", HIMALAYA_APPROVED_FROM="danil@example.com",
                   HIMALAYA_APPROVED_MESSAGE_SHA256=digest, HIMALAYA_WRITE_APPROVED="1", HIMALAYA_SEND_APPROVED="1")
-    assert send.returncode == 64 and "no card approval for this exact message" in send.stderr
+    assert send.returncode == 64 and "no tap on the mail approval card" in send.stderr
     assert sender.calls == []
 
 
