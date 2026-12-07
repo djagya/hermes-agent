@@ -675,6 +675,24 @@ class TestNativeScreenshots:
         result = json.loads(bu_cli.browser_exec("print(capture_screenshot())"))
         assert result["screenshot_path"] == shot
 
+    def test_a_task_that_filled_a_customer_pin_gets_no_screenshot_until_its_cleanup(self, tmp_path, monkeypatch):
+        # vault-pin middle review r3 M3: the page may echo the PIN, and pixels pass no text mask
+        from agent.redact_vault import mask_browser_task_digits
+        from tools.browser_session_lifecycle import cleanup_browser
+
+        shot = self._shot(tmp_path)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\necho "{shot}"\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: True)
+        monkeypatch.setattr("tools.vision_tools._resize_image_for_vision", lambda p, **kw: "data:image/png;base64,QUJD")
+        mask_browser_task_digits("pin-task", 4)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task"))
+            assert "customer PIN" in held["screenshot_withheld"] and "screenshot_path" not in held
+            assert bu_cli.browser_exec("print(capture_screenshot())", task_id="other")["_multimodal"] is True
+        finally:
+            cleanup_browser("pin-task")
+        assert bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task")["_multimodal"] is True
+
     def test_no_screenshot_keeps_string_result(self, tmp_path, monkeypatch):
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "no images here"\n')
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
