@@ -35,7 +35,7 @@ assert _spec.loader
 _spec.loader.exec_module(broker)
 
 SHA = "a" * 64
-USER = 4242  # a made-up Telegram user id: Danil's, as the broker config holds it
+USER = 4242  # a made-up Telegram user id: the owner's, as the broker config holds it
 TOKEN = "123456:" + "T" * 35  # a made-up bot token
 
 
@@ -307,7 +307,7 @@ def test_the_approval_bot_reads_mailsends_own_token_and_danils_user_id(tmp_path)
         ("0640", "must be mailsend's own file, mode 0600"),
         ("0604", "must be mailsend's own file, mode 0600"),
         ("not a token", "is not a bot token"),
-        ("no user", "Danil's Telegram user id"),
+        ("no user", "the owner's Telegram user id"),
         ("user name", "numeric Telegram user id"),
     ],
 )
@@ -333,7 +333,7 @@ def test_a_token_missing_or_with_the_wrong_mode_refuses_the_send_and_says_so(tmp
 
 def test_one_card_at_a_time():
     _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
-    approver._lock.acquire()  # a card is waiting for Danil
+    approver._lock.acquire()  # a card is waiting for the owner
     assert _send(approver, sender)["error"] == broker.BUSY
     assert bot.calls == [] and sender.calls == []
 
@@ -432,7 +432,7 @@ def test_danils_approve_sends_once_end_to_end(live_broker, tmp_path):
     sent = _guard_send(sock, eml, digest)
     assert sent.returncode == 0, sent.stderr
     assert sent.stdout == "sent M999\n"
-    assert "waiting for Danil's tap on the mail approval card" in sent.stderr
+    assert "waiting for the owner's tap on the mail approval card" in sent.stderr
     assert sender.calls == [(("fastmail", "M123abc", "danil@example.com", digest), RAW)]
 
     again = _guard_send(sock, eml, digest)  # a new card, and no tap on it

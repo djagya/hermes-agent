@@ -6,12 +6,12 @@ provider credentials and the approval bot's token under /opt/mail-broker. One JS
 line each way per connection on a unix socket:
 
 - send {account, draft_id, from, sha256, raw_b64}: from anyone (the image guard
-  `himalaya`). The broker shows Danil its own approval card for that exact message
+  `himalaya`). The broker shows the owner its own approval card for that exact message
   through its own Telegram bot (D-1925 a) and waits up to 10 minutes for his tap.
   Approve sends it once: the guard runs as mailsend and checks the bytes against the
   sha256, the From header and the server-side draft before it sends. Decline, no
   tap, a tap from anyone else or on another card sends nothing. The reply comes on
-  the same connection, so the caller blocks until Danil answers.
+  the same connection, so the caller blocks until the owner answers.
 - run {command, argv, attachments, output, write_approved} with the caller's stdin,
   stdout and stderr (and one fd per attachment) passed as SCM_RIGHTS: every read and
   draft write. The broker builds himalaya's argv from its closed grammar (GRAMMAR):
@@ -21,7 +21,7 @@ line each way per connection on a unix socket:
   -o/--output go to files it names there and come back in the reply. The guard as
   mailsend refuses a send here (only `send` marks an approved message).
 
-A script with Sera's uid can neither approve (only Danil's tap on the broker's own
+A script with Sera's uid can neither approve (only the owner's tap on the broker's own
 bot counts, and only mailsend reads that bot's token) nor send directly (it cannot
 read the credentials), nor make the broker read or write a file of its choosing: no
 caller value reaches himalaya as a path or as an option the grammar does not list.
@@ -56,7 +56,7 @@ HOME = "/opt/mail-broker"
 GUARD = "/usr/local/bin/himalaya"
 POLICY = f"{HOME}/.config/himalaya/guard-policy.json"
 BOT_TOKEN = f"{HOME}/tokens/approval-bot.token"  # mailsend's own 0600 file
-BOT_USER = f"{HOME}/.config/approval-telegram-user"  # Danil's Telegram user id, root:mailsend 0640
+BOT_USER = f"{HOME}/.config/approval-telegram-user"  # the owner's Telegram user id, root:mailsend 0640
 TELEGRAM_API = "https://api.telegram.org"
 TTL_SECONDS = 600
 POLL_SECONDS = 25  # getUpdates long poll
@@ -66,13 +66,13 @@ SEND_TIMEOUT_SECONDS = 900
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
 MAX_RUN_FILES = 32
 WRITE_ENV = "HIMALAYA_WRITE_APPROVED"
-DECLINED = "Danil declined this email on the approval card. Nothing was sent."
+DECLINED = "The owner declined this email on the approval card. Nothing was sent."
 EXPIRED = (
     "no tap on the mail approval card within 10 minutes. Nothing was sent; a new send "
     "shows a new card."
 )
 BUSY = (
-    "another email is waiting for Danil's tap on the mail approval card; send this one "
+    "another email is waiting for the owner's tap on the mail approval card; send this one "
     "after that card is answered. Nothing was sent."
 )
 _ACCOUNT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -133,7 +133,7 @@ class Telegram:
 
 
 def approval_bot(token_path: str = BOT_TOKEN, user_path: str = BOT_USER) -> tuple[Telegram, int]:
-    """The bot and Danil's user id; ValueError says what is missing (the operator's host step)."""
+    """The bot and the owner's user id; ValueError says what is missing (the operator's host step)."""
     fix = "the operator runs scripts/move-mail-credentials.sh --approval-bot on the box"
     try:
         fd = os.open(token_path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -149,9 +149,9 @@ def approval_bot(token_path: str = BOT_TOKEN, user_path: str = BOT_USER) -> tupl
     try:
         user = Path(user_path).read_text().strip()
     except OSError as exc:
-        raise ValueError(f"Danil's Telegram user id {user_path} cannot be read ({exc.strerror}); {fix}") from None
+        raise ValueError(f"the owner's Telegram user id {user_path} cannot be read ({exc.strerror}); {fix}") from None
     if not user.isdigit():
-        raise ValueError(f"{user_path} must hold Danil's numeric Telegram user id; {fix}")
+        raise ValueError(f"{user_path} must hold the owner's numeric Telegram user id; {fix}")
     return Telegram(token), int(user)
 
 
@@ -161,7 +161,7 @@ def canonical_sha256(raw: bytes) -> str:
 
 
 def card_text(key: Key, raw: bytes) -> str:
-    """What Danil approves: the message as the provider will get it (ValueError: unreadable headers)."""
+    """What the owner approves: the message as the provider will get it (ValueError: unreadable headers)."""
     account, draft_id, _, sha256 = key
     try:
         message = BytesParser(policy=email_policy).parsebytes(raw)
@@ -177,7 +177,7 @@ def card_text(key: Key, raw: bytes) -> str:
 
 
 class Approver:
-    """One card at a time; only Danil's tap on its buttons, within 10 minutes, lets the send run."""
+    """One card at a time; only the owner's tap on its buttons, within 10 minutes, lets the send run."""
 
     def __init__(
         self,
@@ -271,7 +271,7 @@ def child_env(**extra: str) -> dict[str, str]:
 
 
 def run_guard(key: Key, raw: bytes) -> tuple[int, bytes, bytes]:
-    """Send through the image guard as mailsend; HIMALAYA_BROKER_SEND marks Danil's approval."""
+    """Send through the image guard as mailsend; HIMALAYA_BROKER_SEND marks the owner's approval."""
     account, draft_id, sender, sha256 = key
     env = child_env(
         HIMALAYA_APPROVED_DRAFT_ID=draft_id,
@@ -536,7 +536,7 @@ def handle_request(
     approver: Approver,
     send: Callable[[Key, bytes], tuple[int, bytes, bytes]],
 ) -> dict:
-    """A send: checked here, then shown to Danil on the broker's card; it runs only on his Approve."""
+    """A send: checked here, then shown to the owner on the broker's card; it runs only on his Approve."""
     if not isinstance(request, dict):
         return _refuse("request must be a JSON object")
     op = request.get("op")
@@ -614,7 +614,7 @@ def main(argv: list[str] | None = None) -> None:
     path = Path(parser.parse_args(argv).socket)
     path.unlink(missing_ok=True)
     server = Broker(str(path), Approver(), run_guard)
-    path.chmod(0o666)  # any local user may ask: a send waits for Danil's tap, a run is held to the grammar
+    path.chmod(0o666)  # any local user may ask: a send waits for the owner's tap, a run is held to the grammar
     server.serve_forever()
 
 

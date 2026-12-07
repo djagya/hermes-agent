@@ -2,7 +2,7 @@
 # shellcheck shell=sh
 # Mail send broker (docker/sera-toolbox/mail-broker.py) as its own user, mailsend.
 # The broker hands its children an explicit env, never this one. The socket dir
-# is world-searchable: a send waits for Danil's tap on the broker's own Telegram
+# is world-searchable: a send waits for the owner's tap on the broker's own Telegram
 # card (egress to api.telegram.org only), a run is held to its grammar. Without root there is no mailsend switch and no broker, so
 # sends fail closed; sleep keeps s6 from restarting the slot in a loop.
 set -e
