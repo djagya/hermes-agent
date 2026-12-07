@@ -5,13 +5,13 @@
 Public command policy:
 - reads are allowed;
 - mailbox/draft writes require HIMALAYA_WRITE_APPROVED=1;
-- outbound requires a verified server-side draft plus Danil's tap on the mail
+- outbound requires a verified server-side draft plus the owner's tap on the mail
   broker's own approval card for that exact message (mail-broker.py, D-1925 a);
 - run as Sera, the guard hands every command to the broker, which runs it
   again as `mailsend`, the only user that can read the provider credentials:
   reads and draft writes at once, with arguments only from the broker's closed
   grammar (stdio passed along, --attach files as fds, downloads and -o/--output
-  written back here as Sera), a send only after Danil approved it on the card;
+  written back here as Sera), a send only after the owner approved it on the card;
 - destructive/provider-settings operations are absent from the permitted surface.
 
 The guard intentionally fails closed on unknown commands.
@@ -306,7 +306,7 @@ def is_broker() -> bool:
 
 
 def broker_send(args: list[str]) -> int:
-    """Hand a send to the broker and wait: it shows Danil its card and sends only on his Approve."""
+    """Hand a send to the broker and wait: it shows the owner its card and sends only on his Approve."""
     _, _, tail = command_path(args)
     account = global_value(args, "-a", "--account")
     if not account:
@@ -325,7 +325,7 @@ def broker_send(args: list[str]) -> int:
         "sha256": expected_hash,
         "raw_b64": base64.b64encode(raw_message_bytes(tail)[0]).decode(),
     }
-    print("himalaya: waiting for Danil's tap on the mail approval card (up to 10 minutes)", file=sys.stderr)
+    print("himalaya: waiting for the owner's tap on the mail approval card (up to 10 minutes)", file=sys.stderr)
     sys.stderr.flush()
     reply = broker_call(request, [], "nothing was sent")
     if "exit" not in reply:
@@ -1185,7 +1185,7 @@ def main() -> None:
         raise SystemExit(run_batch_read(args))
     stdin_data = None
     if kind == "send" and not approved(BROKER_SEND_ENV):
-        die("outbound runs only in the mail broker's send, after Danil's card approval")
+        die("outbound runs only in the mail broker's send, after the owner's card approval")
     if kind == "send":
         family, path, tail = command_path(args)
         account, expected_from, account_policy, sender_policy = approved_sender(args)

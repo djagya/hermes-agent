@@ -303,7 +303,7 @@ fi
 
 # Mail broker: its user and boot service exist; run as mailsend, it runs a read with its
 # own config (not the caller's), refuses an option outside its grammar, refuses a send it
-# cannot show Danil a card for (no approval bot token; the old HIMALAYA_SEND_APPROVED=1
+# cannot show the owner a card for (no approval bot token; the old HIMALAYA_SEND_APPROVED=1
 # path included), and the bot token, mailsend's own 0600 file, is unreadable to Sera's uid.
 if ! id mailsend >/dev/null 2>&1 \
    || [ ! -x /etc/s6-overlay/s6-rc.d/mail-broker/run ] \
