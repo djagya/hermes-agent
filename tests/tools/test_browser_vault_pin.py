@@ -27,8 +27,7 @@ NEW_PIN = "3907"  # what the generator makes in these tests (a real run uses sec
 
 
 def pin_field(**changes):
-    """Shaped like the field of the 2026-12-07 incident: a short tel input with an opaque id, here with a label
-    that says the PIN is chosen here."""
+    """Shaped like the field of the 2026-12-07 incident: a short tel input with an opaque id and its label."""
     return dict({"autocomplete": "", "formIndex": 0, "index": 4, "name": " InputSecurityPKK",
                  "label": "Persönliche Kundenkennzahl (4-stellig, frei wählbar)", "type": "tel", "maxLength": 4,
                  "pageUrl": ORIGIN + "/order", "rendered": True, "visible": True}, **changes)
@@ -45,7 +44,7 @@ def person(index, name, label, **changes):
             "pageUrl": ORIGIN + "/order", "rendered": True, **changes}
 
 
-# A checkout's personal-data form (r5); CHOSEN_PIN's own label says the customer chooses it.
+# A checkout's personal-data form (r5).
 CHECKOUT = [EMAIL, person(3, "vorname", "Vorname"),
             person(4, "nachname", "Nachname"), person(5, "strasse", "Straße"), person(6, "plz", "PLZ"),
             person(7, "ort", "Ort"), person(8, "geburtsdatum", "Geburtsdatum", type="date")]
@@ -217,7 +216,7 @@ def test_the_approval_card_names_the_item_the_origin_and_the_field(shop):
     assert "never enters the conversation" in card.description and "1Password" in card.description
     shop.consents.clear()
     call()
-    assert "new 1Password item" in shop.consents[0].message and ORIGIN in shop.consents[0].message
+    assert "a new item for this site" in shop.consents[0].message and ORIGIN in shop.consents[0].message
 
 
 @pytest.mark.parametrize("verdict,reason,outcome", [
@@ -226,7 +225,7 @@ def test_no_approval_means_no_pin_is_made_saved_or_written(shop, verdict, reason
     shop.state.verdict, shop.state.reason = verdict, reason
     out = call(handle=HANDLE)
     assert out["error_type"] == "pin_declined" and out["consent_outcome"] == outcome
-    assert shop.events == ["consent"]
+    assert shop.events == ["read", "consent"]  # the item's saved PIN is read only to word the card
     nothing_done(shop)
 
 
@@ -234,12 +233,12 @@ def test_an_item_that_holds_a_pin_gets_the_same_pin_and_no_new_one(shop):
     shop.store[HANDLE] = "4821"
     out = call(handle=HANDLE)
     assert out["success"] is True and out["generated"] is False and out["created"] is False
-    assert shop.events == ["consent", "read", "read", "redact", "write"]
+    assert shop.events == ["read", "consent", "read", "read", "redact", "write"]
     assert json.dumps("4821") in shop.written[0] and "4821" not in json.dumps(out)
 
 
-def test_a_saved_pin_is_never_replaced_even_when_the_label_says_the_customer_chooses_it(shop):
-    shop.store[HANDLE] = "4821"  # the default field's label is a creating one; the approval is fresh
+def test_a_saved_pin_is_never_replaced(shop):
+    shop.store[HANDLE] = "4821"  # the default field's label says the customer chooses it: no matter
     out = call(handle=HANDLE)
     assert out["success"] is True and out["generated"] is False and json.dumps("4821") in shop.written[0]
     assert shop.store == {HANDLE: "4821"} and "replacing" not in shop.consents[0].message
@@ -323,6 +322,8 @@ def test_a_failed_save_writes_nothing_to_the_page(shop, caplog, failure, saved):
     ([pin_field(name="otp", label="SMS code", maxLength=6)], "one_time_code"),
     ([pin_field(name="password", label="PIN", type="password", autocomplete="current-password")], "password"),
     ([pin_field(name="cvv", label="Security code", maxLength=4)], "card_code"),
+    ([pin_field(maxLength=3)], "length"),
+    ([pin_field(name="plz", label="Postleitzahl", maxLength=5)], "no_pin_field"),
 ])
 def test_a_page_without_exactly_one_pin_field_is_refused_before_the_approval(shop, controls, reason):
     shop.state.controls = controls
@@ -364,109 +365,73 @@ def test_an_inspection_of_another_page_than_the_bound_one_is_refused(shop):
     nothing_done(shop)
 
 
-# ── r2 review findings ─────────────────────────────────────────────────────────────────────────────────────
+# ── the card is the decision: what 1Password holds sets what it asks (approach review 3) ────────────────────────
 
-CUSTOMER_NO = {"autocomplete": "username", "formIndex": 0, "index": 1, "name": "kundennummer", "label": "Kundennummer",
-               "type": "text", "pageUrl": ORIGIN + "/meinkonto", "rendered": True}
-
-
-def held_pin(**changes):
-    """A PIN field whose own label gives no sign that the PIN is chosen here."""
-    return pin_field(**{"index": 2, "name": "pin", "label": "PIN", **changes})
-
-
-# approach review 2 + r9 (vault-pin): only the PIN field's own label may let set_pin make a new PIN (a hint is never
-# read), and a sign-in control (autocomplete username / current-password) in its form blocks it; the form's other
-# words, its links and its other inputs never grant it.
-def in_form(form, **changes):
-    return {**CUSTOMER_NO, "formIndex": form, **changes}
+def test_a_saved_pin_is_named_on_the_card_and_filled_and_none_is_made(shop):
+    shop.store[HANDLE] = "4821"
+    out = call(handle=HANDLE)
+    assert out["success"] is True and out["generated"] is False and out["created"] is False
+    (card,) = shop.consents
+    assert "Enter the customer PIN saved on 1Password item 'Shop' (handle: op:vault-h:abc)" in card.message
+    assert ORIGIN in card.message and "'Persönliche Kundenkennzahl (4-stellig, frei wählbar)'" in card.message
+    assert "Create a NEW" not in card.message
+    assert shop.events == ["read", "consent", "read", "read", "redact", "write"]  # read before the card
+    assert shop.store == {HANDLE: "4821"} and json.dumps("4821") in shop.written[0]
 
 
-HINTS = [  # r5 finding 1: sign-in hints beside a field labelled "PIN" or "Kennzahl" (the hint is no longer read)
-    "Lost your PIN? Set a new PIN in your account settings.", "Can't remember your PIN? Create a new PIN under Settings.",
-    "Haben Sie Ihre PIN verloren? Legen Sie sie unter Mein Konto neu fest.",
-    "Sie können Ihre PIN jederzeit unter 'Mein Konto' neu festlegen.",
-    "PIN nicht zur Hand? Unter Einstellungen können Sie eine neue PIN festlegen.",
-    "Die PIN können Sie im Online-Kundencenter festlegen.", "Trouble signing in? Set a new PIN",
-    "Don't have a PIN yet? Choose a PIN in My Account.", "PIN vergessen? Neue PIN anfordern",
-    "Forgot your PIN? Request a new PIN", "Set a new PIN in the app", "Wählen Sie 'PIN vergessen'",
-    "Legen Sie sie im Kundenportal fest", "Bei Vertragsabschluss frei wählbar", "Reset your PIN", "PIN zurücksetzen",
-    "Neue PIN", "Wunschkennzahl, die Sie bei Bestellung angegeben haben", "Create your PIN",
-    "Legen Sie eine 4-stellige Zahl fest",
-]
+@pytest.mark.parametrize("handle,where", [(HANDLE, "item 'Shop' (handle: op:vault-h:abc)"), ("", "a new item for this site")])
+def test_no_saved_pin_asks_to_create_a_new_one_then_generates_saves_and_fills(shop, handle, where):
+    out = call(handle=handle)
+    assert out["success"] is True and out["generated"] is True
+    (card,) = shop.consents
+    assert card.message.startswith(f"Create a NEW 4-digit PIN for {ORIGIN}, save it to 1Password ({where})")
+    assert "Decline if this site asks for a code you already have." in card.message
+    after = shop.events[shop.events.index("consent") + 1:]
+    assert after[after.index("generate:4"):] == ["generate:4", "redact", "save", "read", "redact", "write"]
 
 
-@pytest.mark.parametrize("controls,create", [
-    ([CUSTOMER_NO, held_pin(context="Kundennummer PIN Anmelden Noch kein Kunde? Jetzt registrieren")], False),
-    ([CUSTOMER_NO, person(3, "geb", "Geburtsdatum", type="date"), held_pin()], False),
-    ([dict(EMAIL, index=1), held_pin(label="Enter the PIN you set")], False),
-    ([CUSTOMER_NO, held_pin(label="Ihre bei der Registrierung gewählte PIN")], False),
-    ([person(1, "telefon", "Telefonnummer", type="tel"), held_pin(name="kkz", label="Kundenkennzahl")], False),
-    ([held_pin(name="skz", label="Sicherheitskennzahl")], False),
-    ([CUSTOMER_NO, held_pin(label="Ihre festgelegte Kennzahl")], False),
-    ([dict(EMAIL, index=1), held_pin(label="The PIN you chose")], False),
-    ([dict(EMAIL, index=1), held_pin(label="Kennzahl (angegeben bei der Bestellung)")], False),
-    ([dict(EMAIL, index=1), held_pin(name="wunschPin")], False),                        # an id never counts
-    ([*CHECKOUT, held_pin(name="kkz", label="Kundenkennzahl", context="Kundenkennzahl frei wählbar")], False),  # form text
-    ([held_pin(name="skz", label="Sicherheitskennzahl / Wunschkennzahl")], True),
-    ([*CHECKOUT, held_pin(name="kkz", label="Kundenkennzahl (4-stellig, frei wählbar)")], True),
-    ([dict(EMAIL, index=1), held_pin(label="Bitte wählen Sie eine 4-stellige Kennzahl")], True),
-    # r9: a hint (aria-describedby text) is never read, so no hint wording makes a PIN field creatable
-    *[([CUSTOMER_NO, held_pin(label=label, describedBy=hint)], False) for hint in HINTS for label in ("PIN", "Kennzahl")],
-    *[([dict(EMAIL, index=1), held_pin(label=label, describedBy=hint)], False)
-      for hint in HINTS for label in ("PIN", "Kennzahl")],
-    # the accepted cost of reading only the label: a real "frei wählbar" hint beside a bare "Kennzahl" label
-    ([dict(EMAIL, index=1), held_pin(label="Kennzahl", describedBy="frei wählbar")], False),
-    # r8 L3: plain checkout wording in the label
-    *[([dict(EMAIL, index=1), held_pin(label=label)], True) for label in [
-        "Kennzahl (frei wählbare Zahl)", "Kennzahl wählen", "Bitte vergeben Sie eine Kennzahl", "Kennzahl vergeben",
-        "Create PIN", "Choose PIN", "Set PIN", "Neue PIN", "Choose a 4-digit PIN", "Neue PIN festlegen", "Wunsch-PIN",
-        "Wunschkennzahl", "Legen Sie Ihre persönliche Kennzahl fest", "Create your PIN", "Choose a PIN"]],
-    # r9: a sign-in control in the PIN field's form (or on the page, for a formless field) blocks creation
-    ([CUSTOMER_NO, held_pin(label="Wählen Sie Ihre Wunsch-PIN")], False),
-    ([CUSTOMER_NO, held_pin(label="Neue PIN festlegen")], False),
-    ([dict(CUSTOMER_NO, autocomplete="current-password"), held_pin(label="Choose a PIN")], False),
-    ([dict(CUSTOMER_NO, autocomplete="section-a username"), held_pin(label="Choose a PIN")], False),
-    ([dict(CUSTOMER_NO, formIndex=-1), held_pin(label="Choose a PIN", formIndex=-1)], False),
-    ([in_form(1), held_pin(label="Choose a PIN", formIndex=0)], True),                  # a sign-in form elsewhere
-    ([dict(EMAIL, index=1), held_pin(label="Choose a PIN", autocomplete="username")], True),  # its own value is no signal
-])
-def test_only_the_pin_fields_own_label_lets_set_pin_make_a_new_pin(controls, create):
-    parsed = [LoginControl.from_dict(c) for c in controls]
-    field, reason = pin_step.choose_pin_field(parsed)
-    assert reason == "" and field.index == 2 and pin_step.may_create_pin(field, parsed) is create
+def test_a_pin_saved_during_the_approval_is_the_one_filled_and_none_is_made(shop):
+    shop.backend.customer_pin.side_effect = lambda handle: shop.events.append("read") or (
+        "5555" if "consent" in shop.events else None)
+    out = call(handle=HANDLE)
+    assert "Create a NEW" in shop.consents[0].message
+    assert out["success"] is True and out["generated"] is False and json.dumps("5555") in shop.written[0]
+    assert not any(e.startswith("generate") or e == "save" for e in shop.events)
 
 
-# r10 M1: a label that sends the customer elsewhere for the code, or names one they hold, never creates -- on a sign-in
-# form whose other input has no autocomplete attribute (common in the wild) and on a formless page alike.
-SIGN_IN_PLAIN = dict(CUSTOMER_NO, autocomplete="")
-NOT_HERE_LABELS = [
-    "Neue PIN anfordern", "PIN Neue PIN anfordern", "PIN vergessen? Neue PIN anfordern",
-    "PIN (Forgot your PIN? Request a new PIN)", "Wählen Sie 'PIN vergessen'", "Ihre neue PIN aus dem Brief",
-    "Neue PIN wird per Post zugeschickt", "Wunschkennzahl (bei Bestellung angegeben)", "Reset PIN: set a new PIN",
-    "PIN zurücksetzen und neue PIN festlegen", "Haben Sie Ihre PIN verloren? Neue PIN festlegen", "Your new PIN was sent by mail",
-    "New PIN received by letter", "Ihre bei der Anmeldung gewählte Wunsch-PIN", "Ihre vergebene Wunsch-PIN",
-    "Neue PIN wurde zugesandt", "Neue PIN per E-Mail erhalten", "Lost PIN? Set a new PIN",
-    "Enter the new PIN you set", "Your new PIN chosen during registration", "The PIN you chose at sign-up",
-    "Your new PIN, previously created",
-]
-CREATE_LABELS = [
-    "Sicherheitskennzahl / Wunschkennzahl", "Kundenkennzahl (4-stellig, frei wählbar)", "Wählen Sie Ihre Wunsch-PIN",
-    "Create your PIN", "Neue PIN festlegen", "Wählen Sie Ihre Wunsch-PIN für die App", "Bitte vergeben Sie eine Kennzahl",
-    "Kennzahl vergeben",
-    "Set a new PIN in the app",  # no veto word: a wording that names the app is no sign the customer holds the PIN
-]
+def test_a_saved_pin_gone_during_the_approval_is_not_replaced_by_a_new_one(shop):
+    shop.store[HANDLE] = "4821"
+    shop.backend.customer_pin.side_effect = lambda handle: shop.events.append("read") or (
+        None if "consent" in shop.events else shop.store.get(handle))
+    out = call(handle=HANDLE)
+    assert out["error_type"] == "saved_pin_gone" and out["saved"] is False and "Nothing was saved" in out["error"]
+    nothing_done(shop)
 
 
-@pytest.mark.parametrize("sign_in", [[SIGN_IN_PLAIN], []], ids=["sign-in form without autocomplete", "formless page"])
-@pytest.mark.parametrize("label,create", [*[(label, False) for label in NOT_HERE_LABELS],
-                                          *[(label, True) for label in CREATE_LABELS]])
-def test_a_label_that_sends_the_customer_elsewhere_or_names_a_held_pin_never_lets_set_pin_make_one(sign_in, label,
-                                                                                                    create):
-    formless = {"formIndex": -1} if not sign_in else {}
-    parsed = [LoginControl.from_dict(c) for c in [*sign_in, held_pin(label=label, **formless)]]
-    field, reason = pin_step.choose_pin_field(parsed)
-    assert reason == "" and pin_step.may_create_pin(field, parsed) is create
+@pytest.mark.parametrize("case", ["another_field", "two_fields", "other_page"])
+def test_a_new_pin_is_not_made_when_the_page_changed_during_the_approval(shop, case):
+    shop.state.later, error_type, _reason = _CHANGED[case]
+    out = call(handle=HANDLE)
+    assert out["error_type"] == error_type and out["saved"] is False and "nothing was filled" in out["error"]
+    nothing_done(shop)
+    assert shop.store == {}
+
+
+INCIDENT_FORMS = {  # 2026-12-07 and approach review 3's probe: refused by the page-wording rule before r12
+    "incident": [EMAIL, PASSWORD, pin_field()],
+    "wunschkennzahl beside a username email": [dict(EMAIL, autocomplete="username"),
+                                                pin_field(name="wkz", label="Wunschkennzahl")],
+    "bare kundenkennzahl beside new-password": [EMAIL, PASSWORD, pin_field(name="kkz", label="Kundenkennzahl")],
+    "sicherheitskennzahl": [EMAIL, pin_field(name="skz", label="Sicherheitskennzahl (4 Ziffern)")],
+}
+
+
+@pytest.mark.parametrize("form", list(INCIDENT_FORMS))
+def test_a_sign_up_pin_field_reaches_the_card_and_gets_a_new_pin(shop, form):
+    shop.state.controls = INCIDENT_FORMS[form]
+    out = call()
+    assert len(shop.consents) == 1 and "Create a NEW 4-digit PIN" in shop.consents[0].message
+    assert out["success"] is True and shop.store == {NEW_HANDLE: NEW_PIN} and NEW_PIN not in json.dumps(out)
 
 
 def test_a_checkout_form_that_asks_for_a_chosen_pin_gets_one_made_and_filled(shop):
@@ -476,48 +441,43 @@ def test_a_checkout_form_that_asks_for_a_chosen_pin_gets_one_made_and_filled(sho
     assert shop.store[NEW_HANDLE] == NEW_PIN and NEW_PIN not in json.dumps(out)
 
 
-NO_EVIDENCE = [CUSTOMER_NO, held_pin(label="Ihre bei der Registrierung gewählte PIN", maxLength=5)]
+# ── two creations for one item: the second refuses while the first waits for its approval ────────────────────
+
+@pytest.mark.parametrize("handle", [HANDLE, ""], ids=["one item", "one site without a handle"])
+def test_a_second_creation_for_the_same_item_while_one_is_in_flight_refuses(shop, monkeypatch, handle):
+    import threading
+
+    from tools import approval_prompt
+
+    entered, release, first = threading.Event(), threading.Event(), []
+    stub = approval_prompt.request_elicitation_consent  # the shop's card stub
+
+    def blocking(message, description, **kw):
+        if not first:  # the first card waits until the second call has answered
+            first.append(True)
+            entered.set()
+            assert release.wait(10), "the second call never answered: a lock is held across the approval"
+        return stub(message, description, **kw)
+    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", blocking)
+
+    results = []
+    worker = threading.Thread(target=lambda: results.append(call(handle=handle)))
+    worker.start()
+    try:
+        assert entered.wait(10)
+        second = call(handle=handle)
+    finally:
+        release.set()
+        worker.join(10)
+    assert second["error_type"] == "pin_creation_in_progress" and "Nothing was saved" in second["error"]
+    assert len(shop.consents) == 1 and shop.backend.save_customer_pin.call_count == 1
+    assert results[0]["success"] is True and pin_step._CREATING == set()
+    assert call(handle=handle)["success"] is True  # the mark is gone once the first call ends
 
 
-def test_a_field_without_choose_evidence_gets_the_saved_pin_after_the_approval(shop):
-    shop.state.controls = NO_EVIDENCE
-    shop.store[HANDLE] = "4821"
-    out = call(handle=HANDLE)
-    assert out["success"] is True and out["generated"] is False and json.dumps("4821") in shop.written[0]
-    assert shop.events[0] == "read" and "consent" in shop.events
-    assert not any(e.startswith("generate") or e == "save" for e in shop.events)
-    assert "if it holds none" not in shop.consents[0].message
-
-
-@pytest.mark.parametrize("handle", [HANDLE, ""])
-def test_a_field_without_choose_evidence_never_gets_a_new_pin(shop, handle):
-    shop.state.controls = NO_EVIDENCE
-    out = call(handle=handle)
-    assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
-    assert "Nothing was saved" in out["error"] and shop.consents == []
-    nothing_done(shop)
-    assert shop.store == {}
-
-
-def test_a_sign_in_control_that_appears_during_the_approval_refuses_a_new_pin(shop):
-    # r11: the creation permission is re-checked on the inspection after the approval
-    shop.state.later = [*shop.state.controls, CUSTOMER_NO]
-    out = call(handle=HANDLE)
-    assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
-    assert out["saved"] is False and "Nothing was saved" in out["error"] and len(shop.consents) == 1
-    nothing_done(shop)
-    assert shop.store == {}
-
-
-def test_a_saved_pin_gone_during_the_approval_is_not_replaced_by_a_new_one(shop):
-    shop.state.controls = NO_EVIDENCE
-    shop.store[HANDLE] = "4821"
-    shop.backend.customer_pin.side_effect = lambda handle: shop.events.append("read") or (
-        None if "consent" in shop.events else shop.store.get(handle))
-    out = call(handle=HANDLE)
-    assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
-    assert out["saved"] is False
-    nothing_done(shop)
+def test_a_declined_creation_leaves_no_mark(shop):
+    shop.state.verdict = "decline"
+    assert call(handle=HANDLE)["error_type"] == "pin_declined" and pin_step._CREATING == set()
 
 
 def _browser_result(text, task):
@@ -587,7 +547,6 @@ def test_after_set_pin_log_lines_get_no_exact_digit_scrub(real_redaction):
 def test_a_locked_vault_on_the_read_before_the_approval_answers_unlock_required(shop):
     # r2 Low: UnlockRequired from the read before the approval came back as vault_internal_error
     from agent.vault_backends.base import UnlockRequired
-    shop.state.controls = NO_EVIDENCE
     shop.backend.customer_pin.side_effect = UnlockRequired(shop.backend)
     out = call(handle=HANDLE)
     assert out["error_type"] == "unlock_required" and "action=unlock" in out["error"] and "Nothing was saved" in out["error"]
@@ -643,7 +602,7 @@ _CHANGED = {
 @pytest.mark.parametrize("case", list(_CHANGED))
 def test_a_page_that_changes_after_the_approval_is_inspected_again_before_the_write(shop, case):
     shop.state.later, error_type, reason = _CHANGED[case]
-    shop.store[HANDLE] = "4821"  # a held PIN: the page is read again just before the write (a new PIN: just before the save)
+    shop.store[HANDLE] = "4821"  # a held PIN: the page is read again just before the write (a new PIN: below)
     out = call(handle=HANDLE)
     assert out["success"] is False and out["error_type"] == error_type and out["reason" if reason else "saved"] in (reason, True)
     assert out["saved"] is True and out["handle"] == HANDLE and "nothing was filled" in out["error"]
@@ -664,7 +623,7 @@ def test_the_first_read_of_the_item_timing_out_says_nothing_was_saved(shop, capl
     shop.backend.customer_pin.side_effect = BackendNetwork("1Password", "op timed out")
     out = call(handle=HANDLE)
     assert out["success"] is False and out["saved"] is False and "nothing was saved" in out["error"]
-    assert "MAY" not in out["error"] and "save" not in shop.events
+    assert "MAY" not in out["error"] and "save" not in shop.events and shop.consents == []
     vault._eval_js_secret.assert_not_called()
 
 
