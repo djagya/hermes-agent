@@ -238,12 +238,14 @@ def test_an_item_that_holds_a_pin_gets_the_same_pin_and_no_new_one(shop):
     assert json.dumps("4821") in shop.written[0] and "4821" not in json.dumps(out)
 
 
-def test_rotate_replaces_the_saved_pin_with_a_new_one(shop):
-    shop.store[HANDLE] = "4821"
-    out = call(handle=HANDLE, rotate=True)
-    assert out["success"] is True and out["generated"] is True and shop.store[HANDLE] == NEW_PIN
-    assert "replacing the one saved" in shop.consents[0].message
-    assert shop.events.index("save") < shop.events.index("write") and json.dumps(NEW_PIN) in shop.written[0]
+def test_a_saved_pin_is_never_replaced_even_when_the_label_says_the_customer_chooses_it(shop):
+    shop.store[HANDLE] = "4821"  # the default field's label is a creating one; the approval is fresh
+    out = call(handle=HANDLE)
+    assert out["success"] is True and out["generated"] is False and json.dumps("4821") in shop.written[0]
+    assert shop.store == {HANDLE: "4821"} and "replacing" not in shop.consents[0].message
+    assert not any(e.startswith("generate") or e == "save" for e in shop.events)
+    assert "rotate" not in registry.get_schema("browser_vault")["description"].split("set_pin (")[1]
+    assert "never replaced" in registry.get_schema("browser_vault")["description"]
 
 
 def test_an_item_without_a_pin_gets_one_saved_on_that_item(shop):
@@ -298,7 +300,7 @@ def test_a_retry_with_the_handle_after_a_lost_fill_fills_the_same_pin(shop):
 def test_a_saved_pin_longer_than_the_field_is_not_written(shop):
     shop.store[HANDLE] = "123456"
     out = call(handle=HANDLE)
-    assert out["error_type"] == "pin_length_mismatch" and out["saved"] is True and "rotate=true" in out["next"]
+    assert out["error_type"] == "pin_length_mismatch" and out["saved"] is True and "rotate" not in out["next"]
     vault._eval_js_secret.assert_not_called()
 
 
@@ -445,6 +447,8 @@ NOT_HERE_LABELS = [
     "PIN zurücksetzen und neue PIN festlegen", "Haben Sie Ihre PIN verloren? Neue PIN festlegen", "Your new PIN was sent by mail",
     "New PIN received by letter", "Ihre bei der Anmeldung gewählte Wunsch-PIN", "Ihre vergebene Wunsch-PIN",
     "Neue PIN wurde zugesandt", "Neue PIN per E-Mail erhalten", "Lost PIN? Set a new PIN",
+    "Enter the new PIN you set", "Your new PIN chosen during registration", "The PIN you chose at sign-up",
+    "Your new PIN, previously created",
 ]
 CREATE_LABELS = [
     "Sicherheitskennzahl / Wunschkennzahl", "Kundenkennzahl (4-stellig, frei wählbar)", "Wählen Sie Ihre Wunsch-PIN",
@@ -485,35 +489,24 @@ def test_a_field_without_choose_evidence_gets_the_saved_pin_after_the_approval(s
     assert "if it holds none" not in shop.consents[0].message
 
 
-@pytest.mark.parametrize("handle,stored,rotate", [(HANDLE, None, False), ("", None, False), (HANDLE, "4821", True)])
-def test_a_field_without_choose_evidence_never_gets_a_new_pin(shop, handle, stored, rotate):
+@pytest.mark.parametrize("handle", [HANDLE, ""])
+def test_a_field_without_choose_evidence_never_gets_a_new_pin(shop, handle):
     shop.state.controls = NO_EVIDENCE
-    if stored:
-        shop.store[HANDLE] = stored
-    out = call(handle=handle, rotate=rotate)
+    out = call(handle=handle)
     assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
     assert "Nothing was saved" in out["error"] and shop.consents == []
     nothing_done(shop)
-    assert shop.store == ({HANDLE: stored} if stored else {})
+    assert shop.store == {}
 
 
-def test_a_forgot_pin_hint_never_lets_rotate_overwrite_the_saved_pin(shop):
-    shop.state.controls = [CUSTOMER_NO, held_pin(describedBy="PIN vergessen? Neue PIN anfordern")]  # no create label
-    shop.store[HANDLE] = "4821"
-    out = call(handle=HANDLE, rotate=True)
+def test_a_sign_in_control_that_appears_during_the_approval_refuses_a_new_pin(shop):
+    # r11: the creation permission is re-checked on the inspection after the approval
+    shop.state.later = [*shop.state.controls, CUSTOMER_NO]
+    out = call(handle=HANDLE)
     assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
+    assert out["saved"] is False and "Nothing was saved" in out["error"] and len(shop.consents) == 1
     nothing_done(shop)
-    assert shop.store == {HANDLE: "4821"} and shop.consents == []
-
-
-def test_a_sign_in_form_never_lets_rotate_overwrite_the_saved_pin(shop):
-    # r9: even a label that says "choose a PIN" creates nothing beside a sign-in control
-    shop.state.controls = [CUSTOMER_NO, held_pin(label="Wählen Sie Ihre Wunsch-PIN")]
-    shop.store[HANDLE] = "4821"
-    out = call(handle=HANDLE, rotate=True)
-    assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
-    nothing_done(shop)
-    assert shop.store == {HANDLE: "4821"} and shop.consents == []
+    assert shop.store == {}
 
 
 def test_a_saved_pin_gone_during_the_approval_is_not_replaced_by_a_new_one(shop):
@@ -650,17 +643,19 @@ _CHANGED = {
 @pytest.mark.parametrize("case", list(_CHANGED))
 def test_a_page_that_changes_after_the_approval_is_inspected_again_before_the_write(shop, case):
     shop.state.later, error_type, reason = _CHANGED[case]
+    shop.store[HANDLE] = "4821"  # a held PIN: the page is read again just before the write (a new PIN: just before the save)
     out = call(handle=HANDLE)
     assert out["success"] is False and out["error_type"] == error_type and out["reason" if reason else "saved"] in (reason, True)
     assert out["saved"] is True and out["handle"] == HANDLE and "nothing was filled" in out["error"]
     assert "set_pin once more with this handle" in out["next"]
     vault._eval_js_secret.assert_not_called()
-    assert shop.events.index("save") < len(shop.events) and "write" not in shop.events
+    assert "save" not in shop.events and "write" not in shop.events
 
 
 def test_the_write_uses_the_fresh_inspections_stamps(shop):
     call()
-    first, second = (c.args[1] for c in vault._eval_js.call_args_list)
+    scripts = [c.args[1] for c in vault._eval_js.call_args_list]
+    first, second = scripts[0], scripts[-1]  # before the approval, and just before the write
     nonce = lambda script: re.search(r'"([0-9a-f]{16})"', script).group(1)
     assert nonce(first) != nonce(second) and nonce(second) in shop.written[0]
 

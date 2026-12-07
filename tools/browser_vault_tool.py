@@ -1485,12 +1485,12 @@ BROWSER_VAULT_SCHEMA = {
         "Kundenkennzahl, Wunschkennzahl, customer PIN; never a one-time, card, postal or password field, and on a "
         "page with a card field a card's security code is never taken): the user "
         "approves a card naming the item, site and field, then Hermes fills the PIN saved in the item's "
-        "\"Customer PIN\" field, or, only when the field's own label or hint says the PIN is chosen here, creates "
+        "\"Customer PIN\" field, or, only when the field's own label says the PIN is chosen here, creates "
         "one and saves it there first (handle: the site's login from list; without one a new item for the site is "
         "created, label = its name); never submits; the PIN never reaches you: name the returned handle's item to "
         "the user, never a code; screenshots come back without the image for 15 minutes; "
-        "saved true with success false: do not submit, call set_pin again with the handle (same PIN); rotate=true "
-        "only when the site refused it; pin_field_not_found carries a reason (no_choose_evidence: the field does "
+        "saved true with success false: do not submit, call set_pin again with the handle (same PIN; a saved PIN "
+        "is never replaced: if the site refuses it, ask the user); pin_field_not_found carries a reason (no_choose_evidence: the field does "
         "not say the PIN is chosen here, so only a PIN saved on the item is filled); stop on pin_declined when "
         "consent_outcome is refused). "
         "A login fill or enter_code result may carry challenge (captcha_text, captcha_puzzle, captcha_invisible) "
@@ -1635,11 +1635,9 @@ BROWSER_VAULT_SCHEMA = {
                                                         "handle from list or a letter note."},
             "identifier": {"type": "string", "description": "reset_password without handle: the account's email or "
                                                             "username, saved on the new item."},
-            "rotate": {"type": "boolean", "description": "reset_password: generate a new password even though a "
-                                                         "saved one is waiting to be filled (use after the site "
-                                                         "refused it). set_pin: replace the item's saved PIN with a "
-                                                         "new one (only when the site refused it and the field says "
-                                                         "the PIN is chosen here)."},
+            "rotate": {"type": "boolean", "description": "reset_password only: generate a new password even "
+                                                         "though a saved one is waiting to be filled (use after the "
+                                                         "site refused it)."},
             "symbols": {"type": "boolean", "description": "reset_password only: false for a password without "
                                                           "symbols (a site that rejects them); replaces a waiting "
                                                           "saved password that has symbols. Default true."},
@@ -1930,8 +1928,7 @@ def _handle_vault_inner(args: dict[str, Any], **kwargs) -> str:
             handle, tid, identifier=str(args.get("identifier") or ""), label=label,
             rotate=args.get("rotate") is True, symbols=args.get("symbols") is not False)),
         "enroll_totp": lambda: _outside_payment_lock(tid, lambda: account.enroll_totp(handle, tid)),
-        "set_pin": lambda: _outside_payment_lock(tid, lambda: set_pin(handle, tid, label=label,
-                                                                      rotate=args.get("rotate") is True)),
+        "set_pin": lambda: _outside_payment_lock(tid, lambda: set_pin(handle, tid, label=label)),
         "enter_code": lambda: _outside_payment_lock(tid, lambda: browser_vault_enter_code(
             handle=handle, task_id=tid, code=str(args.get("code") or ""),
             expected_origin=str(args.get("expected_origin") or ""),
