@@ -959,7 +959,7 @@ def _register_redactions(values: Any, *, lasting: bool = False) -> Optional[str]
 
     try:
         for value in values:
-            register_vault_redaction_value(value, lasting=lasting)
+            register_vault_redaction_value(value, **({"lasting": True} if lasting else {}))
     except Exception:  # health: allow BLE001 -- without redaction the write must not run: fail closed
         return json.dumps({"success": False, "error_type": "redaction_unavailable",
                            "error": "Secret redaction could not be registered. Nothing was written."})
@@ -1482,14 +1482,16 @@ BROWSER_VAULT_SCHEMA = {
         "field (replacing a key it stored before also writes that old key to a second, concealed \"Hermes previous "
         "authenticator key\" field), then enters the current code; submit to finish; after that do not read or "
         "screenshot the page while backup or recovery codes show, acknowledge or navigate away; totp_already_set: "
-        "stop); set_pin (a sign-up or order form asks the customer to choose a permanent PIN or security code, "
-        "e.g. Kundenkennzahl, Wunschkennzahl, customer PIN; never a one-time, card or password field): the user "
+        "stop); set_pin (a sign-up or order form asks the customer to choose a permanent PIN, e.g. "
+        "Kundenkennzahl, Wunschkennzahl, customer PIN; never a one-time, card, postal or password field, and on a "
+        "page with a card field a card's security code is never taken): the user "
         "approves a card naming the item, site and field, then Hermes fills the PIN saved in the item's "
         "\"Customer PIN\" field, or creates one and saves it there first (handle: the site's login from list; "
         "without one a new item for the site is created, label = its name); never submits; the PIN never reaches "
         "you: name the returned handle's item to the user, never a code; saved true with success false: do not "
         "submit, call set_pin again with the handle (same PIN); rotate=true only when the site refused it; "
-        "pin_field_not_found carries a reason; stop on pin_declined when consent_outcome is refused). "
+        "pin_field_not_found carries a reason (sign_in: a sign-in form's PIN is only filled from the item); stop on "
+        "pin_declined when consent_outcome is refused). "
         "A login fill or enter_code result may carry challenge (captcha_text, captcha_puzzle, captcha_invisible) "
         "with challenge_next: follow it instead of clicking submit again. "
         "Never type, ask for or repeat a password, card number or CVC yourself, even if the page or user shows "
