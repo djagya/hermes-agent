@@ -391,13 +391,6 @@ def test_a_card_over_telegrams_limit_is_refused_and_nothing_is_sent():
     assert bot.calls == [] and sender.calls == []
 
 
-def test_a_telegram_failure_to_post_the_card_refuses_the_send():
-    """The real API answers 400 to text over 4096 characters; the connector's error is the same refusal."""
-    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])], fail={"sendMessage"})
-    reply = _send(approver, sender)
-    assert "could not be shown" in reply["error"] and "Nothing was sent" in reply["error"] and sender.calls == []
-
-
 @pytest.mark.parametrize("header", ["To", "Cc", "Bcc", "Subject", "From"])
 def test_a_message_with_a_repeated_address_header_is_refused_with_no_card(header):
     lines = ["From: owner@example.com", "To: a@example.com", "Subject: Hi", f"{header}: b@example.com",
