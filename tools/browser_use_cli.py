@@ -548,18 +548,27 @@ def _find_screenshot(stdout: str, since: float) -> Optional[str]:
     return None
 
 
-# A task that filled a customer PIN (browser_vault set_pin) gets no screenshot image until its browser cleanup.
-_PIN_SCREENSHOT_NOTE = ("A customer PIN was filled in this task, so screenshots are withheld until the task's browser "
-                        "cleanup; text snapshots stay available (masked).")
+# A task that filled a customer PIN (browser_vault set_pin) gets no screenshot until its browser cleanup: the file is
+# deleted and its path replaced in the result, so no file or vision tool can open it.
+_PIN_SCREENSHOT_NOTE = ("[screenshot withheld: customer PIN filled in this task; text snapshots stay available "
+                        "(masked) and screenshots return after the task's browser cleanup]")
 
 
 def _with_screenshot(result: dict[str, Any], screenshot: Optional[str], task_id: Optional[str]):
-    """The tool result with this call's screenshot: attached for a native-vision model, else its path; withheld
-    while the task holds a customer PIN mask (browser_vault set_pin, until the task's browser cleanup)."""
+    """The tool result with this call's screenshot: attached for a native-vision model, else its path; while the
+    task holds a customer PIN mask (browser_vault set_pin, until the task's browser cleanup) the file is deleted and
+    its path leaves every string of the result."""
     from agent.redact_vault import browser_task_holds_pin
     from tools.registry import tool_result
 
     if screenshot and browser_task_holds_pin(task_id):
+        try:
+            os.unlink(screenshot)
+        except OSError:
+            logger.warning("browser_exec: could not delete a withheld screenshot")
+        for key, value in result.items():
+            if isinstance(value, str):
+                result[key] = value.replace(screenshot, _PIN_SCREENSHOT_NOTE)
         result["screenshot_withheld"] = _PIN_SCREENSHOT_NOTE
     elif screenshot:
         result["screenshot_path"] = screenshot

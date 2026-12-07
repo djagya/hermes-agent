@@ -680,8 +680,8 @@ class TestNativeScreenshots:
         from agent.redact_vault import mask_browser_task_digits
         from tools.browser_session_lifecycle import cleanup_browser
 
-        shot = self._shot(tmp_path)
-        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\necho "{shot}"\n')])
+        shot = str(tmp_path / "shot.png")  # each call captures it anew: a withheld one is deleted
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\nprintf x > "{shot}"\necho "{shot}"\n')])
         monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: True)
         monkeypatch.setattr("tools.vision_tools._resize_image_for_vision", lambda p, **kw: "data:image/png;base64,QUJD")
         mask_browser_task_digits("pin-task", 4)
@@ -692,6 +692,40 @@ class TestNativeScreenshots:
         finally:
             cleanup_browser("pin-task")
         assert bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task")["_multimodal"] is True
+
+    def test_a_withheld_screenshot_is_deleted_and_its_path_leaves_the_result(self, tmp_path, monkeypatch):
+        # vault-pin r7: the image file and its printed path must not stay reachable while the PIN mask is held
+        from agent.redact_vault import mask_browser_task_digits
+        from tools.browser_session_lifecycle import cleanup_browser
+
+        shot = self._shot(tmp_path)
+        script = f'cat > /dev/null\necho "saved {shot}"\necho "again {shot}" >&2\n'
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, script)])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        mask_browser_task_digits("pin-task", 4)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task"))
+            assert not os.path.exists(shot)
+            assert shot not in json.dumps(held) and "screenshot_path" not in held
+            assert "saved [screenshot withheld" in held["output"] and "again [screenshot withheld" in held["stderr"]
+        finally:
+            cleanup_browser("pin-task")
+
+    def test_a_screenshot_stays_and_keeps_its_path_for_other_tasks_and_after_cleanup(self, tmp_path, monkeypatch):
+        from agent.redact_vault import mask_browser_task_digits
+        from tools.browser_session_lifecycle import cleanup_browser
+
+        shot = self._shot(tmp_path)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\necho "saved {shot}"\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        mask_browser_task_digits("pin-task", 4)
+        try:
+            other = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="other"))
+        finally:
+            cleanup_browser("pin-task")
+        assert os.path.exists(shot) and other["screenshot_path"] == shot and shot in other["output"]
+        after = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task"))
+        assert os.path.exists(shot) and after["screenshot_path"] == shot and shot in after["output"]
 
     def test_no_screenshot_keeps_string_result(self, tmp_path, monkeypatch):
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "no images here"\n')

@@ -218,6 +218,24 @@ def test_screenshot_base64_passes_through_unredacted(cdp_server):
     assert result["result"]["data"] == shot_b64
 
 
+def test_a_capture_is_withheld_while_the_task_holds_a_customer_pin_mask(cdp_server):
+    """vault-pin r7: the page may show the PIN as pixels, so no image data reaches the model until the task's
+    browser cleanup; the capture is not even sent. Another task is unaffected."""
+    from agent.redact_vault import forget_browser_task, mask_browser_task_digits
+
+    sent = []
+    cdp_server.on("Page.captureScreenshot", lambda params, sid: sent.append(1) or {"data": "SHOTDATA"})
+    mask_browser_task_digits("pin-task", 4)
+    try:
+        held = browser_cdp_tool.browser_cdp(method="Page.captureScreenshot", task_id="pin-task")
+        assert "SHOTDATA" not in held and "screenshot withheld" in held and sent == []
+        other = json.loads(browser_cdp_tool.browser_cdp(method="Page.captureScreenshot", task_id="other"))
+        assert other["result"]["data"] == "SHOTDATA"
+    finally:
+        forget_browser_task("pin-task")
+    assert json.loads(browser_cdp_tool.browser_cdp(method="Page.captureScreenshot", task_id="pin-task"))["success"]
+
+
 def test_print_to_pdf_base64_passes_through_unredacted(cdp_server):
     pdf_b64 = "JVBERi0xLjcK/" + "gAAAA" + "C" * 60 + "="
     cdp_server.on(

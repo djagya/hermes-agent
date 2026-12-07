@@ -522,6 +522,12 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
     effective_task_id = task_id or "default"
 
+    if method in _CAPTURE_METHODS:
+        from agent.redact_vault import browser_task_holds_pin
+        if browser_task_holds_pin(effective_task_id):  # dlz: a customer PIN may be on the page as pixels
+            from tools.browser_use_cli import _PIN_SCREENSHOT_NOTE
+            return _err(_PIN_SCREENSHOT_NOTE, method=method)
+
     answered = _payment_answer(effective_task_id, method, params, routed=bool(frame_id or target_id))
     if answered is not None:
         return answered
