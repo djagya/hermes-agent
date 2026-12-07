@@ -11,8 +11,10 @@ result, a log line or an error. It is registered like any pure-digit vault value
 masked for 15 minutes, never an exact mask), and the filling task's browser results keep masking runs of its length
 outside currency amounts until the task's browser cleanup (agent/redact_vault.py). A card security code (a card
 field anywhere on the page, or card words in the field's own text), a postal code, a one-time code and a password
-are never taken; a sign-in form's PIN is only filled from the item, never made. Non-bank accounts only, like
-reset_password.
+are never taken. A NEW PIN is made only when the field's own text says the customer chooses it here
+(:func:`may_create_pin`); any other PIN field gets the item's saved PIN or nothing. While the filling task holds its
+PIN mask, browser_exec withholds screenshot images from the model (tools/browser_use_cli.py) until the task's browser
+cleanup. Non-bank accounts only, like reset_password.
 
 The digits come from :mod:`secrets`: ``op`` generates only an item's built-in password (``--generate-password``),
 never a named field, and the PIN must not replace a login's password.
@@ -25,7 +27,7 @@ import re
 import secrets
 from typing import Any, Optional
 
-from agent.vault_login_classifier import LoginControl, _camel_words, _names_registration, _normalize_text
+from agent.vault_login_classifier import LoginControl, _normalize_text
 
 DEFAULT_LENGTH = 4  # a PIN field that names no usable length
 _TYPES = ("tel", "password", "text", "number")
@@ -43,12 +45,14 @@ _PASSWORD = re.compile(r"\w*(?:password|passwort|kennwort|passphrase)")
 _POSTAL = re.compile(r"\b(?:postleitzahl|plz|zip|postal\w*|post\s*code|pin\s*code)\b")
 _ADDRESS_AUTOCOMPLETE = ("postal-code", "street-address", "address-line1", "address-line2", "address-line3",
                          "address-level1", "address-level2", "country", "country-name")
-# The sign-in id of a form: Kundennummer, Benutzername, e-mail, user name, account.
-_IDENTIFIER = re.compile(r"\bkunden\s*(?:nummer|nr)\b|\bbenutzer\w*|\banmelde\w*|\bkonto\b|\bcustomer\s*(?:number|id)\b"
-                         r"|\be\s*mail\b|\buser\s*(?:name|id)\b|\busername\b|\blogin\b|\baccount\b")
-# A PIN field whose own text says the code is chosen here ("frei wählbar", "Wunschkennzahl", "choose a PIN").
-_CHOSEN = re.compile(r"wahl\w*|festleg\w*|wunsch\w*|\bneue\w*|\b(?:choose|create|set|new)\b")
-_FILLABLE = ("text", "email", "tel", "number", "password", "date", "select", "")  # not checkbox, radio, hidden, submit
+# On the PIN field's own text (labels, aria text, placeholder, title, aria-describedby; accents folded): the customer
+# chooses the code here, in present-tense or imperative words. Past or held wording ("Ihre bei der Registrierung
+# gewählte PIN", "festgelegt", "the PIN you set") matches none of them.
+_CHOOSE_HERE = re.compile(
+    r"\bwahlbar\b|\bwunsch\s*(?:\w*kennzahl|pin|code)\b"                    # "frei wählbar", Wunschkennzahl, Wunsch-PIN
+    r"|\bwahlen\s+sie\b|\bfestlegen\b|\blegen\s+sie\s+(?:\w+\s+){0,6}?fest\b"  # "wählen Sie", "(legen Sie ...) fest(legen)"
+    r"|\bneue[nr]?\s+(?:\w*kennzahl|\w*pin)\b|\bnew\s+(?:\w+\s+)?pin\b"         # "neue PIN", "new PIN" to set
+    r"|\b(?:choose|create|set|pick)\s+(?:up\s+)?(?:a|an|your)\s+(?:new\s+)?(?:\d+\s+digit\s+)?(?:\w+\s+)?(?:pin|code)\b")
 _DIGIT_PATTERN = re.compile(r"\^?(?:\\d|\[0-9\])\{(\d{1,2})(,(\d{0,2}))?\}\$?")
 
 # Why no field was taken (``reason``): the code-like fields the page has instead.
@@ -121,21 +125,12 @@ def choose_pin_field(controls: list[LoginControl]) -> tuple[Optional[LoginContro
     return None, next((r for r in REASONS[1:-1] if r in found), "no_pin_field")
 
 
-def sign_in_form(field: LoginControl, controls: list[LoginControl]) -> bool:
-    """The PIN ``field`` (any input type) is in a form that reads as a sign-in: the form's other rendered fillable
-    inputs are one or two account identifiers and nothing else (a name, an address or a birth date makes it a
-    personal-data form), the PIN's own text does not say it is chosen or new, and nothing in the form says it opens
-    an account (a new-password input, registration words in its fields or its own rendered text). The page's
-    headings and path never count. There the PIN is the one the user already has: a new one would lock them out."""
-    form = [c for c in controls if c.index != field.index and c.form_index == field.form_index]
-    if _CHOSEN.search(_text(field)) or any("new-password" in c.autocomplete.lower().split() for c in form) or (
-            _names_registration(field.context) or any(
-            _names_registration(_camel_words(f"{c.label} {c.name}")) for c in (field, *form))):
-        return False
-    inputs = [c for c in form if c.type in _FILLABLE and not c.search and c.rendered is not False]
-    identifiers = [c for c in inputs if c.type in ("text", "email", "tel", "number") and (
-        "username" in c.autocomplete.lower().split() or _IDENTIFIER.search(_text(c)))]
-    return 0 < len(identifiers) == len(inputs) <= 2
+def may_create_pin(field: LoginControl) -> bool:
+    """Whether set_pin may make a NEW PIN for the PIN ``field``: its own text (``label``: labels, aria-label and
+    -labelledby, placeholder, title; plus its aria-describedby text) says the customer chooses the code here. The form
+    around it, its links, headings and the page never count. Any other PIN field asks for the one the user already
+    has: only the item's saved PIN may go there, since a new one would lock the user out."""
+    return bool(_CHOOSE_HERE.search(_normalize_text(f"{field.label} {field.described}")))
 
 
 def _refuse(error_type: str, error: str, **extra: Any) -> str:
@@ -147,6 +142,8 @@ def _locked(backend: Any, tail: str, **extra: Any) -> str:
 
 
 _NOTHING = " Nothing was saved or written."
+_SHOTS = (" Screenshots in this task come back without the image until its browser cleanup (the page may show the "
+          "PIN); text snapshots stay available, masked.")
 _NOT_FOUND = {
     "several_pin_fields": "More than one field on this page asks for a customer PIN, so none was "
                           "chosen.",
@@ -157,8 +154,9 @@ _NOT_FOUND = {
     "password": "The field is a login or new-password field: use fill (purpose=signup or reset) or reset_password.",
     "length": "The customer-PIN field does not take 4 to 8 digits, so Hermes cannot choose a code for it.",
     "no_pin_field": "No field on this page asks for a customer PIN.",
-    "sign_in": "The PIN field is on a sign-in form, so it asks for the PIN the user already has, and the item holds "
-               "none: a new one would lock the user out.",
+    "no_choose_evidence": "The PIN field's own label does not say the customer chooses the PIN here, so it may ask "
+                          "for the PIN the user already has: Hermes fills only a PIN saved on the given item, never a "
+                          "new one (rotate=true included), and there is none.",
 }
 
 
@@ -168,7 +166,7 @@ def _field_label(c: LoginControl) -> str:
     return label if len(label) <= 80 else label[:79] + "…"
 
 
-def confirm_pin(item: str, origin: str, field: str, length: int, rotate: bool) -> str:
+def confirm_pin(item: str, origin: str, field: str, length: int, rotate: bool, create: bool) -> str:
     from tools.browser_vault_signup import ask_consent
 
     if not item:
@@ -176,13 +174,13 @@ def confirm_pin(item: str, origin: str, field: str, length: int, rotate: bool) -
     elif rotate:
         what = f"Create a new {length}-digit customer PIN for {origin}, replacing the one saved on {item}"
     else:
-        what = (f"Enter the customer PIN saved on {item} on {origin} (if it holds none, a new {length}-digit one "
-                "is created and saved there first)")
+        what = f"Enter the customer PIN saved on {item} on {origin}" + (
+            f" (if it holds none, a new {length}-digit one is created and saved there first)" if create else "")
     return ask_consent(
         f"{what}, then enter it into the field '{field}'?",
         "The PIN is kept in 1Password in the item's \"Customer PIN\" field; it never enters the conversation, and "
-        "you can read it there (for example for a support call). Approve only if this site asks you to choose a "
-        "permanent customer PIN or security code here. Nothing will be submitted.",
+        "you can read it there (for example for a support call). Approve only if this site asks for a permanent "
+        "customer PIN or security code here. Nothing will be submitted.",
         surface="vault-pin", title="Set a customer PIN?")
 
 
@@ -227,30 +225,33 @@ def set_pin(handle: str, task_id: Optional[str], *, label: str = "", rotate: boo
         return _refuse("pin_field_not_found", _NOT_FOUND[reason] + _NOTHING, reason=reason)
     if account._inspected_origin(field) != origin:
         return _refuse("origin_changed", "The page left the site this call was bound to before it was read." + _NOTHING)
-    if sign_in_form(field, controls):
+    create = may_create_pin(field)
+    if not create:
         try:
             held = bool(handle) and not rotate and backend.customer_pin(handle) is not None
         except UnlockRequired:
             return _locked(backend, _NOTHING)
         if not held:
-            return _refuse("pin_field_not_found", _NOT_FOUND["sign_in"] + _NOTHING, reason="sign_in")
+            return _refuse("pin_field_not_found", _NOT_FOUND["no_choose_evidence"] + _NOTHING,
+                           reason="no_choose_evidence")
     length = pin_length(field)
     item = f"1Password item '{meta.label}' (handle: {handle})" if meta is not None else ""
-    outcome = outcome_of(confirm_pin(item, origin, _field_label(field), length, rotate))
+    outcome = outcome_of(confirm_pin(item, origin, _field_label(field), length, rotate, create))
     if outcome != "accepted":
         return not_given("pin_declined", "Setting a customer PIN", outcome)
     if vault._current_page_origin(tid) != origin:
         return _refuse("origin_changed", "The page origin changed during approval." + _NOTHING)
-    saved, generated, refusal = _saved_pin(backend, handle, origin, label.strip(), length, rotate)
+    saved, generated, refusal = _saved_pin(backend, handle, origin, label.strip(), length, rotate, create)
     if refusal:
         return refusal
     return _fill(backend, saved, origin, tid, field, tag, created=not handle, generated=generated)
 
 
-def _saved_pin(backend: Any, handle: str, origin: str, label: str, length: int,
-               rotate: bool) -> tuple[str, bool, Optional[str]]:
+def _saved_pin(backend: Any, handle: str, origin: str, label: str, length: int, rotate: bool,
+               create: bool) -> tuple[str, bool, Optional[str]]:
     """``(handle, generated, None)`` once 1Password holds the PIN to fill, else ``("", False, refusal)``: the
-    item's saved PIN when it has one and ``rotate`` is off, else a new one written to it (or to a new item)."""
+    item's saved PIN when it has one and ``rotate`` is off, else, only when ``create`` (:func:`may_create_pin`), a
+    new one written to it (or to a new item)."""
     from agent.vault_backends import BackendError, BackendNetwork, UnlockRequired
     from tools import browser_vault_tool as vault
 
@@ -259,6 +260,9 @@ def _saved_pin(backend: Any, handle: str, origin: str, label: str, length: int,
     try:
         if handle and not rotate and backend.customer_pin(handle) is not None:
             return handle, False, None
+        if not create:  # the saved PIN went away during the approval: still never a new one here
+            return "", False, _refuse("pin_field_not_found", _NOT_FOUND["no_choose_evidence"] + _NOTHING,
+                                      reason="no_choose_evidence", saved=False)
         pin = _new_pin(length)
         if (refusal := vault._register_redactions([pin])) is not None:
             return "", False, refusal
@@ -286,7 +290,8 @@ def _saved_pin(backend: Any, handle: str, origin: str, label: str, length: int,
 
 
 def _identity(c: LoginControl) -> tuple:
-    return (c.name, c.label, c.type, c.autocomplete, c.form_index, c.max_length, c.pattern, c.page_url, c.form_action)
+    return (c.name, c.label, c.described, c.type, c.autocomplete, c.form_index, c.max_length, c.pattern, c.page_url,
+            c.form_action)
 
 
 def _approved_field(tid: str, origin: str, approved: LoginControl, done: dict, retry: str):
@@ -364,7 +369,7 @@ def _fill(backend: Any, saved: str, origin: str, tid: str, approved: LoginContro
                        reason=(outcome.fill_reasons(parsed, 1) or ["unknown"])[0], next=retry)
     if parsed.get("navigated") is True:  # the site moved on by itself during the settle: the write landed
         return json.dumps({"success": True, "filled_fields": 1, "origin": origin, **done, "retention_verified": None,
-                           "navigated_after_write": True, "next": "The page moved on by itself: read it."})
+                           "navigated_after_write": True, "next": "The page moved on by itself: read it." + _SHOTS})
     if parsed.get("retained") != 1:
         return _refuse("pin_not_retained", "The PIN was written, but after the page settled the field no longer held "
                        "a value of its length. Nothing was submitted.", **done, filled_fields=1,
@@ -372,4 +377,4 @@ def _fill(backend: Any, saved: str, origin: str, tid: str, approved: LoginContro
                        next="Do not submit. " + retry)
     return json.dumps({"success": True, "filled_fields": 1, "origin": origin, **done, "retention_verified": True,
                        "next": "Review the form, then submit it. The PIN is saved in 1Password under handle (field "
-                               "\"Customer PIN\"): tell the user that item's name, never a code."})
+                               "\"Customer PIN\"): tell the user that item's name, never a code." + _SHOTS})

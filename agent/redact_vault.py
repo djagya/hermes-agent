@@ -23,7 +23,8 @@ dlz: the scrub depends on who reads the text (``audience``, :func:`redact_regist
   masks every digit run of that length outside a currency amount (the released card window's rule) in its own
   browser results until :func:`forget_browser_task` (``cleanup_browser``; a restart empties it). A browser result
   declares its task (:func:`for_browser_task`, the browser tools' registry handlers); one that declares none is
-  masked by every such task of the profile.
+  masked by every such task of the profile. Until that cleanup the task's browser_exec screenshots come back
+  without the image (:func:`browser_task_holds_pin`).
 * ``log`` (log files, not model-visible): every non-digit value is replaced exactly; a pure-digit value is
   length-masked during its window and then not scrubbed at all (an exact scrub of a PIN would let logs answer
   "is it 4711?"); the card windows still mask by length.
@@ -175,6 +176,13 @@ def mask_browser_task_digits(task, length: int) -> None:
     with _VAULT_REDACTION_LOCK:
         tasks = _TASK_DIGITS.setdefault(_vault_scope(), {})
         tasks[str(task or "default")] = tasks.get(str(task or "default"), frozenset()) | {int(length)}
+
+
+def browser_task_holds_pin(task) -> bool:
+    """Browser ``task`` filled a customer PIN (:func:`mask_browser_task_digits`) and has had no browser cleanup since:
+    its screenshots are withheld from the model (a page may show the PIN as pixels, which no text mask reaches)."""
+    with _VAULT_REDACTION_LOCK:
+        return str(task or "default") in (_TASK_DIGITS.get(_vault_scope()) or {})
 
 
 def forget_browser_task(task) -> None:

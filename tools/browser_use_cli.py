@@ -1204,6 +1204,11 @@ def _managed_dialogs(managed: bool, task_id: Optional[str], env: dict, started: 
         return None
 
 
+# A task that filled a customer PIN (browser_vault set_pin) gets no screenshot image until its browser cleanup.
+_PIN_SCREENSHOT_NOTE = ("A customer PIN was filled in this task, so screenshots are withheld until the task's browser "
+                        "cleanup; text snapshots stay available (masked).")
+
+
 # CDP error message prefix browser-control uses when its capture guard refuses a method.
 _CONTROL_CAPTURE_REFUSAL = "payment_screenshot_blocked"
 
@@ -1474,7 +1479,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         result["supervisor"] = _SUPERVISOR_UNAVAILABLE_NOTE
     _apply_control_capture_refusal(result, managed)
     screenshot = _find_screenshot(proc.stdout, started)
-    if screenshot:
+    from agent.redact_vault import browser_task_holds_pin
+    if screenshot and browser_task_holds_pin(task_id):
+        result["screenshot_withheld"] = _PIN_SCREENSHOT_NOTE
+    elif screenshot:
         result["screenshot_path"] = screenshot
         native = _native_screenshot_result(result, screenshot)
         if native is not None:

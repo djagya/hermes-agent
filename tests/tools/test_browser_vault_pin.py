@@ -27,10 +27,11 @@ NEW_PIN = "3907"  # what the generator makes in these tests (a real run uses sec
 
 
 def pin_field(**changes):
-    """Shaped like the field of the 2026-12-07 incident: a short tel input with an opaque id."""
+    """Shaped like the field of the 2026-12-07 incident: a short tel input with an opaque id, here with a hint
+    (aria-describedby) that says the PIN is chosen here."""
     return dict({"autocomplete": "", "formIndex": 0, "index": 4, "name": " InputSecurityPKK",
                  "label": "Persönliche Kundenkennzahl", "type": "tel", "maxLength": 4, "pageUrl": ORIGIN + "/order",
-                 "rendered": True, "visible": True}, **changes)
+                 "rendered": True, "visible": True, "describedBy": "4-stellig, frei wählbar"}, **changes)
 
 
 EMAIL = {"autocomplete": "email", "formIndex": 0, "index": 1, "name": "email", "label": "E-Mail", "type": "email",
@@ -44,12 +45,11 @@ def person(index, name, label, **changes):
             "pageUrl": ORIGIN + "/order", "rendered": True, **changes}
 
 
-# A checkout's personal-data form that asks the customer to choose a PIN (r5): e-mail is an identifier here, the rest
-# is personal data.
+# A checkout's personal-data form (r5); CHOSEN_PIN's own label says the customer chooses it.
 CHECKOUT = [EMAIL, person(3, "vorname", "Vorname"),
             person(4, "nachname", "Nachname"), person(5, "strasse", "Straße"), person(6, "plz", "PLZ"),
             person(7, "ort", "Ort"), person(8, "geburtsdatum", "Geburtsdatum", type="date")]
-CHOSEN_PIN = pin_field(index=2, name="kennzahl", label="Kundenkennzahl (4-stellig, frei wählbar)")
+CHOSEN_PIN = pin_field(index=2, name="kennzahl", label="Kundenkennzahl (4-stellig, frei wählbar)", describedBy="")
 
 
 @pytest.fixture
@@ -366,52 +366,40 @@ def test_an_inspection_of_another_page_than_the_bound_one_is_refused(shop):
 
 CUSTOMER_NO = {"autocomplete": "username", "formIndex": 0, "index": 1, "name": "kundennummer", "label": "Kundennummer",
                "type": "text", "pageUrl": ORIGIN + "/meinkonto", "rendered": True}
-USER = {"autocomplete": "", "formIndex": 0, "index": 1, "name": "user", "label": "Benutzername", "type": "text",
-        "pageUrl": ORIGIN + "/meinkonto", "rendered": True}
 
 
-def secret_pin(**changes):
-    """A PIN typed into a password-type input (what a sign-in or a masked sign-up field looks like)."""
-    return pin_field(**{"type": "password", "index": 2, "pageUrl": ORIGIN + "/meinkonto", "formText": "", **changes})
+def held_pin(**changes):
+    """A PIN field whose own text gives no sign that the PIN is chosen here (no aria-describedby hint)."""
+    return pin_field(**{"index": 2, "name": "pin", "label": "PIN", "describedBy": "", **changes})
 
 
-@pytest.mark.parametrize("controls,sign_in", [
-    ([CUSTOMER_NO, secret_pin(name="pin", label="PIN", maxLength=5)], True),
-    ([USER, secret_pin()], True),                                                    # Kundenkennzahl, no autocomplete
-    ([dict(EMAIL, index=1), secret_pin()], True),
-    ([CUSTOMER_NO, dict(secret_pin(), type="tel")], True),                             # r2 Low: any input type
-    ([CUSTOMER_NO, dict(secret_pin(), type="text")], True),
-    ([CUSTOMER_NO, dict(secret_pin(), type="number")], True),
-    ([CUSTOMER_NO, secret_pin(formText="Anmelden oder registrieren Kundennummer PIN Anmelden",
-                              context="Kundennummer PIN Anmelden")], True),             # r2 Low: the card heading
-    ([dict(CUSTOMER_NO, pageUrl=ORIGIN + "/registrieren"), secret_pin(pageUrl=ORIGIN + "/registrieren")], True),  # path
-    ([secret_pin()], False),                                                         # no identifier beside it
-    ([CUSTOMER_NO, dict(PASSWORD, index=3), secret_pin()], False),                                # a new-password field: sign-up
-    ([CUSTOMER_NO, secret_pin(context="Neues Konto erstellen Kundennummer PIN")], False),  # the form's own text
-    ([dict(CUSTOMER_NO, label="Kundennummer (Registrierung)"), secret_pin()], False),  # a field of the form says so
-    ([dict(EMAIL, index=1), pin_field(index=2, context="Jetzt registrieren")], False),
-    ([CUSTOMER_NO, dict(secret_pin(), formIndex=1)], False),                          # the identifier is in another form
-    # r5: a checkout that asks for a chosen PIN is no sign-in
-    ([*CHECKOUT, CHOSEN_PIN], False),
-    ([*CHECKOUT, secret_pin(name="kennzahl", label="Kundenkennzahl")], False),         # personal data alone says so
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "ort", "Ort")], False),
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "tel", "Telefon", type="tel")], False),
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "geb", "Geburtsdatum", type="date")], False),
-    ([dict(EMAIL, index=1), dict(CHOSEN_PIN, name="wunsch", label="Wunschkennzahl")], False),
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN choose a PIN")], False),
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="Neue PIN")], False),
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "agb", "AGB", type="checkbox")], True),
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "csrf", "x", type="hidden")], True),
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "ort", "Ort", rendered=False)], True),
-    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN")], True),                # e-mail + PIN alone
-    ([CUSTOMER_NO, dict(EMAIL, index=3), secret_pin(name="pin", label="PIN")], True),   # two identifiers
-    ([CUSTOMER_NO, dict(EMAIL, index=3), person(4, "benutzer", "Benutzername"), secret_pin(name="pin", label="PIN")],
-     False),                                                                            # three inputs
+# approach review 2 (vault-pin): only the PIN field's own text (labels, aria text, placeholder, title, aria-describedby)
+# may let set_pin make a new PIN; the form around it, its links and its other inputs never do.
+@pytest.mark.parametrize("controls,create", [
+    ([CUSTOMER_NO, held_pin(context="Kundennummer PIN Anmelden Noch kein Kunde? Jetzt registrieren")], False),
+    ([CUSTOMER_NO, person(3, "geb", "Geburtsdatum", type="date"), held_pin()], False),
+    ([dict(EMAIL, index=1), held_pin(label="Enter the PIN you set")], False),
+    ([CUSTOMER_NO, held_pin(label="Ihre bei der Registrierung gewählte PIN")], False),
+    ([person(1, "telefon", "Telefonnummer", type="tel"), held_pin(name="kkz", label="Kundenkennzahl")], False),
+    ([held_pin(name="skz", label="Sicherheitskennzahl")], False),
+    ([CUSTOMER_NO, held_pin(label="Ihre festgelegte Kennzahl")], False),
+    ([dict(EMAIL, index=1), held_pin(label="The PIN you chose")], False),
+    ([dict(EMAIL, index=1), held_pin(name="wunschPin")], False),                        # an id never counts
+    ([*CHECKOUT, held_pin(name="kkz", label="Kundenkennzahl", context="Kundenkennzahl frei wählbar")], False),  # form text
+    ([held_pin(name="skz", label="Sicherheitskennzahl / Wunschkennzahl")], True),
+    ([*CHECKOUT, held_pin(name="kkz", label="Kundenkennzahl (4-stellig, frei wählbar)")], True),
+    ([dict(EMAIL, index=1), held_pin(label="Kennzahl", describedBy="Bitte wählen Sie eine 4-stellige Zahl")], True),
+    ([dict(EMAIL, index=1), held_pin(label="Choose a 4-digit PIN")], True),
+    ([CUSTOMER_NO, held_pin(label="Neue PIN festlegen")], True),
+    ([dict(EMAIL, index=1), held_pin(label="Wunsch-PIN")], True),
+    ([dict(EMAIL, index=1), held_pin(label="Kundenkennzahl", describedBy="Legen Sie Ihre persönliche Kennzahl fest")],
+     True),
+    ([dict(EMAIL, index=1), held_pin(label="PIN", describedBy="Create your PIN")], True),
 ])
-def test_a_pin_beside_an_identifier_is_a_sign_in_form_unless_its_own_form_opens_an_account(controls, sign_in):
+def test_only_the_pin_fields_own_text_lets_set_pin_make_a_new_pin(controls, create):
     parsed = [LoginControl.from_dict(c) for c in controls]
-    field = next(c for c in parsed if c.index == 2)
-    assert pin_step.sign_in_form(field, parsed) is sign_in
+    field, reason = pin_step.choose_pin_field(parsed)
+    assert reason == "" and field.index == 2 and pin_step.may_create_pin(field) is create
 
 
 def test_a_checkout_form_that_asks_for_a_chosen_pin_gets_one_made_and_filled(shop):
@@ -421,30 +409,54 @@ def test_a_checkout_form_that_asks_for_a_chosen_pin_gets_one_made_and_filled(sho
     assert shop.store[NEW_HANDLE] == NEW_PIN and NEW_PIN not in json.dumps(out)
 
 
-@pytest.mark.parametrize("controls", [
-    [CUSTOMER_NO, secret_pin(name="pin", label="PIN", maxLength=5)],
-    [USER, secret_pin()],
-])
-def test_a_sign_in_pin_is_never_made_only_the_saved_one_is_filled(shop, controls):
-    shop.state.controls = controls
-    refused = call(handle=HANDLE)
-    assert refused["error_type"] == "pin_field_not_found" and refused["reason"] == "sign_in"
-    assert "Nothing was saved" in refused["error"] and shop.consents == []
-    nothing_done(shop)
-    assert call()["reason"] == "sign_in"                      # no item: nothing to fill, so nothing is made either
+NO_EVIDENCE = [CUSTOMER_NO, held_pin(label="Ihre bei der Registrierung gewählte PIN", maxLength=5)]
+
+
+def test_a_field_without_choose_evidence_gets_the_saved_pin_after_the_approval(shop):
+    shop.state.controls = NO_EVIDENCE
     shop.store[HANDLE] = "4821"
-    assert call(handle=HANDLE, rotate=True)["reason"] == "sign_in"   # a sign-in PIN is never replaced
-    nothing_done(shop)
-    shop.events.clear()
-    out = call(handle=HANDLE)                                  # the saved PIN is the user's: filled after the approval
-    assert out["success"] is True and out["generated"] is False and shop.events[0] == "read" and "consent" in shop.events
-    assert not any(e.startswith("generate") or e == "save" for e in shop.events) and json.dumps("4821") in shop.written[0]
-
-
-def test_a_new_account_form_with_a_password_input_pin_gets_a_new_pin(shop):
-    shop.state.controls = [CUSTOMER_NO, secret_pin(context="Konto erstellen: wählen Sie Ihre Kennzahl")]
     out = call(handle=HANDLE)
-    assert out["success"] is True and out["generated"] is True
+    assert out["success"] is True and out["generated"] is False and json.dumps("4821") in shop.written[0]
+    assert shop.events[0] == "read" and "consent" in shop.events
+    assert not any(e.startswith("generate") or e == "save" for e in shop.events)
+    assert "if it holds none" not in shop.consents[0].message
+
+
+@pytest.mark.parametrize("handle,stored,rotate", [(HANDLE, None, False), ("", None, False), (HANDLE, "4821", True)])
+def test_a_field_without_choose_evidence_never_gets_a_new_pin(shop, handle, stored, rotate):
+    shop.state.controls = NO_EVIDENCE
+    if stored:
+        shop.store[HANDLE] = stored
+    out = call(handle=handle, rotate=rotate)
+    assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
+    assert "Nothing was saved" in out["error"] and shop.consents == []
+    nothing_done(shop)
+    assert shop.store == ({HANDLE: stored} if stored else {})
+
+
+def test_a_saved_pin_gone_during_the_approval_is_not_replaced_by_a_new_one(shop):
+    shop.state.controls = NO_EVIDENCE
+    shop.store[HANDLE] = "4821"
+    shop.backend.customer_pin.side_effect = lambda handle: shop.events.append("read") or (
+        None if "consent" in shop.events else shop.store.get(handle))
+    out = call(handle=HANDLE)
+    assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
+    assert out["saved"] is False
+    nothing_done(shop)
+
+
+def test_the_inspection_reports_the_fields_aria_describedby_text():
+    from agent.vault_login_classifier import build_inspection_js
+    from tests.tools.test_browser_vault_signup import _run as run_page
+
+    hint = ("byIdx[2].attrs['aria-describedby'] = 'hint gone'; document.getElementById = (id) => "
+            "id === 'hint' ? { textContent: 'Bitte wählen Sie eine 4-stellige Zahl' } : null;")
+    control = {"autocomplete": "", "formIndex": 0, "index": 2, "label": "Kennzahl", "name": "kkz", "type": "tel",
+               "rendered": True, "visible": True}
+    (seen,) = json.loads(run_page(build_inspection_js("nonce"), [control], hint, register=False)["raw"])
+    field = LoginControl.from_dict(seen)
+    assert field.described.strip() == "Bitte wählen Sie eine 4-stellige Zahl" and "wählen" not in field.label
+    assert pin_step.may_create_pin(field)
 
 
 def _browser_result(text, task):
@@ -511,10 +523,10 @@ def test_after_set_pin_log_lines_get_no_exact_digit_scrub(real_redaction):
         assert log.format(record) == ("pin •••• year ••••" if elapsed == 0 else f"pin {NEW_PIN} year 2026")
 
 
-def test_a_locked_vault_on_the_sign_in_read_answers_unlock_required(shop):
+def test_a_locked_vault_on_the_read_before_the_approval_answers_unlock_required(shop):
     # r2 Low: UnlockRequired from the read before the approval came back as vault_internal_error
     from agent.vault_backends.base import UnlockRequired
-    shop.state.controls = [CUSTOMER_NO, secret_pin(name="pin", label="PIN", maxLength=5)]
+    shop.state.controls = NO_EVIDENCE
     shop.backend.customer_pin.side_effect = UnlockRequired(shop.backend)
     out = call(handle=HANDLE)
     assert out["error_type"] == "unlock_required" and "action=unlock" in out["error"] and "Nothing was saved" in out["error"]
