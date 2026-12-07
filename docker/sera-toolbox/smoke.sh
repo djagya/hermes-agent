@@ -302,8 +302,9 @@ else
 fi
 
 # Mail broker: its user and boot service exist; run as mailsend, it runs a read with its
-# own config (not the caller's), refuses an option outside its grammar, and refuses a send
-# that has no card approval (the old HIMALAYA_SEND_APPROVED=1 path included).
+# own config (not the caller's), refuses an option outside its grammar, refuses a send it
+# cannot show Danil a card for (no approval bot token; the old HIMALAYA_SEND_APPROVED=1
+# path included), and the bot token, mailsend's own 0600 file, is unreadable to Sera's uid.
 if ! id mailsend >/dev/null 2>&1 \
    || [ ! -x /etc/s6-overlay/s6-rc.d/mail-broker/run ] \
    || [ ! -e /etc/s6-overlay/user-bundles.d/user/contents.d/mail-broker ]; then
@@ -335,21 +336,33 @@ else
   esac
 fi
 printf 'From: a@example.com\r\nTo: b@example.com\r\nSubject: s\r\n\r\nx\r\n' > "$broker_dir/m.eml"
-zero_sha=0000000000000000000000000000000000000000000000000000000000000000
+m_sha="$(sha256sum "$broker_dir/m.eml" | cut -d" " -f1)"  # CRLF already: the canonical bytes
 if send_out="$(HIMALAYA_BROKER_SOCKET="$broker_dir/b.sock" HIMALAYA_SEND_APPROVED=1 \
     HIMALAYA_APPROVED_DRAFT_ID=M123abc HIMALAYA_APPROVED_FROM=a@example.com \
-    HIMALAYA_APPROVED_MESSAGE_SHA256="$zero_sha" \
+    HIMALAYA_APPROVED_MESSAGE_SHA256="$m_sha" \
     himalaya -a fastmail message send -- "$broker_dir/m.eml" 2>&1)"; then
   echo "himalaya send must refuse without a card approval: $send_out" >&2
   fail=1
 else
   case "$send_out" in
-    *"no card approval for this exact message"*) echo "OK himalaya send refused without a card approval" ;;
+    *"approval bot token"*"cannot be read"*) echo "OK himalaya send refused without the approval bot" ;;
     *) echo "BAD himalaya send refusal: $send_out" >&2; fail=1 ;;
   esac
 fi
 kill "$broker_pid" 2>/dev/null || true
-rm -rf "$broker_dir" /opt/mail-broker/.config
+install -d -o mailsend -g mailsend -m 0700 /opt/mail-broker/tokens
+(umask 077 && echo "123456:smoke-not-a-real-token-0000000000" > /opt/mail-broker/tokens/approval-bot.token)
+chown mailsend /opt/mail-broker/tokens/approval-bot.token
+if s6-setuidgid hermes cat /opt/mail-broker/tokens/approval-bot.token >/dev/null 2>&1; then
+  echo "BAD Sera's uid can read the approval bot token" >&2
+  fail=1
+elif ! s6-setuidgid mailsend cat /opt/mail-broker/tokens/approval-bot.token >/dev/null 2>&1; then
+  echo "BAD mailsend cannot read its approval bot token" >&2
+  fail=1
+else
+  echo "OK approval bot token readable by mailsend only"
+fi
+rm -rf "$broker_dir" /opt/mail-broker/.config /opt/mail-broker/tokens
 
 # Downloaded CLIs: file(1) + --version, not --version alone.
 for name in gh op; do
