@@ -584,26 +584,34 @@ def _written_images(printed: str, since: float) -> dict[str, str]:
     return {text: path for text, path in found.items() if _is_fresh_file(path, since)}
 
 
-def _with_screenshot(result: dict[str, Any], proc: Any, started: float, task_id: Optional[str]):
-    """The tool result with this call's last stdout screenshot: attached for a native-vision model, else its path;
-    while a customer PIN is held (browser_vault set_pin: the task's mask, and 15 minutes for the profile) every
-    image file this call wrote is deleted and its printed path (stdout or stderr) leaves every string of the
-    result. Outside that window a stderr path is neither attached nor touched."""
+def _withhold_pin_images(stdout: str, stderr: str, started: float, task_id: Optional[str]):
+    """``(stdout, stderr, withheld)``: while a customer PIN is held (browser_vault set_pin: the task's mask, and
+    15 minutes for the profile) every image file this call wrote is deleted and its printed path leaves both
+    texts. Runs on the raw texts, before the vault mask, which can change a path's digits; ``withheld`` is
+    None outside that window."""
     from agent.redact_vault import browser_task_holds_pin
+
+    if not browser_task_holds_pin(task_id or "default"):
+        return stdout, stderr, None
+    written = _written_images(f"{stdout}\n{stderr}", started)
+    for path in dict.fromkeys(written.values()):
+        try:
+            os.unlink(path)
+        except OSError:
+            logger.warning("browser_exec: could not delete a withheld screenshot")
+    for text in sorted(written, key=len, reverse=True):  # a longer path first
+        stdout, stderr = stdout.replace(text, _PIN_SCREENSHOT_NOTE), stderr.replace(text, _PIN_SCREENSHOT_NOTE)
+    return stdout, stderr, bool(written)
+
+
+def _with_screenshot(result: dict[str, Any], proc: Any, started: float, withheld: Optional[bool]):
+    """The tool result with this call's last stdout screenshot: attached for a native-vision model, else its path.
+    While a customer PIN is held (``withheld`` not None) nothing is attached. Outside that window a stderr path
+    is neither attached nor touched."""
     from tools.registry import tool_result
 
-    if browser_task_holds_pin(task_id or "default"):
-        written = _written_images(f"{proc.stdout}\n{proc.stderr}", started)
-        for path in dict.fromkeys(written.values()):
-            try:
-                os.unlink(path)
-            except OSError:
-                logger.warning("browser_exec: could not delete a withheld screenshot")
-        for text in sorted(written, key=len, reverse=True):  # a longer path first
-            for key, value in result.items():
-                if isinstance(value, str):
-                    result[key] = value.replace(text, _PIN_SCREENSHOT_NOTE)
-        if written:
+    if withheld is not None:
+        if withheld:
             result["screenshot_withheld"] = _PIN_SCREENSHOT_NOTE
         return tool_result(result)
     screenshots = _fresh_screenshots(proc.stdout, started)
@@ -1507,8 +1515,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     from agent.redact_vault import browser_result_slot
 
     result_slot = str(env.get("HERMES_BROWSER_SLOT_ID") or "")
+    raw_stdout, raw_stderr, withheld = _withhold_pin_images(proc.stdout or "", proc.stderr or "", started, task_id)
     with browser_result_slot(result_slot):
-        output = redact_sensitive_text(proc.stdout, force=True, vault="browser")
+        output = redact_sensitive_text(raw_stdout, force=True, vault="browser")
     result = {
         "success": proc.returncode == 0,
         "exit_code": proc.returncode,
@@ -1521,7 +1530,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     result.update(_take_real_profile_note(route_key))
     result.update({"dialogs": dialogs} if dialogs else {})
     with browser_result_slot(result_slot):
-        stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True, vault="browser")
+        stderr = redact_sensitive_text(raw_stderr.strip(), force=True, vault="browser")
     failure = _managed_connect_failure(stderr) if managed and never_started else ""
     if failure == "gate":
         stderr = _GATE_REFUSED_HINT + "\n" + stderr
@@ -1542,7 +1551,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if managed and (_VAULT_ROUTES.get(task_id or "default") or {}).get("error"):
         result["supervisor"] = _SUPERVISOR_UNAVAILABLE_NOTE
     _apply_control_capture_refusal(result, managed)
-    return _with_screenshot(result, proc, started, task_id)
+    return _with_screenshot(result, proc, started, withheld)
 
 
 _HEADER_BASE = (

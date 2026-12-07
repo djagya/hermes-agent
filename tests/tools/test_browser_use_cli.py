@@ -763,6 +763,26 @@ class TestNativeScreenshots:
         finally:
             clear_vault_redaction_values()
 
+    def test_a_withheld_path_with_a_pin_length_digit_run_is_still_replaced(self, tmp_path, monkeypatch):
+        # fork CI 2026-12-07: the runner's temp path held "1001"; the PIN mask hid those digits first, so the
+        # masked path no longer matched and stayed in the result instead of the withheld note
+        from agent.redact_vault import clear_vault_redaction_values
+
+        (tmp_path / "run-4821").mkdir()
+        shot = str(tmp_path / "run-4821" / "shot.png")
+        (tmp_path / "run-4821" / "shot.png").write_bytes(b"\x89PNG fake")
+        script = f'cat > /dev/null\necho "saved {shot}"\necho "again {shot}" >&2\n'
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, script)])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        self._fill_pin(monkeypatch)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(1)", task_id="pin-task"))
+            assert not os.path.exists(shot)
+            assert held["output"].strip() == "saved " + bu_cli._PIN_SCREENSHOT_NOTE
+            assert held["stderr"].strip() == "again " + bu_cli._PIN_SCREENSHOT_NOTE
+        finally:
+            clear_vault_redaction_values()
+
     _CAPTURES = ["print(capture_screenshot('page.png'))", "cdp('Page.captureScreenshot')", "cdp('Page.printToPDF')",
                  "cdp('Page.startScreencast')", "cdp('DOM.captureSnapshot')", "cdp('Page.captureSnapshot')",
                  "cdp('HeadlessExperimental.beginFrame')", "ux_capture.start()"]
