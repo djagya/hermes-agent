@@ -11,6 +11,7 @@ import json
 from typing import Any, Dict, Optional
 
 from tools.browser_supervisor import SUPERVISOR_REGISTRY
+from agent.redact_vault import for_browser_task
 from tools.registry import registry
 
 BROWSER_DIALOG_SCHEMA: dict[str, Any] = {
@@ -103,8 +104,9 @@ registry.register(
     name="browser_dialog",
     toolset="browser-cdp",
     schema=BROWSER_DIALOG_SCHEMA,
-    handler=lambda args, **kw: browser_dialog(action=args.get("action", ""), prompt_text=args.get("prompt_text"),
-                                              dialog_id=args.get("dialog_id"), task_id=kw.get("task_id")),
+    handler=for_browser_task(lambda args, **kw: browser_dialog(
+        action=args.get("action", ""), prompt_text=args.get("prompt_text"), dialog_id=args.get("dialog_id"),
+        task_id=kw.get("task_id"))),
     check_fn=_browser_dialog_check,
     emoji="💬",
 )

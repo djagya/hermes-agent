@@ -14,6 +14,7 @@ import re
 import logging
 from typing import Any, Callable, Dict, Optional
 
+from agent.redact_vault import for_browser_task
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -486,7 +487,18 @@ def _payment_answer(task_id: str, method: str, params: Any, *, routed: bool) -> 
 
 
 _CAPTURE_METHODS = frozenset({"Page.captureScreenshot", "Page.printToPDF", "Page.startScreencast",
-                              "Page.captureSnapshot"})
+                              "Page.captureSnapshot", "HeadlessExperimental.beginFrame"})
+
+
+def _pin_capture_answer(task_id: str, method: str) -> Optional[str]:
+    """dlz: refuse a capture while a customer PIN may be on the page as pixels."""
+    if method not in _CAPTURE_METHODS:
+        return None
+    from agent.redact_vault import browser_task_holds_pin
+    if not browser_task_holds_pin(task_id):
+        return None
+    from tools.browser_use_cli import _PIN_SCREENSHOT_NOTE
+    return _err(_PIN_SCREENSHOT_NOTE, method=method)
 
 
 def _locked_recovery(task_id: str, method: str, params: Any) -> Optional[str]:
@@ -521,7 +533,8 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
     effective_task_id = task_id or "default"
 
-    answered = _payment_answer(effective_task_id, method, params, routed=bool(frame_id or target_id))
+    answered = _pin_capture_answer(effective_task_id, method) or _payment_answer(
+        effective_task_id, method, params, routed=bool(frame_id or target_id))
     if answered is not None:
         return answered
 
@@ -667,10 +680,10 @@ registry.register(
     name="browser_cdp",
     toolset="browser-cdp",
     schema=BROWSER_CDP_SCHEMA,
-    handler=lambda args, **kw: browser_cdp(
+    handler=for_browser_task(lambda args, **kw: browser_cdp(
         method=args.get("method", ""), params=args.get("params"), target_id=args.get("target_id"),
         frame_id=args.get("frame_id"), timeout=args.get("timeout", 30.0), task_id=kw.get("task_id"),
-    ),
+    )),
     check_fn=_browser_cdp_check,
     emoji="🧪",
 )

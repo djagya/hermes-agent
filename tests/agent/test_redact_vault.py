@@ -108,6 +108,95 @@ class TestVaultRedactionByAudience:
         finally:
             redact.clear_vault_redaction_values()
 
+    def test_a_pin_filling_browser_task_masks_its_length_in_its_own_browser_results_until_cleanup(self, monkeypatch):
+        # approach review r1 (vault-pin): instead of an exact mask (an oracle), the task that filled a customer PIN
+        # masks every digit run of its length in its OWN browser results, amounts spared, until its browser cleanup;
+        # another task's browser results, and every other audience, follow only the usual 15-minute window
+        from agent import redact, redact_vault
+        from tools import browser_session_lifecycle as lifecycle
+
+        clock = [1000.0]
+        monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
+        page = "Kennzahl 4711, Bestellung 2026-12, Summe 1.234,56 € und 99 EUR, Tel 0301234567"
+
+        def browser(task):
+            return redact_vault.for_browser_task(
+                lambda args, **kw: redact.redact_registered_vault_values(page, audience="browser"))({}, task_id=task)
+        try:
+            redact.clear_vault_redaction_values()
+            redact.register_vault_redaction_value("4711")
+            redact_vault.mask_browser_task_digits("t1", 4)
+            clock[0] += redact_vault.LOGIN_MASK_S + 1
+            masked = "Kennzahl ••••, Bestellung ••••-12, Summe 1.234,56 € und 99 EUR, Tel 0301234567"
+            assert browser("t1") == masked
+            assert redact.redact_registered_vault_values(page, audience="browser") == masked  # no task declared
+            assert browser("t2") == page
+            for audience in ("model", "log", "authored"):
+                assert redact.redact_registered_vault_values(page, audience=audience) == page
+            lifecycle.cleanup_browser("t2")
+            assert browser("t1") == masked
+            lifecycle.cleanup_browser("t1")
+            assert browser("t1") == page
+            assert redact.redact_registered_vault_values(page, audience="browser") == page
+            redact_vault.mask_browser_task_digits(None, 4)  # no task id is the "default" task, as cleanup names it
+            assert browser(None) == browser("default") != page
+            lifecycle.cleanup_browser(None)
+            assert browser("default") == page
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_screenshots_are_withheld_for_every_task_until_the_cleanup_and_15_minutes_have_passed(self, monkeypatch):
+        # vault-pin r8 M2: the headless per-turn cleanup ends the task's mask while the PIN may still be on the page
+        from agent import redact, redact_vault
+        from tools import browser_session_lifecycle as lifecycle
+
+        clock = [1000.0]
+        monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
+        home = ["/profiles/a"]
+        monkeypatch.setattr(redact_vault, "_vault_scope", lambda: home[0])
+        holds = redact_vault.browser_task_holds_pin
+        try:
+            redact.clear_vault_redaction_values()
+            assert not holds("t1") and not holds("t2") and not holds()
+            redact_vault.mask_browser_task_digits("t1", 4)
+            assert holds("t1") and holds("t2") and holds()  # the window covers every task of the profile
+            home[0] = "/profiles/b"
+            assert not holds("t1") and not holds("t2") and not holds()  # another profile is unaffected
+            home[0] = "/profiles/a"
+            clock[0] += 60
+            lifecycle.cleanup_browser("t1")
+            assert holds("t1") and holds("t2") and holds()
+            clock[0] += redact_vault.LOGIN_MASK_S - 60 - 1
+            assert holds("t2")  # 1 s before the window ends
+            clock[0] += 2
+            assert not holds("t1") and not holds("t2") and not holds()
+            redact_vault.mask_browser_task_digits("t1", 4)  # no cleanup: the task mask outlasts the window
+            clock[0] += redact_vault.LOGIN_MASK_S + 1
+            assert holds("t1") and holds() and not holds("t2")
+            redact.clear_vault_redaction_values()
+            assert not holds("t1") and not holds()
+            redact_vault.mask_browser_task_digits("t3", 4)
+            redact.clear_vault_redaction_values()  # a clear drops the window too
+            assert not holds("t3")
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_the_task_mask_is_per_profile_and_a_clear_drops_it(self, monkeypatch):
+        from agent import redact, redact_vault
+
+        home = ["/profiles/a"]
+        monkeypatch.setattr(redact_vault, "_vault_scope", lambda: home[0])
+        try:
+            redact_vault.mask_browser_task_digits("t1", 4)
+            assert redact.redact_registered_vault_values("x 1234", audience="browser") == "x ••••"
+            home[0] = "/profiles/b"
+            assert redact.redact_registered_vault_values("x 1234", audience="browser") == "x 1234"
+            home[0] = "/profiles/a"
+            redact.clear_vault_redaction_values()
+            assert redact.redact_registered_vault_values("x 1234", audience="browser") == "x 1234"
+        finally:
+            redact.clear_vault_redaction_values()
+
     def test_persisted_tool_calls_keep_the_digits_the_model_wrote(self):
         # peer P2-2: length masking turned JSON numbers into dots; the reload then dropped the arguments
         import json
