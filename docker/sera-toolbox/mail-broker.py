@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from email.errors import MessageError
 from email.parser import BytesParser
 import hashlib
 from email.policy import default as email_policy
@@ -166,7 +167,7 @@ def card_text(key: Key, raw: bytes) -> str:
         message = BytesParser(policy=email_policy).parsebytes(raw)
         headers = {name: str(message.get(name) or "") for name in ("From", "To", "Cc", "Bcc", "Subject")}
         attachments = [str(part.get_filename()) for part in message.iter_attachments() if part.get_filename()]
-    except Exception as exc:  # the email package raises many types on malformed headers
+    except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
     lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 10 minutes.", "",
              f"Account: {account}"]
