@@ -65,7 +65,7 @@ def field_kind(c: LoginControl) -> str:
         return "card_code"
     named = bool(_PIN_WORDS.search(text))
     if {"current-password", "new-password"} & set(auto) or _PASSWORD.search(text):
-        return "password" if named or c.type == "password" else ""
+        return "password" if named else ""
     if not named or c.type not in _TYPES or c.search or c.readonly or c.rendered is not True:
         return ""
     return "pin" if pin_length(c) else "length"

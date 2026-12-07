@@ -11,7 +11,8 @@
   and several are an error. ``--template`` or data on stdin replace the whole item: the hidden passkey is gone,
   and the call is recorded as a violation.
 - ``op item list ...``: the one item held, as a list.
-- ``op item create --category login --vault V --title T --url U --generate-password=... username=<id>``.
+- ``op item create --category login --vault V --title T --url U [--generate-password=...] [assignment ...]``:
+  ``username=<id>`` and any other assignment set those fields; the password only with ``--generate-password``.
 
 Every call is logged with its argv (``calls()``); a ``fail`` file makes an edit fail echoing its argv on stderr
 (as op quotes a bad assignment, with the key of each authenticator value as op reads it); a ``hang`` file makes
@@ -140,12 +141,16 @@ if argv[:2] == ["item", "get"]:
                 f.pop("value", None)
     save(0, out=json.dumps(shown))
 if argv[:2] == ["item", "create"]:
-    user = [a for a in positional if a.startswith("username=")][0].split("=", 1)[1]
+    users = [a.split("=", 1)[1] for a in positional if a.startswith("username=")]
     item = {"id": "new-item", "vault": {"id": "vault-h", "name": flags["--vault"]}, "category": "LOGIN",
             "title": flags.get("--title"), "urls": [{"href": flags.get("--url"), "primary": True}],
-            "fields": [{"id": "username", "purpose": "USERNAME", "type": "STRING", "label": "username", "value": user},
-                       {"id": "password", "purpose": "PASSWORD", "type": "CONCEALED", "label": "password",
-                        "value": "op-Generated-7%pw"}]}
+            "fields": [{"id": "username", "purpose": "USERNAME", "type": "STRING", "label": "username", "value": u}
+                       for u in users[:1]]
+                      + ([{"id": "password", "purpose": "PASSWORD", "type": "CONCEALED", "label": "password",
+                           "value": "op-Generated-7%pw"}] if "--generate-password" in flags else [])}
+    for spec in positional:
+        if not spec.startswith("username=") and assign(spec):
+            save(1, err="[ERROR] invalid field assignment")
     save(0, out=json.dumps(item))
 if argv[:2] == ["item", "edit"]:
     if os.path.exists(os.path.join(here, "hang")):

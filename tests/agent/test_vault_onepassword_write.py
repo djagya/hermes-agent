@@ -314,3 +314,56 @@ def test_a_read_that_times_out_keeps_the_retry_then_tell_danil_advice(op, monkey
         backend.list_items()
     text = failed.value.message()
     assert "Retry once in a minute; if it fails again, tell Danil." in text and "may have been applied" not in text
+
+
+# ── customer PIN (D-1989 a) ────────────────────────────────────────────────────────────────────────────────
+
+PIN = "502913"
+
+
+def test_a_customer_pin_goes_into_its_own_concealed_field_and_every_other_field_and_the_passkey_survive(op):
+    """One field assignment on the site's item: the login password and the item's own "pin" field are untouched."""
+    backend, fake = op
+    fake.use(RICH)
+    assert backend.customer_pin(HANDLE) is None
+    assert backend.save_customer_pin(HANDLE, PIN, origin="https://shop.example") == HANDLE
+    edits = [c["argv"] for c in fake.calls() if c["argv"][1] == "edit"]
+    assert edits == [["item", "edit", "abc", "--vault", "vault-123", f"Customer PIN[password]={PIN}"]]
+    after = fake.item()
+    assert fake.passkey() and not fake.state()["violations"] and not any(c["stdin"] for c in fake.calls())
+    assert after["fields"][:-1] == RICH["fields"]
+    assert {k: after["fields"][-1][k] for k in ("label", "type", "value")} == \
+        {"label": "Customer PIN", "type": "CONCEALED", "value": PIN}
+    assert backend.customer_pin(HANDLE) == PIN
+
+
+def test_a_customer_pin_without_a_handle_makes_a_new_login_item_for_the_origin_in_the_hermes_vault(op):
+    backend, fake = op
+    handle = backend.save_customer_pin("", PIN, origin="https://shop.example", title="Shop")
+    assert handle == "op:vault-h:new-item"
+    (create,) = [c["argv"] for c in fake.calls()]
+    assert create[:8] == ["item", "create", "--category", "login", "--vault", "Hermes", "--title", "Shop"]
+    assert create[create.index("--url") + 1] == "https://shop.example" and "--generate-password" not in " ".join(create)
+    assert [(f["label"], f["type"], f["value"]) for f in fake.item()["fields"]] == [("Customer PIN", "CONCEALED", PIN)]
+    assert backend.customer_pin(handle) == PIN
+
+
+def test_a_failed_pin_write_keeps_no_copy_of_the_pin_in_its_error(op):
+    backend, fake = op
+    fake.flag("fail")  # op quotes the assignment on stderr
+    with pytest.raises(BackendError) as failed:
+        backend.save_customer_pin(HANDLE, PIN, origin="https://shop.example")
+    exc = failed.value
+    assert "invalid field assignment" in exc.detail
+    for text in (exc.detail, str(exc), exc.message(), json.dumps(exc.result())):
+        assert PIN not in text
+
+
+def test_two_different_customer_pins_on_one_item_are_refused_not_guessed(op):
+    backend, fake = op
+    fake.use(with_fields({"id": "c1", "label": "Customer PIN", "type": "CONCEALED", "value": "1111"},
+                         {"id": "c2", "label": "customerpin", "type": "CONCEALED", "value": "2222",
+                          "section": {"id": "s9", "label": "Shop"}}))
+    with pytest.raises(BackendError) as failed:
+        backend.customer_pin(HANDLE)
+    assert "1111" not in str(failed.value) and "2222" not in str(failed.value)

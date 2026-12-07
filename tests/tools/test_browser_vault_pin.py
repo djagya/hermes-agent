@@ -1,0 +1,347 @@
+"""browser_vault set_pin (D-1989 a): a permanent customer PIN that 1Password keeps. The page's one customer-PIN
+field is recognised from metadata; the owner approves a card naming item, origin and field BEFORE a PIN is made;
+the PIN is saved to the item, read back and only then written (masked) into the page; retention is checked by
+length inside the page; the PIN never reaches a result or a log line. Fake backend and page; synthetic sites."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from agent.vault_backends.base import BackendError, BackendNetwork
+from agent.vault_login_classifier import LoginControl, build_fill_js
+from tests.tools.test_browser_vault_signup import ORIGIN as PAGE_ORIGIN, _run
+from tools import browser_vault_pin as pin_step
+from tools import browser_vault_tool as vault
+from tools.registry import registry
+
+ORIGIN = "https://shop.example"
+HANDLE = "op:vault-h:abc"
+NEW_HANDLE = "op:vault-h:new"
+NEW_PIN = "3907"  # what the generator makes in these tests (a real run uses secrets)
+
+
+def pin_field(**changes):
+    """Shaped like the field of the 2026-12-07 incident: a short tel input with an opaque id."""
+    return dict({"autocomplete": "", "formIndex": 0, "index": 4, "name": " InputSecurityPKK",
+                 "label": "Persönliche Kundenkennzahl", "type": "tel", "maxLength": 4, "pageUrl": ORIGIN + "/order",
+                 "rendered": True, "visible": True}, **changes)
+
+
+EMAIL = {"autocomplete": "email", "formIndex": 0, "index": 1, "name": "email", "label": "E-Mail", "type": "email",
+         "pageUrl": ORIGIN + "/order", "rendered": True}
+PASSWORD = {"autocomplete": "new-password", "formIndex": 0, "index": 2, "name": "password", "label": "Passwort",
+            "type": "password", "pageUrl": ORIGIN + "/order", "rendered": True}
+
+
+@pytest.fixture
+def shop(monkeypatch):
+    """A fake 1Password item store and page. ``shop.events`` records the order of approval, generation, redaction,
+    save, read-back and page write; ``shop.store`` is what 1Password holds per handle."""
+    events, written, consents, redacted = [], [], [], []
+    store: dict[str, str] = {}
+    meta = SimpleNamespace(id=HANDLE, kind="login", label="Shop", origin=ORIGIN, allowed_origins=[ORIGIN],
+                           has_otp=False)
+
+    def save(handle, pin, *, origin, title=""):
+        events.append("save")
+        store[handle or NEW_HANDLE] = pin
+        return handle or NEW_HANDLE
+
+    backend = SimpleNamespace(
+        name="onepassword", display_name="1Password", needs_unlock=False, get_meta=Mock(return_value=meta),
+        generate_login=Mock(), save_customer_pin=Mock(side_effect=save),
+        customer_pin=Mock(side_effect=lambda handle: events.append("read") or store.get(handle)))
+    monkeypatch.setattr("agent.vault_backends.backend_for_handle", Mock(return_value=backend))
+    monkeypatch.setattr("agent.vault_backends.enabled_backends", Mock(return_value=[backend]))
+    monkeypatch.setattr("tools.browser_use_cli.vault_route", Mock(return_value={"slot_id": "shopping"}))
+    monkeypatch.setattr(vault, "_fill_page_origin", Mock(return_value=ORIGIN))
+    monkeypatch.setattr(vault, "_focus_bound_origin", Mock(return_value=None))
+    monkeypatch.setattr(vault, "_current_page_origin", Mock(return_value=ORIGIN))
+    state = SimpleNamespace(controls=[EMAIL, PASSWORD, pin_field()], verdict="accept", reason=None,
+                            answer={"filled": 1, "reasons": ["written"], "retained": 1})
+    monkeypatch.setattr(vault, "_eval_js", Mock(side_effect=lambda task, script: {
+        "success": True, "result": json.dumps(state.controls)}))
+
+    def write(task, script):
+        events.append("write")
+        written.append(script)
+        answer = state.answer(script) if callable(state.answer) else state.answer
+        return answer if "success" in answer else {"success": True, "result": json.dumps(answer)}
+    monkeypatch.setattr(vault, "_eval_js_secret", Mock(side_effect=write))
+
+    def consent(message, description, *, surface, title, outcome=None, **kw):
+        events.append("consent")
+        consents.append(SimpleNamespace(message=message, description=description, surface=surface, title=title))
+        if state.reason and outcome is not None:
+            outcome["reason"] = state.reason
+        return state.verdict
+    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+    monkeypatch.setattr(pin_step, "_new_pin", lambda length: events.append(f"generate:{length}") or NEW_PIN[:length]
+                        .ljust(length, "1"))
+    monkeypatch.setattr("agent.redact.register_vault_redaction_value",
+                        lambda value, **kw: events.append("redact") or redacted.append(value))
+    monkeypatch.setattr(vault, "_fenced_page_op", lambda tid, fn: vault.typed_page_op(fn))
+    monkeypatch.setattr(vault, "_outside_payment_lock", lambda tid, op: op())
+    return SimpleNamespace(events=events, written=written, consents=consents, redacted=redacted, store=store,
+                           backend=backend, meta=meta, state=state)
+
+
+def call(**args):
+    """The tool as the agent calls it: registry dispatch of browser_vault."""
+    return json.loads(registry.dispatch("browser_vault", {"action": "set_pin", **args}, task_id="t1"))
+
+
+def nothing_done(shop):
+    assert not any(e.startswith("generate") or e in ("save", "write") for e in shop.events), shop.events
+    vault._eval_js_secret.assert_not_called()
+
+
+# ── field recognition ──────────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("changes,kind", [
+    ({}, "pin"),                                                                         # the incident's shape
+    ({"name": "pin", "label": "Sicherheitskennzahl"}, "pin"),
+    ({"name": "kkz", "label": "Kundenkennzahl", "type": "text", "maxLength": 5}, "pin"),
+    ({"name": "wkz", "label": "Wunschkennzahl", "type": "number", "maxLength": None}, "pin"),
+    ({"name": "pin", "label": "PIN", "type": "password"}, "pin"),
+    ({"name": "secCode", "label": "Security code", "type": "text", "maxLength": None, "pattern": "[0-9]{6}"}, "pin"),
+    ({"name": "customerPin", "label": "Customer PIN", "maxLength": 6}, "pin"),
+    ({"name": "wunschPin", "label": "Wunsch-PIN (4-6 Ziffern)", "maxLength": 6, "pattern": "\\d{4,6}"}, "pin"),
+    ({"autocomplete": "one-time-code", "label": "PIN"}, "one_time_code"),
+    ({"name": "code", "label": "SMS code"}, "one_time_code"),
+    ({"name": "code", "label": "Bestätigungscode"}, "one_time_code"),
+    ({"name": "code", "label": "Enter the verification code"}, "one_time_code"),
+    ({"name": "cvc", "label": "Security code"}, "card_code"),
+    ({"autocomplete": "cc-csc", "name": "sc", "label": "Security code"}, "card_code"),
+    ({"name": "password", "label": "PIN", "type": "password"}, "password"),
+    ({"autocomplete": "current-password", "name": "pin", "label": "PIN", "type": "password"}, "password"),
+    ({"autocomplete": "new-password", "name": "pin", "label": "PIN", "type": "password"}, "password"),
+    ({"name": "password", "label": "Passwort", "type": "password", "maxLength": None}, ""),  # no PIN look-alike
+    ({"name": "pin", "label": "PIN", "maxLength": 3}, "length"),
+    ({"name": "pin", "label": "PIN", "maxLength": 12}, "length"),
+    ({"name": "pin", "label": "PIN", "rendered": False}, ""),                              # a hidden decoy
+    ({"name": "pin", "label": "PIN", "type": "email"}, ""),
+    ({"name": "customerNumber", "label": "Kundennummer", "maxLength": 8}, ""),
+    ({"name": "zip", "label": "Postleitzahl", "maxLength": 5}, ""),
+    ({"name": "spin", "label": "Spin"}, ""),
+])
+def test_field_recognition(changes, kind):
+    assert pin_step.field_kind(LoginControl.from_dict(pin_field(**changes))) == kind
+
+
+@pytest.mark.parametrize("max_length,pattern,length", [
+    (4, "", 4), (6, "", 6), (None, "", 4), (8, "", 8), (3, "", 0), (9, "", 0),
+    (None, "[0-9]{5}", 5), (None, "\\d{4,6}", 6), (5, "\\d{4,6}", 5), (None, "^\\d{6}$", 6),
+    (6, "\\d{4,}", 6), (None, "[A-Z0-9]{8}", 4), (2, "\\d{4}", 0), (None, "\\d{2,3}", 0),
+])
+def test_the_pin_length_comes_from_pattern_and_maxlength(max_length, pattern, length):
+    assert pin_step.pin_length(LoginControl.from_dict(pin_field(maxLength=max_length, pattern=pattern))) == length
+
+
+@pytest.mark.parametrize("controls,reason", [
+    ([EMAIL, PASSWORD, pin_field()], ""),
+    ([pin_field(), pin_field(index=5, name="pinRepeat", label="Kundenkennzahl wiederholen")], "several_pin_fields"),
+    ([EMAIL, pin_field(index=5, name="cardNumber", label="Card number", maxLength=19, autocomplete="cc-number"),
+      pin_field(name="securityCode", label="Security code")], "card_code"),        # "security code" beside a card
+    ([pin_field(name="code", label="SMS code")], "one_time_code"),
+    ([EMAIL, PASSWORD], "no_pin_field"),
+    ([], "no_pin_field"),
+])
+def test_exactly_one_pin_field_is_chosen(controls, reason):
+    field, why = pin_step.choose_pin_field([LoginControl.from_dict(c) for c in controls])
+    assert why == reason and (field is not None) == (reason == "")
+
+
+# ── approval, then generation, then save, then fill ────────────────────────────────────────────────────────
+
+def test_a_new_pin_is_approved_then_generated_saved_and_read_back_before_it_is_written(shop, caplog):
+    caplog.set_level(logging.DEBUG)
+    out = call(label="Shop")
+    assert out["success"] is True and out["saved"] and out["created"] and out["generated"]
+    assert out["handle"] == NEW_HANDLE and out["retention_verified"] is True and out["filled_fields"] == 1
+    assert shop.events == ["consent", "generate:4", "redact", "save", "read", "redact", "write"]
+    assert shop.backend.save_customer_pin.call_args.kwargs == {"origin": ORIGIN, "title": "Shop"}
+    assert shop.store[NEW_HANDLE] == NEW_PIN and json.dumps(NEW_PIN) in shop.written[0]
+    assert NEW_PIN not in json.dumps(out) and NEW_PIN not in caplog.text
+    assert re.findall(r"browser_vault set_pin purpose=- success=True", caplog.text)
+
+
+def test_the_approval_card_names_the_item_the_origin_and_the_field(shop):
+    call(handle=HANDLE)
+    (card,) = shop.consents
+    assert card.surface == "vault-pin" and "'Shop' (handle: op:vault-h:abc)" in card.message
+    assert ORIGIN in card.message and "'Persönliche Kundenkennzahl'" in card.message
+    assert "never enters the conversation" in card.description and "1Password" in card.description
+    shop.consents.clear()
+    call()
+    assert "new 1Password item" in shop.consents[0].message and ORIGIN in shop.consents[0].message
+
+
+@pytest.mark.parametrize("verdict,reason,outcome", [
+    ("decline", None, "refused"), ("cancel", None, "timeout"), ("decline", "unavailable", "unavailable")])
+def test_no_approval_means_no_pin_is_made_saved_or_written(shop, verdict, reason, outcome):
+    shop.state.verdict, shop.state.reason = verdict, reason
+    out = call(handle=HANDLE)
+    assert out["error_type"] == "pin_declined" and out["consent_outcome"] == outcome
+    assert shop.events == ["consent"]
+    nothing_done(shop)
+
+
+def test_an_item_that_holds_a_pin_gets_the_same_pin_and_no_new_one(shop):
+    shop.store[HANDLE] = "4821"
+    out = call(handle=HANDLE)
+    assert out["success"] is True and out["generated"] is False and out["created"] is False
+    assert shop.events == ["consent", "read", "read", "redact", "write"]
+    assert json.dumps("4821") in shop.written[0] and "4821" not in json.dumps(out)
+
+
+def test_rotate_replaces_the_saved_pin_with_a_new_one(shop):
+    shop.store[HANDLE] = "4821"
+    out = call(handle=HANDLE, rotate=True)
+    assert out["success"] is True and out["generated"] is True and shop.store[HANDLE] == NEW_PIN
+    assert "replacing the one saved" in shop.consents[0].message
+    assert shop.events.index("save") < shop.events.index("write") and json.dumps(NEW_PIN) in shop.written[0]
+
+
+def test_an_item_without_a_pin_gets_one_saved_on_that_item(shop):
+    out = call(handle=HANDLE)
+    assert out["success"] is True and out["handle"] == HANDLE and shop.store == {HANDLE: NEW_PIN}
+    assert shop.backend.save_customer_pin.call_args.args == (HANDLE, NEW_PIN)
+
+
+def test_the_length_comes_from_the_field(shop):
+    shop.state.controls = [pin_field(maxLength=6, pattern="\\d{6}")]
+    call()
+    assert "generate:6" in shop.events and "6-digit" in shop.consents[0].message
+
+
+def test_the_write_is_masked_and_checked_by_length_after_the_settle(shop):
+    call()
+    script = shop.written[0]
+    assert '"mask": true' in script and '"retain": "length"' in script and "settleMs = 1000" in script
+
+
+def _tag(script):
+    return re.search(r'tag: "([0-9a-f]{16})"', script).group(1)
+
+
+_AFTER_SAVE = {
+    "not_retained": ({"filled": 1, "reasons": ["written"], "retained": 0}, "pin_not_retained"),
+    "not_written": ({"filled": 0, "reasons": ["value_rejected"]}, "pin_not_written"),
+    "transport": ({"success": False, "error": "cdp closed"}, "fill_result_unverified"),
+    "garbled": ({"filled": "4821"}, "fill_result_unverified"),
+    "moved": (lambda script: {"refused": "origin_changed", "tag": _tag(script)}, "origin_changed"),
+}
+
+
+@pytest.mark.parametrize("case", list(_AFTER_SAVE))
+def test_a_page_that_does_not_hold_the_pin_answers_saved_true_success_false(shop, caplog, case):
+    caplog.set_level(logging.DEBUG)
+    shop.state.answer, error_type = _AFTER_SAVE[case]
+    out = call()
+    assert out["success"] is False and out["saved"] is True and out["handle"] == NEW_HANDLE
+    assert out["error_type"] == error_type and "set_pin once more with this handle" in out["next"]
+    assert NEW_PIN not in json.dumps(out) and NEW_PIN not in caplog.text
+
+
+def test_a_retry_with_the_handle_after_a_lost_fill_fills_the_same_pin(shop):
+    shop.state.answer = {"filled": 1, "reasons": ["written"], "retained": 0}
+    handle = call()["handle"]
+    shop.state.answer = {"filled": 1, "reasons": ["written"], "retained": 1}
+    assert call(handle=handle)["success"] is True
+    assert shop.backend.save_customer_pin.call_count == 1 and json.dumps(NEW_PIN) in shop.written[1]
+
+
+def test_a_saved_pin_longer_than_the_field_is_not_written(shop):
+    shop.store[HANDLE] = "123456"
+    out = call(handle=HANDLE)
+    assert out["error_type"] == "pin_length_mismatch" and out["saved"] is True and "rotate=true" in out["next"]
+    vault._eval_js_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("failure,saved", [(BackendError("1Password", "op failed"), False),
+                                           (BackendNetwork("1Password", "op timed out"), "unknown"),
+                                           (RuntimeError("op: 3907"), False)])
+def test_a_failed_save_writes_nothing_to_the_page(shop, caplog, failure, saved):
+    shop.backend.save_customer_pin.side_effect = failure
+    out = call()
+    assert out["success"] is False and out["saved"] == saved and "Nothing was filled" in out["error"]
+    vault._eval_js_secret.assert_not_called()
+    assert "3907" not in json.dumps(out) + caplog.text
+
+
+# ── refusals: nothing written ──────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("controls,reason", [
+    ([EMAIL, PASSWORD], "no_pin_field"),
+    ([pin_field(), pin_field(index=5, name="pin2", label="Kundenkennzahl wiederholen")], "several_pin_fields"),
+    ([pin_field(name="otp", label="SMS code", maxLength=6)], "one_time_code"),
+    ([pin_field(name="password", label="PIN", type="password", autocomplete="current-password")], "password"),
+    ([pin_field(name="cvv", label="Security code", maxLength=4)], "card_code"),
+])
+def test_a_page_without_exactly_one_pin_field_is_refused_before_the_approval(shop, controls, reason):
+    shop.state.controls = controls
+    out = call(handle=HANDLE)
+    assert out["error_type"] == "pin_field_not_found" and out["reason"] == reason and "Nothing was saved" in out["error"]
+    assert shop.consents == []
+    nothing_done(shop)
+
+
+@pytest.mark.parametrize("slot", ["sensitive-bank", ""])
+def test_a_bank_or_unknown_slot_is_refused_before_anything_is_read(shop, monkeypatch, slot):
+    monkeypatch.setattr("tools.browser_use_cli.vault_route", Mock(return_value={"slot_id": slot}))
+    out = call(handle=HANDLE)
+    assert out["error_type"] == "bank_account_refused"
+    vault._eval_js.assert_not_called()
+    nothing_done(shop)
+
+
+def test_an_item_for_another_site_is_refused(shop):
+    shop.meta.allowed_origins = ["https://other.example"]
+    out = call(handle=HANDLE)
+    assert out["error_type"] == "origin_mismatch" and "without a handle" in out["next"]
+    assert shop.consents == []
+    nothing_done(shop)
+
+
+def test_a_page_that_moves_during_the_approval_gets_nothing(shop):
+    vault._current_page_origin.side_effect = lambda tid: ORIGIN if "consent" not in shop.events else "https://evil.example"
+    out = call()
+    assert out["error_type"] == "origin_changed" and "Nothing was saved" in out["error"]
+    nothing_done(shop)
+
+
+def test_an_inspection_of_another_page_than_the_bound_one_is_refused(shop):
+    shop.state.controls = [pin_field(pageUrl="https://evil.example/order")]
+    out = call()
+    assert out["error_type"] == "origin_changed"
+    assert shop.consents == []
+    nothing_done(shop)
+
+
+# ── the writer's length check, on a synthetic page ─────────────────────────────────────────────────────────
+
+_DOTS = "byIdx[2].on('change', () => later(() => { byIdx[2].held = '••••'; }));"
+_CLEARED = "byIdx[2].on('change', () => later(() => { byIdx[2].held = ''; }));"
+_SHORT = "byIdx[2].on('change', () => later(() => { byIdx[2].held = '39'; }));"
+_CSS = ("globalThis.CSS = { supports: (p, v) => p === '-webkit-text-security' && v === 'disc' };"
+        "byIdx[2].style = { p: {}, setProperty(k, v) { this.p[k] = v; }, getPropertyValue(k) { return this.p[k] || ''; } };")
+
+
+@pytest.mark.parametrize("mutate,by_length,retained", [
+    ("", True, 1), (_DOTS, True, 1), (_CLEARED, True, 0), (_SHORT, True, 0),
+    (_DOTS, False, 0),  # the login writer's exact check would call a dotted PIN widget lost
+])
+def test_the_writer_checks_retention_by_length_without_returning_the_value(mutate, by_length, retained):
+    fill = {"index": 2, "token": "customer-pin", "value": NEW_PIN, "mask": True, **({"retain": "length"} if by_length else {})}
+    script = build_fill_js([fill], PAGE_ORIGIN, "nonce", settle_ms=20)
+    control = {"autocomplete": "", "formIndex": 0, "index": 2, "label": "PIN", "name": "pin", "type": "tel",
+               "rendered": True, "visible": True}
+    observed = _run(script, [control], _CSS + mutate, expected=NEW_PIN)
+    assert json.loads(observed["raw"]) == {"filled": 1, "reasons": ["written"], "retained": retained}
