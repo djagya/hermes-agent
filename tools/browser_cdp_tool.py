@@ -490,6 +490,17 @@ _CAPTURE_METHODS = frozenset({"Page.captureScreenshot", "Page.printToPDF", "Page
                               "Page.captureSnapshot", "HeadlessExperimental.beginFrame"})
 
 
+def _pin_capture_answer(task_id: str, method: str) -> Optional[str]:
+    """dlz: refuse a capture while a customer PIN may be on the page as pixels."""
+    if method not in _CAPTURE_METHODS:
+        return None
+    from agent.redact_vault import browser_task_holds_pin
+    if not browser_task_holds_pin(task_id):
+        return None
+    from tools.browser_use_cli import _PIN_SCREENSHOT_NOTE
+    return _err(_PIN_SCREENSHOT_NOTE, method=method)
+
+
 def _locked_recovery(task_id: str, method: str, params: Any) -> Optional[str]:
     """dlz (payment lockdown): on a managed browser whose slot is locked for a card payment, the lease-bound
     recovery calls (list tabs by site, close a tab) go over the native supervisor; None = the usual path
@@ -522,13 +533,8 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
     effective_task_id = task_id or "default"
 
-    if method in _CAPTURE_METHODS:
-        from agent.redact_vault import browser_task_holds_pin
-        if browser_task_holds_pin(effective_task_id):  # dlz: a customer PIN may be on the page as pixels
-            from tools.browser_use_cli import _PIN_SCREENSHOT_NOTE
-            return _err(_PIN_SCREENSHOT_NOTE, method=method)
-
-    answered = _payment_answer(effective_task_id, method, params, routed=bool(frame_id or target_id))
+    answered = _pin_capture_answer(effective_task_id, method) or _payment_answer(
+        effective_task_id, method, params, routed=bool(frame_id or target_id))
     if answered is not None:
         return answered
 
