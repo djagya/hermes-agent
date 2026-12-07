@@ -487,7 +487,7 @@ def _payment_answer(task_id: str, method: str, params: Any, *, routed: bool) -> 
 
 
 _CAPTURE_METHODS = frozenset({"Page.captureScreenshot", "Page.printToPDF", "Page.startScreencast",
-                              "Page.captureSnapshot"})
+                              "Page.captureSnapshot", "HeadlessExperimental.beginFrame"})
 
 
 def _locked_recovery(task_id: str, method: str, params: Any) -> Optional[str]:

@@ -12,9 +12,9 @@ masked for 15 minutes, never an exact mask), and the filling task's browser resu
 outside currency amounts until the task's browser cleanup (agent/redact_vault.py). A card security code (a card
 field anywhere on the page, or card words in the field's own text), a postal code, a one-time code and a password
 are never taken. A NEW PIN is made only when the field's own text says the customer chooses it here
-(:func:`may_create_pin`); any other PIN field gets the item's saved PIN or nothing. While the filling task holds its
-PIN mask, browser_exec withholds screenshot images from the model (tools/browser_use_cli.py) until the task's browser
-cleanup. Non-bank accounts only, like reset_password.
+(:func:`may_create_pin`); any other PIN field gets the item's saved PIN or nothing. For 15 minutes after the fill (and
+while the filling task holds its PIN mask), every task of the profile gets no screenshot image: browser_exec, browser_cdp
+captures and the desktop capture refuse or withhold it. Non-bank accounts only, like reset_password.
 
 The digits come from :mod:`secrets`: ``op`` generates only an item's built-in password (``--generate-password``),
 never a named field, and the PIN must not replace a login's password.
@@ -149,7 +149,7 @@ def _locked(backend: Any, tail: str, **extra: Any) -> str:
 
 
 _NOTHING = " Nothing was saved or written."
-_SHOTS = (" Screenshots in this task come back without the image until its browser cleanup (the page may show the "
+_SHOTS = (" Screenshots come back without the image for 15 minutes (the page may show the "
           "PIN); text snapshots stay available, masked.")
 _NOT_FOUND = {
     "several_pin_fields": "More than one field on this page asks for a customer PIN, so none was "

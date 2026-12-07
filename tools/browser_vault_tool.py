@@ -1488,7 +1488,7 @@ BROWSER_VAULT_SCHEMA = {
         "\"Customer PIN\" field, or, only when the field's own label or hint says the PIN is chosen here, creates "
         "one and saves it there first (handle: the site's login from list; without one a new item for the site is "
         "created, label = its name); never submits; the PIN never reaches you: name the returned handle's item to "
-        "the user, never a code; screenshots in that task come back without the image until its browser cleanup; "
+        "the user, never a code; screenshots come back without the image for 15 minutes; "
         "saved true with success false: do not submit, call set_pin again with the handle (same PIN); rotate=true "
         "only when the site refused it; pin_field_not_found carries a reason (no_choose_evidence: the field does "
         "not say the PIN is chosen here, so only a PIN saved on the item is filled); stop on pin_declined when "

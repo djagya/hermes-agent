@@ -145,6 +145,42 @@ class TestVaultRedactionByAudience:
         finally:
             redact.clear_vault_redaction_values()
 
+    def test_screenshots_are_withheld_for_every_task_until_the_cleanup_and_15_minutes_have_passed(self, monkeypatch):
+        # vault-pin r8 M2: the headless per-turn cleanup ends the task's mask while the PIN may still be on the page
+        from agent import redact, redact_vault
+        from tools import browser_session_lifecycle as lifecycle
+
+        clock = [1000.0]
+        monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
+        home = ["/profiles/a"]
+        monkeypatch.setattr(redact_vault, "_vault_scope", lambda: home[0])
+        holds = redact_vault.browser_task_holds_pin
+        try:
+            redact.clear_vault_redaction_values()
+            assert not holds("t1") and not holds("t2") and not holds()
+            redact_vault.mask_browser_task_digits("t1", 4)
+            assert holds("t1") and holds("t2") and holds()  # the window covers every task of the profile
+            home[0] = "/profiles/b"
+            assert not holds("t1") and not holds("t2") and not holds()  # another profile is unaffected
+            home[0] = "/profiles/a"
+            clock[0] += 60
+            lifecycle.cleanup_browser("t1")
+            assert holds("t1") and holds("t2") and holds()
+            clock[0] += redact_vault.LOGIN_MASK_S - 60 - 1
+            assert holds("t2")  # 1 s before the window ends
+            clock[0] += 2
+            assert not holds("t1") and not holds("t2") and not holds()
+            redact_vault.mask_browser_task_digits("t1", 4)  # no cleanup: the task mask outlasts the window
+            clock[0] += redact_vault.LOGIN_MASK_S + 1
+            assert holds("t1") and holds() and not holds("t2")
+            redact.clear_vault_redaction_values()
+            assert not holds("t1") and not holds()
+            redact_vault.mask_browser_task_digits("t3", 4)
+            redact.clear_vault_redaction_values()  # a clear drops the window too
+            assert not holds("t3")
+        finally:
+            redact.clear_vault_redaction_values()
+
     def test_the_task_mask_is_per_profile_and_a_clear_drops_it(self, monkeypatch):
         from agent import redact, redact_vault
 

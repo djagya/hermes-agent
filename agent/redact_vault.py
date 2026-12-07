@@ -23,8 +23,8 @@ dlz: the scrub depends on who reads the text (``audience``, :func:`redact_regist
   masks every digit run of that length outside a currency amount (the released card window's rule) in its own
   browser results until :func:`forget_browser_task` (``cleanup_browser``; a restart empties it). A browser result
   declares its task (:func:`for_browser_task`, the browser tools' registry handlers); one that declares none is
-  masked by every such task of the profile. Until that cleanup the task's browser_exec screenshots come back
-  without the image (:func:`browser_task_holds_pin`).
+  masked by every such task of the profile. Until that cleanup, and for every task of the profile for
+  ``LOGIN_MASK_S`` after the fill, screenshots come back without the image (:func:`browser_task_holds_pin`).
 * ``log`` (log files, not model-visible): every non-digit value is replaced exactly; a pure-digit value is
   length-masked during its window and then not scrubbed at all (an exact scrub of a PIN would let logs answer
   "is it 4711?"); the card windows still mask by length.
@@ -61,6 +61,7 @@ _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: _Entry}
 _CARD_WINDOWS: dict = {}  # profile home → ordered {window key: [digit lengths, holder words, released]}
 _CARD_GENERATIONS: dict = {}  # profile home → {window key: generation}
 _TASK_DIGITS: dict = {}  # profile home → {browser task: digit lengths its browser results mask (a customer PIN's)}
+_PIN_SHOTS_UNTIL: dict = {}  # profile home → monotonic time until which no task's screenshots show a filled PIN
 # profile home → {window key: (identity of its last open, generation that open reached, the window before it or None)}
 _CARD_UNDO: dict = {}
 _OPEN_IDS = itertools.count(1)  # process-global, never reused: a stale withdraw can never match a newer open
@@ -168,21 +169,30 @@ def clear_vault_redaction_values() -> None:
         _CARD_WINDOWS.pop(_vault_scope(), None)
         _CARD_UNDO.pop(_vault_scope(), None)
         _TASK_DIGITS.pop(_vault_scope(), None)
+        _PIN_SHOTS_UNTIL.pop(_vault_scope(), None)
 
 
 def mask_browser_task_digits(task, length: int) -> None:
     """Browser ``task`` filled a customer PIN of ``length`` digits that the site keeps: its browser results mask every
-    digit run of that length (outside a currency amount) until :func:`forget_browser_task`. The value is not kept."""
+    digit run of that length (outside a currency amount) until :func:`forget_browser_task`, and the profile's
+    screenshots are withheld for ``LOGIN_MASK_S`` (:func:`browser_task_holds_pin`). The value is not kept."""
     with _VAULT_REDACTION_LOCK:
+        _PIN_SHOTS_UNTIL[_vault_scope()] = time.monotonic() + LOGIN_MASK_S
         tasks = _TASK_DIGITS.setdefault(_vault_scope(), {})
         tasks[str(task or "default")] = tasks.get(str(task or "default"), frozenset()) | {int(length)}
 
 
-def browser_task_holds_pin(task) -> bool:
-    """Browser ``task`` filled a customer PIN (:func:`mask_browser_task_digits`) and has had no browser cleanup since:
-    its screenshots are withheld from the model (a page may show the PIN as pixels, which no text mask reaches)."""
+def browser_task_holds_pin(task=None) -> bool:
+    """Screenshots of browser ``task`` are withheld from the model (a page may show a PIN as pixels, which no text mask
+    reaches): ``task`` filled a customer PIN (:func:`mask_browser_task_digits`) and has had no browser cleanup since, OR
+    any task of this profile filled one within the last ``LOGIN_MASK_S`` (the headless per-turn cleanup ends a task's
+    mask while the PIN may still be on the page, and the next turn is another task). ``task=None`` asks about any
+    task (a capture that belongs to no browser task, such as the desktop's)."""
     with _VAULT_REDACTION_LOCK:
-        return str(task or "default") in (_TASK_DIGITS.get(_vault_scope()) or {})
+        scope = _vault_scope()
+        tasks = _TASK_DIGITS.get(scope) or {}
+        return ((bool(tasks) if task is None else str(task) in tasks)
+                or _PIN_SHOTS_UNTIL.get(scope, 0.0) > time.monotonic())
 
 
 def forget_browser_task(task) -> None:

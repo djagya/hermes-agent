@@ -218,22 +218,34 @@ def test_screenshot_base64_passes_through_unredacted(cdp_server):
     assert result["result"]["data"] == shot_b64
 
 
-def test_a_capture_is_withheld_while_the_task_holds_a_customer_pin_mask(cdp_server):
-    """vault-pin r7: the page may show the PIN as pixels, so no image data reaches the model until the task's
-    browser cleanup; the capture is not even sent. Another task is unaffected."""
-    from agent.redact_vault import forget_browser_task, mask_browser_task_digits
+@pytest.mark.parametrize("method", ["Page.captureScreenshot", "HeadlessExperimental.beginFrame"])
+def test_a_capture_is_withheld_while_a_customer_pin_may_be_on_the_page(cdp_server, monkeypatch, method):
+    """vault-pin r7/r8: the page may show the PIN as pixels, so no image data reaches the model while the task holds its
+    mask or any task of the profile filled a PIN in the last 15 minutes; the capture is not even sent. Another profile
+    is unaffected."""
+    from types import SimpleNamespace
 
-    sent = []
-    cdp_server.on("Page.captureScreenshot", lambda params, sid: sent.append(1) or {"data": "SHOTDATA"})
+    from agent import redact_vault
+    from agent.redact_vault import LOGIN_MASK_S, clear_vault_redaction_values, forget_browser_task, mask_browser_task_digits
+
+    clock, sent, home = [1000.0], [], ["/profiles/a"]
+    monkeypatch.setattr(redact_vault, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(redact_vault, "_vault_scope", lambda: home[0])
+    cdp_server.on(method, lambda params, sid: sent.append(1) or {"data": "SHOTDATA"})
     mask_browser_task_digits("pin-task", 4)
     try:
-        held = browser_cdp_tool.browser_cdp(method="Page.captureScreenshot", task_id="pin-task")
+        held = browser_cdp_tool.browser_cdp(method=method, task_id="pin-task")
         assert "SHOTDATA" not in held and "screenshot withheld" in held and sent == []
-        other = json.loads(browser_cdp_tool.browser_cdp(method="Page.captureScreenshot", task_id="other"))
-        assert other["result"]["data"] == "SHOTDATA"
+        assert "screenshot withheld" in browser_cdp_tool.browser_cdp(method=method, task_id="next-turn")
+        forget_browser_task("pin-task")  # the headless per-turn cleanup
+        assert "screenshot withheld" in browser_cdp_tool.browser_cdp(method=method, task_id="pin-task") and sent == []
+        home[0] = "/profiles/other"
+        assert json.loads(browser_cdp_tool.browser_cdp(method=method, task_id="next-turn"))["result"]["data"] == "SHOTDATA"
+        home[0] = "/profiles/a"
+        clock[0] += LOGIN_MASK_S + 1
+        assert json.loads(browser_cdp_tool.browser_cdp(method=method, task_id="pin-task"))["success"]
     finally:
-        forget_browser_task("pin-task")
-    assert json.loads(browser_cdp_tool.browser_cdp(method="Page.captureScreenshot", task_id="pin-task"))["success"]
+        clear_vault_redaction_values()
 
 
 def test_print_to_pdf_base64_passes_through_unredacted(cdp_server):
