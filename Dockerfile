@@ -507,7 +507,7 @@ RUN cp -r docker/sera-toolbox/clickup-mcp /tmp/clickup-mcp && \
     test "$(node -p "require('$m/package.json').version")" = 1.8.0 && \
     test "$(node -p "require('$m/node_modules/@modelcontextprotocol/sdk/package.json').version")" = 1.32.1 && \
     test "$(node -p "require('$m/node_modules/body-parser/package.json').version")" = 2.4.0 && \
-    test "$(node -p "require('$m/node_modules/cross-spawn/package.json').version")" = 7.1.0
+    test "$(node -p "require('$m/node_modules/cross-spawn/package.json').version")" = 7.1.1
 
 # Wire the exec shim and install-method stamp.  Files under /opt/hermes are
 # already root-owned (COPY, dep assembly, npm install all run as root) and
