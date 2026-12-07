@@ -788,7 +788,9 @@ class TestNativeScreenshots:
         from agent.redact_vault import LOGIN_MASK_S, clear_vault_redaction_values
 
         shot = self._shot(tmp_path)
-        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\necho "{shot}"\n')])
+        # each call writes its own image, so freshness never depends on how long the first call took
+        monkeypatch.setattr(bu_cli, "_find_cli",
+                            lambda: [_fake_cli(tmp_path, f'cat > /dev/null\nprintf x > "{shot}"\necho "{shot}"\n')])
         monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
         clear_vault_redaction_values()
         assert json.loads(bu_cli.browser_exec("print(capture_screenshot('page.png'))"))["screenshot_path"] == shot
