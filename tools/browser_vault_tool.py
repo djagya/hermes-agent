@@ -952,14 +952,13 @@ def _filled_count(parsed: Any, most: int) -> Optional[int]:
     return filled
 
 
-def _register_redactions(values: Any, *, lasting: bool = False) -> Optional[str]:
-    """Register every secret value for output scrubbing BEFORE it touches the page; a refusal if that fails.
-    ``lasting``: a pure-digit value keeps an exact mask for the life of the process (a customer PIN)."""
+def _register_redactions(values: Any) -> Optional[str]:
+    """Register every secret value for output scrubbing BEFORE it touches the page; a refusal if that fails."""
     from agent.redact import register_vault_redaction_value
 
     try:
         for value in values:
-            register_vault_redaction_value(value, **({"lasting": True} if lasting else {}))
+            register_vault_redaction_value(value)
     except Exception:  # health: allow BLE001 -- without redaction the write must not run: fail closed
         return json.dumps({"success": False, "error_type": "redaction_unavailable",
                            "error": "Secret redaction could not be registered. Nothing was written."})
@@ -1973,6 +1972,7 @@ def _handle_vault_inner(args: dict[str, Any], **kwargs) -> str:
     return _fenced_page_op(tid, page_ops[action])
 
 
+from agent.redact_vault import for_browser_task
 from tools.registry import no_cache_check_fn, registry
 
 _check_vault_available = no_cache_check_fn(_check_vault_available)
@@ -1981,7 +1981,7 @@ registry.register(
     name="browser_vault",
     toolset="browser",
     schema=BROWSER_VAULT_SCHEMA,
-    handler=_handle_vault,
+    handler=for_browser_task(_handle_vault),
     check_fn=_check_vault_available,
     emoji="🔐",
 )

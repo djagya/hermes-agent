@@ -1652,6 +1652,7 @@ BROWSER_EXEC_SCHEMA = {
 # browser_exec is additionally gated at tool-definition time — sessions whose toolsets
 # lack ``terminal`` never see it (model_tools._compute_tool_definitions). check_fn only
 # answers "is browser-harness importable"; surface policy lives with the session.
+from agent.redact_vault import for_browser_task
 from tools.registry import registry
 
 
@@ -1689,7 +1690,7 @@ registry.register(
     name="browser_exec",
     toolset="browser-use",
     schema=BROWSER_EXEC_SCHEMA,
-    handler=_handle_browser_exec,
+    handler=for_browser_task(_handle_browser_exec),
     check_fn=browser_exec_available,
     dynamic_schema_overrides=_dynamic_schema_overrides,
     emoji="🌐",

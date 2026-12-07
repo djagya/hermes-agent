@@ -7,10 +7,12 @@ label, and only then is the PIN made: the item's saved "Customer PIN" if it has 
 retry, a new one only on ``rotate``), else a new digits-only code that is saved to the item (a new Login item in
 the Hermes vault without a handle) BEFORE anything reaches the page. What is filled is what 1Password reads back;
 the field's pixels are masked first and retention is checked by length inside the page. The code is never in a
-result, a log line or an error, and its exact digits stay masked (as a digit run of their own) as long as the
-gateway process (a restart empties the redaction registry); its length mask is the usual 15 minutes. A card
-security code (any card field on the page), a postal code, a one-time code and a password are never taken; a
-sign-in form's PIN is only filled from the item, never made. Non-bank accounts only, like reset_password.
+result, a log line or an error. It is registered like any pure-digit vault value (every digit run of its length
+masked for 15 minutes, never an exact mask), and the filling task's browser results keep masking runs of its length
+outside currency amounts until the task's browser cleanup (agent/redact_vault.py). A card security code (a card
+field anywhere on the page, or card words in the field's own text), a postal code, a one-time code and a password
+are never taken; a sign-in form's PIN is only filled from the item, never made. Non-bank accounts only, like
+reset_password.
 
 The digits come from :mod:`secrets`: ``op`` generates only an item's built-in password (``--generate-password``),
 never a named field, and the PIN must not replace a login's password.
@@ -23,7 +25,7 @@ import re
 import secrets
 from typing import Any, Optional
 
-from agent.vault_login_classifier import LoginControl, _normalize_text, names_registration_page
+from agent.vault_login_classifier import LoginControl, _camel_words, _names_registration, _normalize_text
 
 DEFAULT_LENGTH = 4  # a PIN field that names no usable length
 _TYPES = ("tel", "password", "text", "number")
@@ -33,12 +35,9 @@ _PIN_WORDS = re.compile(r"kennzahl|\b(?:wunsch|kunden|telefon|service|hotline|si
 _ONE_TIME = re.compile(r"\b(?:sms|otp|totp|m?tan|2fa|mfa|passcode|one\s*time\w*|einmal\w*|authenticator)\b"
                        r"|\b(?:verification|verify|confirmation|best(?:a|ae)tigungs?|verifizierungs?)\s*code\b"
                        r"|best(?:a|ae)tigungscode|verifizierungscode")
+# On a field's own text only: a payment option's label elsewhere in the form ("Kreditkarte") is no card field.
 _CARD = re.compile(r"\b(?:cvc|cvv|cvn|csc|cid|cc\w*|card\w*|\w*karte\w*|credit|kredit\w*|\w*prufnummer|\w*prufziffer"
                    r"|expir\w*|ablauf\w*|gultig\s*bis|valid\s*(?:thru|until))\b")
-# A card named in the text around the field (its form or block), not in a field of its own.
-_CARD_CONTEXT = re.compile(r"\b(?:visa|mastercard|maestro|amex|american express|(?:credit|debit|kredit|bank|ec)\s*"
-                           r"(?:card|karte)|card\s*(?:number|no|holder)|kartennummer|karteninhaber|cvc|cvv|cvn|csc"
-                           r"|expir\w*|valid\s*(?:thru|until)|ablaufdatum|gultig\s*bis)\b")
 _PASSWORD = re.compile(r"\w*(?:password|passwort|kennwort|passphrase)")
 # A postal code: "PIN code" is India's postal code, "Postleitzahl" Germany's.
 _POSTAL = re.compile(r"\b(?:postleitzahl|plz|zip|postal\w*|post\s*code|pin\s*code)\b")
@@ -107,28 +106,26 @@ def field_kind(c: LoginControl) -> str:
 
 
 def choose_pin_field(controls: list[LoginControl]) -> tuple[Optional[LoginControl], str]:
-    """``(the page's one customer-PIN field, "")`` or ``(None, reason)``. A card field anywhere on the page (or card
-    words around the PIN field) makes the code a card code: never chosen."""
+    """``(the page's one customer-PIN field, "")`` or ``(None, reason)``. A card input anywhere on the page makes the
+    code a card code: never chosen."""
     kinds = [(c, field_kind(c)) for c in controls]
     pins = [c for c, k in kinds if k == "pin"]
     if len(pins) > 1:
         return None, "several_pin_fields"
     found = {k for _c, k in kinds}
     if pins:
-        card = "card_code" in found or _CARD_CONTEXT.search(_normalize_text(pins[0].context))
-        return (None, "card_code") if card else (pins[0], "")
+        return (None, "card_code") if "card_code" in found else (pins[0], "")
     return None, next((r for r in REASONS[1:-1] if r in found), "no_pin_field")
 
 
 def sign_in_form(field: LoginControl, controls: list[LoginControl]) -> bool:
-    """The PIN ``field`` is a password-type input in a form that reads as a sign-in: another input names an account
-    identifier, nothing says it opens an account (a new-password input, registration words: the reset gate's check).
-    There the PIN is the one the user already has: a new one would lock them out."""
-    if field.type != "password":
-        return False
+    """The PIN ``field`` (any input type) is in a form that reads as a sign-in: another input of that form names an
+    account identifier, and nothing in that form says it opens an account (a new-password input, registration words
+    in its fields or its own rendered text). The page's headings and path never count. There the PIN is the one the
+    user already has: a new one would lock them out."""
     form = [c for c in controls if c.index != field.index and c.form_index == field.form_index]
-    if any("new-password" in c.autocomplete.lower().split() for c in form) or names_registration_page(
-            field, controls, [field]):
+    if any("new-password" in c.autocomplete.lower().split() for c in form) or _names_registration(field.context) or any(
+            _names_registration(_camel_words(f"{c.label} {c.name}")) for c in (field, *form)):
         return False
     return any(c.type in ("text", "email", "tel", "number") and not c.search and c.rendered is not False and (
         "username" in c.autocomplete.lower().split() or _IDENTIFIER.search(_text(c))) for c in form)
@@ -136,6 +133,10 @@ def sign_in_form(field: LoginControl, controls: list[LoginControl]) -> bool:
 
 def _refuse(error_type: str, error: str, **extra: Any) -> str:
     return json.dumps({"success": False, "error_type": error_type, "error": error, **extra})
+
+
+def _locked(backend: Any, tail: str, **extra: Any) -> str:
+    return _refuse("unlock_required", f"{backend.display_name} locked; call browser_vault action=unlock.{tail}", **extra)
 
 
 _NOTHING = " Nothing was saved or written."
@@ -183,6 +184,7 @@ def _new_pin(length: int) -> str:
 
 
 def set_pin(handle: str, task_id: Optional[str], *, label: str = "", rotate: bool = False) -> str:
+    from agent.vault_backends import UnlockRequired
     from tools import browser_vault_account as account
     from tools import browser_vault_tool as vault
     from tools.browser_vault_signup import not_given, outcome_of
@@ -218,8 +220,13 @@ def set_pin(handle: str, task_id: Optional[str], *, label: str = "", rotate: boo
         return _refuse("pin_field_not_found", _NOT_FOUND[reason] + _NOTHING, reason=reason)
     if account._inspected_origin(field) != origin:
         return _refuse("origin_changed", "The page left the site this call was bound to before it was read." + _NOTHING)
-    if sign_in_form(field, controls) and (rotate or not handle or backend.customer_pin(handle) is None):
-        return _refuse("pin_field_not_found", _NOT_FOUND["sign_in"] + _NOTHING, reason="sign_in")
+    if sign_in_form(field, controls):
+        try:
+            held = bool(handle) and not rotate and backend.customer_pin(handle) is not None
+        except UnlockRequired:
+            return _locked(backend, _NOTHING)
+        if not held:
+            return _refuse("pin_field_not_found", _NOT_FOUND["sign_in"] + _NOTHING, reason="sign_in")
     length = pin_length(field)
     item = f"1Password item '{meta.label}' (handle: {handle})" if meta is not None else ""
     outcome = outcome_of(confirm_pin(item, origin, _field_label(field), length, rotate))
@@ -246,7 +253,7 @@ def _saved_pin(backend: Any, handle: str, origin: str, label: str, length: int,
         if handle and not rotate and backend.customer_pin(handle) is not None:
             return handle, False, None
         pin = _new_pin(length)
-        if (refusal := vault._register_redactions([pin], lasting=True)) is not None:
+        if (refusal := vault._register_redactions([pin])) is not None:
             return "", False, refusal
         wrote = True
         saved = backend.save_customer_pin(handle, pin, origin=origin, title=label)
@@ -265,8 +272,7 @@ def _saved_pin(backend: Any, handle: str, origin: str, label: str, length: int,
     except BackendError as exc:
         return "", False, _refuse(exc.error_type, f"{exc.message()} {not_filled}", saved=False)
     except UnlockRequired:
-        return "", False, _refuse("unlock_required", f"{backend.display_name} locked; call browser_vault "
-                                  f"action=unlock. {not_filled}", saved=False)
+        return "", False, _locked(backend, f" {not_filled}", saved=False)
     except Exception:  # health: allow BLE001 -- untyped errors may quote the item or the argv: fixed text only
         return "", False, _refuse("vault_save_failed", f"Saving the PIN in {backend.display_name} failed. {not_filled}",
                                   saved=False)
@@ -303,6 +309,7 @@ def _fill(backend: Any, saved: str, origin: str, tid: str, approved: LoginContro
           created: bool, generated: bool) -> str:
     """Read the PIN back from 1Password, check the approved field is still the page's one, write the PIN (masked)
     into it, check it held by length."""
+    from agent.redact_vault import mask_browser_task_digits
     from agent.vault_login_classifier import SIGNUP_SETTLE_MS, build_fill_js
     from tools import browser_vault_outcome as outcome
     from tools import browser_vault_tool as vault
@@ -318,8 +325,9 @@ def _fill(backend: Any, saved: str, origin: str, tid: str, approved: LoginContro
     if not pin:
         return _refuse("vault_read_failed", "The item holds no Customer PIN after the save, so nothing was filled.",
                        **done, next=retry)
-    if (refusal := vault._register_redactions([pin], lasting=True)) is not None:
+    if (refusal := vault._register_redactions([pin])) is not None:
         return json.dumps({**json.loads(refusal), **done, "next": retry})
+    mask_browser_task_digits(tid, len(pin))  # the site may show it again on a later page of this task
     field, nonce, refusal = _approved_field(tid, origin, approved, done, retry)
     if refusal:
         return refusal

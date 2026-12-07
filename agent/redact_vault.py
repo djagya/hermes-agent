@@ -16,13 +16,17 @@ dlz: the scrub depends on who reads the text (``audience``, :func:`redact_regist
   value of length L masks, EVERY digit run of exactly L digits is masked digit for digit (L >= 12, a card
   number: every run of L or more, spaced or dashed groups counted together), and the output is the same
   whatever the value is. A pure-digit login secret masks for ``LOGIN_MASK_S`` after its registration (a
-  one-time code for its TTL), then leaves the length classes. A lasting value (a customer PIN the site keeps,
-  ``lasting=True``) leaves them the same way, but its exact digits stay masked as a digit run of their own for the
-  life of the process, in the ``model``, ``browser`` and ``log`` audiences (a longer run containing them is not). A pure-digit value the model supplied itself
-  is never registered (it knows it; masking it would answer "does my guess equal the PIN?").
+  one-time code for its TTL), then leaves the length classes. A pure-digit value the model supplied itself
+  is never registered (it knows it; masking it would answer "does my guess equal the PIN?"). No pure-digit
+  value is ever masked where it matches, in any audience, at any age.
+* ``browser`` only: a browser task that filled a customer PIN the site keeps (:func:`mask_browser_task_digits`)
+  masks every digit run of that length outside a currency amount (the released card window's rule) in its own
+  browser results until :func:`forget_browser_task` (``cleanup_browser``; a restart empties it). A browser result
+  declares its task (:func:`for_browser_task`, the browser tools' registry handlers); one that declares none is
+  masked by every such task of the profile.
 * ``log`` (log files, not model-visible): every non-digit value is replaced exactly; a pure-digit value is
   length-masked during its window and then not scrubbed at all (an exact scrub of a PIN would let logs answer
-  "is it 4711?"), except a lasting value, which stays exactly masked; the card windows still mask by length.
+  "is it 4711?"); the card windows still mask by length.
 * ``authored`` (persisted text the model wrote: tool-call arguments): only values with a non-digit
   character, so the JSON stays valid and a reload marks nothing.
 
@@ -44,6 +48,7 @@ back (:func:`withdraw_card_window`): the card never left the process, so the win
 
 import contextlib
 import contextvars
+import functools
 import itertools
 import json
 import re
@@ -54,6 +59,7 @@ _VAULT_REDACTION_MAX_PER_PROFILE = 64
 _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: _Entry}
 _CARD_WINDOWS: dict = {}  # profile home → ordered {window key: [digit lengths, holder words, released]}
 _CARD_GENERATIONS: dict = {}  # profile home → {window key: generation}
+_TASK_DIGITS: dict = {}  # profile home → {browser task: digit lengths its browser results mask (a customer PIN's)}
 # profile home → {window key: (identity of its last open, generation that open reached, the window before it or None)}
 _CARD_UNDO: dict = {}
 _OPEN_IDS = itertools.count(1)  # process-global, never reused: a stale withdraw can never match a newer open
@@ -76,6 +82,7 @@ _GROUPED = re.compile(r"(?<!\d)\d+(?:[ .-]\d+)+")  # lookbehind: linear on a lon
 # window leaves readable there: a decimal amount (two decimals after a comma or dot, thousands grouped), or digits
 # next to a currency sign or ISO code.
 _BROWSER_SLOT: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_slot", default=None)
+_BROWSER_TASK: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_task", default=None)
 _CURRENCY = (r"(?:[€$£¥₹₣]|\b(?:EUR|USD|GBP|CHF|CAD|AUD|NZD|JPY|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|TRY|SGD|HKD|"
              r"Fr|SFr)\b)")
 _NUMBER = r"\d{1,3}(?:[.,'\u00a0\u202f ]\d{3})*"
@@ -89,10 +96,10 @@ class _Entry:
     """One registered value: permanent and expiring registrations kept apart (a TTL never shortens a
     permanent one), and how long a pure-digit value masks by length."""
 
-    __slots__ = ("known", "lasting", "mask_until", "permanent", "until")
+    __slots__ = ("known", "mask_until", "permanent", "until")
 
     def __init__(self):
-        self.permanent, self.until, self.mask_until, self.known, self.lasting = False, 0.0, 0.0, True, False
+        self.permanent, self.until, self.mask_until, self.known = False, 0.0, 0.0, True
 
     def alive(self, now: float) -> bool:
         return self.permanent or self.until > now
@@ -104,7 +111,7 @@ def _vault_scope() -> str:
 
 
 def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s: float | None = None,
-                                   length_mask: bool = True, lasting: bool = False) -> None:
+                                   length_mask: bool = True) -> None:
     """Register an exact vault secret value for redaction.
 
     Called by the vault fill path BEFORE the injection happens, so no later browser tool result
@@ -113,11 +120,7 @@ def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s
     lapse after that many seconds; a permanent registration of the same bytes is kept regardless.
     A pure-digit value masks by length for ``LOGIN_MASK_S`` (or its TTL, if shorter); with
     ``length_mask=False`` (an identifier such as a numeric username) it is not scrubbed by any audience. A
-    pure-digit ``known_to_model`` value (a code the model typed) is not registered at all. ``lasting`` (a customer
-    PIN the site keeps for good) adds an exact mask for the life of the process (a gateway restart empties the
-    registry): any occurrence of those digits as a digit run of their own is dotted for the model, browser and log
-    audiences. Its length mask is the ordinary ``LOGIN_MASK_S`` window, so other numbers of that length are readable
-    again afterwards.
+    pure-digit ``known_to_model`` value (a code the model typed) is not registered at all.
     """
     if not isinstance(value, str) or not value:
         return
@@ -143,7 +146,6 @@ def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s
             if digits and length_mask:
                 life = LOGIN_MASK_S if ttl_s is None else min(LOGIN_MASK_S, max(0.0, float(ttl_s)))
                 entry.mask_until = max(entry.mask_until, now + life)
-                entry.lasting = entry.lasting or (lasting and ttl_s is None)
             bucket[v] = entry
         while len(bucket) > _VAULT_REDACTION_MAX_PER_PROFILE:  # model-typed values go first, then the oldest
             del bucket[next((v for v, e in bucket.items() if e.known), next(iter(bucket)))]
@@ -164,6 +166,34 @@ def clear_vault_redaction_values() -> None:
         _VAULT_REDACTION_VALUES.pop(_vault_scope(), None)
         _CARD_WINDOWS.pop(_vault_scope(), None)
         _CARD_UNDO.pop(_vault_scope(), None)
+        _TASK_DIGITS.pop(_vault_scope(), None)
+
+
+def mask_browser_task_digits(task, length: int) -> None:
+    """Browser ``task`` filled a customer PIN of ``length`` digits that the site keeps: its browser results mask every
+    digit run of that length (outside a currency amount) until :func:`forget_browser_task`. The value is not kept."""
+    with _VAULT_REDACTION_LOCK:
+        tasks = _TASK_DIGITS.setdefault(_vault_scope(), {})
+        tasks[str(task or "default")] = tasks.get(str(task or "default"), frozenset()) | {int(length)}
+
+
+def forget_browser_task(task) -> None:
+    """Browser ``task``'s sessions closed (``cleanup_browser``): its results no longer mask a PIN's length."""
+    with _VAULT_REDACTION_LOCK:
+        (_TASK_DIGITS.get(_vault_scope()) or {}).pop(str(task or "default"), None)
+
+
+def for_browser_task(handler):
+    """A browser tool's registry handler whose results are scrubbed as its task's own (the ``task_id`` keyword,
+    ``"default"`` without one, as ``cleanup_browser`` names it)."""
+    @functools.wraps(handler)
+    def run(args, **kw):
+        token = _BROWSER_TASK.set(str(kw.get("task_id") or "default"))
+        try:
+            return handler(args, **kw)
+        finally:
+            _BROWSER_TASK.reset(token)
+    return run
 
 
 def _bump(scope: str, key: str) -> int:
@@ -351,6 +381,9 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
         bucket = _live(scope)
         windows = [w for key, w in (_CARD_WINDOWS.get(scope) or {}).items()
                    if not w[2] or _released_applies(key, audience)]
+        tasks, task = _TASK_DIGITS.get(scope) or {}, _BROWSER_TASK.get()
+        pin_lengths = (frozenset().union(*tasks.values()) if task is None else tasks.get(task, frozenset())
+                       ) if audience == "browser" else frozenset()
     for value in sorted(bucket, key=len, reverse=True):  # longest first: a substring never shadows its superstring
         if not _ALL_DIGITS.fullmatch(value) and value in text:
             text = text.replace(value, PLACEHOLDER)
@@ -359,18 +392,13 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
         text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", CARD_PLACEHOLDER, text, flags=re.IGNORECASE)
     if nondigit_only or audience == "authored":
         return text
-    # a lasting value (a customer PIN) stays masked wherever it stands as a digit run of its own, whatever its age; a
-    # longer run that merely contains it (a phone number) is another number and is left to the length rules
-    pins = sorted((v for v, e in bucket.items() if e.lasting), key=len, reverse=True)
-    if pins:
-        text = re.sub(rf"(?<!\d)(?:{'|'.join(map(re.escape, pins))})(?!\d)", lambda m: "•" * len(m.group(0)), text)
     declared = _BROWSER_SLOT.get() is not None  # a result that declares no slot keeps the full masking
     lengths = {n for digit_lengths, _names, released in windows if not released or audience == "log" or not declared
                for n in digit_lengths}
     lengths |= {len(v) for v, e in bucket.items() if e.mask_until > now and _ALL_DIGITS.fullmatch(v)}
     # dlz (D-0367 b): a released window in a browser result: its CVC length spares currency amounts
     narrowed = {n for digit_lengths, _names, released in windows if released and audience != "log" and declared
-                for n in digit_lengths}
+                for n in digit_lengths} | pin_lengths  # a PIN-filling task's browser results: the same rule
     lengths_all = lengths | narrowed
     if lengths_all:
         short = {n for n in lengths if n < _LONG}
