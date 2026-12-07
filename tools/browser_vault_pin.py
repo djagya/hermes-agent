@@ -170,7 +170,7 @@ def _new_pin(length: int) -> str:
     return "".join(secrets.choice("0123456789") for _ in range(length))
 
 
-_CREATING: set[str] = set()  # handles (origins, for a new item) a call of this process is making a new PIN for
+_CREATING: set[str] = set()  # item ids (origins, for a new item) a call of this process is making a new PIN for
 _CREATING_LOCK = threading.Lock()  # guards _CREATING only: never held across an op call or the approval wait
 
 
@@ -246,7 +246,8 @@ def set_pin(handle: str, task_id: Optional[str], *, label: str = "") -> str:
     held, refusal = _held(backend, handle)
     if refusal:
         return refusal
-    with _creation(None if held else handle or origin) as busy:
+    # keyed on the item's own id: two handle forms of one item (legacy and vault-qualified) are one key
+    with _creation(None if held else (meta.id if meta is not None else origin)) as busy:
         if busy:
             return _refuse("pin_creation_in_progress", "Another set_pin call is already making a PIN for this item "
                            "or site: let it finish, then read the page." + _NOTHING)

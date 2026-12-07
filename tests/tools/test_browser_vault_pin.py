@@ -443,8 +443,9 @@ def test_a_checkout_form_that_asks_for_a_chosen_pin_gets_one_made_and_filled(sho
 
 # ── two creations for one item: the second refuses while the first waits for its approval ────────────────────
 
-@pytest.mark.parametrize("handle", [HANDLE, ""], ids=["one item", "one site without a handle"])
-def test_a_second_creation_for_the_same_item_while_one_is_in_flight_refuses(shop, monkeypatch, handle):
+@pytest.mark.parametrize("handle,second_handle", [(HANDLE, HANDLE), ("", ""), (HANDLE, "op:abc")],
+                         ids=["one item", "one site without a handle", "one item by two handle forms"])
+def test_a_second_creation_for_the_same_item_while_one_is_in_flight_refuses(shop, monkeypatch, handle, second_handle):
     import threading
 
     from tools import approval_prompt
@@ -465,7 +466,7 @@ def test_a_second_creation_for_the_same_item_while_one_is_in_flight_refuses(shop
     worker.start()
     try:
         assert entered.wait(10)
-        second = call(handle=handle)
+        second = call(handle=second_handle)
     finally:
         release.set()
         worker.join(10)
