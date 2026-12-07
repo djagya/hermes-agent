@@ -144,7 +144,10 @@ class OnePasswordLoginBackend(LoginBackend):
         if proc.returncode != 0:
             err = _scrub(proc.stderr or "")
             for value in filter(None, secret):
-                err = re.sub(re.escape(value), "[REDACTED]", err, flags=re.IGNORECASE)
+                if value.isascii() and value.isdigit():  # a PIN: every digit run goes, so none stands out as the PIN
+                    err = re.sub(r"\d+", lambda run: "•" * len(run[0]), err)
+                else:
+                    err = re.sub(re.escape(value), "[REDACTED]", err, flags=re.IGNORECASE)
             raise self._classify(err)
         return proc.stdout or ""
 
@@ -418,7 +421,7 @@ class OnePasswordLoginBackend(LoginBackend):
     # ── customer PIN (D-1989 a) ─────────────────────────────────────────────
     def customer_pin(self, handle: str) -> Optional[str]:
         """The value of the item's "Customer PIN" field (any section, label compared like op's assignment does),
-        or None when it has none or it is empty. Read only after the owner approved its use."""
+        or None when it has none or it is empty. The value goes to the page writer, never into a result."""
         vault_id, item_id = self._resolve_handle(handle)
         held = {str(f.get("value") or "") for f in self._revealed(item_id, vault_id).get("fields") or []
                 if isinstance(f, dict) and _squash(f.get("label")) == _squash(PIN_LABEL)} - {""}
@@ -429,7 +432,9 @@ class OnePasswordLoginBackend(LoginBackend):
     def save_customer_pin(self, handle: str, pin: str, *, origin: str, title: str = "") -> str:
         """Write ``pin`` to the "Customer PIN" concealed field of the Login item ``handle`` (op changes that field
         only), or, without a handle, create a Login item for ``origin`` holding it. Returns the item's handle. The
-        PIN is in op's argv for that one call only and cut out of any error op prints."""
+        PIN is in op's argv for that one call only, like :meth:`add_totp`'s seed (``_run`` gives op no stdin; a
+        template on stdin would need an untested op call shape), and every digit run is dotted out of any error op
+        prints."""
         assign = f"{PIN_LABEL}[password]={pin}"
         if not handle:
             return self._create_login(origin, title, "--format", "json", assign, secret=(pin,))

@@ -108,6 +108,26 @@ class TestVaultRedactionByAudience:
         finally:
             redact.clear_vault_redaction_values()
 
+    def test_a_lasting_customer_pin_keeps_its_length_mask_for_the_life_of_the_process(self, monkeypatch):
+        # set_pin (D-1989 a): a PIN the site keeps is no 15-minute login code. Every audience that masks digits
+        # still masks it at t+901 s and a day on; an ordinary login value beside it still lapses.
+        from agent import redact, redact_vault
+
+        clock = [1000.0]
+        monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
+        try:
+            redact.clear_vault_redaction_values()
+            redact.register_vault_redaction_value("4711", lasting=True)
+            redact.register_vault_redaction_value("90210")
+            for elapsed in (0.0, redact_vault.LOGIN_MASK_S + 1, 86400.0):
+                clock[0] = 1000.0 + elapsed
+                for audience in ("model", "browser", "log"):
+                    assert redact.redact_registered_vault_values("pin 4711 end", audience=audience) == "pin •••• end"
+                expected = "zip •••••" if elapsed == 0.0 else "zip 90210"
+                assert redact.redact_registered_vault_values("zip 90210", audience="model") == expected
+        finally:
+            redact.clear_vault_redaction_values()
+
     def test_persisted_tool_calls_keep_the_digits_the_model_wrote(self):
         # peer P2-2: length masking turned JSON numbers into dots; the reload then dropped the arguments
         import json

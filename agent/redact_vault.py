@@ -44,6 +44,7 @@ import contextlib
 import contextvars
 import itertools
 import json
+import math
 import re
 import threading
 import time
@@ -102,7 +103,7 @@ def _vault_scope() -> str:
 
 
 def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s: float | None = None,
-                                   length_mask: bool = True) -> None:
+                                   length_mask: bool = True, lasting: bool = False) -> None:
     """Register an exact vault secret value for redaction.
 
     Called by the vault fill path BEFORE the injection happens, so no later browser tool result
@@ -111,7 +112,9 @@ def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s
     lapse after that many seconds; a permanent registration of the same bytes is kept regardless.
     A pure-digit value masks by length for ``LOGIN_MASK_S`` (or its TTL, if shorter); with
     ``length_mask=False`` (an identifier such as a numeric username) it is not scrubbed by any audience. A
-    pure-digit ``known_to_model`` value (a code the model typed) is not registered at all.
+    pure-digit ``known_to_model`` value (a code the model typed) is not registered at all. ``lasting`` (a customer
+    PIN the site keeps for good) masks a pure-digit value by length for the life of the process instead of
+    ``LOGIN_MASK_S``; a gateway restart empties the registry, so the mask ends there.
     """
     if not isinstance(value, str) or not value:
         return
@@ -135,7 +138,8 @@ def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s
             else:
                 entry.until = max(entry.until, now + max(0.0, float(ttl_s)))
             if digits and length_mask:
-                life = LOGIN_MASK_S if ttl_s is None else min(LOGIN_MASK_S, max(0.0, float(ttl_s)))
+                life = (math.inf if lasting else LOGIN_MASK_S) if ttl_s is None \
+                    else min(LOGIN_MASK_S, max(0.0, float(ttl_s)))
                 entry.mask_until = max(entry.mask_until, now + life)
             bucket[v] = entry
         while len(bucket) > _VAULT_REDACTION_MAX_PER_PROFILE:  # model-typed values go first, then the oldest

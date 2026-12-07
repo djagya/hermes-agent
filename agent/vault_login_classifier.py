@@ -698,6 +698,23 @@ def _names_registration(text: str) -> bool:
     return bool(_RE_REGISTER_WORDS.search(words) or _RE_SIGNUP_INVITE.search(words))
 
 
+def names_registration_page(field: LoginControl, controls: Sequence[LoginControl],
+                            selected: Sequence[LoginControl]) -> bool:
+    """The page of ``field`` says it registers an account (step 1 of :func:`reset_page_refusal`, shared with
+    set_pin's sign-in check): registration words in its path, the form action's path, the field's name, the name
+    or label of any ``selected`` control or of a text/email input of the same form, or the field's form text."""
+    where = _normalize_text(_route_paths(field.page_url, field.form_action)) + " " + _camel_words(field.name)
+    # The same form's text/email inputs, by whole words only ("registered_email" is not "register"); a field
+    # outside any form has no same form (a footer newsletter box is not part of the reset).
+    same_form = [c for c in controls if c.type in ("text", "email") and field.form_index is not None
+                 and c.form_index == field.form_index]
+    return bool(_names_registration(where) or _RE_REGISTER_SQUASHED.search(where.replace(" ", ""))
+                or any(_names_registration(_camel_words(c.label + " " + c.name))
+                       or _RE_REGISTER_SQUASHED.search(_camel_words(c.name).replace(" ", "")) for c in selected)
+                or any(_names_registration(_camel_words(c.label + " " + c.name)) for c in same_form)
+                or (field.form_text is not None and _names_registration(field.form_text)))
+
+
 def reset_page_refusal(targets: SignupTargets, controls: Sequence[LoginControl] = ()) -> str:
     """The strict gate of ``browser_vault reset_password``, which asks nobody. One ordered check, no override:
 
@@ -715,16 +732,7 @@ def reset_page_refusal(targets: SignupTargets, controls: Sequence[LoginControl] 
 
     ``fill purpose=reset`` keeps its looser selection because it asks the user first."""
     field = targets.primary
-    where = _normalize_text(_route_paths(field.page_url, field.form_action)) + " " + _camel_words(field.name)
-    # The same form's text/email inputs, by whole words only ("registered_email" is not "register"); a field
-    # outside any form has no same form (a footer newsletter box is not part of the reset).
-    same_form = [c for c in controls if c.type in ("text", "email") and field.form_index is not None
-                 and c.form_index == field.form_index]
-    if (_names_registration(where) or _RE_REGISTER_SQUASHED.search(where.replace(" ", ""))
-            or any(_names_registration(_camel_words(c.label + " " + c.name))
-                   or _RE_REGISTER_SQUASHED.search(_camel_words(c.name).replace(" ", "")) for c in targets.controls)
-            or any(_names_registration(_camel_words(c.label + " " + c.name)) for c in same_form)
-            or (field.form_text is not None and _names_registration(field.form_text))):
+    if names_registration_page(field, controls, targets.controls):
         return "registration_page"
     path = _route_paths(field.page_url)
     if _RE_LOGIN_SEGMENT.search(path) and not _RE_RESET_SEGMENT.search(path):

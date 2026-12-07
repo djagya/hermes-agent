@@ -952,13 +952,14 @@ def _filled_count(parsed: Any, most: int) -> Optional[int]:
     return filled
 
 
-def _register_redactions(values: Any) -> Optional[str]:
-    """Register every secret value for output scrubbing BEFORE it touches the page; a refusal if that fails."""
+def _register_redactions(values: Any, *, lasting: bool = False) -> Optional[str]:
+    """Register every secret value for output scrubbing BEFORE it touches the page; a refusal if that fails.
+    ``lasting``: a pure-digit value keeps its length mask for the life of the process (a customer PIN)."""
     from agent.redact import register_vault_redaction_value
 
     try:
         for value in values:
-            register_vault_redaction_value(value)
+            register_vault_redaction_value(value, lasting=lasting)
     except Exception:  # health: allow BLE001 -- without redaction the write must not run: fail closed
         return json.dumps({"success": False, "error_type": "redaction_unavailable",
                            "error": "Secret redaction could not be registered. Nothing was written."})

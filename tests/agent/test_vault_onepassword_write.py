@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -357,6 +358,17 @@ def test_a_failed_pin_write_keeps_no_copy_of_the_pin_in_its_error(op):
     assert "invalid field assignment" in exc.detail
     for text in (exc.detail, str(exc), exc.message(), json.dumps(exc.result())):
         assert PIN not in text
+
+
+def test_every_digit_run_in_an_op_error_is_dotted_so_the_pin_does_not_stand_out(op, monkeypatch):
+    backend, _fake = op
+    stderr = "[ERROR] 2026/12/07 12:00:01 (409) conflict on item 99887766: Customer PIN[password]=502913 rejected"
+    monkeypatch.setattr(onepassword, "run_cli", lambda *a, **k: SimpleNamespace(returncode=1, stderr=stderr, stdout=""))
+    with pytest.raises(BackendError) as failed:
+        backend.save_customer_pin(HANDLE, PIN, origin="https://shop.example")
+    detail = failed.value.detail
+    assert "[ERROR] ••••/••/•• ••:••:•• (•••) conflict on item ••••••••: Customer PIN[password]=•••••• rejected" in detail
+    assert "[REDACTED]" not in detail
 
 
 def test_two_different_customer_pins_on_one_item_are_refused_not_guessed(op):
