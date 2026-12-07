@@ -54,6 +54,11 @@ _CHOOSE_HERE = re.compile(
     r"|\bneue[nr]?\s+(?:\w*kennzahl|\w*pin)\b|\bnew\s+(?:\w+\s+)?pin\b"
     r"|\b(?:choose|create|set|pick)\s+(?:up\s+)?(?:(?:a|an|your)\s+(?:new\s+)?(?:\d+\s+digit\s+)?(?:\w+\s+)?"
     r"(?:pin|code)|pin)\b")                                                      # "Create a PIN", "Set PIN"
+# On the same label: it sends the customer elsewhere for the code ("PIN vergessen? Neue PIN anfordern") or names one the
+# customer already holds (a PIN from a letter, "bei Bestellung angegeben", "gewählte"): a sign-in field, never a new PIN.
+_NOT_HERE = re.compile(r"\bforg[eo]t\w*|\bvergessen\w*|\banfordern\b|\brequest\w*|\breset\w*|\bzurucksetzen\b|\blost\b"
+                       r"|\bverloren\w*|\bbrief\b|\bletter\b|\bpost\b|\bmail(?:ed)?\b|\bzugeschickt\b|\bzugesandt\b"
+                       r"|\berhalten\b|\breceived\b|\bangegeben\b|\bgewahlt\w*|\bfestgelegt\w*|\bvergebene\w*")
 _DIGIT_PATTERN = re.compile(r"\^?(?:\\d|\[0-9\])\{(\d{1,2})(,(\d{0,2}))?\}\$?")
 
 # Why no field was taken (``reason``): the code-like fields the page has instead.
@@ -128,13 +133,15 @@ def choose_pin_field(controls: list[LoginControl]) -> tuple[Optional[LoginContro
 
 def may_create_pin(field: LoginControl, others: list[LoginControl]) -> bool:
     """Whether set_pin may make a NEW PIN for the PIN ``field``: only its own label (labels, aria-label and
-    -labelledby, placeholder, title) says the customer chooses the code here, and no other control in its form (the
+    -labelledby, placeholder, title) says the customer chooses the code here and has no word that sends them elsewhere
+    for it or names one they hold (:data:`_NOT_HERE`), and no other control in its form (the
     page, for a formless input) is a sign-in field (autocomplete ``username`` or ``current-password``). Hint text,
     links, headings and the page's wording never count. Any other PIN field asks for the one the user already
     has: only the item's saved PIN may go there, since a new one would lock the user out."""
     sign_in = any(o is not field and o.form_index == field.form_index
                   and {"username", "current-password"} & set(o.autocomplete.lower().split()) for o in others)
-    return not sign_in and bool(_CHOOSE_HERE.search(_normalize_text(field.label)))
+    label = _normalize_text(field.label)
+    return not sign_in and bool(_CHOOSE_HERE.search(label)) and not _NOT_HERE.search(label)
 
 
 def _refuse(error_type: str, error: str, **extra: Any) -> str:

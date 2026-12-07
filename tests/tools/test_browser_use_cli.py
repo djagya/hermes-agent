@@ -763,6 +763,21 @@ class TestNativeScreenshots:
         finally:
             clear_vault_redaction_values()
 
+    def test_outside_the_pin_window_a_stderr_image_path_is_not_attached_and_the_stdout_capture_wins(self, tmp_path,
+                                                                                                    monkeypatch):
+        # vault-pin r10 L2: stderr paths are touched only while a PIN is held; they never replace the stdout capture
+        from agent.redact_vault import clear_vault_redaction_values
+
+        out_shot, err_shot = self._shot(tmp_path), str(tmp_path / "err.png")
+        (tmp_path / "err.png").write_bytes(b"\x89PNG err")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(
+            tmp_path, f'cat > /dev/null\necho "{out_shot}"\necho "saved {err_shot}" >&2\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        clear_vault_redaction_values()
+        held = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="plain-task"))
+        assert held["screenshot_path"] == out_shot and os.path.exists(err_shot) and os.path.exists(out_shot)
+        assert "screenshot_withheld" not in held
+
     def test_a_screenshot_stays_and_keeps_its_path_in_another_profile(self, tmp_path, monkeypatch):
         from agent import redact_vault
 

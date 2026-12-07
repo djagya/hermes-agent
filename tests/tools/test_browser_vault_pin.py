@@ -435,6 +435,36 @@ def test_only_the_pin_fields_own_label_lets_set_pin_make_a_new_pin(controls, cre
     assert reason == "" and field.index == 2 and pin_step.may_create_pin(field, parsed) is create
 
 
+# r10 M1: a label that sends the customer elsewhere for the code, or names one they hold, never creates -- on a sign-in
+# form whose other input has no autocomplete attribute (common in the wild) and on a formless page alike.
+SIGN_IN_PLAIN = dict(CUSTOMER_NO, autocomplete="")
+NOT_HERE_LABELS = [
+    "Neue PIN anfordern", "PIN Neue PIN anfordern", "PIN vergessen? Neue PIN anfordern",
+    "PIN (Forgot your PIN? Request a new PIN)", "Wählen Sie 'PIN vergessen'", "Ihre neue PIN aus dem Brief",
+    "Neue PIN wird per Post zugeschickt", "Wunschkennzahl (bei Bestellung angegeben)", "Reset PIN: set a new PIN",
+    "PIN zurücksetzen und neue PIN festlegen", "Haben Sie Ihre PIN verloren? Neue PIN festlegen", "Your new PIN was sent by mail",
+    "New PIN received by letter", "Ihre bei der Anmeldung gewählte Wunsch-PIN", "Ihre vergebene Wunsch-PIN",
+    "Neue PIN wurde zugesandt", "Neue PIN per E-Mail erhalten", "Lost PIN? Set a new PIN",
+]
+CREATE_LABELS = [
+    "Sicherheitskennzahl / Wunschkennzahl", "Kundenkennzahl (4-stellig, frei wählbar)", "Wählen Sie Ihre Wunsch-PIN",
+    "Create your PIN", "Neue PIN festlegen", "Wählen Sie Ihre Wunsch-PIN für die App", "Bitte vergeben Sie eine Kennzahl",
+    "Kennzahl vergeben",
+    "Set a new PIN in the app",  # no veto word: a wording that names the app is no sign the customer holds the PIN
+]
+
+
+@pytest.mark.parametrize("sign_in", [[SIGN_IN_PLAIN], []], ids=["sign-in form without autocomplete", "formless page"])
+@pytest.mark.parametrize("label,create", [*[(label, False) for label in NOT_HERE_LABELS],
+                                          *[(label, True) for label in CREATE_LABELS]])
+def test_a_label_that_sends_the_customer_elsewhere_or_names_a_held_pin_never_lets_set_pin_make_one(sign_in, label,
+                                                                                                    create):
+    formless = {"formIndex": -1} if not sign_in else {}
+    parsed = [LoginControl.from_dict(c) for c in [*sign_in, held_pin(label=label, **formless)]]
+    field, reason = pin_step.choose_pin_field(parsed)
+    assert reason == "" and pin_step.may_create_pin(field, parsed) is create
+
+
 def test_a_checkout_form_that_asks_for_a_chosen_pin_gets_one_made_and_filled(shop):
     shop.state.controls = [*CHECKOUT, CHOSEN_PIN]
     out = call()
