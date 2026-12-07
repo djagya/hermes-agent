@@ -548,6 +548,27 @@ def _find_screenshot(stdout: str, since: float) -> Optional[str]:
     return None
 
 
+# A task that filled a customer PIN (browser_vault set_pin) gets no screenshot image until its browser cleanup.
+_PIN_SCREENSHOT_NOTE = ("A customer PIN was filled in this task, so screenshots are withheld until the task's browser "
+                        "cleanup; text snapshots stay available (masked).")
+
+
+def _with_screenshot(result: dict[str, Any], screenshot: Optional[str], task_id: Optional[str]):
+    """The tool result with this call's screenshot: attached for a native-vision model, else its path; withheld
+    while the task holds a customer PIN mask (browser_vault set_pin, until the task's browser cleanup)."""
+    from agent.redact_vault import browser_task_holds_pin
+    from tools.registry import tool_result
+
+    if screenshot and browser_task_holds_pin(task_id):
+        result["screenshot_withheld"] = _PIN_SCREENSHOT_NOTE
+    elif screenshot:
+        result["screenshot_path"] = screenshot
+        native = _native_screenshot_result(result, screenshot)
+        if native is not None:
+            return native
+    return tool_result(result)
+
+
 def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dict[str, Any]]:
     """Build a multimodal tool result attaching path for vision models"""
     try:
@@ -1204,11 +1225,6 @@ def _managed_dialogs(managed: bool, task_id: Optional[str], env: dict, started: 
         return None
 
 
-# A task that filled a customer PIN (browser_vault set_pin) gets no screenshot image until its browser cleanup.
-_PIN_SCREENSHOT_NOTE = ("A customer PIN was filled in this task, so screenshots are withheld until the task's browser "
-                        "cleanup; text snapshots stay available (masked).")
-
-
 # CDP error message prefix browser-control uses when its capture guard refuses a method.
 _CONTROL_CAPTURE_REFUSAL = "payment_screenshot_blocked"
 
@@ -1478,16 +1494,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if managed and (_VAULT_ROUTES.get(task_id or "default") or {}).get("error"):
         result["supervisor"] = _SUPERVISOR_UNAVAILABLE_NOTE
     _apply_control_capture_refusal(result, managed)
-    screenshot = _find_screenshot(proc.stdout, started)
-    from agent.redact_vault import browser_task_holds_pin
-    if screenshot and browser_task_holds_pin(task_id):
-        result["screenshot_withheld"] = _PIN_SCREENSHOT_NOTE
-    elif screenshot:
-        result["screenshot_path"] = screenshot
-        native = _native_screenshot_result(result, screenshot)
-        if native is not None:
-            return native
-    return tool_result(result)
+    return _with_screenshot(result, _find_screenshot(proc.stdout, started), task_id)
 
 
 _HEADER_BASE = (
