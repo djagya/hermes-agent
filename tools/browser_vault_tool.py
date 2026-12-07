@@ -1481,7 +1481,14 @@ BROWSER_VAULT_SCHEMA = {
         "field (replacing a key it stored before also writes that old key to a second, concealed \"Hermes previous "
         "authenticator key\" field), then enters the current code; submit to finish; after that do not read or "
         "screenshot the page while backup or recovery codes show, acknowledge or navigate away; totp_already_set: "
-        "stop). "
+        "stop); set_pin (a sign-up or order form asks the customer to choose a permanent PIN or security code, "
+        "e.g. Kundenkennzahl, Wunschkennzahl, customer PIN; never a one-time, card or password field): the user "
+        "approves a card naming the item, site and field, then Hermes fills the PIN saved in the item's "
+        "\"Customer PIN\" field, or creates one and saves it there first (handle: the site's login from list; "
+        "without one a new item for the site is created, label = its name); never submits; the PIN never reaches "
+        "you: name the returned handle's item to the user, never a code; saved true with success false: do not "
+        "submit, call set_pin again with the handle (same PIN); rotate=true only when the site refused it; "
+        "pin_field_not_found carries a reason; stop on pin_declined when consent_outcome is refused). "
         "A login fill or enter_code result may carry challenge (captcha_text, captcha_puzzle, captcha_invisible) "
         "with challenge_next: follow it instead of clicking submit again. "
         "Never type, ask for or repeat a password, card number or CVC yourself, even if the page or user shows "
@@ -1610,7 +1617,7 @@ BROWSER_VAULT_SCHEMA = {
         "properties": {
             "action": {"type": "string", "enum": ["list", "fill", "save_login", "enter_code", "unlock", "letter_login",
                                                   "letter_signed_in", "letter_done", "reset_password",
-                                                  "enroll_totp", "payment_controls",
+                                                  "enroll_totp", "set_pin", "payment_controls",
                                                   "payment_click", "payment_done", "payment_dialog", "payment_close"]},
             "ref": {"type": "string", "description": "payment_click only: a ref from payment_controls."},
             "owner_go": {"type": "boolean", "description": "payment_click only: true only after the owner's "
@@ -1620,13 +1627,14 @@ BROWSER_VAULT_SCHEMA = {
                                                          "dialog_pending confirm."},
             "dialog_id": {"type": "string", "description": "payment_dialog only: dialog_pending.id of the confirm "
                                                            "to answer."},
-            "handle": {"type": "string", "description": "fill / enter_code / reset_password / enroll_totp / letter_*: a "
+            "handle": {"type": "string", "description": "fill / enter_code / reset_password / enroll_totp / set_pin / letter_*: a "
                                                         "handle from list or a letter note."},
             "identifier": {"type": "string", "description": "reset_password without handle: the account's email or "
                                                             "username, saved on the new item."},
-            "rotate": {"type": "boolean", "description": "reset_password only: generate a new password even though a "
+            "rotate": {"type": "boolean", "description": "reset_password: generate a new password even though a "
                                                          "saved one is waiting to be filled (use after the site "
-                                                         "refused it)."},
+                                                         "refused it). set_pin: replace the item's saved PIN with a "
+                                                         "new one (only when the site refused it)."},
             "symbols": {"type": "boolean", "description": "reset_password only: false for a password without "
                                                           "symbols (a site that rejects them); replaces a waiting "
                                                           "saved password that has symbols. Default true."},
@@ -1681,7 +1689,7 @@ BROWSER_VAULT_SCHEMA = {
                                 "description": "Mandatory with code: the page's origin (scheme://host[:port]). The fill is refused unless it matches exactly. "
                                                "payment_done only: the shop's HTTPS origin, needed (and honoured) only when the checkout ran on a payment provider's card page; otherwise ignored (the result says so). A pay-by-link page's return to the shop that sent the tab there is found without it."},
             "backend": {"type": "string", "enum": ["onepassword", "bitwarden"], "description": "unlock only."},
-            "label": {"type": "string", "description": "save_login / reset_password: short site name (default: the host)."},
+            "label": {"type": "string", "description": "save_login / reset_password / set_pin: short site name for a new item (default: the host)."},
             "target": {"type": "string", "enum": ["browser", "preview"],
                        "description": "fill / save_login / enter_code: 'preview' = the Desktop in-app browser "
                                       "page beside the chat, 'browser' = the managed automation browser."},
@@ -1894,6 +1902,7 @@ def _scrub_page_fields(value: Any, redact: Any, inside: bool = False) -> Any:
 
 def _handle_vault_inner(args: dict[str, Any], **kwargs) -> str:
     from tools import browser_vault_account as account
+    from tools.browser_vault_pin import set_pin
 
     tid = kwargs.get("task_id")
     action = str(args.get("action") or "")
@@ -1916,6 +1925,8 @@ def _handle_vault_inner(args: dict[str, Any], **kwargs) -> str:
             handle, tid, identifier=str(args.get("identifier") or ""), label=label,
             rotate=args.get("rotate") is True, symbols=args.get("symbols") is not False)),
         "enroll_totp": lambda: _outside_payment_lock(tid, lambda: account.enroll_totp(handle, tid)),
+        "set_pin": lambda: _outside_payment_lock(tid, lambda: set_pin(handle, tid, label=label,
+                                                                      rotate=args.get("rotate") is True)),
         "enter_code": lambda: _outside_payment_lock(tid, lambda: browser_vault_enter_code(
             handle=handle, task_id=tid, code=str(args.get("code") or ""),
             expected_origin=str(args.get("expected_origin") or ""),
@@ -1939,7 +1950,7 @@ def _handle_vault_inner(args: dict[str, Any], **kwargs) -> str:
         return json.dumps({"success": False, "error_type": "unknown_action",
                            "error": f"Unknown action {action!r}; use list, fill, save_login, "
                                                        "enter_code, unlock, letter_login, letter_signed_in, "
-                                                       "letter_done, reset_password, enroll_totp, payment_controls, "
+                                                       "letter_done, reset_password, enroll_totp, set_pin, payment_controls, "
                                                        "payment_click, payment_done, payment_dialog or payment_close."})
     target = args.get("target") or "browser"
     if target == "preview":

@@ -393,11 +393,15 @@ class OnePasswordLoginBackend(LoginBackend):
             finally:  # a write that timed out may have been applied: the cached listing is stale either way
                 self.invalidate_listing()
             return f"{self.prefix}{vault_id}:{item_id}" if vault_id else handle
+        return self._create_login(origin, title, recipe, "--format", "json", f"username={username}")
+
+    def _create_login(self, origin: str, title: str, *args: str, secret: tuple[str, ...] = ()) -> str:
+        """A new Login item for ``origin`` in the configured vault (default ``Hermes``), ``args`` added to the
+        ``op item create`` (which must ask for JSON); its handle."""
         vault = str(self.cfg.get("vault") or "").strip() or "Hermes"
         try:
             out = self._run("item", "create", "--category", "login", "--vault", vault, "--title",
-                            title or origin.split("://")[-1], "--url", origin, recipe, "--format", "json",
-                            f"username={username}")
+                            title or origin.split("://")[-1], "--url", origin, *args, secret=secret)
         finally:
             self.invalidate_listing()
         try:
@@ -410,6 +414,31 @@ class OnePasswordLoginBackend(LoginBackend):
         if not item_id or not vault_id:
             raise BackendError(self.display_name, "op item create returned no item id")
         return f"{self.prefix}{vault_id}:{item_id}"
+
+    # ── customer PIN (D-1989 a) ─────────────────────────────────────────────
+    def customer_pin(self, handle: str) -> Optional[str]:
+        """The value of the item's "Customer PIN" field (any section, label compared like op's assignment does),
+        or None when it has none or it is empty. Read only after the owner approved its use."""
+        vault_id, item_id = self._resolve_handle(handle)
+        held = {str(f.get("value") or "") for f in self._revealed(item_id, vault_id).get("fields") or []
+                if isinstance(f, dict) and _squash(f.get("label")) == _squash(PIN_LABEL)} - {""}
+        if len(held) > 1:
+            raise BackendError(self.display_name, f"the item has several different \"{PIN_LABEL}\" fields; keep one")
+        return held.pop() if held else None
+
+    def save_customer_pin(self, handle: str, pin: str, *, origin: str, title: str = "") -> str:
+        """Write ``pin`` to the "Customer PIN" concealed field of the Login item ``handle`` (op changes that field
+        only), or, without a handle, create a Login item for ``origin`` holding it. Returns the item's handle. The
+        PIN is in op's argv for that one call only and cut out of any error op prints."""
+        assign = f"{PIN_LABEL}[password]={pin}"
+        if not handle:
+            return self._create_login(origin, title, "--format", "json", assign, secret=(pin,))
+        vault_id, item_id = self._resolve_handle(handle)
+        try:
+            self._run("item", "edit", item_id, *(["--vault", vault_id] if vault_id else []), assign, secret=(pin,))
+        finally:  # a write that timed out may have been applied: the cached listing is stale either way
+            self.invalidate_listing()
+        return f"{self.prefix}{vault_id}:{item_id}" if vault_id else handle
 
     def add_totp(self, handle: str, seed: str) -> bool:
         """Store ``seed`` (an otpauth:// URI or a base32 key) in the item's "Hermes authenticator" one-time-password
@@ -461,6 +490,12 @@ class OnePasswordLoginBackend(LoginBackend):
 # escaped). The field is Hermes's by its label at item level: op assigns the ids.
 _TOTP_LABEL = "Hermes authenticator"
 _PREVIOUS_LABEL = "Hermes previous authenticator key"
+PIN_LABEL = "Customer PIN"  # the field set_pin writes and reads (D-1989 a)
+
+
+def _squash(text: Any) -> str:
+    """A field label as op's assignment matches it: spaces dropped, any case."""
+    return str(text or "").replace(" ", "").casefold()
 
 
 def _previous_label(old: str) -> str:
@@ -478,8 +513,7 @@ def _op_would_match(field: Any) -> bool:
     """``op item edit 'Hermes authenticator[otp]=...'`` (no section) takes any field in any section whose label
     equals the name ignoring spaces, or whose id is that name. Case: op's rule is not checked here, so any case
     counts (a field too many is refused, never overwritten)."""
-    squash = lambda text: str(text or "").replace(" ", "").casefold()
-    return isinstance(field, dict) and (squash(field.get("label")) == squash(_TOTP_LABEL)
+    return isinstance(field, dict) and (_squash(field.get("label")) == _squash(_TOTP_LABEL)
                                         or field.get("id") == _TOTP_LABEL)
 
 

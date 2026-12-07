@@ -262,6 +262,8 @@ class LoginControl:
     modal: Optional[bool] = None
     readonly: bool = False
     search: bool = False
+    # The input's ``pattern`` attribute (set_pin reads a digits-only length from it), "" without one.
+    pattern: str = ""
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> LoginControl:
@@ -287,6 +289,7 @@ class LoginControl:
             modal=raw.get("modal") if isinstance(raw.get("modal"), bool) else None,
             readonly=raw.get("readonly") is True,
             search=raw.get("search") is True,
+            pattern=str(raw.get("pattern") or "")[:200],
         )
 
 
@@ -1402,6 +1405,7 @@ _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
       modal: modal(element),
       readonly: element.readOnly === true,
       search: search(element),
+      pattern: element.getAttribute("pattern") || "",
     }];
   });
   return JSON.stringify(out);
@@ -1631,11 +1635,14 @@ def build_fill_js(fills: list[dict[str, Any]], expected_origin: str, nonce: str 
 
     A fill with ``"mask": True`` (a recovery code in a plain text box) hides the field's pixels BEFORE the value
     lands: ``-webkit-text-security: disc`` where the engine supports it, else the input becomes
-    ``type=password``. If neither takes, nothing is written to that field (``mask_failed``).
+    ``type=password``. If neither takes, nothing is written to that field (``mask_failed``). A fill with
+    ``"retain": "length"`` (a customer PIN, set_pin) counts as retained when the field still holds a value of the
+    same length (a PIN widget may show the digits as dots).
     """
     payload = json.dumps(
         [{"index": f["index"], "token": f.get("token", "current-password"), "value": f["value"],
-          **({"strict": True} if f.get("strict") else {}), **({"mask": True} if f.get("mask") else {})}
+          **({"strict": True} if f.get("strict") else {}), **({"mask": True} if f.get("mask") else {}),
+          **({"retain": "length"} if f.get("retain") == "length" else {})}
          for f in fills]
     )
     # One pass: a chained .replace() would rescan the already-spliced fill values, so a secret
@@ -1728,7 +1735,7 @@ _FILL_JS_TEMPLATE = """(() => {
       // composed: a component listening on its shadow host must see the value change too.
       el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" }));
       el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-      if (el.value.length > 0) { filled += 1; reasons.push("written"); kept.push([el, f.value]); }
+      if (el.value.length > 0) { filled += 1; reasons.push("written"); kept.push([el, f.value, f.retain === "length"]); }
       else reasons.push("value_rejected");
     } catch (e) { reasons.push("write_error"); }
   }
@@ -1751,7 +1758,8 @@ _FILL_JS_TEMPLATE = """(() => {
         for (let i = 0; i < kept.length; i++) {  // by index: no page-reachable array iterator on this path
           const el = kept[i][0];
           const now = valueGet ? valueGet.call(el) : el.value;
-          if (el.isConnected && now === kept[i][1]) retained += 1;
+          const held = kept[i][2] ? typeof now === "string" && now.length === kept[i][1].length : now === kept[i][1];
+          if (el.isConnected && held) retained += 1;
         }
       } catch (_) { retained = -1; }
       done = true;
