@@ -388,7 +388,27 @@ def held_pin(**changes):
     ([*CHECKOUT, held_pin(name="kkz", label="Kundenkennzahl", context="Kundenkennzahl frei wählbar")], False),  # form text
     ([held_pin(name="skz", label="Sicherheitskennzahl / Wunschkennzahl")], True),
     ([*CHECKOUT, held_pin(name="kkz", label="Kundenkennzahl (4-stellig, frei wählbar)")], True),
-    ([dict(EMAIL, index=1), held_pin(label="Kennzahl", describedBy="Bitte wählen Sie eine 4-stellige Zahl")], True),
+    ([dict(EMAIL, index=1), held_pin(label="Kennzahl", describedBy="Legen Sie eine 4-stellige Zahl fest")], True),
+    ([dict(EMAIL, index=1), held_pin(label="Kennzahl", describedBy="Bitte wählen Sie eine 4-stellige Zahl")], False),
+    ([dict(EMAIL, index=1), held_pin(label="Bitte wählen Sie eine 4-stellige Kennzahl")], True),
+    # r8 M1: a sign-in field's hint about getting or resetting the PIN is no sign that the PIN is chosen here
+    *[([CUSTOMER_NO, held_pin(label=label, describedBy=hint)], False) for label, hint in [
+        ("PIN", "PIN vergessen? Neue PIN anfordern"),
+        ("PIN", "Forgot your PIN? Request a new PIN"),
+        ("PIN", "Set a new PIN in the app"),
+        ("PIN", "Wählen Sie 'PIN vergessen'"),
+        ("PIN", "Legen Sie sie im Kundenportal fest"),
+        ("PIN", "Bei Vertragsabschluss frei wählbar"),
+        ("PIN", "Reset your PIN"),
+        ("PIN", "PIN zurücksetzen"),
+        ("PIN", "Neue PIN"),                      # a "new PIN" in the hint only
+        ("Neue PIN anfordern", ""),
+        ("Choose a PIN", "Forgot your PIN?"),     # one forgot word spoils the whole text
+    ]],
+    # r8 L3: plain checkout wording
+    *[([dict(EMAIL, index=1), held_pin(label=label)], True) for label in [
+        "Kennzahl (frei wählbare Zahl)", "Kennzahl wählen", "Bitte vergeben Sie eine Kennzahl", "Kennzahl vergeben",
+        "Create PIN", "Choose PIN", "Set PIN", "Neue PIN"]],
     ([dict(EMAIL, index=1), held_pin(label="Choose a 4-digit PIN")], True),
     ([CUSTOMER_NO, held_pin(label="Neue PIN festlegen")], True),
     ([dict(EMAIL, index=1), held_pin(label="Wunsch-PIN")], True),
@@ -434,6 +454,15 @@ def test_a_field_without_choose_evidence_never_gets_a_new_pin(shop, handle, stor
     assert shop.store == ({HANDLE: stored} if stored else {})
 
 
+def test_a_forgot_pin_hint_never_lets_rotate_overwrite_the_saved_pin(shop):
+    shop.state.controls = [CUSTOMER_NO, held_pin(describedBy="PIN vergessen? Neue PIN anfordern")]
+    shop.store[HANDLE] = "4821"
+    out = call(handle=HANDLE, rotate=True)
+    assert out["error_type"] == "pin_field_not_found" and out["reason"] == "no_choose_evidence"
+    nothing_done(shop)
+    assert shop.store == {HANDLE: "4821"} and shop.consents == []
+
+
 def test_a_saved_pin_gone_during_the_approval_is_not_replaced_by_a_new_one(shop):
     shop.state.controls = NO_EVIDENCE
     shop.store[HANDLE] = "4821"
@@ -450,12 +479,12 @@ def test_the_inspection_reports_the_fields_aria_describedby_text():
     from tests.tools.test_browser_vault_signup import _run as run_page
 
     hint = ("byIdx[2].attrs['aria-describedby'] = 'hint gone'; document.getElementById = (id) => "
-            "id === 'hint' ? { textContent: 'Bitte wählen Sie eine 4-stellige Zahl' } : null;")
+            "id === 'hint' ? { textContent: 'Legen Sie eine 4-stellige Zahl fest' } : null;")
     control = {"autocomplete": "", "formIndex": 0, "index": 2, "label": "Kennzahl", "name": "kkz", "type": "tel",
                "rendered": True, "visible": True}
     (seen,) = json.loads(run_page(build_inspection_js("nonce"), [control], hint, register=False)["raw"])
     field = LoginControl.from_dict(seen)
-    assert field.described.strip() == "Bitte wählen Sie eine 4-stellige Zahl" and "wählen" not in field.label
+    assert field.described.strip() == "Legen Sie eine 4-stellige Zahl fest" and "fest" not in field.label
     assert pin_step.may_create_pin(field)
 
 

@@ -45,14 +45,19 @@ _PASSWORD = re.compile(r"\w*(?:password|passwort|kennwort|passphrase)")
 _POSTAL = re.compile(r"\b(?:postleitzahl|plz|zip|postal\w*|post\s*code|pin\s*code)\b")
 _ADDRESS_AUTOCOMPLETE = ("postal-code", "street-address", "address-line1", "address-line2", "address-line3",
                          "address-level1", "address-level2", "country", "country-name")
-# On the PIN field's own text (labels, aria text, placeholder, title, aria-describedby; accents folded): the customer
-# chooses the code here, in present-tense or imperative words. Past or held wording ("Ihre bei der Registrierung
-# gewählte PIN", "festgelegt", "the PIN you set") matches none of them.
-_CHOOSE_HERE = re.compile(
-    r"\bwahlbar\b|\bwunsch\s*(?:\w*kennzahl|pin|code)\b"                    # "frei wählbar", Wunschkennzahl, Wunsch-PIN
-    r"|\bwahlen\s+sie\b|\bfestlegen\b|\blegen\s+sie\s+(?:\w+\s+){0,6}?fest\b"  # "wählen Sie", "(legen Sie ...) fest(legen)"
-    r"|\bneue[nr]?\s+(?:\w*kennzahl|\w*pin)\b|\bnew\s+(?:\w+\s+)?pin\b"         # "neue PIN", "new PIN" to set
-    r"|\b(?:choose|create|set|pick)\s+(?:up\s+)?(?:a|an|your)\s+(?:new\s+)?(?:\d+\s+digit\s+)?(?:\w+\s+)?(?:pin|code)\b")
+# On the PIN field's own text (accents folded): the customer chooses the code here, in present-tense or imperative
+# words. Past or held wording ("Ihre bei der Registrierung gewählte PIN", "festgelegt", "the PIN you set") matches none.
+_CHOOSE_ANYWHERE = re.compile(          # counts in the label and in the aria-describedby hint
+    r"\bwahlbar\w*|\bwunsch\s*(?:\w*kennzahl|pin|code)\b"                     # "frei wählbare", Wunschkennzahl, Wunsch-PIN
+    r"|\bfestlegen\b|\blegen\s+sie\s+(?:\w+\s+){0,6}?fest\b"                   # "(legen Sie ...) fest(legen)"
+    r"|\bvergeben\s+sie\b|\b(?:kennzahl|pin)\s+(?:wahlen|vergeben)\b"           # "vergeben Sie", "Kennzahl wählen"
+    r"|\b(?:choose|create|set|pick)\s+(?:up\s+)?(?:(?:a|an|your)\s+(?:new\s+)?(?:\d+\s+digit\s+)?(?:\w+\s+)?"
+    r"(?:pin|code)|pin)\b")                                                      # "Create a PIN", "Set PIN"
+# Only in the label itself: a hint beside a sign-in field says "wählen Sie 'PIN vergessen'" or "request a new PIN".
+_CHOOSE_IN_LABEL = re.compile(r"\bwahlen\s+sie\b|\bneue[nr]?\s+(?:\w*kennzahl|\w*pin)\b|\bnew\s+(?:\w+\s+)?pin\b")
+# Text that sends the customer elsewhere to get or reset the code: it is no evidence in the label or the hint.
+_ELSEWHERE = re.compile(r"\bforgot\w*|\bvergessen\w*|\banfordern\b|\brequest\w*|\breset\b|\bzurucksetzen\b"
+                        r"|\w*portal\b|\bapp\b|\bvertragsabschluss\b|\bbei\s+der\b")
 _DIGIT_PATTERN = re.compile(r"\^?(?:\\d|\[0-9\])\{(\d{1,2})(,(\d{0,2}))?\}\$?")
 
 # Why no field was taken (``reason``): the code-like fields the page has instead.
@@ -127,10 +132,12 @@ def choose_pin_field(controls: list[LoginControl]) -> tuple[Optional[LoginContro
 
 def may_create_pin(field: LoginControl) -> bool:
     """Whether set_pin may make a NEW PIN for the PIN ``field``: its own text (``label``: labels, aria-label and
-    -labelledby, placeholder, title; plus its aria-describedby text) says the customer chooses the code here. The form
-    around it, its links, headings and the page never count. Any other PIN field asks for the one the user already
+    -labelledby, placeholder, title; plus its aria-describedby text) says the customer chooses the code here (a hint
+    that sends the customer to a portal, an app or "forgot" never counts). The form around it, its links, headings
+    and the page never count. Any other PIN field asks for the one the user already
     has: only the item's saved PIN may go there, since a new one would lock the user out."""
-    return bool(_CHOOSE_HERE.search(_normalize_text(f"{field.label} {field.described}")))
+    label, text = _normalize_text(field.label), _normalize_text(f"{field.label} {field.described}")
+    return not _ELSEWHERE.search(text) and bool(_CHOOSE_ANYWHERE.search(text) or _CHOOSE_IN_LABEL.search(label))
 
 
 def _refuse(error_type: str, error: str, **extra: Any) -> str:
