@@ -46,6 +46,9 @@ _ADDRESS_AUTOCOMPLETE = ("postal-code", "street-address", "address-line1", "addr
 # The sign-in id of a form: Kundennummer, Benutzername, e-mail, user name, account.
 _IDENTIFIER = re.compile(r"\bkunden\s*(?:nummer|nr)\b|\bbenutzer\w*|\banmelde\w*|\bkonto\b|\bcustomer\s*(?:number|id)\b"
                          r"|\be\s*mail\b|\buser\s*(?:name|id)\b|\busername\b|\blogin\b|\baccount\b")
+# A PIN field whose own text says the code is chosen here ("frei wählbar", "Wunschkennzahl", "choose a PIN").
+_CHOSEN = re.compile(r"wahl\w*|festleg\w*|wunsch\w*|\bneue\w*|\b(?:choose|create|set|new)\b")
+_FILLABLE = ("text", "email", "tel", "number", "password", "date", "select", "")  # not checkbox, radio, hidden, submit
 _DIGIT_PATTERN = re.compile(r"\^?(?:\\d|\[0-9\])\{(\d{1,2})(,(\d{0,2}))?\}\$?")
 
 # Why no field was taken (``reason``): the code-like fields the page has instead.
@@ -119,16 +122,20 @@ def choose_pin_field(controls: list[LoginControl]) -> tuple[Optional[LoginContro
 
 
 def sign_in_form(field: LoginControl, controls: list[LoginControl]) -> bool:
-    """The PIN ``field`` (any input type) is in a form that reads as a sign-in: another input of that form names an
-    account identifier, and nothing in that form says it opens an account (a new-password input, registration words
-    in its fields or its own rendered text). The page's headings and path never count. There the PIN is the one the
-    user already has: a new one would lock them out."""
+    """The PIN ``field`` (any input type) is in a form that reads as a sign-in: the form's other rendered fillable
+    inputs are one or two account identifiers and nothing else (a name, an address or a birth date makes it a
+    personal-data form), the PIN's own text does not say it is chosen or new, and nothing in the form says it opens
+    an account (a new-password input, registration words in its fields or its own rendered text). The page's
+    headings and path never count. There the PIN is the one the user already has: a new one would lock them out."""
     form = [c for c in controls if c.index != field.index and c.form_index == field.form_index]
-    if any("new-password" in c.autocomplete.lower().split() for c in form) or _names_registration(field.context) or any(
-            _names_registration(_camel_words(f"{c.label} {c.name}")) for c in (field, *form)):
+    if _CHOSEN.search(_text(field)) or any("new-password" in c.autocomplete.lower().split() for c in form) or (
+            _names_registration(field.context) or any(
+            _names_registration(_camel_words(f"{c.label} {c.name}")) for c in (field, *form))):
         return False
-    return any(c.type in ("text", "email", "tel", "number") and not c.search and c.rendered is not False and (
-        "username" in c.autocomplete.lower().split() or _IDENTIFIER.search(_text(c))) for c in form)
+    inputs = [c for c in form if c.type in _FILLABLE and not c.search and c.rendered is not False]
+    identifiers = [c for c in inputs if c.type in ("text", "email", "tel", "number") and (
+        "username" in c.autocomplete.lower().split() or _IDENTIFIER.search(_text(c)))]
+    return 0 < len(identifiers) == len(inputs) <= 2
 
 
 def _refuse(error_type: str, error: str, **extra: Any) -> str:

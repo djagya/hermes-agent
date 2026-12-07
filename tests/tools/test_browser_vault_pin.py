@@ -39,6 +39,19 @@ PASSWORD = {"autocomplete": "new-password", "formIndex": 0, "index": 2, "name": 
             "type": "password", "pageUrl": ORIGIN + "/order", "rendered": True}
 
 
+def person(index, name, label, **changes):
+    return {"autocomplete": "", "formIndex": 0, "index": index, "name": name, "label": label, "type": "text",
+            "pageUrl": ORIGIN + "/order", "rendered": True, **changes}
+
+
+# A checkout's personal-data form that asks the customer to choose a PIN (r5): e-mail is an identifier here, the rest
+# is personal data.
+CHECKOUT = [EMAIL, person(3, "vorname", "Vorname"),
+            person(4, "nachname", "Nachname"), person(5, "strasse", "Straße"), person(6, "plz", "PLZ"),
+            person(7, "ort", "Ort"), person(8, "geburtsdatum", "Geburtsdatum", type="date")]
+CHOSEN_PIN = pin_field(index=2, name="kennzahl", label="Kundenkennzahl (4-stellig, frei wählbar)")
+
+
 @pytest.fixture
 def shop(monkeypatch):
     """A fake 1Password item store and page. ``shop.events`` records the order of approval, generation, redaction,
@@ -175,6 +188,7 @@ def test_the_pin_length_comes_from_pattern_and_maxlength(max_length, pattern, le
     ([pin_field(name="code", label="SMS code")], "one_time_code"),
     ([EMAIL, PASSWORD], "no_pin_field"),
     ([], "no_pin_field"),
+    ([*CHECKOUT, CHOSEN_PIN], ""),                                                  # r5: the checkout form's chosen PIN
 ])
 def test_exactly_one_pin_field_is_chosen(controls, reason):
     field, why = pin_step.choose_pin_field([LoginControl.from_dict(c) for c in controls])
@@ -377,11 +391,34 @@ def secret_pin(**changes):
     ([dict(CUSTOMER_NO, label="Kundennummer (Registrierung)"), secret_pin()], False),  # a field of the form says so
     ([dict(EMAIL, index=1), pin_field(index=2, context="Jetzt registrieren")], False),
     ([CUSTOMER_NO, dict(secret_pin(), formIndex=1)], False),                          # the identifier is in another form
+    # r5: a checkout that asks for a chosen PIN is no sign-in
+    ([*CHECKOUT, CHOSEN_PIN], False),
+    ([*CHECKOUT, secret_pin(name="kennzahl", label="Kundenkennzahl")], False),         # personal data alone says so
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "ort", "Ort")], False),
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "tel", "Telefon", type="tel")], False),
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "geb", "Geburtsdatum", type="date")], False),
+    ([dict(EMAIL, index=1), dict(CHOSEN_PIN, name="wunsch", label="Wunschkennzahl")], False),
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN choose a PIN")], False),
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="Neue PIN")], False),
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "agb", "AGB", type="checkbox")], True),
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "csrf", "x", type="hidden")], True),
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN"), person(3, "ort", "Ort", rendered=False)], True),
+    ([dict(EMAIL, index=1), secret_pin(name="pin", label="PIN")], True),                # e-mail + PIN alone
+    ([CUSTOMER_NO, dict(EMAIL, index=3), secret_pin(name="pin", label="PIN")], True),   # two identifiers
+    ([CUSTOMER_NO, dict(EMAIL, index=3), person(4, "benutzer", "Benutzername"), secret_pin(name="pin", label="PIN")],
+     False),                                                                            # three inputs
 ])
 def test_a_pin_beside_an_identifier_is_a_sign_in_form_unless_its_own_form_opens_an_account(controls, sign_in):
     parsed = [LoginControl.from_dict(c) for c in controls]
     field = next(c for c in parsed if c.index == 2)
     assert pin_step.sign_in_form(field, parsed) is sign_in
+
+
+def test_a_checkout_form_that_asks_for_a_chosen_pin_gets_one_made_and_filled(shop):
+    shop.state.controls = [*CHECKOUT, CHOSEN_PIN]
+    out = call()
+    assert out["success"] is True and out["created"] and out["filled_fields"] == 1 and len(shop.consents) == 1
+    assert shop.store[NEW_HANDLE] == NEW_PIN and NEW_PIN not in json.dumps(out)
 
 
 @pytest.mark.parametrize("controls", [
