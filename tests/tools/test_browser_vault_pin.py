@@ -122,6 +122,7 @@ def nothing_done(shop):
     ({"name": "code", "label": "Bestätigungscode"}, "one_time_code"),
     ({"name": "code", "label": "Enter the verification code"}, "one_time_code"),
     ({"name": "cvc", "label": "Security code"}, "card_code"),
+    ({"name": "kartenPin", "label": "Kreditkarten-PIN"}, "card_code"),                # card words in its own label
     ({"autocomplete": "cc-csc", "name": "sc", "label": "Security code"}, "card_code"),
     ({"name": "password", "label": "PIN", "type": "password"}, "password"),
     ({"autocomplete": "current-password", "name": "pin", "label": "PIN", "type": "password"}, "password"),
@@ -167,7 +168,10 @@ def test_the_pin_length_comes_from_pattern_and_maxlength(max_length, pattern, le
       pin_field()], "card_code"),                                                   # the card in a frame
     ([pin_field(name="securityCode", label="Security code", context="Visa ending in 4242 Security code")],
      "no_pin_field"),                                                               # a lone card CVC
-    ([pin_field(context="Visa ending in 4242 Kundenkennzahl")], "card_code"),        # card words around a PIN
+    ([pin_field(context="Visa ending in 4242 Kundenkennzahl")], ""),                 # card words only in its form text
+    ([EMAIL, PASSWORD, pin_field(context="Zahlungsart: Rechnung PayPal Kreditkarte Credit card Kundenkennzahl")],
+     ""),                                                                           # a one-page checkout's payment radios
+    ([EMAIL, pin_field(index=5, name="cc-exp", label="Gültig bis", maxLength=5), pin_field()], "card_code"),  # card input
     ([pin_field(name="code", label="SMS code")], "one_time_code"),
     ([EMAIL, PASSWORD], "no_pin_field"),
     ([], "no_pin_field"),
@@ -361,13 +365,20 @@ def secret_pin(**changes):
     ([CUSTOMER_NO, secret_pin(name="pin", label="PIN", maxLength=5)], True),
     ([USER, secret_pin()], True),                                                    # Kundenkennzahl, no autocomplete
     ([dict(EMAIL, index=1), secret_pin()], True),
-    ([CUSTOMER_NO, dict(secret_pin(), type="tel")], False),                            # a visible PIN is no sign-in
+    ([CUSTOMER_NO, dict(secret_pin(), type="tel")], True),                             # r2 Low: any input type
+    ([CUSTOMER_NO, dict(secret_pin(), type="text")], True),
+    ([CUSTOMER_NO, dict(secret_pin(), type="number")], True),
+    ([CUSTOMER_NO, secret_pin(formText="Anmelden oder registrieren Kundennummer PIN Anmelden",
+                              context="Kundennummer PIN Anmelden")], True),             # r2 Low: the card heading
+    ([dict(CUSTOMER_NO, pageUrl=ORIGIN + "/registrieren"), secret_pin(pageUrl=ORIGIN + "/registrieren")], True),  # path
     ([secret_pin()], False),                                                         # no identifier beside it
     ([CUSTOMER_NO, dict(PASSWORD, index=3), secret_pin()], False),                                # a new-password field: sign-up
-    ([CUSTOMER_NO, secret_pin(formText="Neues Konto erstellen")], False),             # the reset gate's registration words
+    ([CUSTOMER_NO, secret_pin(context="Neues Konto erstellen Kundennummer PIN")], False),  # the form's own text
+    ([dict(CUSTOMER_NO, label="Kundennummer (Registrierung)"), secret_pin()], False),  # a field of the form says so
+    ([dict(EMAIL, index=1), pin_field(index=2, context="Jetzt registrieren")], False),
     ([CUSTOMER_NO, dict(secret_pin(), formIndex=1)], False),                          # the identifier is in another form
 ])
-def test_a_pin_in_a_password_input_beside_an_identifier_is_a_sign_in_form(controls, sign_in):
+def test_a_pin_beside_an_identifier_is_a_sign_in_form_unless_its_own_form_opens_an_account(controls, sign_in):
     parsed = [LoginControl.from_dict(c) for c in controls]
     field = next(c for c in parsed if c.index == 2)
     assert pin_step.sign_in_form(field, parsed) is sign_in
@@ -394,18 +405,86 @@ def test_a_sign_in_pin_is_never_made_only_the_saved_one_is_filled(shop, controls
 
 
 def test_a_new_account_form_with_a_password_input_pin_gets_a_new_pin(shop):
-    shop.state.controls = [CUSTOMER_NO, secret_pin(formText="Konto erstellen: wählen Sie Ihre Kennzahl")]
+    shop.state.controls = [CUSTOMER_NO, secret_pin(context="Konto erstellen: wählen Sie Ihre Kennzahl")]
     out = call(handle=HANDLE)
     assert out["success"] is True and out["generated"] is True
 
 
-def test_the_pin_stays_masked_for_the_life_of_the_process(shop):
-    call(label="Shop")
-    assert shop.redact_kw == [{"lasting": True}, {"lasting": True}]      # the made PIN and its read-back
-    shop.redact_kw.clear()
-    shop.store[HANDLE] = "4821"
-    call(handle=HANDLE)
-    assert shop.redact_kw == [{"lasting": True}]
+def _browser_result(text, task):
+    """``text`` scrubbed as a browser result of ``task`` (as the browser tools' registry handlers declare it)."""
+    from agent import redact, redact_vault
+    return redact_vault.for_browser_task(
+        lambda args, **kw: redact.redact_registered_vault_values(text, audience="browser"))({}, task_id=task)
+
+
+def test_the_pin_is_registered_like_any_digit_value_and_its_task_masks_its_length(shop):
+    # approach review r1: no exact mask; the filling task's browser results mask runs of the PIN's length
+    from agent import redact
+    try:
+        call(label="Shop")
+        assert shop.redact_kw == [{}, {}]                     # the made PIN and its read-back: the usual registration
+        assert _browser_result("Kennzahl 2026", "t1") == "Kennzahl ••••"
+        assert _browser_result("Kennzahl 2026", "t2") == "Kennzahl 2026"
+    finally:
+        redact.clear_vault_redaction_values()
+
+
+def test_after_set_pin_no_audience_tells_a_guess_from_the_pin_at_any_age(shop, monkeypatch):
+    # approach review r1 (vault-pin): head 5d089a5 dotted only the PIN after 15 minutes, in model and log output, so
+    # printing every candidate gave it away. Every audience at every age masks all 10^4 candidates or none of them,
+    # and log lines are never scrubbed for the exact digits.
+    from agent import redact, redact_vault
+
+    clock = [1000.0]
+    monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr("agent.redact.register_vault_redaction_value", redact_vault.register_vault_redaction_value)
+    candidates = " ".join(f"{n:04d}" for n in range(10_000))
+    log = redact.RedactingFormatter("%(message)s")
+    try:
+        redact.clear_vault_redaction_values()
+        assert call(label="Shop")["success"] is True
+        for elapsed in (0.0, redact_vault.LOGIN_MASK_S + 1, 86400.0):
+            clock[0] = 1000.0 + elapsed
+            for audience in ("model", "browser", "log", "authored"):
+                for task in ("t1", "t2", None):
+                    out = (_browser_result(candidates, task) if task and audience == "browser"
+                           else redact.redact_registered_vault_values(candidates, audience=audience)).split(" ")
+                    masked = sum("•" in o for o in out)
+                    assert masked in (0, len(out)), (elapsed, audience, task, masked)
+            record = logging.LogRecord("x", logging.INFO, __file__, 1, f"pin {NEW_PIN} year 2026", None, None)
+            assert log.format(record) == ("pin •••• year ••••" if elapsed == 0 else f"pin {NEW_PIN} year 2026")
+    finally:
+        redact.clear_vault_redaction_values()
+
+
+def test_a_locked_vault_on_the_sign_in_read_answers_unlock_required(shop):
+    # r2 Low: UnlockRequired from the read before the approval came back as vault_internal_error
+    from agent.vault_backends.base import UnlockRequired
+    shop.state.controls = [CUSTOMER_NO, secret_pin(name="pin", label="PIN", maxLength=5)]
+    shop.backend.customer_pin.side_effect = UnlockRequired(shop.backend)
+    out = call(handle=HANDLE)
+    assert out["error_type"] == "unlock_required" and "action=unlock" in out["error"] and "Nothing was saved" in out["error"]
+    assert shop.consents == []
+    nothing_done(shop)
+
+
+@pytest.mark.parametrize("tool,module,inner", [
+    ("browser_vault", "tools.browser_vault_tool", "_handle_vault_inner"),
+    ("browser_exec", "tools.browser_use_cli", "browser_exec"),
+    ("browser_cdp", "tools.browser_cdp_tool", "browser_cdp"),
+    ("browser_dialog", "tools.browser_dialog_tool", "browser_dialog"),
+])
+def test_every_browser_tool_result_is_scrubbed_as_its_tasks_own(monkeypatch, tool, module, inner):
+    import importlib
+
+    from agent import redact_vault
+
+    importlib.import_module(module)
+    seen = []
+    monkeypatch.setattr(f"{module}.{inner}", lambda *a, **kw: seen.append(redact_vault._BROWSER_TASK.get()) or "{}")
+    registry.dispatch(tool, {"action": "list"}, task_id="t7")
+    registry.dispatch(tool, {"action": "list"})
+    assert seen == ["t7", "default"] and redact_vault._BROWSER_TASK.get() is None
 
 
 @pytest.mark.parametrize("stored,field,fits", [

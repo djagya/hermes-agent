@@ -108,65 +108,56 @@ class TestVaultRedactionByAudience:
         finally:
             redact.clear_vault_redaction_values()
 
-    def test_a_lasting_customer_pin_keeps_an_exact_mask_while_its_length_mask_lapses(self, monkeypatch):
-        # set_pin (D-1989 a): a PIN the site keeps is no 15-minute login code. At t+0 every 4-digit run is dotted
-        # (the usual length mask); at t+901 s and a day on only the PIN's own digits are, in every audience that
-        # masks digits, and a year or a price of the same length reads as written. An ordinary login value beside
-        # it lapses completely.
+    def test_a_pin_filling_browser_task_masks_its_length_in_its_own_browser_results_until_cleanup(self, monkeypatch):
+        # approach review r1 (vault-pin): instead of an exact mask (an oracle), the task that filled a customer PIN
+        # masks every digit run of its length in its OWN browser results, amounts spared, until its browser cleanup;
+        # another task's browser results, and every other audience, follow only the usual 15-minute window
         from agent import redact, redact_vault
+        from tools import browser_session_lifecycle as lifecycle
 
         clock = [1000.0]
         monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
-        try:
-            redact.clear_vault_redaction_values()
-            redact.register_vault_redaction_value("4711", lasting=True)
-            redact.register_vault_redaction_value("90210")
-            for elapsed in (0.0, redact_vault.LOGIN_MASK_S - 1, redact_vault.LOGIN_MASK_S + 1, 86400.0):
-                clock[0] = 1000.0 + elapsed
-                lapsed = elapsed > redact_vault.LOGIN_MASK_S
-                for audience in ("model", "browser", "log"):
-                    assert redact.redact_registered_vault_values("pin 4711 end", audience=audience) == "pin •••• end"
-                    assert redact.redact_registered_vault_values("in 2026", audience=audience) == (
-                        "in 2026" if lapsed else "in ••••")
-                assert redact.redact_registered_vault_values("zip 90210", audience="model") == (
-                    "zip 90210" if lapsed else "zip •••••")
-                # authored text (tool-call arguments) is never digit-masked
-                assert redact.redact_registered_vault_values("pin 4711", audience="authored") == "pin 4711"
-        finally:
-            redact.clear_vault_redaction_values()
+        page = "Kennzahl 4711, Bestellung 2026-12, Summe 1.234,56 € und 99 EUR, Tel 0301234567"
 
-    def test_a_lasting_pin_is_masked_as_a_digit_run_of_its_own_never_inside_a_longer_one(self, monkeypatch):
-        # The rule: the PIN's digits are masked where they stand between non-digits (also next to a dot or a
-        # dash, or in a spaced group); a longer digit run that contains them is another number and is not split.
-        from agent import redact, redact_vault
-
-        clock = [1000.0]
-        monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
-        try:
-            redact.clear_vault_redaction_values()
-            redact.register_vault_redaction_value("4711", lasting=True)
-            clock[0] += redact_vault.LOGIN_MASK_S + 1
-            for audience in ("model", "browser", "log"):
-                scrub = lambda t: redact.redact_registered_vault_values(t, audience=audience)  # noqa: E731
-                assert scrub("call 0494711123 or 47110") == "call 0494711123 or 47110"
-                assert scrub("code=4711; 4711,4711") == "code=••••; ••••,••••"
-                assert scrub("+49 4711 12") == "+49 •••• 12"
-                assert scrub("2026 and 4711") == "2026 and ••••"
-            assert redact.redact_number(4711) == "••••"
-            assert redact.redact_number(2026) == 2026
-        finally:
-            redact.clear_vault_redaction_values()
-
-    def test_a_lasting_flag_changes_nothing_for_a_value_without_it(self, monkeypatch):
-        from agent import redact, redact_vault
-
-        clock = [1000.0]
-        monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
+        def browser(task):
+            return redact_vault.for_browser_task(
+                lambda args, **kw: redact.redact_registered_vault_values(page, audience="browser"))({}, task_id=task)
         try:
             redact.clear_vault_redaction_values()
             redact.register_vault_redaction_value("4711")
+            redact_vault.mask_browser_task_digits("t1", 4)
             clock[0] += redact_vault.LOGIN_MASK_S + 1
-            assert redact.redact_registered_vault_values("pin 4711", audience="model") == "pin 4711"
+            masked = "Kennzahl ••••, Bestellung ••••-12, Summe 1.234,56 € und 99 EUR, Tel 0301234567"
+            assert browser("t1") == masked
+            assert redact.redact_registered_vault_values(page, audience="browser") == masked  # no task declared
+            assert browser("t2") == page
+            for audience in ("model", "log", "authored"):
+                assert redact.redact_registered_vault_values(page, audience=audience) == page
+            lifecycle.cleanup_browser("t2")
+            assert browser("t1") == masked
+            lifecycle.cleanup_browser("t1")
+            assert browser("t1") == page
+            assert redact.redact_registered_vault_values(page, audience="browser") == page
+            redact_vault.mask_browser_task_digits(None, 4)  # no task id is the "default" task, as cleanup names it
+            assert browser(None) == browser("default") != page
+            lifecycle.cleanup_browser(None)
+            assert browser("default") == page
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_the_task_mask_is_per_profile_and_a_clear_drops_it(self, monkeypatch):
+        from agent import redact, redact_vault
+
+        home = ["/profiles/a"]
+        monkeypatch.setattr(redact_vault, "_vault_scope", lambda: home[0])
+        try:
+            redact_vault.mask_browser_task_digits("t1", 4)
+            assert redact.redact_registered_vault_values("x 1234", audience="browser") == "x ••••"
+            home[0] = "/profiles/b"
+            assert redact.redact_registered_vault_values("x 1234", audience="browser") == "x 1234"
+            home[0] = "/profiles/a"
+            redact.clear_vault_redaction_values()
+            assert redact.redact_registered_vault_values("x 1234", audience="browser") == "x 1234"
         finally:
             redact.clear_vault_redaction_values()
 
