@@ -429,32 +429,49 @@ def test_the_pin_is_registered_like_any_digit_value_and_its_task_masks_its_lengt
         redact.clear_vault_redaction_values()
 
 
-def test_after_set_pin_no_audience_tells_a_guess_from_the_pin_at_any_age(shop, monkeypatch):
-    # approach review r1 (vault-pin): head 5d089a5 dotted only the PIN after 15 minutes, in model and log output, so
-    # printing every candidate gave it away. Every audience at every age masks all 10^4 candidates or none of them,
-    # and log lines are never scrubbed for the exact digits.
+@pytest.fixture
+def real_redaction(shop, monkeypatch):
+    """The shop with the real vault registry (no stub) and a stub clock: ``set_clock(seconds after the fill)``."""
     from agent import redact, redact_vault
 
     clock = [1000.0]
     monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr("agent.redact.register_vault_redaction_value", redact_vault.register_vault_redaction_value)
+    redact.clear_vault_redaction_values()
+    assert call(label="Shop")["success"] is True
+    yield lambda elapsed: clock.__setitem__(0, 1000.0 + elapsed)
+    redact.clear_vault_redaction_values()
+
+
+AGES = (0.0, 901.0, 86400.0)  # in the 15-minute window, just after it, a day on
+
+
+def test_after_set_pin_no_audience_tells_a_guess_from_the_pin_at_any_age(real_redaction):
+    # approach review r1 (vault-pin): head 5d089a5 dotted only the PIN after 15 minutes, in model and log output, so
+    # printing every candidate gave it away. Every audience at every age masks all 10^4 candidates or none of them.
+    from agent import redact
+
     candidates = " ".join(f"{n:04d}" for n in range(10_000))
+    for audience in ("model", "log", "authored", "browser"):
+        for elapsed in AGES:
+            real_redaction(elapsed)
+            for task in ("t1", "t2", None):
+                out = (_browser_result(candidates, task) if task and audience == "browser"
+                       else redact.redact_registered_vault_values(candidates, audience=audience)).split(" ")
+                masked = sum("•" in o for o in out)
+                assert masked in (0, len(out)), (elapsed, audience, task, masked)
+
+
+def test_after_set_pin_log_lines_get_no_exact_digit_scrub(real_redaction):
+    # approach review r1 (c): RedactingFormatter's rule "a terminal can read logs: no exact digit scrub" holds for the
+    # PIN too: inside its window every run of its length is masked, afterwards nothing is
+    from agent import redact
+
     log = redact.RedactingFormatter("%(message)s")
-    try:
-        redact.clear_vault_redaction_values()
-        assert call(label="Shop")["success"] is True
-        for elapsed in (0.0, redact_vault.LOGIN_MASK_S + 1, 86400.0):
-            clock[0] = 1000.0 + elapsed
-            for audience in ("model", "browser", "log", "authored"):
-                for task in ("t1", "t2", None):
-                    out = (_browser_result(candidates, task) if task and audience == "browser"
-                           else redact.redact_registered_vault_values(candidates, audience=audience)).split(" ")
-                    masked = sum("•" in o for o in out)
-                    assert masked in (0, len(out)), (elapsed, audience, task, masked)
-            record = logging.LogRecord("x", logging.INFO, __file__, 1, f"pin {NEW_PIN} year 2026", None, None)
-            assert log.format(record) == ("pin •••• year ••••" if elapsed == 0 else f"pin {NEW_PIN} year 2026")
-    finally:
-        redact.clear_vault_redaction_values()
+    for elapsed in AGES:
+        real_redaction(elapsed)
+        record = logging.LogRecord("x", logging.INFO, __file__, 1, f"pin {NEW_PIN} year 2026", None, None)
+        assert log.format(record) == ("pin •••• year ••••" if elapsed == 0 else f"pin {NEW_PIN} year 2026")
 
 
 def test_a_locked_vault_on_the_sign_in_read_answers_unlock_required(shop):
