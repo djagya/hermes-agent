@@ -1,21 +1,18 @@
 """``browser_vault set_pin`` (D-1989 a): a permanent customer PIN that 1Password keeps.
 
-On a sign-up or order form that asks the customer for a PIN ("Kundenkennzahl", "Wunschkennzahl", "customer
-PIN", ...), the page's ONE such field is picked from metadata (no value) and the 1Password item is read for a saved
-"Customer PIN" (none without a handle). The owner then approves a native card naming the item (or a new item for the
-origin), the origin and the field's label: "enter the saved PIN" when the item holds one (the same code on every retry;
-a saved PIN is never replaced), else "create a NEW PIN ... decline if this site asks for a code you already have". The
-card is the decision; the page's wording never is. After the tap the page is inspected again and the item re-read (a PIN
-saved meanwhile is the one filled), and only then is a new digits-only code made and saved to the item (a new Login item
-in the Hermes vault without a handle) BEFORE anything reaches the page. One process makes at most one new PIN per item
-(per origin without a handle) at a time. What is filled is what 1Password reads back; the field's pixels are masked
-first and retention is checked by length inside the page. The code is never in a result, a log line or an error. It is
-registered like any pure-digit vault value (every digit run of its length masked for 15 minutes, never an exact mask),
-and the filling task's browser results keep masking runs of its length outside currency amounts until the task's
-browser cleanup (agent/redact_vault.py). A card security code (a card field anywhere on the page, or card words in the
-field's own text), a postal code, a one-time code and a password are never taken. For 15 minutes after the fill (and
-while the filling task holds its PIN mask), every task of the profile gets no screenshot image: browser_exec, browser_cdp
-captures and the desktop capture refuse or withhold it. Non-bank accounts only, like reset_password.
+On a sign-up or order form that asks the customer for a PIN ("Kundenkennzahl", "Wunschkennzahl", ...), the
+page's ONE such field is picked from metadata (no value). The owner approves a card naming the item (or a new item for
+the origin), the origin and the field's label; it offers the item's saved "Customer PIN" when 1Password holds one (never
+replaced), else a NEW PIN, "decline if this site asks for a code you already have": the card decides, never the page's
+wording. A new digits-only PIN is made only after the tap, a fresh inspection and a re-read of the item, and is saved
+(a new Login item in the Hermes vault without a handle) BEFORE anything reaches the page. What is filled is what
+1Password reads back, into masked pixels, and retention is checked by length inside the page. The code is never in a
+result, a log line or an error: it is registered like any pure-digit vault value (every digit run of its length masked
+for 15 minutes, never an exact mask), and the filling task's browser results mask runs of its length outside currency
+amounts until the task's browser cleanup (agent/redact_vault.py). A card security code (a card field anywhere on the
+page, or card words in the field's own text), a postal code, a one-time code and a password are never taken. For 15
+minutes after the fill (and while the filling task holds its PIN mask), every task of the profile gets no screenshot
+image: browser_exec, browser_cdp captures and the desktop capture refuse or withhold it. Non-bank accounts only.
 
 The digits come from :mod:`secrets`: ``op`` generates only an item's built-in password (``--generate-password``),
 never a named field, and the PIN must not replace a login's password.
