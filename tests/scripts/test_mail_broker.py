@@ -2,7 +2,7 @@
 
 Every refusal of a send has a named case here, with a stubbed clock and a fake Bot API
 at the connector (FakeBot stands in for Telegram; the connector's own tests stub urlopen);
-test_danils_approve_sends_once_end_to_end and test_a_read_needs_no_approval_and_a_send_still_does_end_to_end
+test_the_owners_approve_sends_once_end_to_end and test_a_read_needs_no_approval_and_a_send_still_does_end_to_end
 run the real guard against a real broker socket.
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ TOKEN = "123456:" + "T" * 35  # a made-up bot token
 
 def _message(**headers: str) -> bytes:
     msg = EmailMessage()
-    msg["From"] = "danil@example.com"
+    msg["From"] = "owner@example.com"
     msg["To"] = "person@example.com"
     msg["Subject"] = headers.pop("Subject", "Reviewed")
     for name, value in headers.items():
@@ -56,8 +56,8 @@ def _digest(raw: bytes) -> str:
 
 
 RAW = _message()
-MESSAGE = {"account": "fastmail", "draft_id": "M123abc", "from": "danil@example.com", "sha256": _digest(RAW)}
-KEY = ("fastmail", "M123abc", "danil@example.com", _digest(RAW))
+MESSAGE = {"account": "fastmail", "draft_id": "M123abc", "from": "owner@example.com", "sha256": _digest(RAW)}
+KEY = ("fastmail", "M123abc", "owner@example.com", _digest(RAW))
 
 
 class Clock:
@@ -163,8 +163,8 @@ def test_decline_sends_nothing():
     assert bot.calls[-1][1]["text"].endswith("Declined: not sent.")
 
 
-@pytest.mark.parametrize("seconds,sent", [(599.9, True), (600, False), (700, False)])
-def test_a_tap_counts_only_within_ten_minutes_of_the_card(seconds, sent):
+@pytest.mark.parametrize("seconds,sent", [(539.9, True), (540, False), (700, False)])
+def test_a_tap_counts_only_within_nine_minutes_of_the_card(seconds, sent):
     """700 s: a slow answer (the long poll returned late) that carries a tap made too late."""
     _, bot, approver, sender = _setup([(seconds, [("approve", USER, "card")])])
     reply = _send(approver, sender)
@@ -173,12 +173,12 @@ def test_a_tap_counts_only_within_ten_minutes_of_the_card(seconds, sent):
         assert reply["error"] == broker.EXPIRED and bot.answers() == ["This card is closed or not yours."]
 
 
-def test_no_tap_within_ten_minutes_sends_nothing():
+def test_no_tap_within_nine_minutes_sends_nothing():
     clock, bot, approver, sender = _setup()
     assert _send(approver, sender)["error"] == broker.EXPIRED
-    assert sender.calls == [] and clock.t == 1600
-    assert bot.methods().count("getUpdates") == 24  # 25 s long polls, the window's last one cut to what is left
-    assert bot.calls[-1][1]["text"].endswith("No tap in 10 minutes: not sent.")
+    assert sender.calls == [] and clock.t == 1540
+    assert bot.methods().count("getUpdates") == 22  # 25 s long polls, the window's last one cut to what is left
+    assert bot.calls[-1][1]["text"].endswith("No tap in 9 minutes: not sent.")
 
 
 def test_a_second_tap_sends_nothing_more_and_approves_no_later_card():
@@ -223,8 +223,8 @@ def test_telegram_errors_while_waiting_are_retried_until_the_window_closes():
     clock, bot, approver, sender = _setup(fail={"getUpdates"})
     reply = _send(approver, sender)
     assert reply["error"] == broker.EXPIRED + " The approval bot could not reach Telegram (getUpdates: Bad Request)."
-    assert sender.calls == [] and clock.t == 1600
-    assert bot.methods().count("getUpdates") == 120  # one try every 5 s, no busy loop
+    assert sender.calls == [] and clock.t == 1540
+    assert bot.methods().count("getUpdates") == 108  # one try every 5 s, no busy loop
 
 
 def test_a_hung_connector_is_bounded_and_ends_in_no_send():
@@ -294,7 +294,7 @@ def _bot_files(tmp_path: Path, token: str = TOKEN, mode: int = 0o600, user: str 
     return str(token_file), str(user_file)
 
 
-def test_the_approval_bot_reads_mailsends_own_token_and_danils_user_id(tmp_path):
+def test_the_approval_bot_reads_mailsends_own_token_and_the_owners_user_id(tmp_path):
     telegram, user = broker.approval_bot(*_bot_files(tmp_path))
     assert isinstance(telegram, broker.Telegram) and user == USER
 
@@ -316,7 +316,7 @@ def test_a_token_missing_or_with_the_wrong_mode_refuses_the_send_and_says_so(tmp
         tmp_path,
         token="not-a-token" if change == "not a token" else TOKEN,
         mode={"0640": 0o640, "0604": 0o604}.get(change, 0o600),
-        user={"no user": None, "user name": "danil\n"}.get(change, "4242\n"),
+        user={"no user": None, "user name": "owner\n"}.get(change, "4242\n"),
     )
     if change == "missing":
         os.unlink(token_file)
@@ -347,7 +347,7 @@ def test_bytes_that_do_not_match_their_sha256_show_no_card():
 
 def test_the_card_names_the_exact_message():
     msg = EmailMessage()
-    msg["From"] = "danil@example.com"
+    msg["From"] = "owner@example.com"
     msg["To"] = "person@example.com"
     msg["Cc"] = "copy@example.com"
     msg["Bcc"] = "hidden@example.com"
@@ -356,11 +356,57 @@ def test_the_card_names_the_exact_message():
     msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="invoice.pdf")
     raw = msg.as_bytes()
     digest = _digest(raw)
-    text = broker.card_text(("fastmail", "M123abc", "danil@example.com", digest), raw)
-    for line in ["Account: fastmail", "From: danil@example.com", "To: person@example.com", "Cc: copy@example.com",
+    text = broker.card_text(("fastmail", "M123abc", "owner@example.com", digest), raw)
+    for line in ["Account: fastmail", "From: owner@example.com", "To: person@example.com", "Cc: copy@example.com",
                  "Bcc: hidden@example.com", "Subject: Invoice", "Attachments: invoice.pdf", "Draft: M123abc",
                  f"sha256: {digest[:12]}"]:
         assert line in text.splitlines()
+
+
+def _raw(**headers: str) -> bytes:
+    msg = EmailMessage()
+    msg["From"] = "owner@example.com"
+    for name, value in headers.items():
+        msg[name] = value
+    msg.set_content("body")
+    return msg.as_bytes()
+
+
+def test_the_card_shows_twelve_recipients_in_full():
+    people = ", ".join(f"Person Number{n} <person{n}@example-recipient-domain.com>" for n in range(1, 13))
+    raw = _raw(To=people, Subject="Hi")
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    assert _send(approver, sender, raw, sha256=_digest(raw))["ok"]
+    card = bot.calls[0][1]["text"]
+    assert len(people) > 400 and f"To: {people}" in card.splitlines()
+    assert len(sender.calls) == 1
+
+
+def test_a_card_over_telegrams_limit_is_refused_and_nothing_is_sent():
+    people = ", ".join(f"Person Number{n} <person{n}@example-recipient-domain.com>" for n in range(1, 120))
+    raw = _raw(To=people, Subject="Hi")
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    reply = _send(approver, sender, raw, sha256=_digest(raw))
+    assert reply["ok"] is False and "could not be shown" in reply["error"] and "Nothing was sent" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
+
+
+def test_a_telegram_failure_to_post_the_card_refuses_the_send():
+    """The real API answers 400 to text over 4096 characters; the connector's error is the same refusal."""
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])], fail={"sendMessage"})
+    reply = _send(approver, sender)
+    assert "could not be shown" in reply["error"] and "Nothing was sent" in reply["error"] and sender.calls == []
+
+
+@pytest.mark.parametrize("header", ["To", "Cc", "Bcc", "Subject", "From"])
+def test_a_message_with_a_repeated_address_header_is_refused_with_no_card(header):
+    lines = ["From: owner@example.com", "To: a@example.com", "Subject: Hi", f"{header}: b@example.com",
+             f"{header}: c@example.com"]
+    raw = ("\n".join(lines) + "\n\nbody\n").encode()
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    reply = _send(approver, sender, raw, sha256=_digest(raw))
+    assert reply["ok"] is False and f"more than one {header} header" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
 
 
 @pytest.mark.parametrize(
@@ -415,7 +461,7 @@ def _guard_send(sock: str, eml: Path, digest: str, **extra_env) -> subprocess.Co
         "HIMALAYA_REAL_BIN": sys.executable,  # never run: sends go to the broker
         "HIMALAYA_BROKER_SOCKET": sock,
         "HIMALAYA_APPROVED_DRAFT_ID": "M123abc",
-        "HIMALAYA_APPROVED_FROM": "danil@example.com",
+        "HIMALAYA_APPROVED_FROM": "owner@example.com",
         "HIMALAYA_APPROVED_MESSAGE_SHA256": digest,
         **extra_env,
     }
@@ -425,7 +471,7 @@ def _guard_send(sock: str, eml: Path, digest: str, **extra_env) -> subprocess.Co
     )
 
 
-def test_danils_approve_sends_once_end_to_end(live_broker, tmp_path):
+def test_the_owners_approve_sends_once_end_to_end(live_broker, tmp_path):
     sock, sender = live_broker
     eml = tmp_path / "reviewed.eml"
     digest = _eml(eml)
@@ -433,11 +479,11 @@ def test_danils_approve_sends_once_end_to_end(live_broker, tmp_path):
     assert sent.returncode == 0, sent.stderr
     assert sent.stdout == "sent M999\n"
     assert "waiting for the owner's tap on the mail approval card" in sent.stderr
-    assert sender.calls == [(("fastmail", "M123abc", "danil@example.com", digest), RAW)]
+    assert sender.calls == [(("fastmail", "M123abc", "owner@example.com", digest), RAW)]
 
     again = _guard_send(sock, eml, digest)  # a new card, and no tap on it
     assert again.returncode == 64
-    assert "no tap on the mail approval card within 10 minutes" in again.stderr
+    assert "no tap on the mail approval card within 9 minutes" in again.stderr
     assert len(sender.calls) == 1
 
 
@@ -622,10 +668,10 @@ SKILL_LINES = [
     "message read M1 --raw", "-a fastmail message read M1 --raw", "message read M1 -a fastmail",
     "attachment list M1", "-a gmail-work attachment list M1", "attachment download -a gmail-work M1 1 2 --dir dl",
     "message add -a fastmail -m drafts -f draft", "message add -a fastmail -m drafts",
-    "message compose -a fastmail --from danil@example.com --to a@example.com --subject Hi --body text"
+    "message compose -a fastmail --from owner@example.com --to a@example.com --subject Hi --body text"
     " --save drafts --attach invoice.pdf",
-    "message reply M1 -a fastmail --from danil@example.com --to a@example.com",
-    "message forward M1 -a gmail --from danil@example.com",
+    "message reply M1 -a fastmail --from owner@example.com --to a@example.com",
+    "message forward M1 -a gmail --from owner@example.com",
     "message move M1 M2 -a fastmail --from inbox --to archive",
     "flag add M1 M2 -a fastmail -m inbox --flag seen", "-a gmail-work flag add --flag seen M1",
     "-a fastmail flag remove --flag seen M1",
@@ -767,7 +813,7 @@ def _guard_module(monkeypatch, *, broker_user: bool):
 def test_the_guard_as_mailsend_refuses_a_send_that_is_not_the_brokers_send(monkeypatch, tmp_path, capsys, extra_env):
     """A send that reaches the guard as mailsend without HIMALAYA_BROKER_SEND is refused."""
     guard = _guard_module(monkeypatch, broker_user=True)
-    for name, value in {"HIMALAYA_APPROVED_DRAFT_ID": "M123abc", "HIMALAYA_APPROVED_FROM": "danil@example.com",
+    for name, value in {"HIMALAYA_APPROVED_DRAFT_ID": "M123abc", "HIMALAYA_APPROVED_FROM": "owner@example.com",
                         "HIMALAYA_APPROVED_MESSAGE_SHA256": SHA, **extra_env}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("HIMALAYA_BROKER_SEND", raising=False)
@@ -839,7 +885,7 @@ def test_a_read_needs_no_approval_and_a_send_still_does_end_to_end(run_broker, t
     eml = tmp_path / "reviewed.eml"
     digest = _eml(eml)
     send = _guard(sock, "-a", "fastmail", "message", "send", "--", str(eml), cwd=tmp_path,
-                  HIMALAYA_APPROVED_DRAFT_ID="M123abc", HIMALAYA_APPROVED_FROM="danil@example.com",
+                  HIMALAYA_APPROVED_DRAFT_ID="M123abc", HIMALAYA_APPROVED_FROM="owner@example.com",
                   HIMALAYA_APPROVED_MESSAGE_SHA256=digest, HIMALAYA_WRITE_APPROVED="1", HIMALAYA_SEND_APPROVED="1")
     assert send.returncode == 64 and "no tap on the mail approval card" in send.stderr
     assert sender.calls == []
@@ -847,7 +893,7 @@ def test_a_read_needs_no_approval_and_a_send_still_does_end_to_end(run_broker, t
 
 def test_draft_saves_go_through_the_broker_end_to_end(run_broker, tmp_path):
     sock, _ = run_broker
-    draft = "From: danil@example.com\n\nbody"
+    draft = "From: owner@example.com\n\nbody"
     saved = _guard(sock, "-a", "fastmail", "message", "add", "-m", "drafts", cwd=tmp_path, stdin=draft,
                    HIMALAYA_WRITE_APPROVED="1")
     assert saved.returncode == 0, saved.stderr

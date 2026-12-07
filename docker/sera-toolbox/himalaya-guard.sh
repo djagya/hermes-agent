@@ -325,7 +325,7 @@ def broker_send(args: list[str]) -> int:
         "sha256": expected_hash,
         "raw_b64": base64.b64encode(raw_message_bytes(tail)[0]).decode(),
     }
-    print("himalaya: waiting for the owner's tap on the mail approval card (up to 10 minutes)", file=sys.stderr)
+    print("himalaya: waiting for the owner's tap on the mail approval card (up to 9 minutes)", file=sys.stderr)
     sys.stderr.flush()
     reply = broker_call(request, [], "nothing was sent")
     if "exit" not in reply:

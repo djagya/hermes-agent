@@ -7,7 +7,7 @@ line each way per connection on a unix socket:
 
 - send {account, draft_id, from, sha256, raw_b64}: from anyone (the image guard
   `himalaya`). The broker shows the owner its own approval card for that exact message
-  through its own Telegram bot (D-1925 a) and waits up to 10 minutes for his tap.
+  through its own Telegram bot (D-1925 a) and waits up to 9 minutes for his tap.
   Approve sends it once: the guard runs as mailsend and checks the bytes against the
   sha256, the From header and the server-side draft before it sends. Decline, no
   tap, a tap from anyone else or on another card sends nothing. The reply comes on
@@ -58,7 +58,8 @@ POLICY = f"{HOME}/.config/himalaya/guard-policy.json"
 BOT_TOKEN = f"{HOME}/tokens/approval-bot.token"  # mailsend's own 0600 file
 BOT_USER = f"{HOME}/.config/approval-telegram-user"  # the owner's Telegram user id, root:mailsend 0640
 TELEGRAM_API = "https://api.telegram.org"
-TTL_SECONDS = 600
+TTL_SECONDS = 540  # under the terminal tool's 600 s limit, so Sera reads EXPIRED, not a killed call
+CARD_LIMIT = 4096  # Telegram's message text limit; a longer card is refused, never cut
 POLL_SECONDS = 25  # getUpdates long poll
 CALL_SECONDS = 15  # every Bot API call is bounded by this plus its long poll
 RETRY_SECONDS = 5
@@ -68,7 +69,7 @@ MAX_RUN_FILES = 32
 WRITE_ENV = "HIMALAYA_WRITE_APPROVED"
 DECLINED = "The owner declined this email on the approval card. Nothing was sent."
 EXPIRED = (
-    "no tap on the mail approval card within 10 minutes. Nothing was sent; a new send "
+    "no tap on the mail approval card within 9 minutes. Nothing was sent; a new send "
     "shows a new card."
 )
 BUSY = (
@@ -165,19 +166,26 @@ def card_text(key: Key, raw: bytes) -> str:
     account, draft_id, _, sha256 = key
     try:
         message = BytesParser(policy=email_policy).parsebytes(raw)
+        repeated = [name for name in ("From", "To", "Cc", "Bcc", "Subject") if len(message.get_all(name) or []) > 1]
         headers = {name: str(message.get(name) or "") for name in ("From", "To", "Cc", "Bcc", "Subject")}
         attachments = [str(part.get_filename()) for part in message.iter_attachments() if part.get_filename()]
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
-    lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 10 minutes.", "",
+    if repeated:  # the card would show only the first of them
+        raise ValueError(f"the message has more than one {repeated[0]} header; nothing was sent")
+    lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 9 minutes.", "",
              f"Account: {account}"]
-    lines += [f"{name}: {value[:400]}" for name, value in headers.items() if value or name in {"To", "Subject"}]
-    lines += [f"Attachments: {', '.join(attachments)[:400] or 'none'}", f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
-    return "\n".join(lines)
+    lines += [f"{name}: {value}" for name, value in headers.items() if value or name in {"To", "Subject"}]
+    lines += [f"Attachments: {', '.join(attachments) or 'none'}", f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
+    text = "\n".join(lines)
+    if len(text) > CARD_LIMIT - 100:  # room for the outcome line added when the card closes
+        raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "
+                         "do not fit one card). Nothing was sent.")
+    return text
 
 
 class Approver:
-    """One card at a time; only the owner's tap on its buttons, within 10 minutes, lets the send run."""
+    """One card at a time; only the owner's tap on its buttons, within 9 minutes, lets the send run."""
 
     def __init__(
         self,
@@ -217,7 +225,7 @@ class Approver:
                 outcome = "Approved: sent." if code == 0 else f"Approved, but the send failed (exit {code})."
             else:
                 reply = _refuse(DECLINED if choice == "decline" else EXPIRED + problem)
-                outcome = "Declined: not sent." if choice == "decline" else "No tap in 10 minutes: not sent."
+                outcome = "Declined: not sent." if choice == "decline" else "No tap in 9 minutes: not sent."
             try:  # close the card (no buttons left); the reply does not depend on it
                 telegram.call("editMessageText", {"chat_id": user, "message_id": card_id, "text": f"{text}\n\n{outcome}"})
             except TelegramError:
