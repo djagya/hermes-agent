@@ -182,7 +182,7 @@ def test_no_tap_within_ten_minutes_sends_nothing():
 
 
 def test_a_second_tap_sends_nothing_more_and_approves_no_later_card():
-    clock, bot, approver, sender = _setup([(3, [("approve", USER, "card"), ("approve", USER, "card")])])
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card"), ("approve", USER, "card")])])
     assert _send(approver, sender)["ok"]
     # The second tap of the first card is read while the next card waits: it approves nothing.
     assert _send(approver, sender)["error"] == broker.EXPIRED
@@ -204,7 +204,7 @@ def test_an_unknown_nonce_or_action_is_ignored(data):
 
 
 def test_a_tap_on_another_messages_card_does_not_approve_this_one():
-    _, bot, approver, sender = _setup([(3, [("decline", USER, "card")]), (3, [("approve", USER, "nonce1")])])
+    _, _, approver, sender = _setup([(3, [("decline", USER, "card")]), (3, [("approve", USER, "nonce1")])])
     assert _send(approver, sender, raw=_message(Subject="First"), sha256=_digest(_message(Subject="First")))["error"] \
         == broker.DECLINED
     assert _send(approver, sender)["error"] == broker.EXPIRED  # its card is nonce2; nonce1 was the first message's
