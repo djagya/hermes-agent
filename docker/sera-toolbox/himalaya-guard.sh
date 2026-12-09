@@ -326,8 +326,11 @@ def broker_send(args: list[str]) -> int:
         "raw_b64": base64.b64encode(raw_message_bytes(tail)[0]).decode(),
     }
     topic = os.environ.get("HERMES_SESSION_THREAD_ID", "")  # the gateway's Telegram topic of this turn
-    if os.environ.get("HERMES_SESSION_PLATFORM") == "telegram" and topic.isascii() and topic.isdigit():
-        request["thread"] = int(topic)  # the card goes into the topic Sera is talking in
+    chat = os.environ.get("HERMES_SESSION_CHAT_ID", "")
+    if (os.environ.get("HERMES_SESSION_PLATFORM") == "telegram" and topic.isascii() and topic.isdigit()
+            and re.fullmatch(r"-?[0-9]+", chat)):
+        # the broker uses the topic only when that chat is its group (a private-chat topic id means nothing there)
+        request["chat"], request["thread"] = int(chat), int(topic)
     print("himalaya: waiting for the owner's tap on the mail approval card (up to 9 minutes)", file=sys.stderr)
     sys.stderr.flush()
     reply = broker_call(request, [], "nothing was sent")

@@ -343,10 +343,34 @@ def test_a_request_thread_is_used_in_the_configured_chat_only(default, asked, to
     """The request names a topic, never a chat: whatever it carries, chat_id stays the configured group."""
     clock = Clock()
     bot = FakeBot(clock, [(3, [("approve", USER, "card")])])
-    extra = {} if asked is None else {"thread": asked, "chat_id": 999, "chat": 999}
+    extra = {} if asked is None else {"thread": asked, "chat_id": 999, "chat": CHAT}
     assert _send(_approver(bot, clock, thread=default), Sender(), **extra)["ok"]
     card = bot.calls[0][1]
     assert card["chat_id"] == CHAT and card.get("message_thread_id") == topic
+
+
+def test_thread_from_dm_turn_uses_default_topic():
+    """A topic of a private chat (or a request naming no chat) is no topic of the group: the default topic."""
+    for extra in ({"thread": 5, "chat": 4242}, {"thread": 5}):
+        clock = Clock()
+        bot = FakeBot(clock, [(3, [("approve", USER, "card")])])
+        assert _send(_approver(bot, clock, thread=77), Sender(), **extra)["ok"]
+        assert bot.calls[0][1]["message_thread_id"] == 77, extra
+
+
+def test_thread_from_group_turn_is_used():
+    clock = Clock()
+    bot = FakeBot(clock, [(3, [("approve", USER, "card")])])
+    assert _send(_approver(bot, clock, thread=77), Sender(), thread=5, chat=CHAT)["ok"]
+    assert bot.calls[0][1]["message_thread_id"] == 5
+
+
+@pytest.mark.parametrize("chat", ["5", 5.0, True, [5]])
+def test_a_non_integer_chat_is_refused(chat):
+    _, bot, approver, sender = _setup()
+    reply = _send(approver, sender, thread=5, chat=chat)
+    assert reply["ok"] is False and "chat must be an integer" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
 
 
 @pytest.mark.parametrize("thread", ["5", 5.0, True, 0, -3, 2**31, [5], {"id": 5}])
@@ -468,6 +492,22 @@ def test_a_card_over_telegrams_limit_is_refused_and_nothing_is_sent():
     reply = _send(approver, sender, raw, sha256=_digest(raw))
     assert reply["ok"] is False and "could not be shown" in reply["error"] and "Nothing was sent" in reply["error"]
     assert bot.calls == [] and sender.calls == []
+
+
+def test_a_junk_line_in_the_headers_cannot_hide_the_bcc_from_the_card():
+    raw = b"From: owner@example.com\nTo: a@example.com\njunk line\nBcc: secret@example.com\nSubject: Hi\n\nbody\n"
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    reply = _send(approver, sender, raw, sha256=_digest(raw))
+    assert reply["ok"] is False and "headers have a defect" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
+
+
+def test_format_characters_in_a_display_name_become_spaces_on_the_card():
+    raw = _raw(To="=?utf-8?b?" + base64.b64encode("Bob\u202eevil\u200bx".encode()).decode() + "?= <b@example.com>",
+               Subject="Hi")
+    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    assert "To: Bob evil x <b@example.com>" in text.splitlines()
+    assert "\u202e" not in text and "\u200b" not in text
 
 
 @pytest.mark.parametrize("header", ["To", "Cc", "Bcc", "Subject", "From"])
@@ -1093,18 +1133,26 @@ def test_jmap_secret_takes_a_0600_regular_file_and_refuses_anything_else(monkeyp
 @pytest.mark.parametrize(
     "env,thread",
     [
-        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "17585"}, 17585),
-        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": ""}, None),
-        ({"HERMES_SESSION_PLATFORM": "telegram"}, None),
-        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "abc"}, None),
-        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "-5"}, None),
-        ({"HERMES_SESSION_PLATFORM": "discord", "HERMES_SESSION_THREAD_ID": "17585"}, None),
-        ({"HERMES_SESSION_THREAD_ID": "17585"}, None),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "17585",
+          "HERMES_SESSION_CHAT_ID": "-1001234"}, 17585),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "17585"}, None),  # no chat
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "17585",
+          "HERMES_SESSION_CHAT_ID": "chat"}, None),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "",
+          "HERMES_SESSION_CHAT_ID": "-1001234"}, None),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_CHAT_ID": "-1001234"}, None),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "abc",
+          "HERMES_SESSION_CHAT_ID": "-1001234"}, None),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "-5",
+          "HERMES_SESSION_CHAT_ID": "-1001234"}, None),
+        ({"HERMES_SESSION_PLATFORM": "discord", "HERMES_SESSION_THREAD_ID": "17585",
+          "HERMES_SESSION_CHAT_ID": "-1001234"}, None),
+        ({"HERMES_SESSION_THREAD_ID": "17585", "HERMES_SESSION_CHAT_ID": "-1001234"}, None),
     ],
 )
 def test_the_guard_names_the_telegram_topic_of_the_turn_and_nothing_else(monkeypatch, tmp_path, env, thread):
     guard = _guard_module(monkeypatch, broker_user=False)
-    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_THREAD_ID"):
+    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_THREAD_ID", "HERMES_SESSION_CHAT_ID"):
         monkeypatch.delenv(name, raising=False)
     for name, value in {"HIMALAYA_APPROVED_DRAFT_ID": "M123abc", "HIMALAYA_APPROVED_FROM": "owner@example.com",
                         "HIMALAYA_APPROVED_MESSAGE_SHA256": SHA, **env}.items():
@@ -1115,3 +1163,4 @@ def test_the_guard_names_the_telegram_topic_of_the_turn_and_nothing_else(monkeyp
     monkeypatch.setattr(guard, "broker_call", lambda request, fds, unavailable: seen.append(request) or {"exit": 0})
     assert guard.broker_send(["-a", "fastmail", "message", "send", "--", str(eml)]) == 0
     assert seen[0].get("thread") == thread and ("thread" in seen[0]) == (thread is not None)
+    assert seen[0].get("chat") == (-1001234 if thread is not None else None)  # the chat travels with its topic

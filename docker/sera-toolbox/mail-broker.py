@@ -5,11 +5,11 @@ Runs as the `mailsend` user (s6 service `mail-broker`), which alone can read the
 provider credentials and the approval bot's token under /opt/mail-broker. One JSON
 line each way per connection on a unix socket:
 
-- send {account, draft_id, from, sha256, raw_b64[, thread]}: from anyone (the image guard
+- send {account, draft_id, from, sha256, raw_b64[, chat, thread]}: from anyone (the image guard
   `himalaya`). The broker shows the owner its own approval card for that exact message
   through its own Telegram bot (D-1925 a) in Sera's Telegram group (the operator's
-  approval-telegram-chat file; `thread` picks a topic of that group, no other chat can
-  be named) and waits up to 9 minutes for his tap.
+  approval-telegram-chat file; `thread` picks a topic of that group when `chat`, the
+  asking turn's chat, is that group; no other chat can be named) and waits up to 9 minutes for his tap.
   Approve sends it once: the guard runs as mailsend and checks the bytes against the
   sha256, the From header and the server-side draft before it sends. Decline, no
   tap, a tap from anyone else or on another card sends nothing. The reply comes on
@@ -49,6 +49,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from typing import Callable, NamedTuple
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -186,7 +187,8 @@ def canonical_sha256(raw: bytes) -> str:
 
 
 def _one_line(value: str) -> str:
-    return re.sub(r"[\x00-\x1f\x7f\u0085\u2028\u2029]", " ", value)
+    """Line breaks, control and format characters (U+202E, U+200B, ...) become spaces."""
+    return "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in value)
 
 
 def card_text(key: Key, raw: bytes) -> str:
@@ -200,6 +202,8 @@ def card_text(key: Key, raw: bytes) -> str:
         attachments = [_one_line(str(part.get_filename())) for part in message.iter_attachments() if part.get_filename()]
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
+    if message.defects:  # a junk line in the header block can hide the headers after it from the card
+        raise ValueError(f"the message headers have a defect ({type(message.defects[0]).__name__}); nothing was sent")
     if repeated:  # the card would show only the first of them
         raise ValueError(f"the message has more than one {repeated[0]} header; nothing was sent")
     lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 9 minutes.", "",
@@ -227,9 +231,12 @@ class Approver:
         self._lock = threading.Lock()
         self._offset = 0  # the next Bot API update id; older updates are never read twice
 
-    def send(self, text: str, run: Callable[[], tuple[int, bytes, bytes]], thread: int | None = None) -> dict:
-        """Show the card (in `thread`, else the default topic, of the configured chat), wait for the tap,
-        run the send on Approve; the reply for the caller. Topic 1 is the General topic: no thread id."""
+    def send(
+        self, text: str, run: Callable[[], tuple[int, bytes, bytes]], thread: int | None = None, asked_chat: int | None = None
+    ) -> dict:
+        """Show the card in the configured chat, wait for the tap, run the send on Approve; the reply for the caller.
+        The topic is `thread` only when the asking turn's `asked_chat` is the configured chat (a private-chat topic id
+        means nothing in the group), else the default topic. Topic 1 is the General topic: no thread id."""
         if not self._lock.acquire(blocking=False):
             return _refuse(BUSY)
         try:
@@ -240,7 +247,7 @@ class Approver:
             nonce = self._nonce()
             buttons = [[{"text": "Approve", "callback_data": f"approve:{nonce}"},
                         {"text": "Decline", "callback_data": f"decline:{nonce}"}]]
-            topic = thread or default
+            topic = (thread if asked_chat == chat else None) or default
             where = {"chat_id": chat, **({"message_thread_id": topic} if topic and topic != 1 else {})}
             try:
                 card = telegram.call("sendMessage", {**where, "text": text, "reply_markup": {"inline_keyboard": buttons}})
@@ -586,6 +593,9 @@ def handle_request(
     thread = request.get("thread")
     if thread is not None and not valid_thread(thread):
         return _refuse(f"thread must be an integer topic id from 1 to {THREAD_MAX}")
+    asked_chat = request.get("chat")
+    if asked_chat is not None and type(asked_chat) is not int:
+        return _refuse("chat must be an integer Telegram chat id")
     try:
         raw = base64.b64decode(str(request.get("raw_b64") or ""), validate=True)
     except ValueError:
@@ -598,7 +608,7 @@ def handle_request(
         text = card_text(key, raw)
     except ValueError as exc:
         return _refuse(str(exc))
-    return approver.send(text, lambda: send(key, raw), thread)
+    return approver.send(text, lambda: send(key, raw), thread, asked_chat)
 
 
 class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
