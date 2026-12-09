@@ -325,6 +325,9 @@ def broker_send(args: list[str]) -> int:
         "sha256": expected_hash,
         "raw_b64": base64.b64encode(raw_message_bytes(tail)[0]).decode(),
     }
+    topic = os.environ.get("HERMES_SESSION_THREAD_ID", "")  # the gateway's Telegram topic of this turn
+    if os.environ.get("HERMES_SESSION_PLATFORM") == "telegram" and topic.isascii() and topic.isdigit():
+        request["thread"] = int(topic)  # the card goes into the topic Sera is talking in
     print("himalaya: waiting for the owner's tap on the mail approval card (up to 9 minutes)", file=sys.stderr)
     sys.stderr.flush()
     reply = broker_call(request, [], "nothing was sent")

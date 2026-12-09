@@ -5,9 +5,11 @@ Runs as the `mailsend` user (s6 service `mail-broker`), which alone can read the
 provider credentials and the approval bot's token under /opt/mail-broker. One JSON
 line each way per connection on a unix socket:
 
-- send {account, draft_id, from, sha256, raw_b64}: from anyone (the image guard
+- send {account, draft_id, from, sha256, raw_b64[, thread]}: from anyone (the image guard
   `himalaya`). The broker shows the owner its own approval card for that exact message
-  through its own Telegram bot (D-1925 a) and waits up to 9 minutes for his tap.
+  through its own Telegram bot (D-1925 a) in Sera's Telegram group (the operator's
+  approval-telegram-chat file; `thread` picks a topic of that group, no other chat can
+  be named) and waits up to 9 minutes for his tap.
   Approve sends it once: the guard runs as mailsend and checks the bytes against the
   sha256, the From header and the server-side draft before it sends. Decline, no
   tap, a tap from anyone else or on another card sends nothing. The reply comes on
@@ -47,7 +49,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Callable
+from typing import Callable, NamedTuple
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -57,6 +59,8 @@ GUARD = "/usr/local/bin/himalaya"
 POLICY = f"{HOME}/.config/himalaya/guard-policy.json"
 BOT_TOKEN = f"{HOME}/tokens/approval-bot.token"  # mailsend's own 0600 file
 BOT_USER = f"{HOME}/.config/approval-telegram-user"  # the owner's Telegram user id, root:mailsend 0640
+BOT_CHAT = f"{HOME}/.config/approval-telegram-chat"  # `<chat id>` or `<chat id>:<default topic id>`, same owner and mode
+THREAD_MAX = 2**31 - 1  # a Telegram message_thread_id is a 32-bit message id; 1 is the General topic
 TELEGRAM_API = "https://api.telegram.org"
 TTL_SECONDS = 540  # under the terminal tool's 600 s limit, so Sera reads EXPIRED, not a killed call
 CARD_LIMIT = 4096  # Telegram's message text limit; a longer card is refused, never cut
@@ -80,6 +84,7 @@ _ACCOUNT = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _DRAFT_ID = re.compile(r"[A-Za-z0-9_-]{3,256}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _BOT_TOKEN = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{20,200}")
+_CHAT = re.compile(r"(-?[0-9]{1,20})(?::([0-9]{1,10}))?")
 
 Key = tuple[str, str, str, str]
 
@@ -99,6 +104,11 @@ def message_key(request: dict) -> tuple[Key | None, str]:
     if not _SHA256.fullmatch(sha256):
         return None, "invalid sha256"
     return (account, draft_id, sender.casefold(), sha256), ""
+
+
+def valid_thread(value: object) -> bool:
+    """A topic id: a real integer (not a bool or a string) from 1 to THREAD_MAX."""
+    return type(value) is int and 1 <= value <= THREAD_MAX
 
 
 # --- the approval card: the broker's own Telegram bot ------------------------------------------
@@ -133,8 +143,15 @@ class Telegram:
         return body.get("result")
 
 
-def approval_bot(token_path: str = BOT_TOKEN, user_path: str = BOT_USER) -> tuple[Telegram, int]:
-    """The bot and the owner's user id; ValueError says what is missing (the operator's host step)."""
+class Bot(NamedTuple):
+    telegram: Telegram
+    user: int  # the only Telegram user whose tap counts
+    chat: int  # where the card is posted: Sera's group
+    thread: int | None  # the group's default topic
+
+
+def approval_bot(token_path: str = BOT_TOKEN, user_path: str = BOT_USER, chat_path: str = BOT_CHAT) -> Bot:
+    """The bot, the owner's user id and the card's chat; ValueError says what is missing (the operator's host step)."""
     fix = "the operator runs scripts/move-mail-credentials.sh --approval-bot on the box"
     try:
         fd = os.open(token_path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -153,7 +170,14 @@ def approval_bot(token_path: str = BOT_TOKEN, user_path: str = BOT_USER) -> tupl
         raise ValueError(f"the owner's Telegram user id {user_path} cannot be read ({exc.strerror}); {fix}") from None
     if not user.isdigit():
         raise ValueError(f"{user_path} must hold the owner's numeric Telegram user id; {fix}")
-    return Telegram(token), int(user)
+    try:
+        chat = _CHAT.fullmatch(Path(chat_path).read_text().strip())
+    except OSError as exc:
+        raise ValueError(f"the approval chat {chat_path} cannot be read ({exc.strerror}); {fix}") from None
+    thread = int(chat[2]) if chat and chat[2] else None
+    if not chat or (thread is not None and not valid_thread(thread)):
+        raise ValueError(f"{chat_path} must hold <chat id> or <chat id>:<topic id>; {fix}")
+    return Bot(Telegram(token), int(user), int(chat[1]), thread)
 
 
 def canonical_sha256(raw: bytes) -> str:
@@ -194,7 +218,7 @@ class Approver:
 
     def __init__(
         self,
-        bot: Callable[[], tuple[Telegram, int]] = approval_bot,
+        bot: Callable[[], Bot] = approval_bot,
         now: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         nonce: Callable[[], str] = lambda: secrets.token_urlsafe(16),
@@ -203,22 +227,23 @@ class Approver:
         self._lock = threading.Lock()
         self._offset = 0  # the next Bot API update id; older updates are never read twice
 
-    def send(self, text: str, run: Callable[[], tuple[int, bytes, bytes]]) -> dict:
-        """Show the card, wait for the tap, run the send on Approve; the reply for the caller."""
+    def send(self, text: str, run: Callable[[], tuple[int, bytes, bytes]], thread: int | None = None) -> dict:
+        """Show the card (in `thread`, else the default topic, of the configured chat), wait for the tap,
+        run the send on Approve; the reply for the caller. Topic 1 is the General topic: no thread id."""
         if not self._lock.acquire(blocking=False):
             return _refuse(BUSY)
         try:
             try:
-                telegram, user = self._bot()
+                telegram, user, chat, default = self._bot()
             except ValueError as exc:
                 return _refuse(str(exc))
             nonce = self._nonce()
             buttons = [[{"text": "Approve", "callback_data": f"approve:{nonce}"},
                         {"text": "Decline", "callback_data": f"decline:{nonce}"}]]
+            topic = thread or default
+            where = {"chat_id": chat, **({"message_thread_id": topic} if topic and topic != 1 else {})}
             try:
-                card = telegram.call(
-                    "sendMessage", {"chat_id": user, "text": text, "reply_markup": {"inline_keyboard": buttons}}
-                )
+                card = telegram.call("sendMessage", {**where, "text": text, "reply_markup": {"inline_keyboard": buttons}})
                 card_id = card["message_id"]  # type: ignore[index]
             except (TelegramError, TypeError, KeyError) as exc:
                 return _refuse(f"the mail approval card could not be shown ({exc}). Nothing was sent.")
@@ -232,7 +257,7 @@ class Approver:
                 reply = _refuse(DECLINED if choice == "decline" else EXPIRED + problem)
                 outcome = "Declined: not sent." if choice == "decline" else "No tap in 9 minutes: not sent."
             try:  # close the card (no buttons left); the reply does not depend on it
-                telegram.call("editMessageText", {"chat_id": user, "message_id": card_id, "text": f"{text}\n\n{outcome}"})
+                telegram.call("editMessageText", {"chat_id": chat, "message_id": card_id, "text": f"{text}\n\n{outcome}"})
             except TelegramError:
                 pass
             return reply
@@ -558,6 +583,9 @@ def handle_request(
     key, error = message_key(request)
     if key is None:
         return _refuse(error)
+    thread = request.get("thread")
+    if thread is not None and not valid_thread(thread):
+        return _refuse(f"thread must be an integer topic id from 1 to {THREAD_MAX}")
     try:
         raw = base64.b64decode(str(request.get("raw_b64") or ""), validate=True)
     except ValueError:
@@ -570,7 +598,7 @@ def handle_request(
         text = card_text(key, raw)
     except ValueError as exc:
         return _refuse(str(exc))
-    return approver.send(text, lambda: send(key, raw))
+    return approver.send(text, lambda: send(key, raw), thread)
 
 
 class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

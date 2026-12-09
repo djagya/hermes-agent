@@ -36,6 +36,7 @@ _spec.loader.exec_module(broker)
 
 SHA = "a" * 64
 USER = 4242  # a made-up Telegram user id: the owner's, as the broker config holds it
+CHAT = -1001234567890  # a made-up Telegram group id: Sera's group, as the broker config holds it
 TOKEN = "123456:" + "T" * 35  # a made-up bot token
 
 
@@ -124,9 +125,11 @@ class FakeBot:
         return [params["text"] for method, params in self.calls if method == "answerCallbackQuery"]
 
 
-def _approver(bot: FakeBot, clock: Clock) -> broker.Approver:
+def _approver(bot: FakeBot, clock: Clock, thread: int | None = None) -> broker.Approver:
     nonces = iter(f"nonce{n}" for n in range(1, 100))
-    return broker.Approver(bot=lambda: (bot, USER), now=clock, sleep=clock.sleep, nonce=lambda: next(nonces))
+    return broker.Approver(
+        bot=lambda: broker.Bot(bot, USER, CHAT, thread), now=clock, sleep=clock.sleep, nonce=lambda: next(nonces)
+    )
 
 
 def _send(approver, sender, raw: bytes = RAW, **changes):
@@ -147,7 +150,7 @@ def test_approve_sends_that_message_once_and_closes_the_card():
     assert base64.b64decode(reply["stdout"]) == b"sent M999\n"
     assert sender.calls == [(KEY, RAW)]
     method, card = bot.calls[0]
-    assert method == "sendMessage" and card["chat_id"] == USER
+    assert method == "sendMessage" and card["chat_id"] == CHAT and "message_thread_id" not in card
     assert card["reply_markup"] == {"inline_keyboard": [[
         {"text": "Approve", "callback_data": "approve:nonce1"}, {"text": "Decline", "callback_data": "decline:nonce1"}]]}
     assert bot.answers() == ["Sending."]
@@ -238,7 +241,7 @@ def test_a_hung_connector_is_bounded_and_ends_in_no_send():
         raise TimeoutError("timed out")
 
     clock = Clock()
-    approver = broker.Approver(bot=lambda: (broker.Telegram(TOKEN, opener=hang), USER), now=clock, sleep=clock.sleep)
+    approver = broker.Approver(bot=lambda: broker.Bot(broker.Telegram(TOKEN, opener=hang), USER, CHAT, None), now=clock, sleep=clock.sleep)
     sender = Sender()
     reply = _send(approver, sender)
     assert reply["error"] == broker.EXPIRED + " The approval bot could not reach Telegram (getUpdates: TimeoutError)."
@@ -285,18 +288,86 @@ def test_a_telegram_error_names_the_call_never_the_token(answer, error):
     assert str(raised.value) == error and TOKEN not in str(raised.value)
 
 
-def _bot_files(tmp_path: Path, token: str = TOKEN, mode: int = 0o600, user: str | None = "4242\n"):
-    token_file, user_file = tmp_path / "approval-bot.token", tmp_path / "approval-telegram-user"
+def _bot_files(
+    tmp_path: Path, token: str = TOKEN, mode: int = 0o600, user: str | None = "4242\n", chat: str | None = "-1001234567890\n"
+):
+    token_file, user_file, chat_file = (
+        tmp_path / "approval-bot.token", tmp_path / "approval-telegram-user", tmp_path / "approval-telegram-chat")
     token_file.write_text(token + "\n")
     token_file.chmod(mode)
     if user is not None:
         user_file.write_text(user)
-    return str(token_file), str(user_file)
+    if chat is not None:
+        chat_file.write_text(chat)
+    return str(token_file), str(user_file), str(chat_file)
 
 
-def test_the_approval_bot_reads_mailsends_own_token_and_the_owners_user_id(tmp_path):
-    telegram, user = broker.approval_bot(*_bot_files(tmp_path))
-    assert isinstance(telegram, broker.Telegram) and user == USER
+def test_the_approval_bot_reads_mailsends_own_token_the_owners_user_id_and_the_chat(tmp_path):
+    telegram, user, chat, thread = broker.approval_bot(*_bot_files(tmp_path))
+    assert isinstance(telegram, broker.Telegram) and (user, chat, thread) == (USER, CHAT, None)
+
+
+@pytest.mark.parametrize("line,expected", [("-1001234567890:77", (CHAT, 77)), ("-1001234567890:1", (CHAT, 1)), ("555", (555, None))])
+def test_the_chat_file_holds_a_chat_id_and_optionally_a_default_topic(tmp_path, line, expected):
+    _, _, chat, thread = broker.approval_bot(*_bot_files(tmp_path, chat=line + "\n"))
+    assert (chat, thread) == expected
+
+
+@pytest.mark.parametrize("line", ["", "group", "-100:", ":5", "-100:0", "-100:abc", "-100:2147483648", "-100:5:6", "- 100", "1.5"])
+def test_a_malformed_chat_file_refuses_the_send(tmp_path, line):
+    files = _bot_files(tmp_path, chat=line + "\n")
+    reply = _send(broker.Approver(bot=lambda: broker.approval_bot(*files)), Sender())
+    assert reply["ok"] is False and "approval-telegram-chat must hold <chat id> or <chat id>:<topic id>" in reply["error"]
+
+
+def test_a_missing_chat_file_refuses_before_any_card(tmp_path):
+    files = _bot_files(tmp_path, chat=None)
+    sender = Sender()
+    reply = _send(broker.Approver(bot=lambda: broker.approval_bot(*files)), sender)
+    assert reply["ok"] is False and "approval-telegram-chat cannot be read" in reply["error"]
+    assert "move-mail-credentials.sh --approval-bot" in reply["error"] and sender.calls == []  # no bot, so no card
+
+
+def test_the_card_goes_to_the_configured_chat_and_thread():
+    clock = Clock()
+    bot = FakeBot(clock, [(3, [("approve", USER, "card")])])
+    reply = _send(_approver(bot, clock, thread=77), sender := Sender())
+    assert reply["ok"] and sender.calls == [(KEY, RAW)]
+    (method, card), (_, closed) = bot.calls[0], bot.calls[-1]
+    assert method == "sendMessage" and (card["chat_id"], card["message_thread_id"]) == (CHAT, 77)
+    assert closed["chat_id"] == CHAT and closed["message_id"] == 7
+
+
+@pytest.mark.parametrize("default,asked,topic", [(77, 5, 5), (None, 5, 5), (77, 1, None), (77, None, 77), (None, None, None)])
+def test_a_request_thread_is_used_in_the_configured_chat_only(default, asked, topic):
+    """The request names a topic, never a chat: whatever it carries, chat_id stays the configured group."""
+    clock = Clock()
+    bot = FakeBot(clock, [(3, [("approve", USER, "card")])])
+    extra = {} if asked is None else {"thread": asked, "chat_id": 999, "chat": 999}
+    assert _send(_approver(bot, clock, thread=default), Sender(), **extra)["ok"]
+    card = bot.calls[0][1]
+    assert card["chat_id"] == CHAT and card.get("message_thread_id") == topic
+
+
+@pytest.mark.parametrize("thread", ["5", 5.0, True, 0, -3, 2**31, [5], {"id": 5}])
+def test_a_non_integer_thread_is_refused(thread):
+    """Also a thread outside 1..2**31-1: refused before any card, nothing sent."""
+    clock = Clock()
+    bot = FakeBot(clock, [(3, [("approve", USER, "card")])])
+    sender = Sender()
+    reply = _send(_approver(bot, clock), sender, thread=thread)
+    assert reply["ok"] is False and "thread must be an integer topic id" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
+
+
+def test_another_group_members_tap_is_refused_and_the_card_stays_open():
+    """In a group anyone can press the buttons: only the owner's user id counts, and a member's tap
+    on this card's own nonce neither sends nor closes it."""
+    _, bot, approver, sender = _setup([(3, [("approve", 999, "card"), ("decline", 999, "card")]), (3, [("approve", USER, "card")])])
+    assert _send(approver, sender)["ok"]
+    assert sender.calls == [(KEY, RAW)]
+    assert bot.answers() == ["This card is closed or not yours."] * 2 + ["Sending."]
+    assert bot.methods().count("sendMessage") == 1 and bot.methods()[-1] == "editMessageText"  # one card, closed last
 
 
 @pytest.mark.parametrize(
@@ -312,7 +383,7 @@ def test_the_approval_bot_reads_mailsends_own_token_and_the_owners_user_id(tmp_p
     ],
 )
 def test_a_token_missing_or_with_the_wrong_mode_refuses_the_send_and_says_so(tmp_path, change, error):
-    token_file, user_file = _bot_files(
+    token_file, user_file, chat_file = _bot_files(
         tmp_path,
         token="not-a-token" if change == "not a token" else TOKEN,
         mode={"0640": 0o640, "0604": 0o604}.get(change, 0o600),
@@ -324,7 +395,7 @@ def test_a_token_missing_or_with_the_wrong_mode_refuses_the_send_and_says_so(tmp
         os.rename(token_file, token_file + ".real")
         os.symlink(token_file + ".real", token_file)
     sender = Sender()
-    approver = broker.Approver(bot=lambda: broker.approval_bot(token_file, user_file))
+    approver = broker.Approver(bot=lambda: broker.approval_bot(token_file, user_file, chat_file))
     reply = _send(approver, sender)
     assert reply["ok"] is False and error in reply["error"]
     assert "move-mail-credentials.sh --approval-bot" in reply["error"] and TOKEN not in reply["error"]
@@ -1017,3 +1088,30 @@ def test_jmap_secret_takes_a_0600_regular_file_and_refuses_anything_else(monkeyp
             guard.jmap_secret({"secret_file": str(path)})
         assert done.value.code == 64, name
         assert "missing, symlinked, or too permissive" in capsys.readouterr().err, name
+
+
+@pytest.mark.parametrize(
+    "env,thread",
+    [
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "17585"}, 17585),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": ""}, None),
+        ({"HERMES_SESSION_PLATFORM": "telegram"}, None),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "abc"}, None),
+        ({"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "-5"}, None),
+        ({"HERMES_SESSION_PLATFORM": "discord", "HERMES_SESSION_THREAD_ID": "17585"}, None),
+        ({"HERMES_SESSION_THREAD_ID": "17585"}, None),
+    ],
+)
+def test_the_guard_names_the_telegram_topic_of_the_turn_and_nothing_else(monkeypatch, tmp_path, env, thread):
+    guard = _guard_module(monkeypatch, broker_user=False)
+    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {"HIMALAYA_APPROVED_DRAFT_ID": "M123abc", "HIMALAYA_APPROVED_FROM": "owner@example.com",
+                        "HIMALAYA_APPROVED_MESSAGE_SHA256": SHA, **env}.items():
+        monkeypatch.setenv(name, value)
+    eml = tmp_path / "m.eml"
+    eml.write_bytes(RAW)
+    seen: list[dict] = []
+    monkeypatch.setattr(guard, "broker_call", lambda request, fds, unavailable: seen.append(request) or {"exit": 0})
+    assert guard.broker_send(["-a", "fastmail", "message", "send", "--", str(eml)]) == 0
+    assert seen[0].get("thread") == thread and ("thread" in seen[0]) == (thread is not None)
