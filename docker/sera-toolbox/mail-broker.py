@@ -77,6 +77,7 @@ EXPIRED = (
     "no tap on the mail approval card within 9 minutes. Nothing was sent; a new send "
     "shows a new card."
 )
+SENDING = "an approved email is being sent; try again once it is out. Nothing was changed."
 BUSY = (
     "another email is waiting for the owner's tap on the mail approval card; send this one "
     "after that card is answered. Nothing was sent."
@@ -87,6 +88,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _BOT_TOKEN = re.compile(r"[0-9]{1,20}:[A-Za-z0-9_-]{20,200}")
 _CHAT = re.compile(r"(-?[0-9]{1,20})(?::([0-9]{1,10}))?")
 
+ADDRESS_HEADERS = ("From", "To", "Cc", "Bcc", "Reply-To")
 Key = tuple[str, str, str, str]
 
 
@@ -191,19 +193,36 @@ def _one_line(value: str) -> str:
     return "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in value)
 
 
+def _files(part, nested: bool = False) -> list[str]:
+    """Every part that goes out as a file, by name or `(unnamed <type>)`. Only a body text part is no file; what
+    sits inside an attached message (`nested`) counts as files, its text too."""
+    kind = part.get_content_type()
+    if kind.startswith("multipart/"):
+        return [name for sub in part.iter_parts() for name in _files(sub, nested)]
+    name = part.get_filename()
+    body = not nested and kind in {"text/plain", "text/html"} and not name and part.get_content_disposition() != "attachment"
+    inner = [n for sub in part.iter_parts() for n in _files(sub, True)] if part.is_multipart() else []
+    return ([] if body else [str(name or f"(unnamed {kind})")]) + inner
+
+
 def card_text(key: Key, raw: bytes) -> str:
     """What the owner approves: the message as the provider will get it (ValueError: unreadable headers)."""
     account, draft_id, _, sha256 = key
     try:
         message = BytesParser(policy=email_policy).parsebytes(raw)
         repeated = [name for name in ("From", "To", "Cc", "Bcc", "Subject") if len(message.get_all(name) or []) > 1]
+        # an address list the card cannot show whole (`a@x; b@y`, `a@x b@y` read as `a@x, <>`) hides recipients
+        unclear = [name for name in ADDRESS_HEADERS for header in message.get_all(name) or []
+                   if header.defects or any(not (a.username and a.domain) for a in header.addresses)]
         # one card line per header: a decoded line break or control character must not fake another line
         headers = {name: _one_line(str(message.get(name) or "")) for name in ("From", "To", "Cc", "Bcc", "Subject")}
-        attachments = [_one_line(str(part.get_filename())) for part in message.iter_attachments() if part.get_filename()]
+        attachments = [_one_line(name) for name in _files(message)]
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
     if message.defects:  # a junk line in the header block can hide the headers after it from the card
         raise ValueError(f"the message has a defect ({type(message.defects[0]).__name__}); nothing was sent")
+    if unclear:
+        raise ValueError(f"the {unclear[0]} header is not an address list the card can show whole; nothing was sent")
     if repeated:  # the card would show only the first of them
         raise ValueError(f"the message has more than one {repeated[0]} header; nothing was sent")
     lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 9 minutes.", "",
@@ -229,6 +248,8 @@ class Approver:
     ):
         self._bot, self._now, self._sleep, self._nonce = bot, now, sleep, nonce
         self._lock = threading.Lock()
+        # held from the tap through the guard's send and its after-send check: a draft write waits for it
+        self.sending = threading.Lock()
         self._offset = 0  # the next Bot API update id; older updates are never read twice
 
     def send(
@@ -256,7 +277,8 @@ class Approver:
                 return _refuse(f"the mail approval card could not be shown ({exc}). Nothing was sent.")
             choice, problem = self._wait(telegram, user, nonce, self._now() + TTL_SECONDS)
             if choice == "approve":
-                code, out, err = run()
+                with self.sending:
+                    code, out, err = run()
                 reply = {"ok": code == 0, "exit": code,
                          "stdout": base64.b64encode(out).decode(), "stderr": base64.b64encode(err).decode()}
                 outcome = "Approved: sent." if code == 0 else f"Approved, but the send failed (exit {code})."
@@ -541,9 +563,10 @@ def run_request(request: dict, fd_count: int) -> tuple[tuple[str, ...], list[str
 
 
 def handle_run(
-    request: dict, fds: list[int], run: Callable[[list[str], list[int], Path, bool], int],
+    request: dict, fds: list[int], run: Callable[[list[str], list[int], Path, bool], int], sending: threading.Lock,
 ) -> dict:
-    """Run one read or draft write as mailsend; the caller's fds are closed by the caller."""
+    """Run one read or draft write as mailsend; the caller's fds are closed by the caller. A write waits for
+    an approved send in flight (`sending`): a draft swapped between the guard's check and the send would go out."""
     try:
         command, options, positionals, names = run_request(request, len(fds))
         if any(not stat.S_ISREG(os.fstat(fd).st_mode) for fd in fds[3:]):
@@ -565,7 +588,14 @@ def handle_run(
             if request.get("output") is True:
                 options.append(f"--output={out / 'attachment'}")
             argv = [*command, *options, *(["--", *positionals] if positionals else [])]
-            code = run(argv, fds[:3], out, request.get("write_approved") is True)
+            write = request.get("write_approved") is True
+            if write and not sending.acquire(timeout=SEND_TIMEOUT_SECONDS):
+                return _refuse(SENDING)
+            try:
+                code = run(argv, fds[:3], out, write)
+            finally:
+                if write:
+                    sending.release()
             written = [
                 {"name": p.name, "b64": base64.b64encode(p.read_bytes()).decode()}
                 for p in sorted(out.iterdir())
@@ -602,6 +632,8 @@ def handle_request(
         return _refuse("send needs the message bytes as base64")
     if not raw:
         return _refuse("send needs the message bytes as base64")
+    if re.search(rb"\r(?!\n)", raw):  # a bare CR ends a header block for some readers, not for the card's parser
+        return _refuse("the message has a carriage return without a line feed. Nothing was sent.")
     if canonical_sha256(raw) != key[3]:
         return _refuse("the message bytes do not match HIMALAYA_APPROVED_MESSAGE_SHA256. Nothing was sent.")
     try:
@@ -650,7 +682,7 @@ class _Handler(socketserver.BaseRequestHandler):
             reply = _refuse(f"bad request: {exc}")
         else:
             if isinstance(request, dict) and request.get("op") == "run":
-                reply = handle_run(request, fds, self.server.run)
+                reply = handle_run(request, fds, self.server.run, self.server.approver.sending)
             else:
                 reply = handle_request(request, self.server.approver, self.server.send)
         finally:

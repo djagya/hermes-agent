@@ -510,6 +510,65 @@ def test_format_characters_in_a_display_name_become_spaces_on_the_card():
     assert "\u202e" not in text and "\u200b" not in text
 
 
+@pytest.mark.parametrize("to", ["good@x.com; evil@y.com", "good@x.com evil@y.com", "good@x.com, <>", "Bob"])
+@pytest.mark.parametrize("header", ["To", "Cc", "Bcc", "From", "Reply-To"])
+def test_card_refuses_a_malformed_address_list(header, to):
+    """Both shapes used to render as `good@x.com, <>` while the provider reads two recipients."""
+    lines = {"From": "owner@example.com", "To": "a@example.com", "Subject": "Hi"}
+    lines[header] = to
+    raw = ("\n".join(f"{name}: {value}" for name, value in lines.items()) + "\n\nbody\n").encode()
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    reply = _send(approver, sender, raw, sha256=_digest(raw))
+    assert reply["ok"] is False and f"the {header} header is not an address list" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
+
+
+def test_card_shows_a_group_address_and_every_member():
+    raw = _raw(To="team: a@example.com, B <b@example.com>;", Subject="Hi")
+    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    assert "To: team: a@example.com, B <b@example.com>;" in text.splitlines()
+
+
+def test_card_lists_nested_and_unnamed_attachments():
+    inner = EmailMessage()
+    inner["Subject"] = "forwarded"
+    inner.set_content("inner text")
+    inner.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="inside-forward.pdf")
+    box = EmailMessage()
+    box.set_content("nested text")
+    box.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="nested.pdf")
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = "owner@example.com", "person@example.com", "Hi"
+    msg.set_content("body")
+    msg.add_attachment(inner)  # message/rfc822
+    msg.attach(box)  # multipart/mixed inside the mixed
+    msg.add_attachment(b"PK", maintype="application", subtype="zip")  # no name
+    raw = msg.as_bytes()
+    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    line = next(line for line in text.splitlines() if line.startswith("Attachments: "))
+    for shown in ["inside-forward.pdf", "nested.pdf", "(unnamed application/zip)", "(unnamed message/rfc822)"]:
+        assert shown in line
+    assert "Attachments: none" not in text
+
+
+def test_card_does_not_list_the_body_as_an_attachment():
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = "owner@example.com", "person@example.com", "Hi"
+    msg.set_content("plain")
+    msg.add_alternative("<p>html</p>", subtype="html")
+    raw = msg.as_bytes()
+    assert "Attachments: none" in broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+
+
+@pytest.mark.parametrize("raw", [b"From: owner@example.com\nTo: a@example.com\rBcc: hidden@example.com\nSubject: Hi\n\nbody\n",
+                                 b"From: owner@example.com\nTo: a@example.com\nSubject: Hi\n\nbody\rmore\n"])
+def test_a_bare_cr_in_the_message_is_refused_with_no_card(raw):
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    reply = _send(approver, sender, raw, sha256=_digest(raw))
+    assert reply["ok"] is False and "carriage return without a line feed" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
+
+
 @pytest.mark.parametrize("header", ["To", "Cc", "Bcc", "Subject", "From"])
 def test_a_message_with_a_repeated_address_header_is_refused_with_no_card(header):
     lines = ["From: owner@example.com", "To: a@example.com", "Subject: Hi", f"{header}: b@example.com",
@@ -684,7 +743,7 @@ class Runner:
 
 def _run(command, argv, runner, fds=(0, 1, 2), **fields) -> dict:
     request = {"op": "run", "command": list(command), "argv": list(argv), **fields}
-    return broker.handle_run(request, list(fds), runner)
+    return broker.handle_run(request, list(fds), runner, threading.Lock())
 
 
 GET = ("gmail", "attachments", "get")
@@ -851,8 +910,57 @@ def test_an_attachment_that_is_not_a_regular_file_is_refused():
     ],
 )
 def test_malformed_run_requests_are_refused(request_, fd_count, error):
-    reply = broker.handle_run({"op": "run", **request_}, [0] * fd_count, Runner(fail=True))
+    reply = broker.handle_run({"op": "run", **request_}, [0] * fd_count, Runner(fail=True), threading.Lock())
     assert reply["ok"] is False and error in reply["error"]
+
+
+def test_a_draft_write_waits_for_an_approved_send_in_flight():
+    """A Gmail draft updated between the guard's check and drafts/send would go out unreviewed."""
+    _, _, approver, _ = _setup([(3, [("approve", USER, "card")])])
+    inside, release, order = threading.Event(), threading.Event(), []
+
+    def slow_send(key, raw):
+        order.append("send start")
+        inside.set()
+        assert release.wait(5)
+        order.append("send end")
+        return 0, b"sent\n", b""
+
+    def write(argv, stdio, cwd, write_approved):
+        order.append("write")
+        return 0
+
+    sender = threading.Thread(target=_send, args=(approver, slow_send))
+    sender.start()
+    assert inside.wait(5)
+    request = {"op": "run", "command": ["gmail", "drafts", "update"], "argv": ["D123"], "write_approved": True}
+    writer = threading.Thread(target=broker.handle_run, args=(request, [0, 1, 2], write, approver.sending))
+    writer.start()
+    writer.join(0.3)  # real time on purpose: the question is whether the thread is blocked
+    assert writer.is_alive() and order == ["send start"]
+    release.set()
+    sender.join(5)
+    writer.join(5)
+    assert order == ["send start", "send end", "write"]
+
+
+def test_a_read_and_a_write_without_the_flag_do_not_wait_for_a_send():
+    lock = threading.Lock()
+    lock.acquire()  # an approved send is in flight
+    runner = Runner()
+    assert _run(("envelope", "list"), [], runner)["ok"]  # a read: no lock
+    assert broker.handle_run({"op": "run", "command": ["flag", "add"], "argv": ["--flag", "seen", "1"]}, [0, 1, 2],
+                             runner, lock)["ok"]  # no write flag: the guard refuses it anyway
+
+
+def test_a_draft_write_that_waits_too_long_is_refused_and_does_not_run(monkeypatch):
+    monkeypatch.setattr(broker, "SEND_TIMEOUT_SECONDS", 0)
+    lock = threading.Lock()
+    lock.acquire()
+    request = {"op": "run", "command": ["gmail", "drafts", "update"], "argv": ["D123"], "write_approved": True}
+    reply = broker.handle_run(request, [0, 1, 2], Runner(fail=True), lock)
+    assert reply["ok"] is False and reply["error"] == broker.SENDING
+    assert lock.locked()  # the writer never held it, so it did not release the sender's
 
 
 def test_a_read_runs_on_the_callers_stdio_without_any_approval():
