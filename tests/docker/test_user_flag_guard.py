@@ -79,4 +79,4 @@ def test_user_bundle_lives_in_user_bundles_d(built_image: str, container_name: s
     assert r.returncode == 0, (
         f"s6-rc.d/user exists or user bundle missing: {r.stdout} {r.stderr[-500:]}"
     )
-    assert sorted(r.stdout.split()) == ["dashboard", "main-hermes", "profile-gateways"]
+    assert sorted(r.stdout.split()) == ["dashboard", "mail-broker", "main-hermes", "profile-gateways"]
