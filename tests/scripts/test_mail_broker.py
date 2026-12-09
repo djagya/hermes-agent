@@ -498,7 +498,7 @@ def test_a_junk_line_in_the_headers_cannot_hide_the_bcc_from_the_card():
     raw = b"From: owner@example.com\nTo: a@example.com\njunk line\nBcc: secret@example.com\nSubject: Hi\n\nbody\n"
     _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
     reply = _send(approver, sender, raw, sha256=_digest(raw))
-    assert reply["ok"] is False and "headers have a defect" in reply["error"]
+    assert reply["ok"] is False and "message has a defect" in reply["error"]
     assert bot.calls == [] and sender.calls == []
 
 

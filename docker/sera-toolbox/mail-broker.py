@@ -203,7 +203,7 @@ def card_text(key: Key, raw: bytes) -> str:
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
     if message.defects:  # a junk line in the header block can hide the headers after it from the card
-        raise ValueError(f"the message headers have a defect ({type(message.defects[0]).__name__}); nothing was sent")
+        raise ValueError(f"the message has a defect ({type(message.defects[0]).__name__}); nothing was sent")
     if repeated:  # the card would show only the first of them
         raise ValueError(f"the message has more than one {repeated[0]} header; nothing was sent")
     lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 9 minutes.", "",
