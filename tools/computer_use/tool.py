@@ -315,6 +315,18 @@ class _NoopBackend(ComputerUseBackend):  # pragma: no cover
     focus_app = _noop_stub("focus_app", "app", "raise_window")
 
 # ── Dispatch ────────────────────────────────────────────────────────────────
+def _capture_refusal() -> Optional[str]:
+    """The refusal for any capture of the screen: a card-filled payment page, or a customer PIN just filled by
+    browser_vault set_pin (it may be on screen as pixels)."""
+    from agent.redact_vault import browser_task_holds_pin
+    from tools.browser_payment_privacy import payment_session_sensitive, screenshot_refusal
+    if payment_session_sensitive(None):
+        return json.dumps(screenshot_refusal())
+    if browser_task_holds_pin():
+        from tools.browser_use_cli import _PIN_SCREENSHOT_NOTE
+        return json.dumps({"success": False, "error_type": "pin_screenshot_blocked", "error": _PIN_SCREENSHOT_NOTE})
+    return None
+
 def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     """Main entry point (tools.registry): a JSON string (text-only) or a dict marked `_multimodal`. Order: hard
     blocks (_reject_unsafe) -> approval scopes (destructive action, then 'bring_to_front' — persistent focus is a
@@ -323,9 +335,14 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     if not action:
         return json.dumps({"error": "missing `action`"})
     if action == "capture" or args.get("capture_after"):
-        from tools.browser_payment_privacy import payment_session_sensitive, screenshot_refusal
-        if payment_session_sensitive(None):
-            return json.dumps(screenshot_refusal())
+        if (refused := _capture_refusal()) is not None:
+            if action == "capture":
+                return refused
+            reply = json.loads(refused)  # the action itself never ran: say so, or a click reads as done
+            reply["action_performed"] = False
+            reply["error"] = (f"The {action} was NOT performed, because capture_after asks for a screenshot that is "
+                              f"blocked right now. Retry the {action} without capture_after. {reply.get('error', '')}")
+            return json.dumps(reply)
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
     from tools.bot_desktop import lease as _bd_lease
@@ -701,9 +718,8 @@ def _capture_digest(cap: CaptureResult) -> str:
 
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
                       session_id: Optional[str] = None) -> Any:
-    from tools.browser_payment_privacy import payment_session_sensitive, screenshot_refusal
-    if payment_session_sensitive(None):
-        return json.dumps(screenshot_refusal())
+    if (refused := _capture_refusal()) is not None:
+        return refused
     v = _capture_view(cap, max_elements)
     lines = _capture_summary_lines(v)
     summary, extra = "\n".join(lines), None  # multimodal/aux paths use this; text paths append notes and rebuild

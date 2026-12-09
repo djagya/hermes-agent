@@ -56,3 +56,16 @@ def test_primary_run_and_silent_fallback_run_are_untouched(tmp_path):
     # [SILENT] keeps its whole-response contract so the delivery stays suppressed.
     _s, final, _e, _k = _run(tmp_path, response="[SILENT]", primary_fails=True)
     assert final == "[SILENT]"
+
+
+def test_operator_only_answer_under_a_fallback_notice_delivers_nothing(tmp_path):
+    """The notice rides only with visible text: an OPERATOR-only answer stays as it is, so delivery
+    strips it to nothing instead of sending the bare switch notice."""
+    from cron.scheduler import _compose_run_delivery
+
+    response = "OPERATOR: Gmail login expired"
+    _s, final, _e, _k = _run(tmp_path, response=response, primary_fails=True)
+    assert final == response
+    content, *_ = _compose_run_delivery(
+        dict(_JOB), success=True, error=None, final_response=final, output_file=None)
+    assert content == ""

@@ -17,7 +17,14 @@ dlz: the scrub depends on who reads the text (``audience``, :func:`redact_regist
   number: every run of L or more, spaced or dashed groups counted together), and the output is the same
   whatever the value is. A pure-digit login secret masks for ``LOGIN_MASK_S`` after its registration (a
   one-time code for its TTL), then leaves the length classes. A pure-digit value the model supplied itself
-  is never registered (it knows it; masking it would answer "does my guess equal the PIN?").
+  is never registered (it knows it; masking it would answer "does my guess equal the PIN?"). No pure-digit
+  value is ever masked where it matches, in any audience, at any age.
+* ``browser`` only: a browser task that filled a customer PIN the site keeps (:func:`mask_browser_task_digits`)
+  masks every digit run of that length outside a currency amount (the released card window's rule) in its own
+  browser results until :func:`forget_browser_task` (``cleanup_browser``; a restart empties it). A browser result
+  declares its task (:func:`for_browser_task`, the browser tools' registry handlers); one that declares none is
+  masked by every such task of the profile. Until that cleanup, and for every task of the profile for
+  ``LOGIN_MASK_S`` after the fill, screenshots come back without the image (:func:`browser_task_holds_pin`).
 * ``log`` (log files, not model-visible): every non-digit value is replaced exactly; a pure-digit value is
   length-masked during its window and then not scrubbed at all (an exact scrub of a PIN would let logs answer
   "is it 4711?"); the card windows still mask by length.
@@ -42,6 +49,7 @@ back (:func:`withdraw_card_window`): the card never left the process, so the win
 
 import contextlib
 import contextvars
+import functools
 import itertools
 import json
 import re
@@ -52,6 +60,8 @@ _VAULT_REDACTION_MAX_PER_PROFILE = 64
 _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: _Entry}
 _CARD_WINDOWS: dict = {}  # profile home → ordered {window key: [digit lengths, holder words, released]}
 _CARD_GENERATIONS: dict = {}  # profile home → {window key: generation}
+_TASK_DIGITS: dict = {}  # profile home → {browser task: digit lengths its browser results mask (a customer PIN's)}
+_PIN_SHOTS_UNTIL: dict = {}  # profile home → monotonic time until which no task's screenshots show a filled PIN
 # profile home → {window key: (identity of its last open, generation that open reached, the window before it or None)}
 _CARD_UNDO: dict = {}
 _OPEN_IDS = itertools.count(1)  # process-global, never reused: a stale withdraw can never match a newer open
@@ -74,6 +84,7 @@ _GROUPED = re.compile(r"(?<!\d)\d+(?:[ .-]\d+)+")  # lookbehind: linear on a lon
 # window leaves readable there: a decimal amount (two decimals after a comma or dot, thousands grouped), or digits
 # next to a currency sign or ISO code.
 _BROWSER_SLOT: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_slot", default=None)
+_BROWSER_TASK: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_task", default=None)
 _CURRENCY = (r"(?:[€$£¥₹₣]|\b(?:EUR|USD|GBP|CHF|CAD|AUD|NZD|JPY|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|TRY|SGD|HKD|"
              r"Fr|SFr)\b)")
 _NUMBER = r"\d{1,3}(?:[.,'\u00a0\u202f ]\d{3})*"
@@ -157,6 +168,50 @@ def clear_vault_redaction_values() -> None:
         _VAULT_REDACTION_VALUES.pop(_vault_scope(), None)
         _CARD_WINDOWS.pop(_vault_scope(), None)
         _CARD_UNDO.pop(_vault_scope(), None)
+        _TASK_DIGITS.pop(_vault_scope(), None)
+        _PIN_SHOTS_UNTIL.pop(_vault_scope(), None)
+
+
+def mask_browser_task_digits(task, length: int) -> None:
+    """Browser ``task`` filled a customer PIN of ``length`` digits that the site keeps: its browser results mask every
+    digit run of that length (outside a currency amount) until :func:`forget_browser_task`, and the profile's
+    screenshots are withheld for ``LOGIN_MASK_S`` (:func:`browser_task_holds_pin`). The value is not kept."""
+    with _VAULT_REDACTION_LOCK:
+        _PIN_SHOTS_UNTIL[_vault_scope()] = time.monotonic() + LOGIN_MASK_S
+        tasks = _TASK_DIGITS.setdefault(_vault_scope(), {})
+        tasks[str(task or "default")] = tasks.get(str(task or "default"), frozenset()) | {int(length)}
+
+
+def browser_task_holds_pin(task=None) -> bool:
+    """Screenshots of browser ``task`` are withheld from the model (a page may show a PIN as pixels, which no text mask
+    reaches): ``task`` filled a customer PIN (:func:`mask_browser_task_digits`) and has had no browser cleanup since, OR
+    any task of this profile filled one within the last ``LOGIN_MASK_S`` (the headless per-turn cleanup ends a task's
+    mask while the PIN may still be on the page, and the next turn is another task). ``task=None`` asks about any
+    task (a capture that belongs to no browser task, such as the desktop's)."""
+    with _VAULT_REDACTION_LOCK:
+        scope = _vault_scope()
+        tasks = _TASK_DIGITS.get(scope) or {}
+        return ((bool(tasks) if task is None else str(task) in tasks)
+                or _PIN_SHOTS_UNTIL.get(scope, 0.0) > time.monotonic())
+
+
+def forget_browser_task(task) -> None:
+    """Browser ``task``'s sessions closed (``cleanup_browser``): its results no longer mask a PIN's length."""
+    with _VAULT_REDACTION_LOCK:
+        (_TASK_DIGITS.get(_vault_scope()) or {}).pop(str(task or "default"), None)
+
+
+def for_browser_task(handler):
+    """A browser tool's registry handler whose results are scrubbed as its task's own (the ``task_id`` keyword,
+    ``"default"`` without one, as ``cleanup_browser`` names it)."""
+    @functools.wraps(handler)
+    def run(args, **kw):
+        token = _BROWSER_TASK.set(str(kw.get("task_id") or "default"))
+        try:
+            return handler(args, **kw)
+        finally:
+            _BROWSER_TASK.reset(token)
+    return run
 
 
 def _bump(scope: str, key: str) -> int:
@@ -344,6 +399,9 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
         bucket = _live(scope)
         windows = [w for key, w in (_CARD_WINDOWS.get(scope) or {}).items()
                    if not w[2] or _released_applies(key, audience)]
+        tasks, task = _TASK_DIGITS.get(scope) or {}, _BROWSER_TASK.get()
+        pin_lengths = (frozenset().union(*tasks.values()) if task is None else tasks.get(task, frozenset())
+                       ) if audience == "browser" else frozenset()
     for value in sorted(bucket, key=len, reverse=True):  # longest first: a substring never shadows its superstring
         if not _ALL_DIGITS.fullmatch(value) and value in text:
             text = text.replace(value, PLACEHOLDER)
@@ -358,7 +416,7 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
     lengths |= {len(v) for v, e in bucket.items() if e.mask_until > now and _ALL_DIGITS.fullmatch(v)}
     # dlz (D-0367 b): a released window in a browser result: its CVC length spares currency amounts
     narrowed = {n for digit_lengths, _names, released in windows if released and audience != "log" and declared
-                for n in digit_lengths}
+                for n in digit_lengths} | pin_lengths  # a PIN-filling task's browser results: the same rule
     lengths_all = lengths | narrowed
     if lengths_all:
         short = {n for n in lengths if n < _LONG}

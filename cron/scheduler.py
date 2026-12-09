@@ -699,6 +699,18 @@ def _is_cron_silence_response(text: str) -> bool:
 
     return is_autonomous_silence_response(text)
 
+# An ``OPERATOR: <fault>`` line is for the operator's failure watch (read from the saved output),
+# not for the chat. Markdown list/emphasis marks around the word are tolerated, as the
+# watch's own reader does (scripts/pylib/monolith/cron_watch.py).
+_OPERATOR_LINE = re.compile(r"^[ \t*_`-]*OPERATOR\b[*_`]*:.*(?:\n|\Z)", re.MULTILINE)
+
+
+def _without_operator_lines(text: str) -> str:
+    """The text to deliver: *text* minus its ``OPERATOR:`` lines (the saved output keeps them)."""
+    stripped = _OPERATOR_LINE.sub("", text)
+    return stripped.strip() if stripped != text else text
+
+
 # Persistent pool for parallel cron jobs: tick() submits and returns; long jobs never block it.
 # Keyed by profile home: one host gateway multiplexes every profile, and ``max_parallel_jobs`` is a
 # per-profile config key — a single process-global pool is sized by whichever profile ticked first
@@ -2810,7 +2822,8 @@ def run_job(
             job, job_id, job_name, prompt, result, final_response, _audit)
         if budget_failure is not None:
             return budget_failure
-        if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
+        visible = _without_operator_lines(final_response)  # what delivery will show (saved output keeps all)
+        if (setup.fallback_notice and visible.strip() and not _is_cron_silence_response(visible)
                 and _cron_failure_marker_error(final_response) is None):
             # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
             # agent-declared failure marker keep their first-line/whole-response contract.
@@ -3192,7 +3205,9 @@ def _compose_run_delivery(
     silent_alert, incident_withheld, failure_incident_id)``; ``silent_alert``: an alert-once marker
     says the operator was already told, deliver nothing. ``agent_declared``: *error* is the
     agent's own ``[CRON_FAILURE]`` evidence, delivered verbatim."""
-    err = str(error) if error else ""
+    # OPERATOR lines are for the operator's watch (saved output), never the chat: strip them from
+    # every failure text once, here.
+    err = _without_operator_lines(str(error)) if error else ""
     # Failed jobs always deliver, except blocked-config runs, which alert on the reminder cadence.
     blocked_config_silent = BLOCKED_CONFIG_SILENT_MARKER in err
     blocked_config = blocked_config_silent or BLOCKED_CONFIG_MARKER in err
@@ -3204,7 +3219,8 @@ def _compose_run_delivery(
         from cron.scheduler_failure_copy import blocked_config_notice
         deliver_content = blocked_config_notice(job.get("name") or job["id"], _pf_text)
     elif success:
-        deliver_content = final_response
+        # OPERATOR lines never reach the chat; nothing else left means nothing to deliver.
+        deliver_content = _without_operator_lines(final_response)
         # No "recovered" ping: the incident ledger closes, the log keeps the streak (owner 2026-11-15).
         if int(job.get("failure_streak") or 0) > 0:
             logger.info("Job '%s': recovered after %s failed run(s)", job["id"], job.get("failure_streak"))
@@ -3235,14 +3251,15 @@ def _compose_run_delivery(
             # "sign in again") and attach the wrong remediation. Deliver the evidence as-is.
             from cron.scheduler_failure_copy import generic_failure_notice
             _notice = generic_failure_notice(
-                job.get("name") or job["id"], job["id"], err.strip().rstrip("."),
+                job.get("name") or job["id"], job["id"],
+                err.rstrip(".") or "Cron agent reported failure",
             )
-            deliver_content = _notice + _failure_alert_tail(job, error, _notice)
+            deliver_content = _notice + _failure_alert_tail(job, err, _notice)
         else:
             from cron.quota_hold import hold_notice
-            _notice = _summarize_cron_failure_for_delivery(job, error)
+            _notice = _summarize_cron_failure_for_delivery(job, err)
             deliver_content = (
-                _notice + _failure_alert_tail(job, error, _notice)
+                _notice + _failure_alert_tail(job, err, _notice)
                 # The one alert on entering a provider-window hold says so (#89376).
                 + hold_notice(job, job.get("_quota_hold_seconds"))
             )

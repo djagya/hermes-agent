@@ -163,3 +163,42 @@ def test_exec_ends_a_window_control_unlocked_and_keeps_masking_that_slots_browse
         assert redact.redact_sensitive_text(page, force=True) == page
     finally:
         redact.clear_vault_redaction_values()
+
+
+def test_a_click_with_capture_after_in_the_pin_window_says_the_click_did_not_run(monkeypatch):
+    """A refused capture_after must not read as "the click ran, only the image was withheld"."""
+    from types import SimpleNamespace
+
+    from agent import redact_vault
+    from tools.computer_use.tool import handle_computer_use
+
+    monkeypatch.setattr(redact_vault, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+    try:
+        redact_vault.mask_browser_task_digits("pin-task", 4)
+        reply = json.loads(handle_computer_use({"action": "click", "x": 1, "y": 1, "capture_after": True}))
+        assert reply["error_type"] == "pin_screenshot_blocked" and reply["action_performed"] is False
+        assert reply["error"].startswith("The click was NOT performed") and "without capture_after" in reply["error"]
+    finally:
+        redact_vault.clear_vault_redaction_values()
+
+
+def test_a_desktop_capture_is_refused_while_a_customer_pin_may_be_on_screen(monkeypatch):
+    """vault-pin r8: computer_use capture (explicit or capture_after) mirrors the payment refusal, for the profile's
+    15-minute window after a PIN fill and while any task holds its PIN mask; and a click's follow-up capture too."""
+    from types import SimpleNamespace
+
+    from agent import redact_vault
+    from tools.computer_use.tool import handle_computer_use
+
+    clock = [1000.0]
+    monkeypatch.setattr(redact_vault, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    try:
+        redact_vault.mask_browser_task_digits("pin-task", 4)
+        for args in ({"action": "capture"}, {"action": "click", "x": 1, "y": 1, "capture_after": True}):
+            assert json.loads(handle_computer_use(args))["error_type"] == "pin_screenshot_blocked"
+        redact_vault.forget_browser_task("pin-task")
+        assert json.loads(handle_computer_use({"action": "capture"}))["error_type"] == "pin_screenshot_blocked"
+        clock[0] += redact_vault.LOGIN_MASK_S + 1
+        assert "error_type" not in (handle_computer_use({"action": "capture"}) or "")  # reaches the backend again
+    finally:
+        redact_vault.clear_vault_redaction_values()

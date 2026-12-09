@@ -635,17 +635,17 @@ class TestNativeScreenshots:
         shot.write_bytes(b"\x89PNG fake")
         return str(shot)
 
-    def test_find_screenshot_returns_last_fresh_path(self, tmp_path):
+    def test_fresh_screenshots_lists_every_fresh_printed_path(self, tmp_path):
         a, b = self._shot(tmp_path), str(tmp_path / "b.png")
         (tmp_path / "b.png").write_bytes(b"\x89PNG fake2")
         out = f"step one saved {a}\nthen saved {b}\n"
-        assert bu_cli._find_screenshot(out, since=time.time() - 5) == b
+        assert bu_cli._fresh_screenshots(out, since=time.time() - 5) == [a, b]
 
-    def test_find_screenshot_rejects_stale_and_missing(self, tmp_path):
+    def test_fresh_screenshots_rejects_stale_and_missing(self, tmp_path):
         stale = self._shot(tmp_path)
         os.utime(stale, (time.time() - 900, time.time() - 900))
         out = f"{stale}\n/nonexistent/dir/x.png\n"
-        assert bu_cli._find_screenshot(out, since=time.time()) is None
+        assert bu_cli._fresh_screenshots(out, since=time.time()) == []
 
     def test_vision_model_gets_multimodal_envelope(self, tmp_path, monkeypatch):
         shot = self._shot(tmp_path)
@@ -674,6 +674,221 @@ class TestNativeScreenshots:
         )
         result = json.loads(bu_cli.browser_exec("print(capture_screenshot())"))
         assert result["screenshot_path"] == shot
+
+    @staticmethod
+    def _fill_pin(monkeypatch, task="pin-task"):
+        """A customer PIN filled by ``task`` at a stubbed t=0; the clock list moves the redaction clock."""
+        from types import SimpleNamespace
+
+        from agent import redact_vault
+
+        clock = [1000.0]
+        monkeypatch.setattr(redact_vault, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        redact_vault.clear_vault_redaction_values()
+        redact_vault.mask_browser_task_digits(task, 4)
+        return clock
+
+    def test_a_pin_fill_withholds_screenshots_until_the_task_cleanup_and_15_minutes_have_passed(self, tmp_path, monkeypatch):
+        # vault-pin middle review r3 M3: the page may echo the PIN, and pixels pass no text mask; r8 M2: the headless
+        # per-turn cleanup ends the task's mask while the PIN may still be on the page, and the next turn is another task
+        from agent.redact_vault import LOGIN_MASK_S, clear_vault_redaction_values
+        from tools.browser_session_lifecycle import cleanup_browser
+
+        shot = str(tmp_path / "shot.png")  # each call captures it anew: a withheld one is deleted
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\nprintf x > "{shot}"\necho "{shot}"\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: True)
+        monkeypatch.setattr("tools.vision_tools._resize_image_for_vision", lambda p, **kw: "data:image/png;base64,QUJD")
+        clock = self._fill_pin(monkeypatch)
+
+        def withheld(task):
+            out = bu_cli.browser_exec("print(1)", task_id=task)  # the CLI prints a fresh image path (the backstop)
+            return isinstance(out, str) and "customer PIN" in json.loads(out)["screenshot_withheld"]
+        try:
+            assert withheld("pin-task") and withheld("other")  # the window covers every task of the profile
+            clock[0] += 60
+            cleanup_browser("pin-task")  # the headless per-turn cleanup
+            assert withheld("pin-task") and withheld("next-turn")
+            clock[0] += LOGIN_MASK_S - 59  # t+901: window over, cleanup done
+            assert bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task")["_multimodal"] is True
+            assert bu_cli.browser_exec("print(capture_screenshot())", task_id="next-turn")["_multimodal"] is True
+        finally:
+            clear_vault_redaction_values()
+
+    def test_a_task_that_never_had_its_cleanup_stays_withheld_past_the_window(self, tmp_path, monkeypatch):
+        from agent.redact_vault import LOGIN_MASK_S, clear_vault_redaction_values
+
+        shot = str(tmp_path / "shot.png")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\nprintf x > "{shot}"\necho "{shot}"\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: True)
+        monkeypatch.setattr("tools.vision_tools._resize_image_for_vision", lambda p, **kw: "data:image/png;base64,QUJD")
+        clock = self._fill_pin(monkeypatch)
+        try:
+            clock[0] += LOGIN_MASK_S + 1
+            assert "screenshot_withheld" in json.loads(bu_cli.browser_exec("print(1)", task_id="pin-task"))
+            assert bu_cli.browser_exec("print(capture_screenshot())", task_id="other")["_multimodal"] is True
+        finally:
+            clear_vault_redaction_values()
+
+    def test_a_withheld_screenshot_is_deleted_and_its_path_leaves_the_result(self, tmp_path, monkeypatch):
+        # vault-pin r7/r8: every image file the exec printed, and its printed path, must not stay reachable
+        from agent.redact_vault import clear_vault_redaction_values
+
+        shot, second = self._shot(tmp_path), str(tmp_path / "second.png")
+        (tmp_path / "second.png").write_bytes(b"\x89PNG fake2")
+        script = f'cat > /dev/null\necho "saved {shot}"\necho "also {second}"\necho "again {shot}" >&2\n'
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, script)])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        self._fill_pin(monkeypatch)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(1)", task_id="pin-task"))
+            assert not os.path.exists(shot) and not os.path.exists(second)
+            assert shot not in json.dumps(held) and second not in json.dumps(held) and "screenshot_path" not in held
+            assert "saved [screenshot withheld" in held["output"] and "also [screenshot withheld" in held["output"]
+            assert "again [screenshot withheld" in held["stderr"]
+        finally:
+            clear_vault_redaction_values()
+
+    def test_a_screenshot_path_printed_only_to_stderr_is_deleted_and_leaves_the_result(self, tmp_path, monkeypatch):
+        # vault-pin r9: a traceback or a print(..., file=sys.stderr) quoting the path leaves no reachable file
+        from agent.redact_vault import clear_vault_redaction_values
+
+        shot = self._shot(tmp_path)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\necho "saved {shot}" >&2\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        self._fill_pin(monkeypatch)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(1)", task_id="pin-task"))
+            assert not os.path.exists(shot) and shot not in json.dumps(held) and "screenshot_path" not in held
+            assert "saved [screenshot withheld" in held["stderr"] and "screenshot_withheld" in held
+        finally:
+            clear_vault_redaction_values()
+
+    def test_a_withheld_path_with_a_pin_length_digit_run_is_still_replaced(self, tmp_path, monkeypatch):
+        # fork CI 2026-12-07: the runner's temp path held "1001"; the PIN mask hid those digits first, so the
+        # masked path no longer matched and stayed in the result instead of the withheld note
+        from agent.redact_vault import clear_vault_redaction_values
+
+        (tmp_path / "run-4821").mkdir()
+        shot = str(tmp_path / "run-4821" / "shot.png")
+        (tmp_path / "run-4821" / "shot.png").write_bytes(b"\x89PNG fake")
+        script = f'cat > /dev/null\necho "saved {shot}"\necho "again {shot}" >&2\n'
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, script)])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        self._fill_pin(monkeypatch)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(1)", task_id="pin-task"))
+            assert not os.path.exists(shot)
+            assert held["output"].strip() == "saved " + bu_cli._PIN_SCREENSHOT_NOTE
+            assert held["stderr"].strip() == "again " + bu_cli._PIN_SCREENSHOT_NOTE
+        finally:
+            clear_vault_redaction_values()
+
+    _CAPTURES = ["print(capture_screenshot('page.png'))", "cdp('Page.captureScreenshot')", "cdp('Page.printToPDF')",
+                 "cdp('Page.startScreencast')", "cdp('DOM.captureSnapshot')", "cdp('Page.captureSnapshot')",
+                 "cdp('HeadlessExperimental.beginFrame')", "ux_capture.start()"]
+
+    @pytest.mark.parametrize("code", _CAPTURES)
+    def test_a_capture_call_in_the_pin_window_is_refused_before_anything_runs(self, tmp_path, monkeypatch, code):
+        # vault-pin r11: a relative path or a direct CDP call escaped the post-exec filter; now nothing runs at all
+        from agent.redact_vault import clear_vault_redaction_values
+
+        ran = tmp_path / "ran"
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\ntouch "{ran}"\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        self._fill_pin(monkeypatch)
+        try:
+            refused = json.loads(bu_cli.browser_exec(code, task_id="pin-task"))
+            assert refused["success"] is False and refused["error_type"] == "pin_screenshot_blocked"
+            assert not ran.exists()
+            assert bu_cli.browser_exec("print(1)", task_id="pin-task") and ran.exists()  # other code still runs
+        finally:
+            clear_vault_redaction_values()
+
+    def test_a_capture_call_outside_the_pin_window_runs_as_before(self, tmp_path, monkeypatch):
+        from agent.redact_vault import LOGIN_MASK_S, clear_vault_redaction_values
+
+        shot = self._shot(tmp_path)
+        # each call writes its own image, so freshness never depends on how long the first call took
+        monkeypatch.setattr(bu_cli, "_find_cli",
+                            lambda: [_fake_cli(tmp_path, f'cat > /dev/null\nprintf x > "{shot}"\necho "{shot}"\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        clear_vault_redaction_values()
+        assert json.loads(bu_cli.browser_exec("print(capture_screenshot('page.png'))"))["screenshot_path"] == shot
+        clock = self._fill_pin(monkeypatch)
+        try:
+            clock[0] += LOGIN_MASK_S + 1
+            assert json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="other"))["screenshot_path"] == shot
+        finally:
+            clear_vault_redaction_values()
+
+    @pytest.mark.parametrize("script,leftover", [
+        ('printf x > page.png\necho "saved page.png"\n', "page.png"),          # a relative path the code printed
+        ('mkdir -p shots\nprintf x > shots/p.jpg\necho "../x shots/p.jpg"\n', "shots/p.jpg"),
+        ('printf x > unprinted.webp\necho done\n', "unprinted.webp"),             # an image left in the directory
+    ])
+    def test_a_relative_or_unprinted_image_written_in_the_pin_window_is_deleted(self, tmp_path, monkeypatch, script,
+                                                                                leftover):
+        from agent.redact_vault import clear_vault_redaction_values
+
+        work = tmp_path / "work"
+        work.mkdir()
+        monkeypatch.chdir(work)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f"cat > /dev/null\n{script}")])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        self._fill_pin(monkeypatch)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(1)", task_id="pin-task"))
+            assert not (work / leftover).exists() and leftover not in json.dumps(held)
+            assert "screenshot_path" not in held and "customer PIN" in held["screenshot_withheld"]
+        finally:
+            clear_vault_redaction_values()
+
+    def test_an_image_the_pin_window_did_not_write_is_left_alone(self, tmp_path, monkeypatch):
+        from agent.redact_vault import clear_vault_redaction_values
+
+        work = tmp_path / "work"
+        work.mkdir()
+        old = work / "mine.png"
+        old.write_bytes(b"x")
+        os.utime(old, (time.time() - 900, time.time() - 900))
+        monkeypatch.chdir(work)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, 'cat > /dev/null\necho "see mine.png"\n')])
+        self._fill_pin(monkeypatch)
+        try:
+            held = json.loads(bu_cli.browser_exec("print(1)", task_id="pin-task"))
+            assert old.exists() and "screenshot_withheld" not in held and "mine.png" in held["output"]
+        finally:
+            clear_vault_redaction_values()
+
+    def test_outside_the_pin_window_a_stderr_image_path_is_not_attached_and_the_stdout_capture_wins(self, tmp_path,
+                                                                                                    monkeypatch):
+        # vault-pin r10 L2: stderr paths are touched only while a PIN is held; they never replace the stdout capture
+        from agent.redact_vault import clear_vault_redaction_values
+
+        out_shot, err_shot = self._shot(tmp_path), str(tmp_path / "err.png")
+        (tmp_path / "err.png").write_bytes(b"\x89PNG err")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(
+            tmp_path, f'cat > /dev/null\necho "{out_shot}"\necho "saved {err_shot}" >&2\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        clear_vault_redaction_values()
+        held = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="plain-task"))
+        assert held["screenshot_path"] == out_shot and os.path.exists(err_shot) and os.path.exists(out_shot)
+        assert "screenshot_withheld" not in held
+
+    def test_a_screenshot_stays_and_keeps_its_path_in_another_profile(self, tmp_path, monkeypatch):
+        from agent import redact_vault
+
+        shot = self._shot(tmp_path)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\necho "saved {shot}"\n')])
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        self._fill_pin(monkeypatch)
+        monkeypatch.setattr(redact_vault, "_vault_scope", lambda: "/profiles/other")
+        try:
+            other = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task"))
+            assert os.path.exists(shot) and other["screenshot_path"] == shot and shot in other["output"]
+        finally:
+            monkeypatch.undo()
+            redact_vault.clear_vault_redaction_values()
 
     def test_no_screenshot_keeps_string_result(self, tmp_path, monkeypatch):
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "no images here"\n')

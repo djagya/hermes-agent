@@ -284,6 +284,8 @@ _STDERR_CAP_CHARS = 4000  # total, including the truncation marker
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
 # Screenshot paths printed by capture_screenshot(): POSIX or Windows drive-letter absolute.
 _IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
+# Any printed image path, relative ones included (the PIN window's backstop; ``/a/b.png``, ``C:\\a.png``, ``p/x.png``).
+_PRINTED_IMAGE_RE = re.compile(r"(?<![\w./\\-])[\w./\\:-]+?\.(?:png|jpe?g|webp)", re.IGNORECASE)
 # http(s) URL literals in exec code, checked against the browser URL policy
 _URL_RE = re.compile(r"https?://[^\s'\"\\)]+", re.IGNORECASE)
 _FHS_BIN_DIRS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/sbin", "/usr/local/bin", "/usr/sbin",
@@ -536,16 +538,89 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
         return None
 
 
-def _find_screenshot(stdout: str, since: float) -> Optional[str]:
-    """Last screenshot path printed during this exec that exists and was written after
-    the exec started, or None."""
-    for path in reversed(_IMAGE_PATH_RE.findall(stdout or "")):
-        try:
-            if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
-                return path
-        except OSError:
-            continue
+def _is_fresh_file(path: str, since: float) -> bool:
+    try:
+        return os.path.isfile(path) and os.path.getmtime(path) >= since - 1
+    except OSError:
+        return False
+
+
+def _fresh_screenshots(stdout: str, since: float) -> list[str]:
+    """The screenshot paths printed during this exec that exist and were written after the exec started."""
+    return [path for path in dict.fromkeys(_IMAGE_PATH_RE.findall(stdout or "")) if _is_fresh_file(path, since)]
+
+
+# While a customer PIN (browser_vault set_pin) may be on the page, a capture is refused before the code runs (the
+# image would show the PIN as pixels, which no text mask reaches). The backstop below catches an image the code made
+# without naming a capture call: it is deleted and its path replaced in the result, so no file or vision tool opens it.
+_PIN_SCREENSHOT_NOTE = ("[screenshot withheld: a customer PIN was filled in this profile in the last 15 minutes; "
+                        "text snapshots stay available (masked)]")
+# On top of the payment guard's capture words (browser_payment_privacy._wants_capture).
+_PIN_CAPTURE_EXTRA = ("capturesnapshot", "beginframe")
+
+
+def _pin_capture_refusal(code: str, task_id: Optional[str]) -> Optional[str]:
+    """browser_exec, before anything runs: a capture call while a customer PIN is held is refused."""
+    from agent.redact_vault import browser_task_holds_pin
+    from tools.browser_payment_privacy import _wants_capture
+
+    if (_wants_capture(code) or any(t in (code or "").lower() for t in _PIN_CAPTURE_EXTRA)) \
+            and browser_task_holds_pin(task_id or "default"):
+        return json.dumps({"success": False, "error_type": "pin_screenshot_blocked",
+                           "error": f"{_PIN_SCREENSHOT_NOTE} Nothing ran."})
     return None
+
+
+def _written_images(printed: str, since: float) -> dict[str, str]:
+    """``{printed text: file}`` for every image this exec printed (a relative path is the exec's working directory's)
+    and, unprinted, every image file it left in that directory."""
+    here = os.getcwd()
+    found = {t: os.path.join(here, t) for t in dict.fromkeys(_PRINTED_IMAGE_RE.findall(printed))}
+    try:
+        with os.scandir(here) as entries:
+            found.update({e.path: e.path for e in entries if _PRINTED_IMAGE_RE.fullmatch(e.name)})
+    except OSError:
+        pass
+    return {text: path for text, path in found.items() if _is_fresh_file(path, since)}
+
+
+def _withhold_pin_images(stdout: str, stderr: str, started: float, task_id: Optional[str]):
+    """``(stdout, stderr, withheld)``: while a customer PIN is held (browser_vault set_pin: the task's mask, and
+    15 minutes for the profile) every image file this call wrote is deleted and its printed path leaves both
+    texts. Runs on the raw texts, before the vault mask, which can change a path's digits; ``withheld`` is
+    None outside that window."""
+    from agent.redact_vault import browser_task_holds_pin
+
+    if not browser_task_holds_pin(task_id or "default"):
+        return stdout, stderr, None
+    written = _written_images(f"{stdout}\n{stderr}", started)
+    for path in dict.fromkeys(written.values()):
+        try:
+            os.unlink(path)
+        except OSError:
+            logger.warning("browser_exec: could not delete a withheld screenshot")
+    for text in sorted(written, key=len, reverse=True):  # a longer path first
+        stdout, stderr = stdout.replace(text, _PIN_SCREENSHOT_NOTE), stderr.replace(text, _PIN_SCREENSHOT_NOTE)
+    return stdout, stderr, bool(written)
+
+
+def _with_screenshot(result: dict[str, Any], proc: Any, started: float, withheld: Optional[bool]):
+    """The tool result with this call's last stdout screenshot: attached for a native-vision model, else its path.
+    While a customer PIN is held (``withheld`` not None) nothing is attached. Outside that window a stderr path
+    is neither attached nor touched."""
+    from tools.registry import tool_result
+
+    if withheld is not None:
+        if withheld:
+            result["screenshot_withheld"] = _PIN_SCREENSHOT_NOTE
+        return tool_result(result)
+    screenshots = _fresh_screenshots(proc.stdout, started)
+    if screenshots:
+        result["screenshot_path"] = screenshots[-1]
+        native = _native_screenshot_result(result, screenshots[-1])
+        if native is not None:
+            return native
+    return tool_result(result)
 
 
 def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dict[str, Any]]:
@@ -1270,6 +1345,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     refused = exec_capture_refusal(code, task_id)
     if refused:
         return refused
+    if (refused := _pin_capture_refusal(code, task_id)) is not None:
+        return refused
 
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
@@ -1438,8 +1515,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     from agent.redact_vault import browser_result_slot
 
     result_slot = str(env.get("HERMES_BROWSER_SLOT_ID") or "")
+    raw_stdout, raw_stderr, withheld = _withhold_pin_images(proc.stdout or "", proc.stderr or "", started, task_id)
     with browser_result_slot(result_slot):
-        output = redact_sensitive_text(proc.stdout, force=True, vault="browser")
+        output = redact_sensitive_text(raw_stdout, force=True, vault="browser")
     result = {
         "success": proc.returncode == 0,
         "exit_code": proc.returncode,
@@ -1452,7 +1530,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     result.update(_take_real_profile_note(route_key))
     result.update({"dialogs": dialogs} if dialogs else {})
     with browser_result_slot(result_slot):
-        stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True, vault="browser")
+        stderr = redact_sensitive_text(raw_stderr.strip(), force=True, vault="browser")
     failure = _managed_connect_failure(stderr) if managed and never_started else ""
     if failure == "gate":
         stderr = _GATE_REFUSED_HINT + "\n" + stderr
@@ -1473,13 +1551,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if managed and (_VAULT_ROUTES.get(task_id or "default") or {}).get("error"):
         result["supervisor"] = _SUPERVISOR_UNAVAILABLE_NOTE
     _apply_control_capture_refusal(result, managed)
-    screenshot = _find_screenshot(proc.stdout, started)
-    if screenshot:
-        result["screenshot_path"] = screenshot
-        native = _native_screenshot_result(result, screenshot)
-        if native is not None:
-            return native
-    return tool_result(result)
+    return _with_screenshot(result, proc, started, withheld)
 
 
 _HEADER_BASE = (
@@ -1652,6 +1724,7 @@ BROWSER_EXEC_SCHEMA = {
 # browser_exec is additionally gated at tool-definition time — sessions whose toolsets
 # lack ``terminal`` never see it (model_tools._compute_tool_definitions). check_fn only
 # answers "is browser-harness importable"; surface policy lives with the session.
+from agent.redact_vault import for_browser_task
 from tools.registry import registry
 
 
@@ -1689,7 +1762,7 @@ registry.register(
     name="browser_exec",
     toolset="browser-use",
     schema=BROWSER_EXEC_SCHEMA,
-    handler=_handle_browser_exec,
+    handler=for_browser_task(_handle_browser_exec),
     check_fn=browser_exec_available,
     dynamic_schema_overrides=_dynamic_schema_overrides,
     emoji="🌐",

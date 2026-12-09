@@ -125,7 +125,7 @@ def login_write_result(parsed: Any, fills: list[dict[str, Any]], settle: int, ba
     return json.dumps(out)
 
 
-LOGGED_ACTIONS = ("fill", "enter_code", "save_login", "letter_login", "reset_password", "enroll_totp")
+LOGGED_ACTIONS = ("fill", "enter_code", "save_login", "letter_login", "reset_password", "enroll_totp", "set_pin")
 
 
 def log_outcome(args: dict[str, Any], result: dict[str, Any]) -> None:
