@@ -5,7 +5,13 @@
 Public command policy:
 - reads are allowed;
 - mailbox/draft writes require HIMALAYA_WRITE_APPROVED=1;
-- outbound requires a verified server-side draft plus HIMALAYA_SEND_APPROVED=1;
+- outbound requires a verified server-side draft plus the owner's tap on the mail
+  broker's own approval card for that exact message (mail-broker.py, D-1925 a);
+- run as Sera, the guard hands every command to the broker, which runs it
+  again as `mailsend`, the only user that can read the provider credentials:
+  reads and draft writes at once, with arguments only from the broker's closed
+  grammar (stdio passed along, --attach files as fds, downloads and -o/--output
+  written back here as Sera), a send only after the owner approved it on the card;
 - destructive/provider-settings operations are absent from the permitted surface.
 
 The guard intentionally fails closed on unknown commands.
@@ -19,7 +25,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
+import socket
 import subprocess
 import sys
 from typing import Iterable
@@ -29,13 +37,16 @@ from urllib.request import Request, urlopen
 
 REAL = os.environ.get("HIMALAYA_REAL_BIN", "/usr/local/bin/himalaya.real")
 WRITE_ENV = "HIMALAYA_WRITE_APPROVED"
-SEND_ENV = "HIMALAYA_SEND_APPROVED"
 APPROVED_FROM_ENV = "HIMALAYA_APPROVED_FROM"
 APPROVED_HASH_ENV = "HIMALAYA_APPROVED_MESSAGE_SHA256"
 APPROVED_DRAFT_ENV = "HIMALAYA_APPROVED_DRAFT_ID"
 POLICY_PATH = Path(os.environ.get("HIMALAYA_GUARD_POLICY", "/opt/data/.config/himalaya/guard-policy.json"))
 ORTIE = os.environ.get("ORTIE_BIN", "/opt/data/.local/bin/ortie")
 ORTIE_CONFIG = os.environ.get("ORTIE_CONFIG", "/opt/data/.config/ortie/config.toml")
+BROKER_USER = "mailsend"
+BROKER_SEND_ENV = "HIMALAYA_BROKER_SEND"
+HELP_FLAGS = {"-h", "--help", "-V", "--version"}
+BROKER_SOCKET = os.environ.get("HIMALAYA_BROKER_SOCKET", "/run/hermes-mail/broker.sock")
 DEFAULT_GMAIL_BATCH_URL = "https://gmail.googleapis.com/batch"
 DEFAULT_GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1"
 GMAIL_BATCH_URL = os.environ.get("HIMALAYA_GMAIL_BATCH_URL", DEFAULT_GMAIL_BATCH_URL)
@@ -125,8 +136,9 @@ def normalize(word: str) -> str:
     return ALIASES.get(low, low)
 
 
-def strip_globals(args: list[str]) -> list[str]:
-    out: list[str] = []
+def _command_indices(args: list[str]) -> list[int]:
+    """Where the tokens that are not global options (or their values) are."""
+    out: list[int] = []
     i = 0
     while i < len(args):
         token = args[i]
@@ -138,9 +150,13 @@ def strip_globals(args: list[str]) -> list[str]:
         if token in GLOBAL_FLAG_OPTS or token.startswith(GLOBAL_EQ_PREFIXES):
             i += 1
             continue
-        out.append(token)
+        out.append(i)
         i += 1
     return out
+
+
+def strip_globals(args: list[str]) -> list[str]:
+    return [args[i] for i in _command_indices(args)]
 
 
 def global_value(args: list[str], *names: str) -> str | None:
@@ -279,8 +295,148 @@ def validate_shared(action: str, tokens: list[str]) -> str:
 def require_authority(kind: str) -> None:
     if kind == "write" and not approved(WRITE_ENV):
         die(f"mailbox/draft write requires {WRITE_ENV}=1 for this exact command")
-    if kind == "send" and not approved(SEND_ENV):
-        die(f"outbound requires {SEND_ENV}=1 for this exact command")
+
+
+def is_broker() -> bool:
+    """True when the mail send broker runs this guard (as its own user)."""
+    try:
+        return os.geteuid() == pwd.getpwnam(BROKER_USER).pw_uid
+    except KeyError:
+        return False
+
+
+def broker_send(args: list[str]) -> int:
+    """Hand a send to the broker and wait: it shows the owner its card and sends only on his Approve."""
+    _, _, tail = command_path(args)
+    account = global_value(args, "-a", "--account")
+    if not account:
+        die("outbound requires an explicit -a/--account")
+    sender = os.environ.get(APPROVED_FROM_ENV, "").strip()
+    if not sender:
+        die(f"outbound requires {APPROVED_FROM_ENV}=<approved address>")
+    expected_hash = os.environ.get(APPROVED_HASH_ENV, "").strip().lower()
+    if not expected_hash:
+        die(f"outbound requires {APPROVED_HASH_ENV}=<approved RFC 5322 SHA-256>")
+    request = {
+        "op": "send",
+        "account": account,
+        "draft_id": approved_draft_id(),
+        "from": sender,
+        "sha256": expected_hash,
+        "raw_b64": base64.b64encode(raw_message_bytes(tail)[0]).decode(),
+    }
+    topic = os.environ.get("HERMES_SESSION_THREAD_ID", "")  # the gateway's Telegram topic of this turn
+    chat = os.environ.get("HERMES_SESSION_CHAT_ID", "")
+    if (os.environ.get("HERMES_SESSION_PLATFORM") == "telegram" and topic.isascii() and topic.isdigit()
+            and re.fullmatch(r"-?[0-9]+", chat)):
+        # the broker uses the topic only when that chat is its group (a private-chat topic id means nothing there)
+        request["chat"], request["thread"] = int(chat), int(topic)
+    print("himalaya: waiting for the owner's tap on the mail approval card (up to 9 minutes)", file=sys.stderr)
+    sys.stderr.flush()
+    reply = broker_call(request, [], "nothing was sent")
+    if "exit" not in reply:
+        die("mail send broker returned no result; the outcome is uncertain, check Sent before any retry", code=75)
+    sys.stdout.buffer.write(base64.b64decode(reply.get("stdout") or ""))
+    sys.stdout.buffer.flush()
+    sys.stderr.buffer.write(base64.b64decode(reply.get("stderr") or ""))
+    return int(reply["exit"])
+
+
+def broker_call(request: dict, fds: list[int], unavailable: str) -> dict:
+    """One JSON line (with fds) to the mail broker and its reply; a refusal exits here."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(BROKER_SOCKET)
+            line = json.dumps(request).encode() + b"\n"
+            sent = socket.send_fds(conn, [line], fds) if fds else 0
+            conn.sendall(line[sent:])
+            with conn.makefile("rb") as replies:
+                reply = json.loads(replies.readline() or b"{}")
+    except (OSError, ValueError) as exc:
+        die(f"mail send broker unavailable ({exc}); {unavailable}")
+    if reply.get("error"):
+        die(str(reply["error"]), code=int(reply.get("exit") or 64))
+    return reply
+
+
+def _take(args: list[str], *names: str) -> tuple[list[str], list[str]]:
+    """args without the options names (and their values), and those values."""
+    rest: list[str] = []
+    values: list[str] = []
+    tokens = iter(args)
+    for token in tokens:
+        if token in names:
+            values.append(next(tokens, ""))
+        elif token.startswith("--") and token.partition("=")[0] in names:
+            values.append(token.partition("=")[2])
+        else:
+            rest.append(token)
+    return rest, values
+
+
+def _unique(directory: Path, name: str) -> Path:
+    """Like himalaya's download: name, else "stem (n).ext"."""
+    candidate = directory / name
+    stem, dot, ext = name.rpartition(".")
+    if not stem:
+        stem, dot, ext = name, "", ""
+    n = 0
+    while candidate.exists() and n < 1024:
+        n += 1
+        candidate = directory / f"{stem} ({n}){dot}{ext}"
+    return candidate
+
+
+def run_request(args: list[str]) -> tuple[dict, list[str], list[str], list[str]]:
+    """The broker's run request for a command line, and its --attach, -o/--output and download --dir paths.
+
+    The request is typed: the canonical command words and the other arguments, which
+    the broker checks against its grammar; the paths stay here, with Sera.
+    """
+    if normalize(strip_globals(args)[0]) == "batch-read":
+        command = ["batch-read"]
+    else:
+        family, path, _ = command_path(args)
+        command = [family, *path]
+    words = set(_command_indices(args)[: len(command)])
+    rest, attach = _take([t for i, t in enumerate(args) if i not in words], "--attach")
+    rest, outputs = _take(rest, "-o", "--output")
+    rest, dirs = _take(rest, "-d", "--dir") if command == ["attachment", "download"] else (rest, [])
+    request = {
+        "op": "run", "command": command, "argv": rest, "attachments": [os.path.basename(a) for a in attach],
+        "output": bool(outputs), "write_approved": approved(WRITE_ENV),
+    }
+    return request, attach, outputs, dirs
+
+
+def broker_run(args: list[str]) -> int:
+    """Run a read or draft write in the broker, as mailsend, on this process's stdio.
+
+    --attach files go as fds (opened here, as Sera); a download or -o/--output comes
+    back and is written here, as Sera, where the caller asked.
+    """
+    request, attach, outputs, dirs = run_request(args)
+    fds = [0, 1, 2]
+    for name in attach:
+        try:
+            fds.append(os.open(name, os.O_RDONLY | os.O_NONBLOCK))
+        except OSError as exc:
+            die(f"cannot read the attachment {name!r}: {exc.strerror}")
+    sys.stdout.flush()
+    reply = broker_call(request, fds, "nothing was run")
+    if "exit" not in reply:
+        die("mail broker returned no result", code=75)
+    dest = Path(dirs[-1]).expanduser() if dirs else Path.home() / "Downloads"
+    for item in reply.get("files") or []:
+        name = str(item.get("name") or "")
+        if name in {"", ".", ".."} or Path(name).name != name:
+            print(f"himalaya: skipped a returned file with an unsafe name {name!r}", file=sys.stderr)
+            continue
+        target = Path(outputs[-1]).expanduser() if outputs else _unique(dest, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(base64.b64decode(item.get("b64") or ""))
+        print(f"himalaya: wrote {target}", file=sys.stderr)
+    return int(reply["exit"])
 
 
 def load_policy() -> dict:
@@ -608,6 +764,9 @@ def parse_batch_args(args: list[str]) -> tuple[str, str, list[str]]:
             fmt = token.split("=", 1)[1].lower()
             i += 1
             continue
+        if token == "--":
+            ids.extend(clean[i + 1:])
+            break
         if token.startswith("-"):
             die(f"unknown batch-read option {token!r}")
         ids.append(token)
@@ -958,16 +1117,14 @@ def run_batch_read(args: list[str]) -> int:
     if account in {"gmail", "gmail-work"}:
         return gmail_batch_read(account, fmt, ids)
     forwarded = ["-a", account]
-    config = global_value(args, "-c", "--config")
-    if config:
-        forwarded[:0] = ["-c", config]
     if "--json" in args:
         forwarded.append("--json")
     return subprocess.run([REAL, *forwarded, "jmap", "email", "get", *ids]).returncode
 
 
 def validate_policy(args: list[str]) -> str:
-    if any(a in {"-h", "--help", "-V", "--version"} for a in args):
+    # Help runs locally as Sera; as mailsend it is no shortcut past the policy.
+    if not is_broker() and HELP_FLAGS.intersection(args):
         return "read"
     family, path, tail = command_path(args)
 
@@ -1025,11 +1182,16 @@ def main() -> None:
         print(f"himalaya: real binary missing or not executable: {REAL}", file=sys.stderr)
         raise SystemExit(127)
     clean = strip_globals(args)
-    if clean and normalize(clean[0]) == "batch-read":
-        raise SystemExit(run_batch_read(args))
-    kind = validate_policy(args)
+    batch = bool(clean) and normalize(clean[0]) == "batch-read"
+    kind = "read" if batch else validate_policy(args)
     require_authority(kind)
+    if not is_broker() and not HELP_FLAGS.intersection(args):
+        raise SystemExit(broker_send(args) if kind == "send" else broker_run(args))
+    if batch:
+        raise SystemExit(run_batch_read(args))
     stdin_data = None
+    if kind == "send" and not approved(BROKER_SEND_ENV):
+        die("outbound runs only in the mail broker's send, after the owner's card approval")
     if kind == "send":
         family, path, tail = command_path(args)
         account, expected_from, account_policy, sender_policy = approved_sender(args)

@@ -1,0 +1,12 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Mail send broker (docker/sera-toolbox/mail-broker.py) as its own user, mailsend.
+# The broker hands its children an explicit env, never this one. The socket dir
+# is world-searchable: a send waits for the owner's tap on the broker's own Telegram
+# card (egress to api.telegram.org only), a run is held to its grammar. Without root there is no mailsend switch and no broker, so
+# sends fail closed; sleep keeps s6 from restarting the slot in a loop.
+set -e
+[ "$(id -u)" = 0 ] || exec sleep infinity
+install -d -o mailsend -g mailsend -m 0755 /run/hermes-mail
+# Its own HOME and -I: no Sera-writable dir, user site-packages or PYTHON* variable loads.
+exec s6-setuidgid mailsend env HOME=/opt/mail-broker /opt/hermes/.venv/bin/python3 -I /usr/local/libexec/hermes-mail-broker
