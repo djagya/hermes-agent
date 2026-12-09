@@ -467,6 +467,16 @@ def _raw(**headers: str) -> bytes:
     return msg.as_bytes()
 
 
+def test_the_card_shows_where_replies_go():
+    # a Reply-To the card left out would send the recipient's answer somewhere the owner never saw
+    raw = _raw(To="person@example.com", Subject="Hi", **{"Reply-To": "elsewhere@example.net"})
+    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    assert "Reply-To: elsewhere@example.net" in text.splitlines()
+    twice = raw.replace(b"Subject: Hi", b"Reply-To: other@example.org\nSubject: Hi")
+    with pytest.raises(ValueError, match="more than one Reply-To"):
+        broker.card_text(("fastmail", "M1", "owner@example.com", _digest(twice)), twice)
+
+
 def test_the_card_shows_twelve_recipients_in_full():
     people = ", ".join(f"Person Number{n} <person{n}@example-recipient-domain.com>" for n in range(1, 13))
     raw = _raw(To=people, Subject="Hi")

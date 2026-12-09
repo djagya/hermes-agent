@@ -210,12 +210,12 @@ def card_text(key: Key, raw: bytes) -> str:
     account, draft_id, _, sha256 = key
     try:
         message = BytesParser(policy=email_policy).parsebytes(raw)
-        repeated = [name for name in ("From", "To", "Cc", "Bcc", "Subject") if len(message.get_all(name) or []) > 1]
+        repeated = [name for name in (*ADDRESS_HEADERS, "Subject") if len(message.get_all(name) or []) > 1]
         # an address list the card cannot show whole (`a@x; b@y`, `a@x b@y` read as `a@x, <>`) hides recipients
         unclear = [name for name in ADDRESS_HEADERS for header in message.get_all(name) or []
                    if header.defects or any(not (a.username and a.domain) for a in header.addresses)]
         # one card line per header: a decoded line break or control character must not fake another line
-        headers = {name: _one_line(str(message.get(name) or "")) for name in ("From", "To", "Cc", "Bcc", "Subject")}
+        headers = {name: _one_line(str(message.get(name) or "")) for name in (*ADDRESS_HEADERS, "Subject")}
         attachments = [_one_line(name) for name in _files(message)]
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
