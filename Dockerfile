@@ -7,7 +7,7 @@
 # dlz: every `FROM debian:` stage uses this one digest (the built libsqlite is
 # linked against its libc); tests/ci/test_dockerfile_debian_pin.py enforces it.
 FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS sqlite_build
-ARG DEBIAN_SNAPSHOT=20261205T023315Z
+ARG DEBIAN_SNAPSHOT=20261208T180000Z
 ARG SQLITE_AUTOCONF_VERSION=3530400
 ARG SQLITE_SHA256=0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c
 COPY docker/sera-toolbox/pin-debian-snapshot.sh /tmp/pin-debian-snapshot.sh
@@ -718,14 +718,14 @@ ARG HERMES_GIT_SHA=
 LABEL HERMES_GIT_SHA="${HERMES_GIT_SHA}" \
       org.opencontainers.image.revision="${HERMES_GIT_SHA}"
 ARG HERMES_BOT_DESKTOP=0
-ARG DEBIAN_SNAPSHOT=20261205T023315Z
+ARG DEBIAN_SNAPSHOT=20261208T180000Z
 COPY docker/sera-toolbox/pin-debian-snapshot.sh /tmp/pin-debian-snapshot.sh
 RUN chmod 0755 /tmp/pin-debian-snapshot.sh && /tmp/pin-debian-snapshot.sh && \
     apt-get -o Acquire::Retries=3 update && \
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --only-upgrade --no-install-recommends \
       bsdutils gzip libblkid1 liblastlog2-2 libmount1 libpcre2-8-0 libsmartcols1 \
       libsqlite3-0 libuuid1 login mount util-linux \
-      libssl3t64 openssl openssl-provider-legacy apt libapt-pkg7.0 zlib1g && \
+      libssl3t64 openssl openssl-provider-legacy apt libapt-pkg7.0 zlib1g libc6 libc-bin && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     ca-certificates curl iputils-ping python3 python-is-python3 python3-venv \
     libffi8 libolm3 libatomic1 procps git openssh-client xz-utils tmux \
