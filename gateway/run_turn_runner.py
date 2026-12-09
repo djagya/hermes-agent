@@ -1470,6 +1470,13 @@ class TurnRunner:
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = approval_data.get("description") or ea_default_reason_text()
         flags = {k: approval_data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
+        plugin_rule = str(approval_data.get("pattern_key", "")).startswith("plugin_rule:")
+        # A plugin preview may be the action's full body, not a shell-command hint. Never
+        # offer approval for a prefix: reuse notify-failure's queue teardown, without sending.
+        if plugin_rule and isinstance(adapter, BasePlatformAdapter):
+            budget = adapter._exec_approval_cmd_budget(desc, flags["smart_denied"])
+            if adapter._ea_fit(cmd, budget) != cmd:
+                raise _ExecApprovalDeclined("exec approval undeliverable: plugin preview exceeds the card budget")
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):
             try:
@@ -1535,6 +1542,8 @@ class TurnRunner:
                 logger.warning("Button-based approval failed, falling back to text: %s", e)
         # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`): typed "/" is blocked
         # in Slack threads and reserved by Matrix clients.
+        if plugin_rule and len(cmd) > 200:
+            raise _ExecApprovalDeclined("exec approval undeliverable: plugin preview exceeds the text fallback budget")
         msg = _format_exec_approval_fallback(cmd, desc, getattr(adapter, "typed_command_prefix", "/"), **flags)
         try:
             # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it

@@ -571,6 +571,8 @@ return {"action": "approve", "message": "Why approval is required", "rule_key": 
 
 Precedence is `block` > `approve` > no directive, regardless of registration order: any plugin's valid `block` wins over an earlier plugin's `approve`, and among `approve` directives the first valid one wins (Python plugins are registered first, then shell hooks). `block` requires a non-empty `message` and short-circuits the tool with that text as the error returned to the model. `approve` escalates the call to the existing human-approval gate; `message` and `rule_key` are optional, and denial, timeout, or gate error fails closed. Other return values are ignored, so existing observer-only callbacks keep working unchanged.
 
+An `approve` directive may also include `"approval_preview": "To: …\nSubject: …\n\nFull message body"`. A non-blank string replaces the synthetic `<tool> (plugin approval rule)` label inside the existing approval command/code block. It is plain display text, not rich HTML or executable code, and does not change the tool arguments or `rule_key`. Missing, blank, or non-string values keep the legacy label. The gateway refuses a plugin approval if its text would be truncated by the native card budget or text fallback; shorten the action itself rather than approving an unseen remainder.
+
 **Return value — rewrite the tool's arguments:**
 
 ```python

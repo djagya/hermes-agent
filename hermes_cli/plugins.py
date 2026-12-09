@@ -1954,6 +1954,7 @@ class _PreToolCallDirective:
     message: Optional[str] = None
     rule_key: Optional[str] = None
     modified_args: Optional[dict[str, Any]] = None
+    approval_preview: Optional[str] = None
 
 
 def set_thread_tool_whitelist(
@@ -1990,7 +1991,7 @@ def _get_pre_tool_call_directive_details(
         api_request_id=api_request_id, middleware_trace=list(middleware_trace or []),
     )
     modified_args: Optional[dict[str, Any]] = None
-    first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
+    first_approve: Optional[_PreToolCallDirective] = None
     for result in hook_results:
         if not isinstance(result, dict):
             continue
@@ -2016,10 +2017,14 @@ def _get_pre_tool_call_directive_details(
         # approve is held back until the whole list has been scanned for a veto.
         if first_approve is None:
             rule_key = result.get("rule_key")
-            first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None)
+            preview = result.get("approval_preview")
+            first_approve = _PreToolCallDirective(
+                action="approve", message=message,
+                rule_key=(rule_key.strip() or None) if isinstance(rule_key, str) else None,
+                approval_preview=preview if isinstance(preview, str) and preview.strip() else None)
     if first_approve is not None:
-        return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
-                                     modified_args=modified_args)
+        return _PreToolCallDirective(action="approve", message=first_approve.message, rule_key=first_approve.rule_key,
+                                     modified_args=modified_args, approval_preview=first_approve.approval_preview)
     return _PreToolCallDirective(modified_args=modified_args)
 
 
@@ -2066,7 +2071,10 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
+            preview_kwargs = ({"approval_preview": details.approval_preview}
+                              if details.approval_preview is not None else {})
+            result = request_tool_approval(
+                tool_name, details.message or "", rule_key=details.rule_key or tool_name, **preview_kwargs)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
