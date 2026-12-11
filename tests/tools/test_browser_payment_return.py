@@ -193,18 +193,19 @@ class Flow:
     def close(self):
         return json.loads(vault_tool._payment_close_action(self.task))
 
-    def card_fill(self, answer="accept", commit=True, cart=CART, during=None, past=False):
+    def card_fill(self, answer="accept", commit=True, cart=CART, during=None, past=False, shows="matched"):
         """Sera fills the card (again) through the real ``fill_payment``: ``(its result, the approval card as the
         owner saw it or None)``. ``answer``: the owner's (accept, decline, cancel: no answer in time); ``during``: runs
         while the card waits; ``commit``: whether the fill itself then succeeds; ``past``: the page has no card form
         (True: past the card step, no card control at all; "cvc": a saved card's CVC-only form in a hosted frame;
-        "bank": a bank's 3-D Secure page in the payment tab, another origin than the shop's).
+        "bank": a bank's 3-D Secure page in the payment tab, another origin than the shop's); ``shows``: the page check
+        of the stated total on the card page ("not_found": the card is fill-only).
         The discovery pass (on by default, as live) ends as the real one does on such a page."""
         sup, cards = self.sup(), []
         inspected = SimpleNamespace(
             **vars(INSPECTED), consumed=False, owner=sup, frame_origin=STRIPE, operation_id="f" * 32,
-            expires_at=time.monotonic() + 120, target_origins=(STRIPE,), page_match=("matched", "the merchant page"),
-            merchant_match="matched", prompt=lambda: {"merchant_origin": shop.SHOP, "target_origin": STRIPE,
+            expires_at=time.monotonic() + 120, target_origins=(STRIPE,), page_match=(shows, "the merchant page"),
+            merchant_match=shows, prompt=lambda: {"merchant_origin": shop.SHOP, "target_origin": STRIPE,
                                                       "fields": ["cc-number"], "checks": []})
 
         def inspect(*a, unreviewed=False, **k):
@@ -417,6 +418,74 @@ PIN = {"state": "matched", "labelled": [2266], "stated": 1, "unclear": False}  #
 NO_TOTAL = {"state": "not_found", "labelled": [], "stated": 0, "unclear": False}
 SHIPPING = {"page": {"title": "Versand", "text": "Lieferadresse"}, "rows": [_row("Weiter zur Zahlung")], "pin": NO_TOTAL}
 THANKS = {"page": shop.THANKS, "rows": [_row("Weiter einkaufen", role="link")], "tree": shop.SAME_DOC}  # no card frame
+CARD_STEP = {"rows": [_row("Weiter")], "pin": NO_TOTAL}  # a card page that shows no total, "Weiter" to the review
+REVIEW = {"tree": (("TOP", "L1", shop.SHOP + "/checkout/review", shop.SHOP, ""),), "rows": [_row("JETZT KAUFEN")],
+          "pin": dict(PIN)}  # the review page (a new document): the total and the purchase button
+
+
+def _page_is(flow, page):
+    """What the payment tab shows now (the owner moved it on: Sera presses nothing after a fill-only tap)."""
+    for key, value in page.items():
+        setattr(flow.ctl.page, key, value)
+
+
+def test_a_returned_checkout_whose_card_page_shows_no_total_is_handed_to_the_owner(env):
+    """D-2156 b (2026-12-11): after the return the card page shows no total, so the fresh card covers only the fill.
+    Before its tap nothing is pressed, owner_go too (D-0878 a). After it owner_go presses nothing either, a step
+    included, and ``next`` hands the checkout to the owner. The card says so."""
+    flow = _returned(env, shows=CARD_STEP)
+    told = flow.press("Weiter", owner_go=True)
+    assert told["error_type"] == surface.GO_REQUIRED and "fill the card again" in told["error"] and not flow.presses()
+    out, card = flow.card_fill(shows="not_found")
+    assert out["success"] is True and out["one_tap"]["covered"] is False, out
+    assert "Approve confirms you have not already paid this purchase. Sera fills the card only" in card, card
+    assert "after a return your go in chat covers no press" in card and "you finish this checkout yourself" in card
+    listed = flow.act()
+    assert listed["returned"] is True and listed["next"] == ret.RETURNED_FILL_ONLY, "his tap answered the return"
+    assert "finishes this checkout himself" in ret.RETURNED_FILL_ONLY
+    for owner_go in (True, False):
+        out = flow.press("Weiter", owner_go=owner_go)
+        assert out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY and not flow.presses(), out
+    out, card = flow.card_fill(past=True)  # the page has no press-only card: Sera is told to hand over, not to fill
+    assert card is None and out["error"].endswith(ret.RETURNED_FILL_ONLY) and not flow.presses(), out
+    out = json.loads(vault_tool._payment_done_action(flow.task, ""))  # no confirmation: hand over, not refill
+    assert out["error"] == done._NOT_REACHED + ret.RETURNED_FILL_ONLY and ret.RETURNED_REFILL not in out["error"], out
+    closed = flow.close()  # and closing the tab does not point back to filling again
+    assert closed["lock_released"] is True and closed["note"] == done._CLOSE_DONE[False], closed
+
+
+def test_a_returned_fill_only_checkout_on_a_page_with_the_total_pays_after_the_amount_card(env):
+    """D-2156 b: a page that shows the total and a Pay-like control gets the press-only card; owner_go presses nothing
+    before its tap, and after it Pay is pressed against the total it bound (B1); a second return voids it."""
+    flow = _returned(env, shows=CARD_STEP)
+    assert flow.card_fill(shows="not_found")[0]["success"] is True
+    _page_is(flow, REVIEW)
+    for owner_go in (True, False):
+        out = flow.press("JETZT KAUFEN", owner_go=owner_go)
+        assert out["error_type"] == surface.GO_REQUIRED and "fill" in out["error"] and not flow.presses(), out
+    assert surface.approved_total(flow.sup()) is None
+    out, card = flow.card_fill(past=True)
+    assert out["press_only"] is True and PRESS_ONLY in card, out
+    assert surface.approved_total(flow.sup()) == (2266, "EUR")
+    assert flow.press("JETZT KAUFEN")["pay_pressed"] is True and len(flow.presses()) == 1
+    flow.take()
+    flow.ctl.lease = 3  # Return to Sera again: no approval from before counts
+    assert flow.act()["next"] == ret.RETURNED_NEXT
+    assert flow.press("JETZT KAUFEN", owner_go=True)["error_type"] == surface.GO_REQUIRED and len(flow.presses()) == 1
+
+
+@pytest.mark.parametrize("answer", ["decline", "cancel"])
+def test_after_a_return_a_later_card_not_approved_voids_the_fill_only_tap(env, answer):
+    """r1 review Low 2: after the fresh fill-only tap, the press-only card on the review page is declined (or not
+    answered in time): the record waits for a fresh approval again, so payment_controls sends Sera to fill again."""
+    flow = _returned(env, shows=CARD_STEP)
+    assert flow.card_fill(shows="not_found")[0]["success"] is True
+    _page_is(flow, REVIEW)
+    out, card = flow.card_fill(past=True, answer=answer)
+    assert card is not None and out["success"] is False, out
+    assert flow.act()["next"] == ret.RETURNED_NEXT
+    out = flow.press("JETZT KAUFEN", owner_go=True)
+    assert out["error_type"] == surface.GO_REQUIRED and "fill the card again" in out["error"] and not flow.presses()
 
 
 def _reopen(flow):
@@ -665,15 +734,17 @@ def test_no_press_only_card_after_detected_order(env):
 def test_close_then_refill_after_return_keeps_warning_lines(env):
     """Approach r8 Medium: Sera pressed Pay once, the owner took the tab and returned it on a page that takes no
     fill. payment_close and the checkout again: the next card still asks him to confirm he has not already paid and
-    names her press (D-0942 a), his word in chat still does not count, and the count goes on; only payment_done's
-    confirmation ends that, and a lock that never came back starts as before."""
+    names her press (D-0942 a), a fill-only card's tap leaves no press to his word in chat (D-2156 b), and the count
+    goes on; only payment_done's confirmation ends that, and a lock that never came back starts as before."""
     flow = _returned(env, pressed=True, shows=SHIPPING)
     assert flow.card_fill(past=True)[1] is None
     assert flow.close()["lock_released"] is True
     _reopen(flow)
     out, card = flow.card_fill(cart=None)  # a fill-only card: no total bound
     assert out["success"] is True and "came back to Sera" in card and PRESSED % "1 time" in card, card
-    assert flow.press("JETZT KAUFEN", owner_go=True)["error_type"] == surface.GO_REQUIRED and len(flow.presses()) == 1
+    for owner_go in (True, False):
+        out = flow.press("JETZT KAUFEN", owner_go=owner_go)
+        assert out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY and len(flow.presses()) == 1, out
     out, card = flow.card_fill()
     assert out["success"] is True and APPROVE in card and PRESSED % "1 time" in card, card
     listed = flow.act()
@@ -747,7 +818,8 @@ def test_after_a_return_a_card_that_was_not_approved_shown_or_filled_presses_not
         "decline": "payment_declined", "cancel": "payment_consent_missing", "unshown": "payment_consent_missing",
         "expired": "payment_consent_expired", "card_from_before": "payment_browser_changed"}.get(how), out
     if how == "fill_only":
-        assert "Pay needs a new card that covers it" in card and APPROVE not in card and "go in chat" not in card
+        assert "Pay needs a new card that covers it" in card and APPROVE not in card
+        assert "after a return your go in chat covers no press" in card
     if how == "card_from_before":  # middle r8 L3: not adopted yet, he may still have the tab
         assert "Retry this call" in out["error"] and "came back" not in out["error"], out
     for owner_go in (False, True):
@@ -772,38 +844,60 @@ def test_an_order_detected_in_a_lock_is_still_known_after_a_re_fill(env, returne
     assert detect.detected(flow.sup())["evidence"] == "confirmation_text"
 
 
+def _confirm(flow):
+    """The shop's own "Place order?" confirm on the payment tab's top document, held for an answer: its id."""
+    sup, ws = flow.sup(), flow.ctl.native
+    event = {"method": "Page.javascriptDialogOpening", "sessionId": "S-page",
+             "params": {"type": "confirm", "message": "Bestellung absenden?", "url": shop.SHOP + "/checkout/",
+                        "frameId": "TOP", "defaultPrompt": ""}}
+    ws.loop.call_soon_threadsafe(ws.queue.put_nowait, json.dumps(event))
+    wait_until(lambda: sup.snapshot().pending_dialogs, what="the confirm is held")
+    return sup.snapshot().pending_dialogs[0].id
+
+
+def _answer(flow, dialog_id, accept):
+    return json.loads(vault_tool._payment_dialog_action(flow.task, dialog_id, accept))
+
+
+def _answered(flow):
+    return [c[2] for c in flow.ctl.calls if c[1] == "Page.handleJavaScriptDialog"]
+
+
 def test_after_a_return_a_shops_confirm_dialog_is_accepted_only_after_the_fresh_approval(env):
     """A shop's own "Place order?" confirm waits on the payment tab after the return. Accepting it could place the
     order without the owner's tap: refused (Sera dismisses it and fills the card again, nothing is left to him);
     dismissing works. After his tap on the fresh card a confirm is accepted as on a lock never returned."""
     flow = _returned(env)
     assert flow.act()["returned"] is True
-    sup, ws = flow.sup(), flow.ctl.native
-
-    def confirm():
-        event = {"method": "Page.javascriptDialogOpening", "sessionId": "S-page",
-                 "params": {"type": "confirm", "message": "Bestellung absenden?", "url": shop.SHOP + "/checkout/",
-                            "frameId": "TOP", "defaultPrompt": ""}}
-        ws.loop.call_soon_threadsafe(ws.queue.put_nowait, json.dumps(event))
-        wait_until(lambda: sup.snapshot().pending_dialogs, what="the confirm is held")
-        return sup.snapshot().pending_dialogs[0].id
-
-    def answer(dialog_id, accept):
-        return json.loads(vault_tool._payment_dialog_action(flow.task, dialog_id, accept))
-
-    def answered():
-        return [c[2] for c in flow.ctl.calls if c[1] == "Page.handleJavaScriptDialog"]
-
-    dialog_id = confirm()
-    out = answer(dialog_id, True)
+    sup = flow.sup()
+    dialog_id = _confirm(flow)
+    out = _answer(flow, dialog_id, True)
     assert out["error_type"] == "payment_dialog_returned" and "fill the card again" in out["error"]
-    assert "himself" not in out["error"] and answered() == []
-    assert answer(dialog_id, False)["answered"] == "dismiss" and answered() == [{"accept": False}]
+    assert "himself" not in out["error"] and _answered(flow) == []
+    assert _answer(flow, dialog_id, False)["answered"] == "dismiss" and _answered(flow) == [{"accept": False}]
     assert flow.card_fill("decline")[0]["error_type"] == "payment_declined"
-    assert answer(confirm(), True)["error_type"] == "payment_dialog_returned", "a declined card binds nothing"
+    assert _answer(flow, _confirm(flow), True)["error_type"] == "payment_dialog_returned", "a declined card binds nothing"
     assert flow.card_fill()[0]["success"] is True
-    assert answer(sup.snapshot().pending_dialogs[0].id, True)["answered"] == "accept"
-    assert answered()[-1] == {"accept": True} and flow.presses() == []
+    assert _answer(flow, sup.snapshot().pending_dialogs[0].id, True)["answered"] == "accept"
+    assert _answered(flow)[-1] == {"accept": True} and flow.presses() == []
+
+
+def test_after_a_returned_fill_only_tap_a_shops_confirm_dialog_waits_for_the_amount_card(env):
+    """D-2156 b (approach r2 item 4): the fresh card covered only the fill (its card page shows no total). A shop's
+    confirm may place the order, so his fill-only tap does not cover it: accepting is refused with the text that
+    sends Sera to the press-only card. After that card's tap binds the total the review page shows, it is accepted."""
+    flow = _returned(env, shows=CARD_STEP)
+    assert flow.card_fill(shows="not_found")[0]["success"] is True
+    _page_is(flow, REVIEW)
+    dialog_id = _confirm(flow)
+    out = _answer(flow, dialog_id, True)
+    assert out["error_type"] == "payment_dialog_returned" and out["error"].endswith(ret.RETURNED_FILL_ONLY), out
+    assert _answered(flow) == []
+    assert _answer(flow, dialog_id, False)["answered"] == "dismiss"
+    out, card = flow.card_fill(past=True)
+    assert out["press_only"] is True and PRESS_ONLY in card and surface.approved_total(flow.sup()) == (2266, "EUR")
+    assert _answer(flow, _confirm(flow), True)["answered"] == "accept"
+    assert _answered(flow) == [{"accept": False}, {"accept": True}] and not flow.presses()
 
 
 def test_without_the_adoption_in_control_the_returned_payment_is_lost_not_foreign(env):
@@ -1049,9 +1143,11 @@ def test_the_approval_card_after_a_return(monkeypatch):
     assert prompt.PaymentPromptFacts.from_dict(payload) == facts
     assert prompt.approved_toast(_card("seen", cart=False)[1]) == ("Approved: Sera fills the card. Pay needs a new "
                                                                     "card that covers it.")
-    for fill_only in (_card("seen", cart=False)[0], _card("not_seen", pay_once_on=False)[0]):
-        assert "Pay needs a new card that covers it" in fill_only and "go in chat" not in fill_only
-        assert "already paid this purchase" not in fill_only and "yourself" not in fill_only
+    for fill_only in (_card("seen", cart=False)[0], _card("not_seen", pay_once_on=False)[0]):  # D-2156 b
+        assert "<b>Approve confirms you have not already paid this purchase. Sera fills the card only" in fill_only
+        assert ("this does not cover pressing Pay: Pay needs a new card that covers it, and after a return your go in "
+                "chat covers no press (where the page shows no total, you finish this checkout yourself).") in fill_only
+        assert APPROVE not in fill_only
     for bad in ({"returned": "paid"}, {"returned": "seen", "pay_presses": -1}, {"returned": "seen", "pay_presses": True},
                 {"returned": "seen", "press_only": True}, {"returned": "", "press_only": True, "receiving": ()},
                 {"returned": "seen", "press_only": True, "receiving": (), "cart": False}):
