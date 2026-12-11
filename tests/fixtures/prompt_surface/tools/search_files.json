@@ -47,7 +47,7 @@
         "type": "string"
       },
       "pattern": {
-        "description": "Regex pattern for content search, or glob pattern (e.g., '*.py') for file search",
+        "description": "Regex pattern for content search, or glob pattern (e.g., '*.py') for file search. Content search ignores case when the pattern is all lowercase; any uppercase letter makes it case-sensitive.",
         "type": "string"
       },
       "target": {
