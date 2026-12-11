@@ -1121,15 +1121,18 @@ def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> 
     """B1: a successful fill (``result``) whose card covered one Pay (``pays_once``: a stated total the page check matched)
     binds that total and the merchant top document to the payment lock; payment_click re-reads it before every
     press. Never raises (the result must still say what was written). r4 C8: a covered card whose total could not be
-    bound marks the lock unbound (every press refused, owner_go too); a fill-only card binds nothing (owner's go).
+    bound marks the lock unbound (every press refused, owner_go too); a fill-only card binds its approval without a
+    total (``FILL_ONLY``: presses need the owner's go; after a return his tap was the fresh approval, D-0878 a, but
+    not for Pay: D-2131 b).
     True only when the total was bound: the fill result's ``one_tap.covered`` follows it (:func:`_bound_tap`)."""
-    if not result.get("success") or stated is None or facts is None:
+    if not result.get("success") or facts is None:
         return False
     try:
         from tools import browser_payment_surface as surface
         from tools.payment_consent_prompt import pays_once
 
-        if not pays_once(facts):
+        if stated is None or not pays_once(facts):
+            surface.record_fill_only(supervisor)
             return False
         if surface.record_approved_total(supervisor, *_cents(stated), tuple(inspected.tree[0][:2]),
                                          inspected.merchant_origin):
@@ -1225,6 +1228,22 @@ def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple
                                           getattr(refused, "detail", None)) from None
 
 
+def _not_approved(supervisor, consent, expires_at: float) -> dict | None:
+    """The stop when the owner did not approve the card within its window, else None. After a return such a card
+    also voids a fill-only tap's approval (D-0878 a): the record waits for a fresh one (``return.void``)."""
+    if consent.accepted and time.monotonic() < expires_at:
+        return None
+    from tools.browser_payment_return import void
+
+    void(supervisor)
+    if consent.accepted:
+        return _expired()
+    refusal = _consent_not_given(consent.verdict, consent.reason)
+    if consent.detail:
+        refusal["error"] += " " + consent.detail
+    return refusal
+
+
 def _press_only(supervisor, meta, stated) -> dict | None:
     """D-0961: the fill found no card form, and the payment came back after a return (``browser_payment_return``).
     When the page is past the card step (``press_page``), the approval card's press-only form: the same facts but the
@@ -1248,14 +1267,10 @@ def _press_only(supervisor, meta, stated) -> dict | None:
         return None
     if not pays_once(facts):
         return None
-    consent = request_payment_approval(facts, timeout_seconds=INSPECTION_WINDOW_S)
-    if not consent.accepted:
-        refusal = _consent_not_given(consent.verdict, consent.reason)
-        if consent.detail:
-            refusal["error"] += " " + consent.detail
+    refusal = _not_approved(supervisor, request_payment_approval(facts, timeout_seconds=INSPECTION_WINDOW_S),
+                            expires_at)
+    if refusal is not None:
         return refusal
-    if time.monotonic() >= expires_at:
-        return _expired()
     if not pays_once(facts) or not bind_press(supervisor, gen, *_cents(stated), top, merchant):
         return _browser_changed(supervisor.task_id)
     return {"success": True, "press_only": True, "message": PRESS_APPROVED}
@@ -1361,15 +1376,11 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
         tap.update(_tap(facts, inspected))
         consent = (request_payment_approval(facts, timeout_seconds=_remaining_seconds(inspected)) if facts is not None
                    else PaymentConsent("unavailable", "unavailable", UNAVAILABLE_FACTS))
-        if not consent.accepted:
-            # Stop here: no secret resolved, no field written. A refusal is payment_declined, a missing
-            # answer payment_consent_missing; both stop, and consent_outcome says why.
-            refusal = _consent_not_given(consent.verdict, consent.reason)
-            if consent.detail:
-                refusal["error"] += " " + consent.detail
+        # Stop here unless approved in time: no secret resolved, no field written. A refusal is payment_declined, a
+        # missing answer payment_consent_missing, a late one payment_consent_expired; consent_outcome says why.
+        refusal = _not_approved(supervisor, consent, inspected.expires_at)
+        if refusal is not None:
             return _dumps(refusal, tap)
-        if time.monotonic() >= inspected.expires_at:
-            return _dumps(_expired(), tap)
         # dlz (B6): the switch and its policy generation, re-read after the accept.
         if unreviewed and destination_policy() != policy:
             return _dumps(_disabled(), tap)

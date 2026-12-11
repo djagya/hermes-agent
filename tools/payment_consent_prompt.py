@@ -73,7 +73,8 @@ RETURNED_LINES = {
     "unread": "Hermes could not check the page for order wording.",
     "ordered": "Sera detected an order in this payment before; check your e-mail or bank.",
 }
-RETURNED_APPROVE = "Approve confirms you have not already paid this purchase. Sera {does} for {total} {currency}{note}."
+RETURNED_CONFIRMS = "Approve confirms you have not already paid this purchase."
+RETURNED_APPROVE = RETURNED_CONFIRMS + " Sera {does} for {total} {currency}{note}."
 
 PAGE_MATCH_LINES = {
     "matched": "Page check: the page shows this total (text check only).",
@@ -361,16 +362,17 @@ def _pay_go(facts: PaymentPromptFacts) -> str:
 def scope_line(facts: PaymentPromptFacts) -> str:
     """What one Approve tap does, in plain words: the fill and exactly one Pay press of this checkout, or (no
     stated total, a total the page check did not match, or ``vault.payment_pay_once`` off) the fill only. After a
-    return (``facts.returned``) the owner's go in chat does not count: only a card that covers Pay does."""
-    go = _pay_go(facts)
+    return (``facts.returned``) the tap also confirms the owner has not already paid (D-0942 a), and the go in chat
+    covers only the steps before Pay: Pay needs a card that covers it (D-2131 b)."""
+    lead, go = (RETURNED_CONFIRMS if facts.returned else "Approve:"), _pay_go(facts)
     if facts.cart is None:
-        return (f"Approve: Sera fills the card only, at {facts.merchant_origin}. No total was stated, so this "
+        return (f"{lead} Sera fills the card only, at {facts.merchant_origin}. No total was stated, so this "
                 f"does not cover pressing Pay: {go}.")
     if facts.page_match.state == "matched" and not pays_once(facts):
-        return (f"Approve: Sera fills the card only, at {facts.merchant_origin}. Pay-once approvals are switched "
+        return (f"{lead} Sera fills the card only, at {facts.merchant_origin}. Pay-once approvals are switched "
                 f"off, so this does not cover pressing Pay: {go}.")
     if not pays_once(facts):
-        return (f"Approve: Sera fills the card only, at {facts.merchant_origin}. Hermes did not find "
+        return (f"{lead} Sera fills the card only, at {facts.merchant_origin}. Hermes did not find "
                 f"{facts.cart.total} {facts.cart.currency} clearly as the page's total, so this does not cover "
                 f"pressing Pay: {go}.")
     if facts.returned:
@@ -431,11 +433,10 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
         lines.append(f"Total (stated by Sera): {bold(esc(facts.cart.total + ' ' + facts.cart.currency))}")
         where = f" Checked on {esc(facts.page_match.where)}." if facts.page_match.where else ""
         lines.append(esc(PAGE_MATCH_LINES[facts.page_match.state]) + where)
-    go = "a new card that covers it" if facts.returned else "your go in chat"
     covers = (f"One tap covers {'' if facts.press_only else 'one fill and '}one purchase at this checkout (Sera presses "
               "through its steps); any other payment needs a new approval."
               if pays_once(facts) else
-              f"One tap covers one fill only: pressing Pay needs {go}. Any other payment needs a new approval.")
+              f"One tap covers one fill only: pressing {_pay_go(facts)}. Any other payment needs a new approval.")
     lines += ["", f"{covers} Expires in {facts.expires_in_s} s.",
               "Hermes cannot verify what will be charged. HTTPS does not mean the seller is legitimate.",
               f"Ref: {code(facts.ref)}"]

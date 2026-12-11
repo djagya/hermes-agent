@@ -18,8 +18,8 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   another reply, a failed attach): the record is lost for good (it stays lost on every later supervisor too), every
   payment action answers ``payment_native_lost`` and nothing is pressed.
 - **Fresh approval** (D-0922 a, D-0942 a, D-0961). The record comes back without its approved total and stays
-  ``returned`` until the lock ends. owner_go does not count on it: only a new card fill lets Sera press Pay, and
-  until its approval is bound she accepts no confirm dialog of the shop (:func:`awaits_approval`). Before that fill's
+  ``returned`` until the lock ends. owner_go does not count on it until a new card fill's approval is bound, and
+  until then she accepts no confirm dialog of the shop (:func:`report` gives ``next``). Before that fill's
   approval card is built, the payment tab's top document is read once (:func:`observe`: the value-free wording scan,
   bounded); the card says what it saw ("Order wording seen on the checked page", none seen, or not read), how often
   Sera already pressed Pay in this lock, and that Approve confirms the owner has not already paid. The read only
@@ -27,6 +27,12 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   what the checkout needs, as on a lock that was never returned (D-0961: no step is left to the owner). A page past
   the card step (the fill finds no card fields; :func:`press_page`: the record's merchant shows the stated total and
   a Pay-like control) gets the same card in its press-only form; the tap binds the total as a fill's would.
+- **Fill-only tap** (D-2131 b, 2026-12-10: two taps). A fresh card that covers only the fill (its card page shows no
+  total; the approval is ``surface.FILL_ONLY``) answers the return, but not Pay: Sera presses the steps before it
+  with owner_go; a Pay-like press (``_pay_press``, the rule the press-only card's page uses) and a shop confirm are
+  refused, owner_go or not (``RETURNED_FILL_ONLY``): she fills there again and his tap on the press-only card binds
+  the total the page shows, so Pay goes through the total check. A later card he does not approve (declined,
+  unanswered, expired) voids that tap (:func:`void`): the record waits for a fresh approval again.
 - **Any other page** (:func:`way_out`): payment_done for an order confirmation or a bank step, else the base way
   out (``RETURNED_REFILL``); after a detected order, or once Sera pressed Pay since the take back (D-0984 a: the
   owner is asked whether the order went through, and she does not buy again), the base texts. That the
@@ -67,8 +73,26 @@ RETURNED_NEXT = (
     "it, or the connection was replaced). No approval from before counts and owner_go does not count: before any Pay "
     "press or confirm, fill the card again with the current cart (on a page past the card step the same call asks him "
     "only to approve the Pay press). Its approval card tells him what the page shows now and asks him to confirm he "
-    "has not already paid; his Approve covers the presses this checkout needs. If the page shows an order "
+    "has not already paid; his Approve covers the presses this checkout needs (when it covers only the fill: the "
+    "steps before Pay, with owner_go; payment_controls then says how Pay goes). If the page shows an order "
     "confirmation, call payment_done instead; a fill this page cannot take says how to go on.")
+RETURNED_FILL_ONLY = (  # D-2131 b: after a fresh card that covered only the fill
+    "This payment came back after a return, and the owner's fresh approval covered only the card fill, not Pay. "
+    "Hermes tells a step from Pay by the control's caption alone. With owner_go true (his go for this purchase in "
+    "chat) these go out: a button with a step word and no pay word (Weiter, Continue, Review), and a link whose "
+    "caption has no pay word, even one such as Order. Refused, owner_go too: a caption with a pay word (Pay, Buy, "
+    "Bestellen, Zahlungspflichtig, Place order, Order now, Confirm, Submit, Complete), a button whose caption "
+    "names no step, a button or link with no caption or a withheld one, and a shop's confirm dialog. A control "
+    "that places the order under a caption that names no purchase (a link 'Bestellung abschicken') is not told "
+    "from a step and goes out on his go. After a Pay-like press or a confirm dialog is refused, fill the card "
+    "again on that page with the current cart: past the card step the fill asks him only to approve the Pay "
+    "press against the total that page shows (press_only true); after his Approve press Pay. A fill this page "
+    "cannot take says how to go on; if its card again covers only the fill (a card page whose own submit looks "
+    "Pay-like), stop and tell the owner.")
+RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
+    "An order may already have gone through in this payment (one was detected, or you pressed Pay since it came "
+    "back). Press nothing, do not fill the card again and do not buy again: ask the owner (Danil) in chat whether "
+    "the order went through.")
 RETURNED_REFILL = (  # the one way out of a returned lock on a page that takes no fill and shows no order
     "call browser_vault payment_close (it closes the payment tab and ends the lock), open the checkout again, then "
     "fill once more: that approval card still says the payment came back and how often you pressed Pay. If this "
@@ -240,32 +264,48 @@ def settle(sup: Any) -> None:
         _RETURNED.pop(getattr(sup, "task_id", None), None)
 
 
+def _asked(gen: Any) -> bool:
+    """An order was detected in this payment, or Sera pressed Pay since the take back: the owner is asked (D-0984 a)."""
+    return bool(gen.paid or gen.ordered or gen.pay_at is not None)
+
+
+def fill_only_next(gen: Any) -> str:
+    """What a returned record whose approval covers only the fill tells Sera: ``RETURNED_FILL_ONLY``, or
+    ``RETURNED_ASKED`` once the owner is asked (D-0984 a: she never fills or buys again)."""
+    return RETURNED_ASKED if _asked(gen) else RETURNED_FILL_ONLY
+
+
 def way_out(sup: Any, stop: str) -> str:
     """``stop`` and the way on (closing and filling again) when ``sup``'s lock came back and no order was detected in
     its payment and Sera pressed no Pay since; else "" (the base text holds: she asks the owner, D-0984 a)."""
     with surface._LOCK:
         gen = _record(sup)
-        if gen is None or gen.paid or gen.ordered or gen.pay_at is not None:
+        if gen is None or _asked(gen):
             return ""
     return stop + ("If the page shows an order confirmation or a bank or 3-D Secure step, call browser_vault "
                    "payment_done. Otherwise " + RETURNED_REFILL)
 
-def awaits_approval(sup: Any) -> bool:
-    """``sup``'s lock record came back after a return and no fresh approval is bound to it (a shop's confirm
-    accepted now could place the order without one)."""
+
+def void(sup: Any) -> None:
+    """A card on ``sup``'s returned record was not approved (declined, unanswered, expired, not shown): a fill-only
+    tap's approval is void and the record waits for a fresh one. A bound total stays (every press is checked against
+    the page), and a never-returned lock keeps its approval."""
     with surface._LOCK:
         gen = _record(sup)
-        return gen is not None and gen.approved is None
+        if gen is not None and gen.approved is surface.FILL_ONLY:
+            gen.approved = None
 
 
 def report(sup: Any) -> dict:
     """What payment_controls adds for a returned record (nothing otherwise): ``returned``, and what to do next
-    while no fresh approval is bound."""
+    while no fresh approval is bound or the fresh one covered only the fill (``next``; payment_dialog then accepts
+    no shop confirm: it may place the order)."""
     with surface._LOCK:
         gen = _record(sup)
         if gen is None:
             return {}
-        return {"returned": True, **({"next": RETURNED_NEXT} if gen.approved is None else {})}
+        nxt = RETURNED_NEXT if gen.approved is None else fill_only_next(gen) if gen.approved is surface.FILL_ONLY else ""
+        return {"returned": True, **({"next": nxt} if nxt else {})}
 
 
 async def _wording(sup: Any) -> Optional[dict]:

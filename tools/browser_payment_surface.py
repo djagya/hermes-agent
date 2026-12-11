@@ -1160,19 +1160,24 @@ async def _target_point(sup: Any, sid: str, element: str, page_sid: str, tree: t
 async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _Gate) -> dict:
     """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
     from tools import browser_payment_detect as detect
+    from tools import browser_payment_return as ret
 
     if gate.approved is UNBOUND:  # r4 C8: the card covered Pay but its total is not bound: never the owner_go path
         return _refusal(TOTAL_UNBOUND, _TOTAL_UNBOUND_TEXT)
-    returned = gate.gen is not None and gate.gen.returned  # before anything is read on the page
-    if gate.approved is None and (returned or not gate.owner_go):  # D-0922 a: after a return only a new card counts
-        from tools.browser_payment_return import RETURNED_NEXT
-
-        return _refusal(GO_REQUIRED, "Nothing was pressed. " + RETURNED_NEXT if returned else _GO_REQUIRED_TEXT)
+    if gate.approved is None and gate.gen is not None and gate.gen.returned:  # D-0922 a: after a return a new card
+        return _refusal(GO_REQUIRED, "Nothing was pressed. " + ret.RETURNED_NEXT)  # first (nothing read on the page)
+    checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
+    # D-2131 b: after a return a fill-only tap covers the steps before Pay (owner_go), never a Pay-like press: that
+    # needs the press-only card, whose tap binds the total the page shows
+    fill_only = gate.approved is FILL_ONLY and gate.gen.returned
+    if not checked and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
+        return _refusal(GO_REQUIRED, "Nothing was pressed. " + ret.fill_only_next(gate.gen) if fill_only
+                        else _GO_REQUIRED_TEXT)
     page_sid, tree, child_sessions, listed = await _list_all(sup)
     element = None
     sid = ""
     try:
-        found = [(fid, sid, arr, c, loader) for fid, sid, arr, cs, loader in listed for c in cs if c["_spec"] == spec]
+        found =[(fid, sid, arr, c, loader) for fid, sid, arr, cs, loader in listed for c in cs if c["_spec"] == spec]
         if len(found) != 1:
             return _refusal("payment_control_unknown", "That control is not listed now; call payment_controls again.")
         fid, sid, arr, control, loader = found[0]
@@ -1184,6 +1189,8 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
             return spent  # nothing was read on the page
+        if pay_like and fill_only:  # D-2131 b: owner_go or not
+            return _refusal(GO_REQUIRED, "Nothing was pressed. " + ret.fill_only_next(gate.gen))
         row = next((r for r in tree if r[0] == fid), None)
         clicked = (fid, loader, row[2] if row else "", fid == tree[0][0])
         element = await _element(sup, sid, arr, control["_i"])
@@ -1201,7 +1208,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
             return refused
         await _same_document(sup, sid, fid, loader)
         top = None
-        if gate.approved is not None:  # B1: the approved total, read before every press
+        if checked:
             refused, top = await _pay_gate(sup, page_sid, gate, clicked, element, sid, pay_like)
             if refused:
                 return refused
@@ -1215,9 +1222,9 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         before = await _baseline(sup, page_sid, element, sid)
         refused = await _press_now(sup, deadline, (page_sid, sid, fid, loader, element, tree, child_sessions),
                                    (x2, y2, outer2), top, lambda: _book_press(
-                                       sup, gate, gate.approved is not None, pay_like, progress, node=node,
+                                       sup, gate, checked, pay_like, progress, node=node,
                                        caption=_caption(control["text"], sup), top=tree[0][0], base=kept),
-                                   gate.approved is not None,
+                                   checked,
                                    last=(lambda: detect.last_check(sup, gate, page_sid, kept)) if pay_like else None)
         if refused:
             return refused
@@ -1521,11 +1528,16 @@ class _Unbound:
 
 # r4 C8: the lock's approval covered Pay, but its total could not be bound (``_LockGen.approved``).
 UNBOUND = _Unbound()
+# D-0878 a: the owner approved a fill-only card in this lock: no total is bound, a press needs owner_go (as with none);
+# after a return his tap on that card was the fresh approval (``browser_payment_return.report``), but not
+# for Pay (D-2131 b: ``_click``).
+FILL_ONLY = object()
 
 
 class _Gate(NamedTuple):
-    """What payment_click admitted a click with, under ``_LOCK``: the lock's approval (tuple, None or ``UNBOUND``),
-    whether a press checked against it was admitted (C7), the owner's go, and (r4 C2) the claim generation."""
+    """What payment_click admitted a click with, under ``_LOCK``: the lock's approval (tuple, None, ``UNBOUND`` or
+    ``FILL_ONLY``), whether a press checked against it was admitted (C7), the owner's go, and (r4 C2) the claim
+    generation."""
     approved: Any
     admitted: bool
     owner_go: bool
@@ -1547,6 +1559,14 @@ def record_approved_total(supervisor: Any, cents: Any, currency: Any, top: Any, 
             return False
         gen.approved = (cents, currency, top[0], top[1], merchant) if good else UNBOUND
         return good
+
+
+def record_fill_only(supervisor: Any) -> None:
+    """A successful fill whose card was fill-only: its approval (``FILL_ONLY``) is this lock's."""
+    with _LOCK:
+        gen = _GENS.get(supervisor) if supervisor in _HELD else None
+        if gen is not None:
+            gen.approved = FILL_ONLY
 
 
 def mark_unbound(supervisor: Any) -> None:
@@ -1742,7 +1762,8 @@ class _LockGen:
         self.native_lost = False
         # B1: (cents, currency, top frame id, top loader, merchant origin) of the last successful fill in this lock
         # whose card stated the total and whose page check matched it (record_approved_total); None: no press is
-        # covered by the card. r4 C8: ``UNBOUND`` when such a card covered Pay but its total could not be bound.
+        # covered by the card. r4 C8: ``UNBOUND`` when such a card covered Pay but its total could not be bound;
+        # ``FILL_ONLY`` after a fill-only card's fill (D-0878 a).
         self.approved: Any = None
         # r4 C7: a press checked against ``approved`` (the total read, or a bank step after such a press) started
         # since that approval was bound. Reset with ``approved`` by every claim; owner_go presses never set it.
