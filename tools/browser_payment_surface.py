@@ -1190,8 +1190,11 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
             return spent  # nothing was read on the page
+        # final review 2 (Codex High): after a fill-only tap a link is judged as a button is (it goes out only with a
+        # step word and no pay word), not by the looser link rule
         if fill_only and (refused := await ret.fill_only_refusal(
-                sup, gate.gen, pay_like, control["role"] in {"checkbox", "radio"}, page_sid, tree, child_sessions)):
+                sup, gate.gen, _pay_press("button" if control["role"] == "link" else control["role"], control["text"]),
+                control["role"] in {"checkbox", "radio"}, page_sid, tree, child_sessions)):
             return _refusal(GO_REQUIRED, refused)  # D-2131 b: owner_go; not pressed, its target not read
         row = next((r for r in tree if r[0] == fid), None)
         clicked = (fid, loader, row[2] if row else "", fid == tree[0][0])

@@ -169,16 +169,18 @@ def test_a_returned_lock_after_a_fill_only_tap_presses_a_step_on_owner_go(filled
     ("link", "Zahlungspflichtig bestellen", True), ("button", "Complete", True), ("button", "Confirm", True),
     ("button", "Submit", True), ("button", "", True), ("button", surface.CAPTION_WITHHELD, True),
     ("button", "Jetzt kaufen", True), ("link", "", True), ("link", surface.CAPTION_WITHHELD, True),
+    ("link", "Order", True), ("link", "Bestellung abschicken", True),  # final review 2: a link needs a step word too
     ("button", "Weiter", False), ("button", "Continue to review", False),
-    ("link", "Order", False), ("link", "Bestellung abschicken", False)])  # on the card form's page only (next test)
+    ("link", "Weiter", False), ("link", "Continue", False)])  # on the card form's page only (next test)
 def test_after_a_returned_fill_only_tap_a_pay_like_press_needs_the_amount_card(role, caption, pay, returned):
-    """D-2131 b (approach r2: one rule, at the press): after a return a fill-only tap never covers Pay. A Pay-like
-    press (``_pay_press``, the rule the press-only card's page uses: a link with order wording, a bare confirm word,
-    an empty or withheld caption) is refused, owner_go or not, before its target or the card form is read, with the
-    text that sends Sera to the press-only card (whose tap binds the total the page shows); the page lists no other
-    purchase button. On the card form's page a press that does not look like Pay goes out on his go, though the page
-    also lists the shop's purchase button. A lock never returned keeps today's rule: owner_go presses, the card form
-    unread (here hidden)."""
+    """D-2131 b (approach r2: one rule, at the press): after a return a fill-only tap never covers Pay. A press that
+    ``_pay_press`` calls Pay-like when read as a button (a pay word, a bare confirm word, an empty or withheld caption,
+    a button caption with no step word, and for a link no step word either: final review 2, Codex High) is refused,
+    owner_go or not, before its target or the card form is read, with the text that sends Sera to the press-only card
+    (whose tap binds the total the page shows); the page lists no other purchase button. On the card form's page a
+    button or link with a step word and no pay word goes out on his go, though the page also lists the shop's
+    purchase button. A lock never returned keeps today's rule (a link with a caption and no pay word is no Pay):
+    owner_go presses, the card form unread (here hidden)."""
     other = _row("Back", role="link", i=1) if pay else _row("Jetzt kaufen", i=1)
     sup = _claimed(_CardPageSup([_row(caption, role=role), other], form=True if returned else "hidden"), approved=None)
     with surface._LOCK:
@@ -223,7 +225,7 @@ def _form(name):
 
 @pytest.mark.parametrize("admitted", ADMITTED)
 @pytest.mark.parametrize("name", FORMS)
-@pytest.mark.parametrize("role, caption", [("button", "Weiter"), ("link", "Order"), ("link", "Bestellung abschicken")])
+@pytest.mark.parametrize("role, caption", [("button", "Weiter"), ("link", "Continue")])
 def test_after_a_returned_fill_only_tap_owner_go_presses_only_while_the_card_form_is_shown(role, caption, name, admitted):
     """D-2131 b (final review High 1, r5 review M1, r6 review M1): after the fill-only tap a press that does not look
     like Pay goes out on owner_go only while the payment tab still shows the card form the fill wrote: the hosted card
@@ -233,8 +235,8 @@ def test_after_a_returned_fill_only_tap_owner_go_presses_only_while_the_card_for
     overlay or at left -9999px, a reading the rule cannot judge or that overflowed. Reviewed visibility (a reviewed
     provider, or discovery's shown fallback): its <iframe> hidden or unjudgeable, no field, a reading that is no list
     (a clipped, covered or off-screen form is not caught: residue). Either: another document in that frame (the next
-    page) or a failed read: refused on owner_go with the fill-again text, nothing pressed, no total read, so an order
-    link with no pay word never goes out past the card page."""
+    page) or a failed read: refused on owner_go with the fill-again text, nothing pressed, no total read. A link
+    with a step word is judged as a button is (a link with no step word: the next test)."""
     rule = _rule(admitted)
     form, strict_shown, reviewed_shown = FORMS[name]
     shown = strict_shown if rule == "strict" else reviewed_shown
@@ -251,6 +253,44 @@ def test_after_a_returned_fill_only_tap_owner_go_presses_only_while_the_card_for
         assert out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY
     assert not _total_reads(sup) and _read(sup, rule) is (form not in ("hidden", "unknown_owner", "moved"))
     assert bool(sup.sent("DOM.getFrameOwner")) is (form != "moved"), "the owner chain is checked first"
+
+
+@pytest.mark.parametrize("admitted", ADMITTED)
+@pytest.mark.parametrize("name", ["shown", "hidden", "error", "moved", "page_collapsed", "page_covered"])
+@pytest.mark.parametrize("caption", ["Order", "Bestellung abschicken", "", surface.CAPTION_WITHHELD])
+def test_after_a_returned_fill_only_tap_a_link_with_no_step_word_is_refused_on_owner_go_on_every_page(
+        caption, name, admitted):
+    """Final review 2 (Codex High, Opus A L1, Opus B L1): after the fill-only tap a link goes out on owner_go only with a
+    step word and no pay word, as a button does; "Order", "Bestellung abschicken", an empty or a withheld caption is
+    refused on every page and every form state (the card form shown or not, whatever rule admitted it), before the
+    card form or its target is read, nothing pressed, no total read."""
+    rule = _rule(admitted)
+    sup = _claimed_as(_CardPageSup([_row(caption, role="link"), _row("Weiter", i=1)], form=_form(name), rule=rule),
+                      admitted)
+    _fill_only_returned(sup)
+    if name == "moved":
+        sup.tree = sup.listed = MOVED
+    out = surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"], owner_go=True)
+    assert out["error_type"] == surface.GO_REQUIRED and out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY
+    assert not _presses(sup) and not _total_reads(sup) and not _read(sup) and not sup.sent("DOM.getFrameOwner")
+
+
+def test_a_review_step_that_covers_the_reviewed_card_form_does_not_let_the_order_link_out():
+    """Final review 2 (Codex High), the scenario: the checkout opens its review step over a reviewed provider's card
+    form, which the reviewed visibility rule still reads as shown (a covering overlay is not caught: the residue), and
+    offers a final link "Bestellung abschicken". owner_go after the fill-only tap: refused, nothing pressed, no total
+    check skipped (none read either: the press-only card is what binds the total). The same page's step button goes
+    out, so the form does read as shown and the refusal is the link rule's."""
+    page = page_form("covered")
+    sup = _claimed_as(_CardPageSup([_row("Bestellung abschicken", role="link"), _row("Weiter", i=1)], form=page),
+                      "reviewed")
+    _fill_only_returned(sup)
+    link, step = (c["ref"] for c in surface.payment_controls(sup)["controls"])
+    out = surface.payment_click(sup, link, owner_go=True)
+    assert out["error_type"] == surface.GO_REQUIRED and out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY
+    assert not _presses(sup) and not _total_reads(sup) and not _read(sup)
+    assert surface.payment_click(sup, step, owner_go=True).get("success") is True and len(_presses(sup)) == 1
+    assert _read(sup, "reviewed") and not _total_reads(sup)
 
 
 @pytest.mark.parametrize("seen", [{}, {"paid": True}, {"ordered": True}])

@@ -32,8 +32,9 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   while the payment tab still shows the card form that fill wrote (:func:`card_form_shown`, judged by the rule that
   admitted it to the fill: the strict exposure rule for an unreviewed frame a discovery fill admitted by it, else the
   reviewed visibility rule, which does not catch a form a review step only clips, covers or moves off the page: an
-  order control there whose caption names no purchase goes out on his go, accepted residue) and the control does not
-  look like Pay (``_pay_press``), or the control is a checkbox or radio (it never submits: on any page); every other press and a shop confirm are refused, owner_go too
+  order control there captioned only with a step word goes out on his go, accepted residue) and the control is a
+  button or link with a step word and no pay word (``_pay_press`` read as a button, for a link too), or the control
+  is a checkbox or radio (it never submits: on any page); every other press and a shop confirm are refused, owner_go too
   (:func:`fill_only_refusal`, ``RETURNED_FILL_ONLY``): on the next page she fills again and his tap on the
   press-only card binds the total that page shows, so Pay goes through the total check; a page with no press-only
   card stops (she tells the owner). Once an order was detected or she pressed Pay since the take back, every press
@@ -84,22 +85,22 @@ RETURNED_NEXT = (
     "on). If the page shows an order confirmation, call payment_done instead; a fill this page cannot take says "
     "how to go on.")
 RETURNED_FILL_ONLY = (  # D-2131 b: after a fresh card that covered only the fill
-    "This payment came back after a return, and the owner's fresh approval covered only the card fill, not Pay. "
-    "With owner_go true (his go for this purchase in chat) a checkbox or a radio goes out on any page, and any other "
-    "control only while the payment tab still shows the card form you filled and only if it does not look like Pay: "
-    "a button with a step word and no pay word (Weiter, Continue), a link whose caption has no pay word. The card "
-    "form counts as left when it is gone or hidden, and also when it is collapsed, covered or moved off the page if "
-    "the fill admitted it by its strict exposure check. On a form the "
-    "fill admitted by the visibility check (a reviewed provider's frame, the shop's own form) a review step that only clips, covers or moves the form off the page is not caught: "
-    "a control there whose caption names no purchase would go out, so look at the page before you press. Refused, "
+    "This payment came back after a return, and the owner's fresh approval covered only the card fill, not Pay. With "
+    "owner_go true (his go for this purchase in chat) a checkbox or a radio goes out on any page, and any other "
+    "control only while the payment tab still shows the card form you filled and only if it does not look like Pay: a"
+    " button or link with a step word and no pay word (Weiter, Continue). The card form counts as left when it is "
+    "gone or hidden, and also when it is collapsed, covered or moved off the page if the fill admitted it by its "
+    "strict exposure check. On a form the fill admitted by the visibility check (a reviewed provider's frame, the "
+    "shop's own form) a review step that only clips, covers or moves the form off the page is not caught: an order "
+    "control there captioned only with a step word would go out, so look at the page before you press. Refused, "
     "owner_go too: a caption with a pay word (Pay, Buy, Bestellen, Zahlungspflichtig, Place order, Order now, "
-    "Confirm, Submit, Complete), a button whose caption names no step, a button or link with no caption or a "
+    "Confirm, Submit, Complete), a button or link whose caption names no step (Order, Bestellung abschicken), a button or link with no caption or a "
     "withheld one, a shop's confirm dialog, and every other press once the card form is gone or hidden (the next "
-    "page, or a review step that hides it) or Hermes could not read it. Then tick any checkbox the page requires (its terms) and fill "
-    "the card again on that page with the current cart: past the card step the fill asks him only to approve the "
-    "Pay press against the total that page shows (press_only true); after his Approve press what the checkout "
-    "needs. If that fill gives no press-only card (the page shows no total or no Pay-like control, or its card "
-    "again covers only the fill), press nothing more and tell the owner.")
+    "page, or a review step that hides it) or Hermes could not read it. Then tick any checkbox the page requires (its"
+    " terms) and fill the card again on that page with the current cart: past the card step the fill asks him only to"
+    " approve the Pay press against the total that page shows (press_only true); after his Approve press what the "
+    "checkout needs. If that fill gives no press-only card (the page shows no total or no Pay-like control, or its "
+    "card again covers only the fill), press nothing more and tell the owner.")
 RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
     "An order may already have gone through in this payment (one was detected, or you pressed Pay since it came "
     "back). Press nothing (owner_go too), do not fill the card again and do not buy again: ask the owner (Danil) in "
@@ -365,7 +366,7 @@ async def card_form_shown(sup: Any, page_sid: str, tree: tuple, child_sessions: 
 async def fill_only_refusal(sup: Any, gen: Any, pay_like: bool, toggle: bool, page_sid: str, tree: tuple,
                             child_sessions: dict) -> str:
     """D-2131 b, D-0984 a (payment_click with owner_go on ``sup``'s returned record after a fill-only tap): the refusal
-    text, or "" when the press goes out: it does not look like Pay (``pay_like``), no order was detected and Sera
+    text, or "" when the press goes out: it does not look like Pay (``pay_like``: the button rule, for a link too), no order was detected and Sera
     pressed no Pay since the take back, and it is a checkbox or radio (``toggle``: never submits, so on any page) or
     the payment tab still shows the card form (:func:`card_form_shown`)."""
     if pay_like or _asked(gen) or not (toggle or await card_form_shown(sup, page_sid, tree, child_sessions)):
