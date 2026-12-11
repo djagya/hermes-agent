@@ -55,6 +55,7 @@ from tools.browser_payment_card_values import (
 from tools.browser_payment_order_evidence import order_evidence
 # parse_lock_status is re-exported: the one lock-state reader lives in browser_payment_surface.
 from tools.browser_payment_surface import _wait, lock_status, parse_lock_status, pay_press
+from tools.browser_supervisor_payment_stop import admission_strict
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,9 @@ class _Payment:
     # build F: origin + path of the checkout's top document at each fill (``_checkout_key``): a document there is not
     # a confirmation by itself
     checkouts: frozenset = frozenset()
+    # the card documents (a subset of ``documents``) a discovery fill admitted by the strict exposure rule: judged by it
+    # again after the fill (``card_form_shown``); every other document was admitted by the reviewed visibility rule
+    strict: frozenset = frozenset()
 
     @property
     def frame_ids(self) -> frozenset:
@@ -159,6 +163,8 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
             merchant_fields=len(hosted) != len(docs),
             checkouts=frozenset({_checkout_key(tree[0][2])} - {""}),
         )
+        if admission_strict(inspected):
+            payment = replace(payment, strict=payment.documents)
         if not (_valid_id(payment.tab) and isinstance(payment.loader, str) and payment.loader):
             raise ValueError("payment tab or loader unknown")
     except Exception as exc:  # health: allow BLE001 -- the claim stands; only payment_done is unavailable
@@ -171,7 +177,7 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
             payment = _Payment(payment.tab, payment.merchant, payment.loader, old.documents | payment.documents,
                                old.receiving | payment.receiving, old.merchant_fields or payment.merchant_fields,
                                *((old.amount, old.currency) if adopted is True else ()),
-                               checkouts=old.checkouts | payment.checkouts)
+                               checkouts=old.checkouts | payment.checkouts, strict=old.strict | payment.strict)
         tabs[payment.tab] = payment
 
 
@@ -382,11 +388,23 @@ def has_payment(supervisor: Any) -> bool:
         return bool(_PAYMENTS.get(supervisor))
 
 
-def card_frame_ids(supervisor: Any) -> frozenset:
-    """Frame ids of the card documents of every payment this supervisor claimed and has not handed over."""
+def card_documents(supervisor: Any) -> frozenset:
+    """``(frame id, loader)`` of the card documents of every payment this supervisor claimed and has not handed over."""
     with _LOCK:
         tabs = list((_PAYMENTS.get(supervisor) or {}).values())
-    return frozenset(fid for payment in tabs for fid in payment.frame_ids)
+    return frozenset(doc for payment in tabs for doc in payment.documents)
+
+
+def strict_card_documents(supervisor: Any) -> frozenset:
+    """The ``card_documents`` the fill admitted by the strict exposure rule (``_Payment.strict``)."""
+    with _LOCK:
+        tabs = list((_PAYMENTS.get(supervisor) or {}).values())
+    return frozenset(doc for payment in tabs for doc in payment.strict)
+
+
+def card_frame_ids(supervisor: Any) -> frozenset:
+    """Frame ids of the card documents of every payment this supervisor claimed and has not handed over."""
+    return frozenset(fid for fid, _loader in card_documents(supervisor))
 
 
 async def top_document(sup: Any, page_sid: str, tree: tuple) -> Optional[tuple]:

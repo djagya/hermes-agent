@@ -27,6 +27,7 @@ from tests.tools import test_browser_payment_detect as shop
 from tests.tools.test_browser_payment_done import STRIPE
 from tests.tools.test_browser_payment_native_recovery import FakeWS
 from tests.tools.test_browser_payment_surface_honesty import _row
+from tests.tools.test_browser_payment_surface_returned import card_form_reply
 from tests.waiting import wait_until
 from tools import browser_payment_detect as detect
 from tools import browser_payment_done as done
@@ -73,6 +74,7 @@ class Control:
         self.fault, self.fired = None, False  # (index in ``calls``, "fail" | "slow" | "never"): that call's reply
         self.adopt_reply = None  # what a granted adoption answers instead
         self.tabs = {}  # target id -> (opener id or None, url): other tabs of the browser
+        self.card_form = True  # how a card document in the tree answers the card-form read (card_form_reply)
 
     async def connect(self, url, **_kwargs):
         if url != LEASE % self.lease:
@@ -126,6 +128,9 @@ class Control:
             return {"sessionId": "S-page" if tab == "TAB" else "S-other"}
         if method == "Target.closeTarget" and params.get("targetId") == "TAB":
             self.lock, self.native, self.ticket = set(), None, None
+        reply = card_form_reply(method, params, self.card_form)
+        if reply is not None:
+            return reply
         out = self.page.answer(method, params, sid)
         if method == "Target.getTargets":
             out["targetInfos"] += [{"targetId": tab, "type": "page", "url": url, **({"openerId": opener} if opener else {})}
@@ -454,6 +459,26 @@ def test_a_returned_checkout_whose_card_page_shows_no_total_pays_after_two_taps(
     flow.ctl.lease = 3  # Return to Sera again: no approval from before counts
     assert flow.act()["next"] == ret.RETURNED_NEXT
     assert flow.press("JETZT KAUFEN", owner_go=True)["error_type"] == surface.GO_REQUIRED and len(flow.presses()) == 2
+
+
+@pytest.mark.parametrize("review", ["new_document", "same_document"])
+def test_after_a_returned_fill_only_tap_the_review_page_presses_nothing_on_owner_go(env, review):
+    """D-2131 b (final review High 1): after the fill-only tap and "Weiter" on the card page, the review page (a new
+    document, or a single-page checkout's review step that hides the card frame) presses nothing on owner_go: an
+    order link whose caption names no purchase ("Order", "Bestellung abschicken") and a step are refused with the
+    fill-again text. With no Pay-like control there, the fill gives no press-only card and tells Sera to press
+    nothing more and tell the owner: nothing was pressed after "Weiter"."""
+    flow = _returned(env, shows=CARD_STEP)
+    assert flow.card_fill(shows="not_found")[0]["success"] is True
+    rows = [_row("Order", role="link"), _row("Bestellung abschicken", role="link", i=1), _row("Weiter", i=2)]
+    flow.ctl.page.after = {**REVIEW, "rows": rows} if review == "new_document" else {"rows": rows, "pin": dict(PIN)}
+    assert flow.press("Weiter", owner_go=True)["success"] is True and len(flow.presses()) == 1
+    flow.ctl.card_form = "hidden"  # the same document: its card <iframe> is hidden now (a new document has none)
+    for caption in ("Order", "Bestellung abschicken", "Weiter"):
+        out = flow.press(caption, owner_go=True)
+        assert out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY and len(flow.presses()) == 1, out
+    out, card = flow.card_fill(past=True)
+    assert card is None and out["error"].endswith(ret.RETURNED_STUCK) and len(flow.presses()) == 1, out
 
 
 @pytest.mark.parametrize("answer", ["decline", "cancel"])

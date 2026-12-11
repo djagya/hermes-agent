@@ -363,7 +363,7 @@ def scope_line(facts: PaymentPromptFacts) -> str:
     """What one Approve tap does, in plain words: the fill and exactly one Pay press of this checkout, or (no
     stated total, a total the page check did not match, or ``vault.payment_pay_once`` off) the fill only. After a
     return (``facts.returned``) the tap also confirms the owner has not already paid (D-0942 a), and the go in chat
-    covers only the steps before Pay: Pay needs a card that covers it (D-2131 b)."""
+    covers only a step on the card page (or a checkbox or radio): Pay needs a card that covers it (D-2131 b)."""
     lead, go = (RETURNED_CONFIRMS if facts.returned else "Approve:"), _pay_go(facts)
     if facts.cart is None:
         return (f"{lead} Sera fills the card only, at {facts.merchant_origin}. No total was stated, so this "

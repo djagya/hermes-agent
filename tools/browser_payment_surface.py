@@ -1167,8 +1167,9 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
     if gate.approved is None and gate.gen is not None and gate.gen.returned:  # D-0922 a: after a return a new card
         return _refusal(GO_REQUIRED, "Nothing was pressed. " + ret.RETURNED_NEXT)  # first (nothing read on the page)
     checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
-    # D-2131 b: after a return a fill-only tap covers the steps before Pay (owner_go), never a Pay-like press: that
-    # needs the press-only card, whose tap binds the total the page shows
+    # D-2131 b: after a return a fill-only tap covers, on owner_go, only a checkbox or radio, or a press on the card
+    # form's page that does not look like Pay (``fill_only_refusal``); Pay needs the press-only card (its tap binds
+    # the total the page shows)
     fill_only = gate.approved is FILL_ONLY and gate.gen.returned
     if not checked and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
         return _refusal(GO_REQUIRED, "Nothing was pressed. " + ret.fill_only_next(gate.gen) if fill_only
@@ -1177,7 +1178,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
     element = None
     sid = ""
     try:
-        found =[(fid, sid, arr, c, loader) for fid, sid, arr, cs, loader in listed for c in cs if c["_spec"] == spec]
+        found = [(fid, sid, arr, c, loader) for fid, sid, arr, cs, loader in listed for c in cs if c["_spec"] == spec]
         if len(found) != 1:
             return _refusal("payment_control_unknown", "That control is not listed now; call payment_controls again.")
         fid, sid, arr, control, loader = found[0]
@@ -1189,8 +1190,9 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
             return spent  # nothing was read on the page
-        if pay_like and fill_only:  # D-2131 b: owner_go or not
-            return _refusal(GO_REQUIRED, "Nothing was pressed. " + ret.fill_only_next(gate.gen))
+        if fill_only and (refused := await ret.fill_only_refusal(
+                sup, gate.gen, pay_like, control["role"] in {"checkbox", "radio"}, page_sid, tree, child_sessions)):
+            return _refusal(GO_REQUIRED, refused)  # D-2131 b: owner_go; not pressed, its target not read
         row = next((r for r in tree if r[0] == fid), None)
         clicked = (fid, loader, row[2] if row else "", fid == tree[0][0])
         element = await _element(sup, sid, arr, control["_i"])
