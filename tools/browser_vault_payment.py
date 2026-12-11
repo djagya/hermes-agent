@@ -1123,7 +1123,7 @@ def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> 
     press. Never raises (the result must still say what was written). r4 C8: a covered card whose total could not be
     bound marks the lock unbound (every press refused, owner_go too); a fill-only card binds its approval without a
     total (``FILL_ONLY``: presses need the owner's go; after a return his tap was the fresh approval, D-0878 a, but
-    not for Pay: D-2131 b).
+    no press goes out on his go: D-2156 b).
     True only when the total was bound: the fill result's ``one_tap.covered`` follows it (:func:`_bound_tap`)."""
     if not result.get("success") or facts is None:
         return False

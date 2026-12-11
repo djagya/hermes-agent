@@ -27,20 +27,13 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   what the checkout needs, as on a lock that was never returned (D-0961: no step is left to the owner). A page past
   the card step (the fill finds no card fields; :func:`press_page`: the record's merchant shows the stated total and
   a Pay-like control) gets the same card in its press-only form; the tap binds the total as a fill's would.
-- **Fill-only tap** (D-2131 b, 2026-12-10: two taps). A fresh card that covers only the fill (its card page shows no
-  total; the approval is ``surface.FILL_ONLY``) answers the return, but not Pay. With owner_go a press goes out only
-  while the payment tab still shows the card form that fill wrote (:func:`card_form_shown`, judged by the rule that
-  admitted it to the fill: the strict exposure rule for an unreviewed frame a discovery fill admitted by it, else the
-  reviewed visibility rule, which does not catch a form a review step only clips, covers or moves off the page: an
-  order control there captioned with a step word and no pay word (such as Review order) goes out on his go,
-  accepted residue) and the control is a
-  button or link with a step word and no pay word (``_pay_press`` read as a button, for a link too), or the control
-  is a checkbox or radio (it never submits: on any page); every other press and a shop confirm are refused, owner_go too
-  (:func:`fill_only_refusal`, ``RETURNED_FILL_ONLY``): on the next page she fills again and his tap on the
-  press-only card binds the total that page shows, so Pay goes through the total check; a page with no press-only
-  card stops (she tells the owner). Once an order was detected or she pressed Pay since the take back, every press
-  is refused (``RETURNED_ASKED``). A later card he does not approve (declined, unanswered, expired) voids that tap
-  (:func:`void`): the record waits for a fresh approval again.
+- **Fill-only tap** (D-2156 b, 2026-12-11). A fresh card that covers only the fill (its card page shows no total; the
+  approval is ``surface.FILL_ONLY``) answers the return, but not Pay, and owner_go still does not count: after a return no
+  press goes out on it, not a step, link, checkbox, radio, Pay or shop confirm (``RETURNED_FILL_ONLY``). A page that
+  shows the total and a Pay-like control gets the press-only card (his tap binds that total, so every press goes
+  through the total check); a card page with no total ends with Sera handing the checkout to the owner. Once an order
+  was detected or she pressed Pay since the take back, the owner is asked instead (``RETURNED_ASKED``). A later card he
+  does not approve (declined, unanswered, expired) voids that tap (:func:`void`): the record waits for a fresh approval.
 - **Any other page** (:func:`way_out`): payment_done for an order confirmation or a bank step, else the base way
   out (``RETURNED_REFILL``); after a detected order, or once Sera pressed Pay since the take back (D-0984 a: the
   owner is asked whether the order went through, and she does not buy again), the base texts. That the
@@ -81,28 +74,17 @@ RETURNED_NEXT = (
     "it, or the connection was replaced). No approval from before counts and owner_go does not count: before any Pay "
     "press or confirm, fill the card again with the current cart (on a page past the card step the same call asks him "
     "only to approve the Pay press). Its approval card tells him what the page shows now and asks him to confirm he "
-    "has not already paid; his Approve covers the presses this checkout needs (when it covers only the fill: a "
-    "step on the card form's page or a checkbox or radio, with owner_go; payment_controls then says how to go "
-    "on). If the page shows an order confirmation, call payment_done instead; a fill this page cannot take says "
-    "how to go on.")
-RETURNED_FILL_ONLY = (  # D-2131 b: after a fresh card that covered only the fill
-    "This payment came back after a return, and the owner's fresh approval covered only the card fill, not Pay. With "
-    "owner_go true (his go for this purchase in chat) a checkbox or a radio goes out on any page, and any other "
-    "control only while the payment tab still shows the card form you filled and only if it does not look like Pay: a"
-    " button or link with a step word and no pay word (Weiter, Continue). The card form counts as left when it is "
-    "gone or hidden, and also when it is collapsed, covered or moved off the page if the fill admitted it by its "
-    "strict exposure check. On a form the fill admitted by the visibility check (a reviewed provider's frame, the "
-    "shop's own form) a review step that only clips, covers or moves the form off the page is not caught: an order "
-    "control there captioned with a step word and no pay word (such as Review order) would go out, so look at the "
-    "page before you press. Refused, owner_go too: a caption with a pay word (Pay, Buy, Bestellen, Zahlungspflichtig,"
-    " Place order, Order now, Confirm, Submit, Complete), a button or link whose caption names no step (Order, "
-    "Bestellung abschicken), a button or link with no caption or a withheld one, a shop's confirm dialog, and every "
-    "other press once the card form is gone or hidden (the next page, or a review step that hides it) or Hermes could"
-    " not read it. Then tick any checkbox the page requires (its terms) and fill the card again on that page with the"
-    " current cart: past the card step the fill asks him only to approve the Pay press against the total that page "
-    "shows (press_only true); after his Approve press what the checkout needs. If that fill gives no press-only card "
-    "(the page shows no total or no Pay-like control, or its card again covers only the fill), press nothing more and"
-    " tell the owner.")
+    "has not already paid; his Approve covers the presses this checkout needs (when the card page shows no "
+    "total it covers only the fill: payment_controls' next then says how to go on). If the page shows an order "
+    "confirmation, call payment_done instead; a fill this page cannot take says how to go on.")
+RETURNED_FILL_ONLY = (  # D-2156 b: after a fresh card that covered only the fill
+    "This payment came back after a return, and the owner's fresh approval covered only the card fill, not Pay. After "
+    "a return nothing goes out on owner_go (his go for this purchase in chat): no step, checkbox, link, Pay or "
+    "confirm dialog; every press needs a card that covers Pay. If this page shows the order total and a Pay-like "
+    "control, fill the card again with the current cart: past the card step the fill asks him only to approve the Pay "
+    "press against that total (press_only true); after his Approve press what the checkout needs. Otherwise press "
+    "nothing more and do not fill again: tell the owner (Danil) the card is filled and he finishes this checkout "
+    "himself (send him a browser_control handoff for the payment tab).")
 RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
     "An order may already have gone through in this payment (one was detected, or you pressed Pay since it came "
     "back). Press nothing (owner_go too), do not fill the card again and do not buy again: ask the owner (Danil) in "
@@ -111,9 +93,6 @@ RETURNED_REFILL = (  # the one way out of a returned lock on a page that takes n
     "call browser_vault payment_close (it closes the payment tab and ends the lock), open the checkout again, then "
     "fill once more: that approval card still says the payment came back and how often you pressed Pay. If this "
     "happens a second time, stop and tell the user.")
-RETURNED_STUCK = (  # D-2131 b: a fill-only tap, and the page past the card form offers no press-only card
-    "press nothing more and tell the owner (Danil): after his fill-only approval this page offers no Pay press he can "
-    "approve (it shows no total or no Pay-like control).")
 RETURNED_CLOSED = ("The payment tab was closed without a confirmation. Open the checkout again and fill: its approval "
                    "card tells the owner that this payment came back and how often you pressed Pay, and he decides.")
 LOCK_MOVING = (
@@ -297,83 +276,16 @@ def fill_only_next(gen: Any) -> str:
 
 
 def way_out(sup: Any, stop: str) -> str:
-    """``stop`` and the way on (closing and filling again; after a fill-only tap she stops, D-2131 b) when ``sup``'s
-    lock came back and no order was detected in its payment and Sera pressed no Pay since; else "" (the base text
-    holds: she asks the owner, D-0984 a)."""
+    """``stop`` and the way on when ``sup``'s lock came back and no order was detected in its payment and Sera pressed
+    no Pay since: closing and filling again, or after a fill-only tap handing the checkout to the owner (D-2156 b);
+    else "" (the base text holds: she asks the owner, D-0984 a)."""
     with surface._LOCK:
         gen = _record(sup)
         if gen is None or _asked(gen):
             return ""
-        stuck = gen.approved is surface.FILL_ONLY
+        fill_only = gen.approved is surface.FILL_ONLY
     return stop + ("If the page shows an order confirmation or a bank or 3-D Secure step, call browser_vault "
-                   "payment_done. Otherwise " + (RETURNED_STUCK if stuck else RETURNED_REFILL))
-
-
-async def _card_fields(sup: Any, fid: str, sid: str, merchant_doc: bool, strict: bool) -> bool:
-    """The fill's own reading of document ``fid``, by the rule that admitted it (``strict``: ``_INSPECT_DISCOVERY``, whose
-    ``_EXPOSED`` test drops a field that is clipped, covered or off the page; else ``_INSPECT``; classified by
-    ``_card_controls``): whether it shows a card field. On the strict reading a reading the rule cannot judge
-    (``unknown``) or that overflowed its limits shows none. Raises when it cannot be read."""
-    from tools import browser_supervisor_payment as sp
-
-    ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-card-form"},
-                          session_id=sid))["result"]["executionContextId"]
-    script = sp._INSPECT_DISCOVERY if strict else sp._INSPECT
-    obj = (await sup._cdp("Runtime.evaluate", {"expression": script, "contextId": ctx, "returnByValue": False},
-                          session_id=sid))["result"]["result"]["objectId"]
-    try:
-        rows = sp._value(await sup._cdp("Runtime.callFunctionOn", {
-            "objectId": obj, "functionDeclaration": "function(){return this.describe()}", "returnByValue": True},
-            session_id=sid))
-    finally:
-        await sup._release_payment_object(sid, obj)
-    if strict and rows in ({"unknown": True}, {"overflow": True}):
-        return False
-    if not isinstance(rows, list):
-        raise surface.SurfaceRefused("card form not read")
-    return bool(sp._card_controls(rows, merchant_doc))
-
-
-async def card_form_shown(sup: Any, page_sid: str, tree: tuple, child_sessions: dict) -> bool:
-    """D-2131 b: whether the payment tab (frame ``tree``, as payment_click read it) still shows the card form the fill
-    wrote: one of the payment's card documents (frame id and loader, as its claim recorded them) is in the tree, every
-    <iframe> above it passes the rule that admitted the document to the fill and the fill's reading (:func:`_card_fields`)
-    finds a card field in it. That rule is the strict exposure rule (``_EXPOSED``) for a document a discovery fill
-    admitted by it (``strict_card_documents``), else the reviewed visibility rule (``_OWNER_VISIBLE``, D-0094 b): a
-    hidden or gone form is not shown by either, but a review step that only clips, covers or moves a reviewed provider's
-    form off the page does not change that reading. A new document, a card frame gone, a frame or field the rule
-    cannot judge and any failed read: False (the press is refused)."""
-    from tools import browser_supervisor_payment as sp
-    from tools.browser_payment_done import card_documents, strict_card_documents
-
-    by_id = {row[0]: row for row in tree}
-    strict_docs = strict_card_documents(sup)
-    try:
-        for doc in card_documents(sup):
-            fid, loader = doc
-            row = by_id.get(fid)
-            if row is None or row[1] != loader:
-                continue
-            strict = doc in strict_docs
-            rule = sp._EXPOSED if strict else sp._OWNER_VISIBLE
-            if row[4] and not await sup._chain_judged(fid, by_id, child_sessions, page_sid, {}, rule):
-                continue
-            if await _card_fields(sup, fid, child_sessions.get(fid, page_sid), row[3] == tree[0][3], strict):
-                return True
-    except Exception as exc:  # health: allow BLE001 -- unread: not the card page (the press is refused)
-        logger.info("payment return: card form not read (%s)", type(exc).__name__)
-    return False
-
-
-async def fill_only_refusal(sup: Any, gen: Any, pay_like: bool, toggle: bool, page_sid: str, tree: tuple,
-                            child_sessions: dict) -> str:
-    """D-2131 b, D-0984 a (payment_click with owner_go on ``sup``'s returned record after a fill-only tap): the refusal
-    text, or "" when the press goes out: it does not look like Pay (``pay_like``: the button rule, for a link too), no order was detected and Sera
-    pressed no Pay since the take back, and it is a checkbox or radio (``toggle``: never submits, so on any page) or
-    the payment tab still shows the card form (:func:`card_form_shown`)."""
-    if pay_like or _asked(gen) or not (toggle or await card_form_shown(sup, page_sid, tree, child_sessions)):
-        return "Nothing was pressed. " + fill_only_next(gen)
-    return ""
+                   "payment_done. " + (RETURNED_FILL_ONLY if fill_only else "Otherwise " + RETURNED_REFILL))
 
 
 def void(sup: Any) -> None:
@@ -386,16 +298,24 @@ def void(sup: Any) -> None:
             gen.approved = None
 
 
+def pending(gen: Any, approved: Any) -> str:
+    """What a returned record ``gen`` still needs before any press, as text, given the approval a press was admitted
+    with: ``RETURNED_NEXT`` while none is bound, ``fill_only_next`` after a fill-only one (owner_go counts for
+    neither), else "" (also a record never returned)."""
+    if not gen.returned:
+        return ""
+    return RETURNED_NEXT if approved is None else fill_only_next(gen) if approved is surface.FILL_ONLY else ""
+
+
 def report(sup: Any) -> dict:
     """What payment_controls adds for a returned record (nothing otherwise): ``returned``, and what to do next
-    while no fresh approval is bound or the fresh one covered only the fill (``next``; payment_dialog then accepts
-    no shop confirm: it may place the order)."""
+    while no fresh approval that covers Pay is bound (``next``; payment_dialog then accepts no shop confirm: it may
+    place the order)."""
     with surface._LOCK:
         gen = _record(sup)
         if gen is None:
             return {}
-        nxt = RETURNED_NEXT if gen.approved is None else fill_only_next(gen) if gen.approved is surface.FILL_ONLY else ""
-        return {"returned": True, **({"next": nxt} if nxt else {})}
+        return {"returned": True, **({"next": nxt} if (nxt := pending(gen, gen.approved)) else {})}
 
 
 async def _wording(sup: Any) -> Optional[dict]:

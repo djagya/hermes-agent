@@ -1164,16 +1164,12 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
 
     if gate.approved is UNBOUND:  # r4 C8: the card covered Pay but its total is not bound: never the owner_go path
         return _refusal(TOTAL_UNBOUND, _TOTAL_UNBOUND_TEXT)
-    if gate.approved is None and gate.gen is not None and gate.gen.returned:  # D-0922 a: after a return a new card
-        return _refusal(GO_REQUIRED, "Nothing was pressed. " + ret.RETURNED_NEXT)  # first (nothing read on the page)
+    # D-0922 a, D-2156 b: after a return only a card that covers Pay counts, owner_go never (nothing is read first)
+    if gate.gen is not None and (nxt := ret.pending(gate.gen, gate.approved)):
+        return _refusal(GO_REQUIRED, "Nothing was pressed. " + nxt)
     checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
-    # D-2131 b: after a return a fill-only tap covers, on owner_go, only a checkbox or radio, or a press on the card
-    # form's page that does not look like Pay (``fill_only_refusal``); Pay needs the press-only card (its tap binds
-    # the total the page shows)
-    fill_only = gate.approved is FILL_ONLY and gate.gen.returned
     if not checked and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
-        return _refusal(GO_REQUIRED, "Nothing was pressed. " + ret.fill_only_next(gate.gen) if fill_only
-                        else _GO_REQUIRED_TEXT)
+        return _refusal(GO_REQUIRED, _GO_REQUIRED_TEXT)
     page_sid, tree, child_sessions, listed = await _list_all(sup)
     element = None
     sid = ""
@@ -1190,12 +1186,6 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
             return spent  # nothing was read on the page
-        # final review 2 (Codex High): after a fill-only tap a link is judged as a button is (it goes out only with a
-        # step word and no pay word), not by the looser link rule
-        if fill_only and (refused := await ret.fill_only_refusal(
-                sup, gate.gen, _pay_press("button" if control["role"] == "link" else control["role"], control["text"]),
-                control["role"] in {"checkbox", "radio"}, page_sid, tree, child_sessions)):
-            return _refusal(GO_REQUIRED, refused)  # D-2131 b: owner_go; not pressed, its target not read
         row = next((r for r in tree if r[0] == fid), None)
         clicked = (fid, loader, row[2] if row else "", fid == tree[0][0])
         element = await _element(sup, sid, arr, control["_i"])
@@ -1534,8 +1524,8 @@ class _Unbound:
 # r4 C8: the lock's approval covered Pay, but its total could not be bound (``_LockGen.approved``).
 UNBOUND = _Unbound()
 # D-0878 a: the owner approved a fill-only card in this lock: no total is bound, a press needs owner_go (as with none);
-# after a return his tap on that card was the fresh approval (``browser_payment_return.report``), but not
-# for Pay (D-2131 b: ``_click``).
+# after a return his tap on that card was the fresh approval, but not for any press (D-2156 b:
+# ``browser_payment_return.pending``).
 FILL_ONLY = object()
 
 
