@@ -389,6 +389,21 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
     return "\n" in pattern or bool(_REGEX_NEWLINE_ESCAPE_RE.search(pattern))
 
 
+# Parts of a regex that are not literal letters: an escape (``\S``, ``\pL``, ``\p{Lu}``,
+# ``\x41``, ``\u00C4``, ``\\``) or a POSIX class (``[[:upper:]]``).
+_NON_LITERAL_REGEX_RE = re.compile(
+    r"\\(?:[pP](?:\{[^}]*\}|.)|[xu]\{[^}]*\}|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|.)|\[:\^?\w+:\]",
+    re.DOTALL,
+)
+
+
+def _pattern_has_uppercase(pattern: str) -> bool:
+    """True when the pattern holds an uppercase literal letter. Content search is
+    smart-case (ripgrep's rule): all-lowercase ignores case, any uppercase letter
+    keeps it exact. Escapes such as ``\\S`` or ``\\D`` are not literal letters."""
+    return any(c.isupper() for c in _NON_LITERAL_REGEX_RE.sub("", pattern))
+
+
 def _is_line_oriented_newline_error(error: Optional[str]) -> bool:
     """Return True for rg's hard error when multiline mode is required."""
     return bool(error) and "literal \"\\n\" is not allowed" in error and "--multiline" in error
@@ -1338,7 +1353,8 @@ class SearchMixin:
         rg_executable = rg_executable or self._resolve_command("rg")
         if not rg_executable:
             return SearchResult(error="Content search requires ripgrep (rg).")
-        cmd_parts = [self._quote_executable(rg_executable), "--line-number", "--no-heading", "--with-filename"]
+        cmd_parts = [self._quote_executable(rg_executable), "--line-number", "--no-heading", "--with-filename",
+                     "--smart-case"]
         # Giant-single-line containment (cline#13525): a match inside a multi-MB
         # single-line dump makes rg emit the ENTIRE line (``head -n`` counts lines).
         # --max-columns bounds each printed line at the rg layer; --max-columns-preview
@@ -1369,8 +1385,10 @@ class SearchMixin:
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:
-        """``head`` + context/include/mode flags + quoted pattern (argument order is fixed)."""
+        """``head`` + case/context/include/mode flags + quoted pattern (argument order is fixed)."""
         parts = list(head)
+        if not _pattern_has_uppercase(pattern):  # smart case, as rg --smart-case
+            parts.append("-i")
         if context > 0:
             parts.extend(["-C", str(context)])
         if file_glob:

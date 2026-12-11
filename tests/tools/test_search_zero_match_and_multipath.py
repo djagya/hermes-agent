@@ -23,10 +23,11 @@ def proj(tmp_path, monkeypatch):
 class TestZeroMatchProbe:
 
     def test_case_mismatch_hint_names_the_files(self, proj):
+        # Mixed-case pattern: smart case keeps it exact, so it misses TOKEN_ALPHA.
         # The probe already ran the -i search; it must hand over the paths,
         # not just a count (issue #80522: hint-only sent weak models into
         # 5-search casing-variant spirals — +6 turns measured on the A/B eval).
-        r = json.loads(search_tool("token_alpha", path=str(proj / "proj"), task_id="t-zm"))
+        r = json.loads(search_tool("Token_Alpha", path=str(proj / "proj"), task_id="t-zm"))
         w = r.get("warning", "")
         assert "a.py" in w and "b.py" in w
 
@@ -172,7 +173,7 @@ class TestZeroMatchProbeEngineParity:
 
         monkeypatch.setattr(ops, "_has_command", only)
         monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
-        r = ops.search("token_alpha", path=str(proj / "proj"), target="content")
+        r = ops.search("Token_Alpha", path=str(proj / "proj"), target="content")
         assert r.total_count == 0
         assert "SENTINEL_HINT" in (r.warning or ""), (
             f"zero-match hint not wired on the {engine} path: warning={r.warning!r}"
