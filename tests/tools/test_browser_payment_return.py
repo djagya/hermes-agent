@@ -448,6 +448,8 @@ def test_a_returned_checkout_whose_card_page_shows_no_total_is_handed_to_the_own
         assert out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY and not flow.presses(), out
     out, card = flow.card_fill(past=True)  # the page has no press-only card: Sera is told to hand over, not to fill
     assert card is None and out["error"].endswith(ret.RETURNED_FILL_ONLY) and not flow.presses(), out
+    out = json.loads(vault_tool._payment_done_action(flow.task, ""))  # no confirmation: hand over, not refill
+    assert out["error"] == done._NOT_REACHED + ret.RETURNED_FILL_ONLY and ret.RETURNED_REFILL not in out["error"], out
 
 
 def test_a_returned_fill_only_checkout_on_a_page_with_the_total_pays_after_the_amount_card(env):

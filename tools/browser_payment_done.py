@@ -1012,7 +1012,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     lost = native_lost_refusal(supervisor)  # build C4: the confirmation cannot be read on this socket
     if lost:
         return lost
-    from tools.browser_payment_return import RETURNED_REFILL, settle, way_out
+    from tools.browser_payment_return import settle, way_on
 
     payment, refused = _payment_for(supervisor)
     if refused:
@@ -1059,8 +1059,8 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     if page is None:
         # The tab is still locked: like browser-control for every agent connection, report its site only
         # (a locked page's title and path could carry what a planted script copied there).
-        return _refusal("payment_confirmation_not_reached",  # D-0961: after a return (no order, no Pay press since) not the owner; D-0984 a: after a press, ask
-                        _NOT_REACHED + (RETURNED_REFILL if way_out(supervisor, "") else _NOT_REACHED_ASK),
+        return _refusal("payment_confirmation_not_reached",  # D-0961, D-2156 b: the way on; D-0984 a: ask
+                        _NOT_REACHED + (way_on(supervisor) or _NOT_REACHED_ASK),
                         url=_shown_origin(seen.get("url", "")), title="", reason=reason, lock_released=False, **told,
                         **_dialog_report(supervisor))
     settle(supervisor)  # D-0878: the purchase is finished; the task's next lock is no returned one
@@ -1157,7 +1157,7 @@ def payment_close(supervisor: Any) -> dict:
     tab is opened first only when the browser would otherwise be left without one. ``pressed_in_lock``: whether a
     payment_click of this Hermes process started a press during this lock (not whether that press was Pay); null
     when this process did not hold the lock since it started, so it cannot know (see ``admit_close``)."""
-    from tools.browser_payment_return import RETURNED_CLOSED, way_out
+    from tools.browser_payment_return import RETURNED_CLOSED, RETURNED_REFILL, way_on
     from tools.browser_payment_surface import _FENCE_WAIT_S, _claim_lock, admit_close, end_close
 
     loop = getattr(supervisor, "_loop", None)
@@ -1179,7 +1179,7 @@ def payment_close(supervisor: Any) -> dict:
         if not admitted:  # dlz (Opus r2): never close the tab under a payment_click still on the wire
             return _refusal("payment_close_busy", _CLOSE_BUSY, closed_tabs=0, lock_released=False)
         try:
-            refill = way_out(supervisor, "")  # D-0961: read before the close ends the record
+            refill = way_on(supervisor) is RETURNED_REFILL  # D-0961, D-2156 b: read before the close ends it
             out = {**_close_admitted(supervisor, loop, release, pressed), "pressed_in_lock": pressed}
             return {**out, "note": RETURNED_CLOSED} if refill and out.get("note") == _CLOSE_DONE[pressed] else out
         finally:

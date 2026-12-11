@@ -275,17 +275,24 @@ def fill_only_next(gen: Any) -> str:
     return RETURNED_ASKED if _asked(gen) else RETURNED_FILL_ONLY
 
 
-def way_out(sup: Any, stop: str) -> str:
-    """``stop`` and the way on when ``sup``'s lock came back and no order was detected in its payment and Sera pressed
-    no Pay since: closing and filling again, or after a fill-only tap handing the checkout to the owner (D-2156 b);
-    else "" (the base text holds: she asks the owner, D-0984 a)."""
+def way_on(sup: Any) -> str:
+    """How Sera goes on when ``sup``'s lock came back, no order was detected in its payment and she pressed no Pay
+    since: after a fill-only tap she hands the checkout to the owner (``RETURNED_FILL_ONLY``, D-2156 b), else she
+    closes and fills again (``RETURNED_REFILL``); "" otherwise (the base text holds: she asks the owner, D-0984 a)."""
     with surface._LOCK:
         gen = _record(sup)
         if gen is None or _asked(gen):
             return ""
-        fill_only = gen.approved is surface.FILL_ONLY
+        return RETURNED_FILL_ONLY if gen.approved is surface.FILL_ONLY else RETURNED_REFILL
+
+
+def way_out(sup: Any, stop: str) -> str:
+    """``stop``, payment_done for an order confirmation or a bank step, and :func:`way_on`; "" when that is ""."""
+    nxt = way_on(sup)
+    if not nxt:
+        return ""
     return stop + ("If the page shows an order confirmation or a bank or 3-D Secure step, call browser_vault "
-                   "payment_done. " + (RETURNED_FILL_ONLY if fill_only else "Otherwise " + RETURNED_REFILL))
+                   "payment_done. " + (nxt if nxt is RETURNED_FILL_ONLY else "Otherwise " + nxt))
 
 
 def void(sup: Any) -> None:
