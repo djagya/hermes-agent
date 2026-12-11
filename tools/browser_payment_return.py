@@ -32,7 +32,8 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   while the payment tab still shows the card form that fill wrote (:func:`card_form_shown`, judged by the rule that
   admitted it to the fill: the strict exposure rule for an unreviewed frame a discovery fill admitted by it, else the
   reviewed visibility rule, which does not catch a form a review step only clips, covers or moves off the page: an
-  order control there captioned only with a step word goes out on his go, accepted residue) and the control is a
+  order control there captioned with a step word and no pay word (such as Review order) goes out on his go,
+  accepted residue) and the control is a
   button or link with a step word and no pay word (``_pay_press`` read as a button, for a link too), or the control
   is a checkbox or radio (it never submits: on any page); every other press and a shop confirm are refused, owner_go too
   (:func:`fill_only_refusal`, ``RETURNED_FILL_ONLY``): on the next page she fills again and his tap on the
@@ -92,15 +93,16 @@ RETURNED_FILL_ONLY = (  # D-2131 b: after a fresh card that covered only the fil
     "gone or hidden, and also when it is collapsed, covered or moved off the page if the fill admitted it by its "
     "strict exposure check. On a form the fill admitted by the visibility check (a reviewed provider's frame, the "
     "shop's own form) a review step that only clips, covers or moves the form off the page is not caught: an order "
-    "control there captioned only with a step word would go out, so look at the page before you press. Refused, "
-    "owner_go too: a caption with a pay word (Pay, Buy, Bestellen, Zahlungspflichtig, Place order, Order now, "
-    "Confirm, Submit, Complete), a button or link whose caption names no step (Order, Bestellung abschicken), a button or link with no caption or a "
-    "withheld one, a shop's confirm dialog, and every other press once the card form is gone or hidden (the next "
-    "page, or a review step that hides it) or Hermes could not read it. Then tick any checkbox the page requires (its"
-    " terms) and fill the card again on that page with the current cart: past the card step the fill asks him only to"
-    " approve the Pay press against the total that page shows (press_only true); after his Approve press what the "
-    "checkout needs. If that fill gives no press-only card (the page shows no total or no Pay-like control, or its "
-    "card again covers only the fill), press nothing more and tell the owner.")
+    "control there captioned with a step word and no pay word (such as Review order) would go out, so look at the "
+    "page before you press. Refused, owner_go too: a caption with a pay word (Pay, Buy, Bestellen, Zahlungspflichtig,"
+    " Place order, Order now, Confirm, Submit, Complete), a button or link whose caption names no step (Order, "
+    "Bestellung abschicken), a button or link with no caption or a withheld one, a shop's confirm dialog, and every "
+    "other press once the card form is gone or hidden (the next page, or a review step that hides it) or Hermes could"
+    " not read it. Then tick any checkbox the page requires (its terms) and fill the card again on that page with the"
+    " current cart: past the card step the fill asks him only to approve the Pay press against the total that page "
+    "shows (press_only true); after his Approve press what the checkout needs. If that fill gives no press-only card "
+    "(the page shows no total or no Pay-like control, or its card again covers only the fill), press nothing more and"
+    " tell the owner.")
 RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
     "An order may already have gone through in this payment (one was detected, or you pressed Pay since it came "
     "back). Press nothing (owner_go too), do not fill the card again and do not buy again: ask the owner (Danil) in "

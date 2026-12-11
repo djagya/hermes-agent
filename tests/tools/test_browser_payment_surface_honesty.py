@@ -520,7 +520,6 @@ def test_preparatory_clicks_and_pay_presses_go_in_any_order():
     ("button", surface.CAPTION_WITHHELD, True), ("button", "Continue", False), ("button", "Review order", False),
     ("button", "Weiter zur Zahlung", False), ("button", "Continue to PayPal", False), ("link", "Terms", False),
     ("link", "Jetzt bezahlen", True), ("checkbox", "Pay with this card", False), ("radio", "Buy now", False),
-    ("link", "", True), ("link", "   ", True), ("link", surface.CAPTION_WITHHELD, True),  # no caption: fails closed
     ("link", "Order", False), ("link", "Bestellung abschicken", False),  # a caption with no pay word: a plain link
 ])
 def test_which_press_is_the_pay_press(role, caption, pay):

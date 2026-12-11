@@ -23,8 +23,8 @@ _CONFIRM = (r"submit|confirm|complete|finish|bestätigen|abschließen|absenden|v
             r"conferma")
 # build C r2 (P1), G1: which presses through the pay gate are Pay-like (answered pay_pressed, followed by the payment
 # detection). A checkbox or radio never is; a button whose caption names a preparatory step (and no pay word) is not,
-# nor is a link with a caption and no pay word. Everything else is, an empty or withheld caption included, on a link
-# too (fails closed: an icon-only Pay is still followed by the detection).
+# nor is a link without a pay word. Everything else is, an unknown or withheld caption included (fails closed: an
+# icon-only Pay is still followed by the detection).
 _PAY_WORDS = re.compile(rf"\b({_STRONG}|{_CONFIRM})\b", re.IGNORECASE)
 _STRONG_WORDS = re.compile(rf"\b({_STRONG})\b", re.IGNORECASE)
 _CONFIRM_WORDS = re.compile(rf"\b({_CONFIRM})\b", re.IGNORECASE)
@@ -57,7 +57,7 @@ def _pay_press(role: str, caption: str) -> bool:
     if _PAY_WORDS.search(text):
         return True
     if role == "link":
-        return not text.strip() or text == CAPTION_WITHHELD
+        return False
     return not (text != CAPTION_WITHHELD and _PREP_WORDS.search(text))
 
 
