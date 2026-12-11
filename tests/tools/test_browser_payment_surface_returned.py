@@ -70,6 +70,20 @@ def test_a_lock_never_returned_keeps_its_fill_only_rule_owner_go_presses(caption
     assert out.get("success") is True and len(_presses(sup)) == 1 and not _total_reads(sup), out
 
 
+@pytest.mark.parametrize("returned, approved, seen, text", [
+    (False, None, {}, ""), (False, surface.FILL_ONLY, {}, ""), (True, None, {}, ret.RETURNED_NEXT),
+    (True, surface.FILL_ONLY, {}, ret.RETURNED_FILL_ONLY), (True, APPROVED, {}, ""),
+    (True, surface.FILL_ONLY, {"paid": True}, ret.RETURNED_ASKED),
+    (True, surface.FILL_ONLY, {"pay_at": ("frame", 1.0)}, ret.RETURNED_ASKED)])
+def test_what_a_press_needs_on_a_record_is_its_approval_after_a_return(returned, approved, seen, text):
+    """D-2156 b, the rule's owner (``ret.pending``): owner_go counts for none of the texts it names; a record never
+    returned or one with a bound total needs nothing; an order detected or a Pay press since the take back is the
+    ask-the-owner text on a fill-only record."""
+    gen = SimpleNamespace(returned=returned, approved=approved, **{"paid": False, "ordered": False, "pay_at": None,
+                                                                  **seen})
+    assert ret.pending(gen, approved) == text
+
+
 @pytest.mark.parametrize("filled", [True, False])
 def test_a_fill_that_was_not_written_leaves_the_returned_lock_waiting_for_a_card(filled):
     """D-0878 a: after a return the written fill-only card answers the return (``next`` is the fill-only text); a
