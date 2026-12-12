@@ -389,19 +389,31 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
     return "\n" in pattern or bool(_REGEX_NEWLINE_ESCAPE_RE.search(pattern))
 
 
-# Parts of a regex that are not literal letters: an escape (``\S``, ``\pL``, ``\p{Lu}``,
-# ``\x41``, ``\u00C4``, ``\\``) or a POSIX class (``[[:upper:]]``).
-_NON_LITERAL_REGEX_RE = re.compile(
-    r"\\(?:[pP](?:\{[^}]*\}|.)|[xu]\{[^}]*\}|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|.)|\[:\^?\w+:\]",
+# Escapes and POSIX classes of a regex. A hex/Unicode escape (``\x41``, ``\x{41}``,
+# ``\u0041``, ``\u{41}``) is the character it names (groups 1-3); every other escape
+# (``\S``, ``\pL``, ``\p{Lu}``, ``\\``) and class (``[[:upper:]]``) is no literal.
+_REGEX_ESCAPE_RE = re.compile(
+    r"\\(?:[xu]\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})"
+    r"|[pP](?:\{[^}]*\}|.)|.)|\[:\^?\w+:\]",
     re.DOTALL,
 )
 
 
-def _pattern_has_uppercase(pattern: str) -> bool:
-    """True when the pattern holds an uppercase literal letter. Content search is
-    smart-case (ripgrep's rule): all-lowercase ignores case, any uppercase letter
-    keeps it exact. Escapes such as ``\\S`` or ``\\D`` are not literal letters."""
-    return any(c.isupper() for c in _NON_LITERAL_REGEX_RE.sub("", pattern))
+def _decode_regex_escape(match: "re.Match[str]") -> str:
+    code = match.group(1) or match.group(2) or match.group(3)
+    if code and int(code, 16) <= 0x10FFFF:
+        return chr(int(code, 16))
+    return ""
+
+
+def _smart_case_ignores(pattern: str) -> bool:
+    """True when content search should ignore case: the pattern's literal text holds
+    a lowercase letter and no uppercase one (ripgrep's ``--smart-case``). Hex and
+    Unicode escapes count as the character they name (``\\x41`` is ``A``); other
+    escapes (``\\S``) and POSIX classes are no literals, so ``[[:upper:]]+`` and
+    ``\\d+`` keep case, as in rg."""
+    text = _REGEX_ESCAPE_RE.sub(_decode_regex_escape, pattern)
+    return any(c.islower() for c in text) and not any(c.isupper() for c in text)
 
 
 def _is_line_oriented_newline_error(error: Optional[str]) -> bool:
@@ -922,7 +934,7 @@ class SearchMixin:
                 glob_expr_probe = f"{glob_expr} {self._search_prune_glob_args()}"
             else:
                 glob_expr_probe = glob_expr
-            probe_words = [rg, flags, "--count-matches", glob_expr_probe,
+            probe_words = [rg, "--smart-case", flags, "--count-matches", glob_expr_probe,
                            "-e", self._escape_shell_arg(pattern, translate_path=False), self._escape_native_tool_arg(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
             total, per_file = 0, []
@@ -1387,8 +1399,13 @@ class SearchMixin:
                   file_glob: Optional[str] = None) -> list[str]:
         """``head`` + case/context/include/mode flags + quoted pattern (argument order is fixed)."""
         parts = list(head)
-        if not _pattern_has_uppercase(pattern):  # smart case, as rg --smart-case
+        if _smart_case_ignores(pattern):  # smart case, as rg --smart-case
             parts.append("-i")
+            if not pattern.isascii():
+                # GNU grep folds non-ASCII case only in a UTF-8 locale. Set it for
+                # this command alone: it makes grep call invalid-UTF-8 files binary.
+                # A system without C.UTF-8 falls back to the C locale, today's behaviour.
+                parts[:0] = ["env", "LC_ALL=C.UTF-8"]
         if context > 0:
             parts.extend(["-C", str(context)])
         if file_glob:
