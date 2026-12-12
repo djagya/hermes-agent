@@ -11,7 +11,7 @@ import pytest
 
 from tools.environments.local import LocalEnvironment
 from tools.file_operations import ShellFileOperations
-from tools.file_operations_search import _pattern_has_uppercase
+from tools.file_operations_search import _smart_case_ignores
 
 
 def _ops(root):
@@ -19,27 +19,37 @@ def _ops(root):
 
 
 @pytest.mark.parametrize("pattern, expected", [
-    ("велосипед", False),
-    ("single.?speed|велосипед", False),
-    ("Велосипед", True),
-    ("ВЕЛОСИПЕД", True),
-    ("TODO", True),
-    ("todo|Fixme", True),
+    ("велосипед", True),
+    ("single.?speed|велосипед", True),
+    ("Велосипед", False),
+    ("ВЕЛОСИПЕД", False),
+    ("TODO", False),
+    ("todo|Fixme", False),
     ("", False),
-    # regex escapes and classes are not uppercase literals
+    # no literal letter: rg applies no smart case, so the match stays exact
+    (r"[[:upper:]]+", False),
+    (r"\d+", False),
     (r"\S+\d", False),
-    (r"\Wfoo\Dbar\Bbaz", False),
-    (r"foo\S+", False),
-    (r"\pL+foo", False),
-    (r"\P{Lu}foo", False),
+    # an escape is no literal, but a lowercase literal beside it still counts
+    (r"\S+foo", True),
+    (r"\Wfoo\Dbar\Bbaz", True),
+    (r"\pL+foo", True),
+    (r"\P{Lu}foo", True),
+    (r"foo[[:upper:]]", True),
+    # a hex / Unicode escape is the character it names, as in rg
+    (r"\x41", False),
     (r"\x41foo", False),
-    (r"foo[[:upper:]]", False),
+    (r"\x{41}bc", False),
+    (r"\u0041bc", False),
+    (r"\x61bc", True),
+    (r"\x{61}bc", True),
+    (r"\u{61}bc", True),
     # an escaped backslash is a literal backslash, so the letter after it counts
-    (r"foo\\D", True),
-    (r"\SFoo", True),
+    (r"foo\\D", False),
+    (r"\SFoo", False),
 ])
-def test_pattern_has_uppercase(pattern, expected):
-    assert _pattern_has_uppercase(pattern) is expected
+def test_smart_case_ignores(pattern, expected):
+    assert _smart_case_ignores(pattern) is expected
 
 
 class TestCommandBuilders:
@@ -56,10 +66,22 @@ class TestCommandBuilders:
                             rg_executable="rg")
         assert "--smart-case" in cmds[0]
 
-    @pytest.mark.parametrize("pattern, has_i", [("велосипед", True), ("Велосипед", False)])
+    @pytest.mark.parametrize("pattern, has_i", [
+        ("велосипед", True), ("Велосипед", False), ("foo", True), ("TODO", False),
+        (r"[[:upper:]]+", False), (r"\d+", False), (r"\x41", False), (r"\x61bc", True),
+    ])
     def test_grep_cmd_ignores_case_only_for_lowercase(self, tmp_path, pattern, has_i):
         parts = _ops(tmp_path)._grep_cmd(["grep", "-rnHE"], pattern, "content", 0)
         assert ("-i" in parts) is has_i
+
+    @pytest.mark.parametrize("pattern, utf8", [
+        ("велосипед", True), ("single.?speed|велосипед", True),
+        ("foo", False), ("Велосипед", False), ("ВЕЛОСИПЕД", False), (r"\d+", False),
+    ])
+    def test_grep_cmd_sets_utf8_locale_only_for_non_ascii_ignore_case(self, tmp_path, pattern, utf8):
+        parts = _ops(tmp_path)._grep_cmd(["grep", "-rnHE"], pattern, "content", 0)
+        assert (parts[:2] == ["env", "LC_ALL=C.UTF-8"]) is utf8
+        assert "LC_ALL=C.UTF-8" not in parts[2:]
 
     @pytest.mark.parametrize("pattern, has_i", [("single.?speed", True), ("SPEED", False)])
     def test_pruned_grep_matches_plain_grep(self, tmp_path, monkeypatch, pattern, has_i):
@@ -67,6 +89,12 @@ class TestCommandBuilders:
         cmds = self._recorded(ops, monkeypatch)
         ops._search_with_grep_pruned(pattern, str(tmp_path), None, 50, 0, "content", 0, [])
         assert ("-i" in " ".join(cmds[0]).split()) is has_i
+
+    def test_pruned_grep_runs_under_utf8_locale_inside_find_exec(self, tmp_path, monkeypatch):
+        ops = _ops(tmp_path)
+        cmds = self._recorded(ops, monkeypatch)
+        ops._search_with_grep_pruned("велосипед", str(tmp_path), None, 50, 0, "content", 0, [])
+        assert "-exec env LC_ALL=C.UTF-8 grep" in " ".join(cmds[0])
 
 
 @pytest.fixture
@@ -102,3 +130,12 @@ class TestRealEngines:
         assert _lines(ops, engine, "Велосипед", notes_tree) == ["# Велосипед 8bar KRZBERG v7"]
         assert _lines(ops, engine, "ВЕЛОСИПЕД", notes_tree) == []
         assert _lines(ops, engine, "Single", notes_tree) == []
+
+
+@pytest.mark.skipif(not shutil.which("grep"), reason="needs a grep binary")
+def test_grep_fallback_folds_cyrillic_case_in_c_locale(notes_tree, monkeypatch):
+    # The caller's locale is C/POSIX: only the command's own LC_ALL=C.UTF-8 can fold it.
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.delenv("LANG", raising=False)
+    assert _lines(_ops(notes_tree), "_search_with_grep", "велосипед", notes_tree) == [
+        "# Велосипед 8bar KRZBERG v7"]

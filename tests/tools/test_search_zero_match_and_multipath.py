@@ -54,6 +54,17 @@ class TestZeroMatchProbe:
         # Same class as the casing probe: the path must be in the hint.
         assert "conf.cfg" in r.get("warning", "")
 
+    def test_hidden_probe_follows_smart_case_for_lowercase_pattern(self, proj):
+        # Lowercase pattern, only match is capitalised inside a hidden folder: the
+        # hidden/ignored probe must fold case like the main search (--smart-case).
+        d = proj / "proj"
+        (d / ".hidden").mkdir()
+        (d / ".hidden" / "note.md").write_text("# Велосипед\n", encoding="utf-8")
+        r = json.loads(search_tool("велосипед", path=str(d), task_id="t-zm"))
+        assert r["total_count"] == 0
+        assert "hidden or gitignored" in r.get("warning", "")
+        assert "note.md" in r.get("warning", "")
+
     def test_hidden_probe_prunes_dependency_trees_and_keeps_local_ignored(self, proj):
         d = proj / "proj"
         dependency = d / "node_modules" / "package" / ".hidden"
