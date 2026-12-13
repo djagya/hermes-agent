@@ -65,6 +65,28 @@ class TestZeroMatchProbe:
         assert "hidden or gitignored" in r.get("warning", "")
         assert "note.md" in r.get("warning", "")
 
+    def test_probes_skip_the_protected_folders_the_main_search_skips(self, proj, monkeypatch):
+        # A broad search prunes macOS protected folders; a hint naming a file in one
+        # would send the model into the folder the search kept it out of. rg anchors
+        # --glob at its working directory, so the search runs from the (real) root.
+        from tools.environments.local import LocalEnvironment
+        from tools.file_operations import ShellFileOperations
+
+        d = (proj / "proj").resolve()
+        (d / "Downloads").mkdir()
+        (d / "Downloads" / "kept-out.txt").write_text("PROTECTED_ONLY_TOKEN\n")
+        ops = ShellFileOperations(LocalEnvironment(cwd=str(d)), cwd=str(d))
+        if not ops._has_command("rg"):
+            pytest.skip("rg not installed")
+        monkeypatch.setattr(ops, "_macos_search_exclusions", lambda path: ["Downloads"])
+        r = ops.search("Protected_Only_Token", path=str(d), target="content")
+        assert r.total_count == 0
+        assert "kept-out.txt" not in (r.warning or "")
+        # The same file outside the protected folder still gets its casing hint.
+        (d / "visible.txt").write_text("PROTECTED_ONLY_TOKEN\n")
+        r = ops.search("Protected_Only_Token", path=str(d), target="content")
+        assert "visible.txt" in (r.warning or "") and "kept-out.txt" not in (r.warning or "")
+
     def test_hidden_probe_prunes_dependency_trees_and_keeps_local_ignored(self, proj):
         d = proj / "proj"
         dependency = d / "node_modules" / "package" / ".hidden"
