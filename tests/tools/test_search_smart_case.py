@@ -44,6 +44,18 @@ def _ops(root):
     (r"\x61bc", True),
     (r"\x{61}bc", True),
     (r"\u{61}bc", True),
+    (r"\U00000041bc", False),
+    (r"\U00000061bc", True),
+    (r"\U{41}bc", False),
+    (r"\U{61}1", True),
+    # group names and flag groups are no literals; an escaped paren opens no group
+    # (each row checked against rg 15.2 --smart-case on a fixture by hand)
+    (r"(?P<Name>foo)", True),
+    (r"(?<Name>foo)", True),
+    (r"(?P<name>FOO)", False),
+    (r"(?x)xyz", True),
+    (r"(?s)[[:upper:]]+", False),
+    (r"\(?P<Name>foo\)", False),
     # an escaped backslash is a literal backslash, so the letter after it counts
     (r"foo\\D", False),
     (r"\SFoo", False),

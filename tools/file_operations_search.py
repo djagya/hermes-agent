@@ -392,15 +392,15 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
 # Escapes and POSIX classes of a regex. A hex/Unicode escape (``\x41``, ``\x{41}``,
 # ``\u0041``, ``\u{41}``) is the character it names (groups 1-3); every other escape
 # (``\S``, ``\pL``, ``\p{Lu}``, ``\\``) and class (``[[:upper:]]``) is no literal.
-_REGEX_ESCAPE_RE = re.compile(
-    r"\\(?:[xu]\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})"
-    r"|[pP](?:\{[^}]*\}|.)|.)|\[:\^?\w+:\]",
+_REGEX_SYNTAX_RE = re.compile(
+    r"\\(?:[xuU]\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})"
+    r"|[pP](?:\{[^}]*\}|.)|.)|\[:\^?\w+:\]|\(\?(?:P?<\w+>|[a-zA-Z-]*[:)])",
     re.DOTALL,
 )
 
 
 def _decode_regex_escape(match: "re.Match[str]") -> str:
-    code = match.group(1) or match.group(2) or match.group(3)
+    code = match.group(1) or match.group(2) or match.group(3) or match.group(4)
     if code and int(code, 16) <= 0x10FFFF:
         return chr(int(code, 16))
     return ""
@@ -410,9 +410,9 @@ def _smart_case_ignores(pattern: str) -> bool:
     """True when content search should ignore case: the pattern's literal text holds
     a lowercase letter and no uppercase one (ripgrep's ``--smart-case``). Hex and
     Unicode escapes count as the character they name (``\\x41`` is ``A``); other
-    escapes (``\\S``) and POSIX classes are no literals, so ``[[:upper:]]+`` and
-    ``\\d+`` keep case, as in rg."""
-    text = _REGEX_ESCAPE_RE.sub(_decode_regex_escape, pattern)
+    escapes (``\\S``), POSIX classes, group names (``(?P<Name>``) and flag groups
+    (``(?s)``) are no literals, so ``[[:upper:]]+`` and ``\\d+`` keep case, as in rg."""
+    text = _REGEX_SYNTAX_RE.sub(_decode_regex_escape, pattern)
     return any(c.islower() for c in text) and not any(c.isupper() for c in text)
 
 
@@ -935,7 +935,7 @@ class SearchMixin:
             else:
                 glob_expr_probe = glob_expr
             probe_words = [rg, "--smart-case", flags, "--count-matches", glob_expr_probe,
-                           "-e", self._escape_shell_arg(pattern, translate_path=False), self._escape_native_tool_arg(path)]
+                           *self._rg_exclusion_globs(path), "-e", self._escape_shell_arg(pattern, translate_path=False), self._escape_native_tool_arg(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
             total, per_file = 0, []
             for line in (probe.stdout or "").strip().splitlines():
