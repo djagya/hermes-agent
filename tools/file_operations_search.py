@@ -389,9 +389,10 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
     return "\n" in pattern or bool(_REGEX_NEWLINE_ESCAPE_RE.search(pattern))
 
 
-# Escapes and POSIX classes of a regex. A hex/Unicode escape (``\x41``, ``\x{41}``,
-# ``\u0041``, ``\u{41}``) is the character it names (groups 1-3); every other escape
-# (``\S``, ``\pL``, ``\p{Lu}``, ``\\``) and class (``[[:upper:]]``) is no literal.
+# Regex syntax that is no literal text. A hex/Unicode escape (``\x41``, ``\x{41}``,
+# ``\u0041``, ``\u{41}``, ``\U00000041``, ``\U{41}``) is the character it names
+# (groups 1-4); every other escape (``\S``, ``\pL``, ``\p{Lu}``, ``\\``), POSIX class
+# (``[[:upper:]]``), group name (``(?P<Name>``) and flag group (``(?s)``) is no literal.
 _REGEX_SYNTAX_RE = re.compile(
     r"\\(?:[xuU]\{([0-9A-Fa-f]+)\}|x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})"
     r"|[pP](?:\{[^}]*\}|.)|.)|\[:\^?\w+:\]|\(\?(?:P?<\w+>|[a-zA-Z-]*[:)])",
