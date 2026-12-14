@@ -621,7 +621,7 @@ class SearchMixin:
     # --- native rg transport (local POSIX) --------------------------------------
 
     def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: int,
-                       merge_stderr: bool = False) -> ExecuteResult:
+                       merge_stderr: bool = False, cwd: Optional[str] = None) -> ExecuteResult:
         """Run ``argv`` (shell-quoted rg words) natively and stop reading after
         ``fetch_limit`` lines — the ``| head -n`` of the shell pipeline without the
         two bash spawns. ``shlex.split`` undoes the escaping the builders apply for
@@ -633,9 +633,10 @@ class SearchMixin:
         searches (diagnostics name unreadable paths or the error), discarded
         (``2>/dev/null``) for probes. Like the shell's ``2>&1``-free ``| head``, kept
         stderr is drained on its own pipe so diagnostics never use up the
-        ``fetch_limit`` lines meant for results; it is prepended to stdout."""
+        ``fetch_limit`` lines meant for results; it is prepended to stdout.
+        ``cwd`` defaults to the env's working directory."""
         from tools.environments.local import _kill_process_group_posix, _make_run_env
-        cwd = getattr(self.env, "cwd", None) or self.cwd
+        cwd = cwd or getattr(self.env, "cwd", None) or self.cwd
         args = shlex.split(" ".join(argv))
         try:
             proc = subprocess.Popen(
@@ -710,15 +711,18 @@ class SearchMixin:
 
     def _run_rg_bounded(self, words: list[str], fetch_limit: int, timeout: int, *,
                         merge_stderr: bool = False, native_ok: bool = True,
-                        shell_prefix: str = "") -> ExecuteResult:
+                        shell_prefix: str = "", cwd: Optional[str] = None) -> ExecuteResult:
         """Run an rg command (shell-quoted words) and keep the first ``fetch_limit``
         lines: natively on a local POSIX host, else through the backend shell as
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
  lane cannot express (the multi-root ``cd`` prefix); ``shell_prefix`` is shell-only."""
         if native_ok and self._native_read_enabled():
-            return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr)
+            return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, cwd=cwd)
         stderr = "" if merge_stderr else " 2>/dev/null"
-        return self._exec(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}", timeout=timeout)
+        command = f"{' '.join(words)}{stderr}"
+        if cwd:  # a subshell: _exec(cwd=) would move the env's (the terminal's) cwd for good
+            command = f"(builtin cd -- {self._escape_shell_arg(cwd)} && {command})"
+        return self._exec(f"{shell_prefix}{command} | head -n {fetch_limit}", timeout=timeout)
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
@@ -800,11 +804,24 @@ class SearchMixin:
         root = _normalized_filename_search_root(self.env, path or ".", self.cwd)
         return any(part.startswith(".") and part not in (".", "..") for part in root.replace("\\", "/").split("/"))
 
+    def _rg_search_root(self, path: str) -> tuple[str, Optional[str]]:
+        """``(root argument, working directory)`` for an rg content search of ``path``.
+        With protected dirs to exclude, rg runs from the normalised absolute root and is
+        given that same root, so ``_rg_exclusion_globs`` anchor at it whatever the env's
+        cwd or the root's spelling; otherwise ``path`` as given from the default cwd."""
+        if not self._macos_search_exclusions(path):
+            return self._escape_native_tool_arg(path), None
+        root = os.path.normpath(os.path.join(getattr(self.env, "cwd", None) or self.cwd, path))
+        return self._escape_native_tool_arg(root), root
+
     def _rg_exclusion_globs(self, path: str) -> list[str]:
-        """``--glob '!<dir>/**'`` pairs excluding protected dirs from an rg run."""
+        """``--glob '!/<dir>'`` pairs keeping rg out of the protected dirs. rg anchors a
+        leading-``/`` glob at its working directory, which ``_rg_search_root`` makes the
+        search root. The dir itself is excluded (not ``<dir>/**``) so rg never opens it,
+        which is what raises the privacy prompt."""
         out: list[str] = []
         for item in self._macos_search_exclusions(path):
-            out.extend(["--glob", self._escape_shell_arg(f"!{item}/**")])
+            out.extend(["--glob", self._escape_shell_arg(f"!/{item}")])
         return out
 
     def _path_exists_probe(self, path: str) -> ExecuteResult:
@@ -926,6 +943,7 @@ class SearchMixin:
         rg = self._quote_executable(rg_executable)
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
         glob_expr = f" --glob {self._escape_shell_arg(file_glob)}" if file_glob else ""
+        root_arg, rg_cwd = self._rg_search_root(path)
         for flags, template in self._ZERO_MATCH_PROBES:
             if flags == "-F" and not has_meta:
                 continue
@@ -936,8 +954,8 @@ class SearchMixin:
             else:
                 glob_expr_probe = glob_expr
             probe_words = [rg, "--smart-case", flags, "--count-matches", glob_expr_probe,
-                           *self._rg_exclusion_globs(path), "-e", self._escape_shell_arg(pattern, translate_path=False), self._escape_native_tool_arg(path)]
-            probe = self._run_rg_bounded(probe_words, 50, timeout=30)
+                           *self._rg_exclusion_globs(path), "-e", self._escape_shell_arg(pattern, translate_path=False), root_arg]
+            probe = self._run_rg_bounded(probe_words, 50, timeout=30, cwd=rg_cwd)
             total, per_file = 0, []
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
@@ -1340,7 +1358,7 @@ class SearchMixin:
 
     def _run_search_pipeline(self, cmd_parts: list[str], output_mode: str, limit: int,
                              offset: int, context: int, warning: Optional[str] = None,
-                             line_cap: bool = False) -> SearchResult:
+                             line_cap: bool = False, cwd: Optional[str] = None) -> SearchResult:
         """Run ``cmd_parts | head -n <fetch_limit>`` under pipefail and parse. Extra
         rows report the true total (context mode also emits "--" separators, so
         grab 200 more). pipefail keeps the engine's exit 2 alive across ``| head``
@@ -1356,7 +1374,7 @@ class SearchMixin:
             result = self._exec("set -o pipefail; " + " ".join(parts), timeout=60)
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
-                                          shell_prefix="set -o pipefail; ")
+                                          shell_prefix="set -o pipefail; ", cwd=cwd)
         return _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
 
     def _search_with_rg(self, pattern: str, path: str, file_glob: Optional[str],
@@ -1381,20 +1399,23 @@ class SearchMixin:
             cmd_parts.append("--multiline")
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
-        cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
             cmd_parts.extend(["--glob", self._escape_shell_arg(file_glob)])
+        # After file_glob: rg's last matching glob wins, so an include would re-admit them.
+        cmd_parts.extend(self._rg_exclusion_globs(path))
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # dlz: -e so a pattern starting with "-" (CSS "--bg|--ink") is the pattern, not a flag.
         cmd_parts.extend(["-e", self._escape_shell_arg(pattern, translate_path=False)])
         # rg is a native Windows binary (winget/cargo/choco): needs C:/... not MSYS /c/...
-        cmd_parts.append(self._escape_native_tool_arg(path))
+        root_arg, rg_cwd = self._rg_search_root(path)
+        cmd_parts.append(root_arg)
         ml_note = (
             "Pattern contains \\n — multiline mode (-U) was enabled automatically "
             "so the regex can match across line boundaries."
         ) if multiline else None
-        return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note,
+                                         cwd=rg_cwd)
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

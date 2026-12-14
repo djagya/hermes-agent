@@ -65,17 +65,19 @@ class TestZeroMatchProbe:
         assert "hidden or gitignored" in r.get("warning", "")
         assert "note.md" in r.get("warning", "")
 
-    def test_probes_skip_the_protected_folders_the_main_search_skips(self, proj, monkeypatch):
+    @pytest.mark.parametrize("run_from", ["root", "parent"])
+    def test_probes_skip_the_protected_folders_the_main_search_skips(self, proj, monkeypatch, run_from):
         # A broad search prunes macOS protected folders; a hint naming a file in one
         # would send the model into the folder the search kept it out of. rg anchors
-        # --glob at its working directory, so the search runs from the (real) root.
+        # --glob at its working directory, so the probes run from the root too.
         from tools.environments.local import LocalEnvironment
         from tools.file_operations import ShellFileOperations
 
         d = (proj / "proj").resolve()
         (d / "Downloads").mkdir()
         (d / "Downloads" / "kept-out.txt").write_text("PROTECTED_ONLY_TOKEN\n")
-        ops = ShellFileOperations(LocalEnvironment(cwd=str(d)), cwd=str(d))
+        cwd = str(d if run_from == "root" else d.parent)
+        ops = ShellFileOperations(LocalEnvironment(cwd=cwd), cwd=cwd)
         if not ops._has_command("rg"):
             pytest.skip("rg not installed")
         monkeypatch.setattr(ops, "_macos_search_exclusions", lambda path: ["Downloads"])

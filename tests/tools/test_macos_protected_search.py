@@ -1,5 +1,6 @@
 """macOS TCC-safe behavior for broad file searches."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -194,3 +195,127 @@ def test_real_ripgrep_does_not_descend_into_protected_folder(tmp_path, monkeypat
     paths = [match.path for match in result.matches]
     assert any("visible.txt" in path for path in paths)
     assert all("protected.txt" not in path for path in paths)
+
+
+@pytest.fixture
+def protected_home(tmp_path):
+    base = tmp_path.resolve()
+    home = base / "Users" / "alice"
+    (home / "safe").mkdir(parents=True)
+    (home / "Downloads").mkdir()
+    (home / "safe" / "visible.txt").write_text("needle\n")
+    (home / "Downloads" / "protected.txt").write_text("needle\n")
+    return base, home
+
+
+def _content_search_from(base, home, cwd, path, monkeypatch, **kwargs):
+    """Real rg content search of ``path`` run from ``cwd``, with home's protected
+    folders computed the macOS way on any host."""
+    ops = ShellFileOperations(LocalEnvironment(cwd=cwd), cwd=cwd)
+    if not ops._has_command("rg"):
+        pytest.skip("rg not installed")
+    monkeypatch.setattr(ops, "_macos_search_exclusions", lambda root: _macos_protected_search_exclusions(
+        root, cwd=cwd, home=str(home), platform="darwin"))
+    result = ops.search("needle", path=path, target="content", **kwargs)
+    return [match.path for match in result.matches]
+
+
+# rg anchors --glob at its working directory, not at the search root, and matches the
+# path as it prints it: each row is a cwd and root spelling the exclusion must survive.
+@pytest.mark.parametrize("cwd, path", [
+    ("home", "home"),
+    ("home/safe", "home"),
+    ("base", "home"),
+    ("/", "home"),
+    ("home/Downloads", "home"),
+    ("home/safe", ".."),
+    ("base", "Users/alice"),
+    ("home", "safe/.."),
+    ("home", "home/."),
+    ("base", "Users//alice"),
+    ("base/Users/al", "home"),  # the working directory is a text prefix of the root
+])
+def test_real_ripgrep_skips_protected_folder_from_any_working_directory(protected_home, monkeypatch, cwd, path):
+    base, home = protected_home
+    spelled = {"home": str(home), "home/safe": str(home / "safe"), "base": str(base),
+               "home/Downloads": str(home / "Downloads"), "home/.": f"{home}/.",
+               "base/Users/al": str(base / "Users" / "al"), "/": "/"}
+    Path(spelled[cwd]).mkdir(exist_ok=True)
+    paths = _content_search_from(base, home, spelled[cwd], spelled.get(path, path), monkeypatch)
+    assert any("visible.txt" in p for p in paths)
+    assert not any("protected.txt" in p for p in paths)
+
+
+@pytest.mark.parametrize("native", ["1", "0"])
+def test_real_ripgrep_from_inside_the_protected_folder_keeps_a_sibling(protected_home, monkeypatch, native):
+    # Only the protected folder is excluded, not every name it prefixes; both rg transports.
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    base, home = protected_home
+    (home / "Downloads-old").mkdir()
+    (home / "Downloads-old" / "x.txt").write_text("needle\n")
+    paths = _content_search_from(base, home, str(home / "Downloads"), str(home), monkeypatch)
+    assert any("Downloads-old/x.txt" in p for p in paths)
+    assert not any("protected.txt" in p for p in paths)
+
+
+def test_real_ripgrep_file_glob_does_not_readmit_protected_folder(protected_home, monkeypatch):
+    base, home = protected_home
+    paths = _content_search_from(base, home, str(home), str(home), monkeypatch, file_glob="*.txt")
+    assert any("visible.txt" in p for p in paths)
+    assert not any("protected.txt" in p for p in paths)
+
+
+@pytest.mark.platforms("posix")  # POSIX directory modes
+@pytest.mark.skipif(os.name == "posix" and os.geteuid() == 0, reason="root ignores directory modes")
+@pytest.mark.parametrize("cwd", ["home", "home/safe", "home/Downloads"])
+def test_real_ripgrep_never_opens_the_protected_folder(protected_home, monkeypatch, cwd):
+    # Opening the folder is what raises the macOS privacy prompt, so excluding only
+    # its contents is not enough: an unreadable folder shows whether rg tried to open it
+    # (mode 111 when the search runs from inside it, so the working directory still works).
+    _base, home = protected_home
+    (home / "work" / "Downloads").mkdir(parents=True)
+    (home / "work" / "Downloads" / "nested.txt").write_text("needle\n")
+    protected = home / "Downloads"
+    protected.chmod(0o111 if cwd == "home/Downloads" else 0)
+    try:
+        run_from = str(home / cwd.removeprefix("home").lstrip("/"))
+        ops = ShellFileOperations(LocalEnvironment(cwd=run_from), cwd=run_from)
+        if not ops._has_command("rg"):
+            pytest.skip("rg not installed")
+        monkeypatch.setattr(ops, "_macos_search_exclusions", lambda root: _macos_protected_search_exclusions(
+            root, cwd=run_from, home=str(home), platform="darwin"))
+        result = ops.search("needle", path=str(home), target="content")
+    finally:
+        protected.chmod(0o755)
+    report = " ".join([result.warning or "", result.error or "", *(result.skipped_paths or [])])
+    assert str(protected) not in report and "Permission denied" not in report
+    # Only the protected folder is pruned: a nested folder of the same name is searched.
+    assert any("work/Downloads/nested.txt" in m.path for m in result.matches)
+
+
+def test_real_ripgrep_keeps_a_nested_copy_of_the_home_path(protected_home, monkeypatch):
+    # A migrated old home inside home repeats the full path; only the real folder is pruned.
+    base, home = protected_home
+    copy = home / "old-mac" / home.relative_to("/") / "Downloads"
+    copy.mkdir(parents=True)
+    (copy / "copied.txt").write_text("needle\n")
+    paths = _content_search_from(base, home, str(home), str(home), monkeypatch)
+    assert any("copied.txt" in p for p in paths)
+    assert not any("protected.txt" in p for p in paths)
+
+
+@pytest.mark.parametrize("native", ["1", "0"])
+@pytest.mark.parametrize("pattern", ["needle", "Needle"])  # "Needle" finds 0, so the hint probes run too
+def test_broad_search_leaves_the_terminal_working_directory_alone(protected_home, monkeypatch, native, pattern):
+    # rg runs from the search root; the agent's own working directory must not follow it.
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    _base, home = protected_home
+    run_from = str(home / "safe")
+    ops = ShellFileOperations(LocalEnvironment(cwd=run_from), cwd=run_from)
+    if not ops._has_command("rg"):
+        pytest.skip("rg not installed")
+    monkeypatch.setattr(ops, "_macos_search_exclusions", lambda root: _macos_protected_search_exclusions(
+        root, cwd=run_from, home=str(home), platform="darwin"))
+    ops.search(pattern, path="..", target="content")
+    assert ops.env.cwd == run_from
+    assert ops.env.execute("pwd -P")["output"].strip() == run_from
