@@ -969,8 +969,9 @@ Plugins that load after the adapters connected (install/enable from the CLI, Des
 
 - **Discovery listener** — `_start_recover_previous_run` subscribes `PluginManager.on_plugin_loaded` for the
   launch profile and `_load_secondary_profile_config` does so per served profile. The event fires from inside
-  `discover_and_load` (never from an RPC) for the newly loaded plugins; the callback hops onto the gateway
-  loop with `call_soon_threadsafe`.
+  `discover_and_load` (never from an RPC) for the newly loaded plugins, and from the memory loader when a
+  provider's `register()` adds platform handler factories (a memory provider never loads in a sweep); the
+  callback hops onto the gateway loop with `call_soon_threadsafe`.
 - **Idempotent re-wire** — `BasePlatformAdapter.rewire_plugin_handlers()` re-reads
   `get_platform_handler_factories(platform)` and runs only factories not yet wired on the live native
   client (keyed `(plugin, qualname)` because a force reload hands back new function objects). Telegram

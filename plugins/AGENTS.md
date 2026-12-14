@@ -97,7 +97,8 @@ bare names resolve through the catalog or error.
 tool) and `run_agent.py` (lifecycle). A non-forced `discover_plugins()` short-circuits on `_discovered`: every
 mid-run load path (install/enable/update on any surface, `reload-plugins` verb) runs
 `discover_plugins(force=True)`, and `PluginManager.on_plugin_loaded` fires from inside that sweep for the
-newly loaded plugins with an activation summary (`hermes_cli/plugins_activation.py`: handlers live now;
+newly loaded plugins (and from a memory provider's load when its `register()` adds platform handler
+factories: providers never load in a sweep) with an activation summary (`hermes_cli/plugins_activation.py`: handlers live now;
 tools/prompt next session; `deferred.mcp_servers` until `mcp.reload`). Never emit that event from an RPC. Auxiliary LLM calls (titling, compression, MoA, vision, ...)
 fire `pre_auxiliary_call`/`post_auxiliary_call` from `agent/auxiliary_hooks.py` (payload = the
 `*_api_request` shape + `aux_task`); they never fire the turn-scoped `pre/post_api_request` (#79733). When a plugin changes a default, add a migration guard keyed

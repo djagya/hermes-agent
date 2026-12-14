@@ -2252,12 +2252,11 @@ class BasePlatformAdapter(ABC):
         """Invoke plugin-registered native handler factories (``ctx.register_platform_handler``)
         with ``(native, adapter)``; adapters call this from ``connect()`` once the native
         client exists and :meth:`rewire_plugin_handlers` re-runs it for plugins loaded later.
-        Idempotent per native client: a factory is keyed by ``(plugin, qualname)`` and skipped once
-        wired on this ``native`` (a force re-discovery hands back NEW function objects for the same
-        plugin, so identity alone would double-register). Each factory is isolated so a bad plugin
-        can't block connecting."""
+        Idempotent per native client: a factory is skipped once its ``platform_handler_key`` is wired
+        on this ``native``. Each factory is isolated so a bad plugin can't block connecting."""
         try:
             from hermes_cli.plugins import get_plugin_manager
+            from hermes_cli.plugins_context import platform_handler_key
             factories = get_plugin_manager().get_platform_handler_factories(
                 getattr(self.platform, "value", str(self.platform)))
         except Exception as e:  # pragma: no cover - defensive
@@ -2268,7 +2267,7 @@ class BasePlatformAdapter(ABC):
             self._plugin_handler_native = native
             self._plugin_handlers_wired = set()
         for factory, plugin_name in factories:
-            key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
+            key = platform_handler_key(factory, plugin_name)
             if key in self._plugin_handlers_wired:
                 continue
             try:

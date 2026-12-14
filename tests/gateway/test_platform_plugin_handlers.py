@@ -102,6 +102,25 @@ class TestRegisterPlatformHandlerAPI:
         names = [n for _, n in mgr.get_platform_handler_factories("telegram")]
         assert names == ["plugin_a", "plugin_b"]
 
+    def test_reregistering_a_plugins_factory_is_a_no_op(self):
+        """A memory provider's ``register()`` runs on every provider load (each agent build): the same
+        (plugin, factory) stays one entry instead of one per load."""
+        mgr, ctx = _make_ctx()
+
+        def factory(native, adapter):  # pragma: no cover - never called
+            pass
+
+        def other(native, adapter):  # pragma: no cover - never called
+            pass
+
+        ctx.register_platform_handler("telegram", factory)
+        ctx.register_telegram_handler(factory)
+        ctx.register_platform_handler("telegram", other)  # another factory of the same plugin still adds
+        PluginContext(manifest=PluginManifest(name="plugin_b", version="0", description=""),
+                      manager=mgr).register_telegram_handler(factory)  # so does another plugin's
+        assert mgr.get_platform_handler_factories("telegram") == [
+            (factory, "test_plugin"), (other, "test_plugin"), (factory, "plugin_b")]
+
     def test_force_rediscovery_clears_factories(self):
         mgr, ctx = _make_ctx()
         ctx.register_platform_handler("telegram", lambda n, a: None)
