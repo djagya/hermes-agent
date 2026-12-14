@@ -302,3 +302,20 @@ def test_real_ripgrep_keeps_a_nested_copy_of_the_home_path(protected_home, monke
     paths = _content_search_from(base, home, str(home), str(home), monkeypatch)
     assert any("copied.txt" in p for p in paths)
     assert not any("protected.txt" in p for p in paths)
+
+
+@pytest.mark.parametrize("native", ["1", "0"])
+@pytest.mark.parametrize("pattern", ["needle", "Needle"])  # "Needle" finds 0, so the hint probes run too
+def test_broad_search_leaves_the_terminal_working_directory_alone(protected_home, monkeypatch, native, pattern):
+    # rg runs from the search root; the agent's own working directory must not follow it.
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    _base, home = protected_home
+    run_from = str(home / "safe")
+    ops = ShellFileOperations(LocalEnvironment(cwd=run_from), cwd=run_from)
+    if not ops._has_command("rg"):
+        pytest.skip("rg not installed")
+    monkeypatch.setattr(ops, "_macos_search_exclusions", lambda root: _macos_protected_search_exclusions(
+        root, cwd=run_from, home=str(home), platform="darwin"))
+    ops.search(pattern, path="..", target="content")
+    assert ops.env.cwd == run_from
+    assert ops.env.execute("pwd -P")["output"].strip() == run_from

@@ -719,8 +719,10 @@ class SearchMixin:
         if native_ok and self._native_read_enabled():
             return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, cwd=cwd)
         stderr = "" if merge_stderr else " 2>/dev/null"
-        return self._exec(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}", cwd=cwd,
-                          timeout=timeout)
+        command = f"{' '.join(words)}{stderr}"
+        if cwd:  # a subshell: _exec(cwd=) would move the env's (the terminal's) cwd for good
+            command = f"(cd {self._escape_shell_arg(cwd)} && {command})"
+        return self._exec(f"{shell_prefix}{command} | head -n {fetch_limit}", timeout=timeout)
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
@@ -809,8 +811,7 @@ class SearchMixin:
         cwd or the root's spelling; otherwise ``path`` as given from the default cwd."""
         if not self._macos_search_exclusions(path):
             return self._escape_native_tool_arg(path), None
-        root = os.path.expanduser(path)
-        root = os.path.normpath(os.path.join(getattr(self.env, "cwd", None) or self.cwd, root))
+        root = os.path.normpath(os.path.join(getattr(self.env, "cwd", None) or self.cwd, path))
         return self._escape_native_tool_arg(root), root
 
     def _rg_exclusion_globs(self, path: str) -> list[str]:
