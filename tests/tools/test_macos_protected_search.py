@@ -230,14 +230,31 @@ def _content_search_from(base, home, cwd, path, monkeypatch, **kwargs):
     ("home/Downloads", "home"),
     ("home/safe", ".."),
     ("base", "Users/alice"),
+    ("home", "safe/.."),
+    ("home", "home/."),
+    ("base", "Users//alice"),
+    ("base/Users/al", "home"),  # the working directory is a text prefix of the root
 ])
 def test_real_ripgrep_skips_protected_folder_from_any_working_directory(protected_home, monkeypatch, cwd, path):
     base, home = protected_home
     spelled = {"home": str(home), "home/safe": str(home / "safe"), "base": str(base),
-               "home/Downloads": str(home / "Downloads"),
-               "/": "/"}
+               "home/Downloads": str(home / "Downloads"), "home/.": f"{home}/.",
+               "base/Users/al": str(base / "Users" / "al"), "/": "/"}
+    Path(spelled[cwd]).mkdir(exist_ok=True)
     paths = _content_search_from(base, home, spelled[cwd], spelled.get(path, path), monkeypatch)
     assert any("visible.txt" in p for p in paths)
+    assert not any("protected.txt" in p for p in paths)
+
+
+@pytest.mark.parametrize("native", ["1", "0"])
+def test_real_ripgrep_from_inside_the_protected_folder_keeps_a_sibling(protected_home, monkeypatch, native):
+    # Only the protected folder is excluded, not every name it prefixes; both rg transports.
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    base, home = protected_home
+    (home / "Downloads-old").mkdir()
+    (home / "Downloads-old" / "x.txt").write_text("needle\n")
+    paths = _content_search_from(base, home, str(home / "Downloads"), str(home), monkeypatch)
+    assert any("Downloads-old/x.txt" in p for p in paths)
     assert not any("protected.txt" in p for p in paths)
 
 
