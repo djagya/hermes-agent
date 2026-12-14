@@ -52,6 +52,15 @@ def test_gpt61_sol_takes_astra_ladder_without_astra_gating():
     assert "none" in codex_supported_efforts("gpt-6-sol")
 
 
+def test_gpt62_sol_rejects_disable_like_61():
+    """``none`` 400s on gpt-6.2-sol too (live 2026-12-13: an auxiliary verdict call sent it every time)."""
+    from agent.reasoning_effort import CODEX_ASTRA_EFFORTS
+
+    for slug in ("gpt-6.2-sol", "openai/gpt-6.2-sol"):
+        assert codex_supported_efforts(slug) == ("low", "medium", "high", "xhigh", "max"), slug
+        assert codex_supported_efforts(slug) == CODEX_ASTRA_EFFORTS, slug
+
+
 def test_openrouter_omits_disable_the_openai_ladder_rejects(monkeypatch):
     """OpenRouter's catalog advertises ``none`` for both Sol generations; only 6.1 must omit the disable."""
     import hermes_cli.models_reasoning_caps as caps_mod
