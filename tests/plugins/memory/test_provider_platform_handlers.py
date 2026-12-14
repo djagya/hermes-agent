@@ -44,6 +44,24 @@ def register(ctx):
     ctx.register_telegram_handler(review_buttons)
 '''
 
+_LATE_RAISE = '''
+from agent.memory_provider import MemoryProvider
+
+class Provider(MemoryProvider):
+    name = "latemem"
+    def is_available(self): return True
+    def initialize(self, session_id, **kwargs): pass
+    def get_tool_schemas(self): return []
+
+def late_buttons(native, adapter):
+    native.append("latemem")
+
+def register(ctx):
+    ctx.register_memory_provider(Provider())
+    ctx.register_telegram_handler(late_buttons)
+    raise RuntimeError("later setup failed")
+'''
+
 _GENERAL = '''
 def mail_buttons(native, adapter):
     native.append("general")
@@ -58,7 +76,7 @@ def home(monkeypatch) -> Path:
     home = Path(os.environ["HERMES_HOME"])
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(home / "no-bundled"))
     monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
-    for name, source in (("cardmem", _PROVIDER), ("general", _GENERAL)):
+    for name, source in (("cardmem", _PROVIDER), ("latemem", _LATE_RAISE), ("general", _GENERAL)):
         plugin = home / "plugins" / name
         plugin.mkdir(parents=True)
         (plugin / "__init__.py").write_text(textwrap.dedent(source))
@@ -145,3 +163,20 @@ def test_general_discovery_plugin_wires_at_connect_and_not_again_on_provider_loa
     assert native == ["general", "cardmem"]
     adapter.rewire_plugin_handlers()
     assert native == ["general", "cardmem"]
+
+
+def test_provider_that_raises_after_registering_its_handler_still_gets_it_wired(home):
+    """The loader keeps a provider whose register() raised after register_memory_provider(); the
+    handler it registered before raising still reaches the connected adapter, once."""
+    discover_plugins()
+    native: list = []
+    adapter = _connected_adapter(native)
+
+    async def scenario():
+        _Runner(adapter)._subscribe_plugin_rewire(get_plugin_manager())
+        for _ in range(2):
+            assert load_memory_provider("latemem", register_skills=False) is not None
+        await asyncio.sleep(0)  # the runner's re-wire was scheduled with call_soon_threadsafe
+
+    asyncio.run(scenario())
+    assert native == ["general", "latemem"]
