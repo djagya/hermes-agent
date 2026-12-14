@@ -418,14 +418,13 @@ class _ProviderCollector:
         self._hook_source = _hook_source_of(self.name, SimpleNamespace(__file__=source) if source else module)
         manager = self._plugin_context()._manager
         factories = manager._platform_handler_factories
-        handlers_before = sum(map(len, factories.values()))
-        try:
-            with manager._discovery_lock:
-                manager._drop_fallback_hooks(self._hook_source)
-                register(self)
-        finally:  # also when register() raised after registering its handlers
-            if sum(map(len, factories.values())) > handlers_before:
-                manager._fire_plugin_loaded([plugin_activation_summary(manager, self.name)])
+        with manager._discovery_lock:
+            handlers_before = sum(map(len, factories.values()))
+            manager._drop_fallback_hooks(self._hook_source)
+            register(self)
+            handlers_added = sum(map(len, factories.values())) > handlers_before
+        if handlers_added:  # outside the lock, as discovery notifies: a listener may read the registry
+            manager._fire_plugin_loaded([plugin_activation_summary(manager, self.name)])
 
     def collect_in_host(self, host, provider_dir: Path, module_name: str):
         """``collect`` for a provider whose code runs in the plugin host: the host captures the
