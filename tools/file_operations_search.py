@@ -721,7 +721,7 @@ class SearchMixin:
         stderr = "" if merge_stderr else " 2>/dev/null"
         command = f"{' '.join(words)}{stderr}"
         if cwd:  # a subshell: _exec(cwd=) would move the env's (the terminal's) cwd for good
-            command = f"(cd {self._escape_shell_arg(cwd)} && {command})"
+            command = f"(builtin cd -- {self._escape_shell_arg(cwd)} && {command})"
         return self._exec(f"{shell_prefix}{command} | head -n {fetch_limit}", timeout=timeout)
 
     def _quote_executable(self, executable: str) -> str:
