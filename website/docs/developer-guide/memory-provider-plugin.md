@@ -470,6 +470,13 @@ def register(ctx) -> None:
 With the `my-provider` entry point active, the skill is available as
 `my-provider:maintenance` through `skill_view()`.
 
+`register(ctx)` runs again on every provider load (each agent build), so
+registrations must be repeatable. A provider's
+`ctx.register_platform_handler` / `register_telegram_handler` factory reaches
+a gateway whose adapters connected before the provider first loaded: the
+load that adds the factory fires `on_plugin_loaded`, and the gateway re-wires
+its live adapters. Registering the same factory again is a no-op.
+
 ## plugin.yaml
 
 ```yaml

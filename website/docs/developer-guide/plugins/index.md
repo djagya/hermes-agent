@@ -2216,7 +2216,8 @@ A plugin can load while the gateway (or the TUI/Desktop server) is already runni
 install`/`enable`, a Desktop or dashboard install, a catalog re-pin, or a tool-triggered force
 re-discovery. Every one of those paths runs a **real forced rescan** (`discover_plugins(force=True)`) and
 `PluginManager.on_plugin_loaded(callback)` fires from inside it with one summary per **newly** loaded plugin
-(`hermes_cli/plugins_activation.py`):
+(`hermes_cli/plugins_activation.py`). A memory provider never loads in a rescan; its load fires the same
+event, with its own summary, when its `register()` adds platform handler factories:
 
 ```python
 {"name": "late-mcp", "key": "late-mcp",
