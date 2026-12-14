@@ -801,10 +801,29 @@ class SearchMixin:
         return any(part.startswith(".") and part not in (".", "..") for part in root.replace("\\", "/").split("/"))
 
     def _rg_exclusion_globs(self, path: str) -> list[str]:
-        """``--glob '!<dir>/**'`` pairs excluding protected dirs from an rg run."""
+        """``--glob '!<dir>/**'`` pairs excluding protected dirs from an rg run.
+
+        rg matches a glob against each path as it prints it, after stripping its own
+        working directory from an absolute path; it does not anchor at the search root.
+        So each dir is spelled every way rg can print it: under a relative root as
+        given, under an absolute root inside the working dir relative to that dir (as
+        spelled and resolved), and otherwise as the full path after ``**/``."""
+        cwd = getattr(self.env, "cwd", None) or self.cwd
+        root = os.path.expanduser(path)
+        absolute_root = os.path.isabs(root)
         out: list[str] = []
         for item in self._macos_search_exclusions(path):
-            out.extend(["--glob", self._escape_shell_arg(f"!{item}/**")])
+            target = os.path.normpath(os.path.join(root if absolute_root else os.path.join(cwd, root), item))
+            spellings = {"**/" + target.lstrip("/")}
+            if not absolute_root:
+                spellings.add(os.path.normpath(os.path.join(root, item)))
+            else:
+                for base in (cwd, os.path.realpath(cwd)):
+                    relative = os.path.relpath(target, base)
+                    if relative != ".." and not relative.startswith("../"):
+                        spellings.add(relative)
+            for spelling in sorted(spellings):
+                out.extend(["--glob", self._escape_shell_arg(f"!{spelling}/**")])
         return out
 
     def _path_exists_probe(self, path: str) -> ExecuteResult:
@@ -1381,9 +1400,10 @@ class SearchMixin:
             cmd_parts.append("--multiline")
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
-        cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
             cmd_parts.extend(["--glob", self._escape_shell_arg(file_glob)])
+        # After file_glob: rg's last matching glob wins, so an include would re-admit them.
+        cmd_parts.extend(self._rg_exclusion_globs(path))
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # dlz: -e so a pattern starting with "-" (CSS "--bg|--ink") is the pattern, not a flag.

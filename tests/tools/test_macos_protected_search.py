@@ -194,3 +194,54 @@ def test_real_ripgrep_does_not_descend_into_protected_folder(tmp_path, monkeypat
     paths = [match.path for match in result.matches]
     assert any("visible.txt" in path for path in paths)
     assert all("protected.txt" not in path for path in paths)
+
+
+@pytest.fixture
+def protected_home(tmp_path):
+    base = tmp_path.resolve()
+    home = base / "Users" / "alice"
+    (home / "safe").mkdir(parents=True)
+    (home / "Downloads").mkdir()
+    (home / "safe" / "visible.txt").write_text("needle\n")
+    (home / "Downloads" / "protected.txt").write_text("needle\n")
+    (base / "link").symlink_to(home, target_is_directory=True)
+    return base, home
+
+
+def _content_search_from(base, home, cwd, path, monkeypatch, **kwargs):
+    """Real rg content search of ``path`` run from ``cwd``, with home's protected
+    folders computed the macOS way on any host."""
+    ops = ShellFileOperations(LocalEnvironment(cwd=cwd), cwd=cwd)
+    if not ops._has_command("rg"):
+        pytest.skip("rg not installed")
+    monkeypatch.setattr(ops, "_macos_search_exclusions", lambda root: _macos_protected_search_exclusions(
+        root, cwd=cwd, home=str(home), platform="darwin"))
+    result = ops.search("needle", path=path, target="content", **kwargs)
+    return [match.path for match in result.matches]
+
+
+# rg anchors --glob at its working directory, not at the search root, and matches the
+# path as it prints it: each row is a cwd and root spelling the exclusion must survive.
+@pytest.mark.parametrize("cwd, path", [
+    ("home", "home"),
+    ("home/safe", "home"),
+    ("base", "home"),
+    ("/", "home"),
+    ("home/safe", ".."),
+    ("base", "Users/alice"),
+    ("link", "home"),
+])
+def test_real_ripgrep_skips_protected_folder_from_any_working_directory(protected_home, monkeypatch, cwd, path):
+    base, home = protected_home
+    spelled = {"home": str(home), "home/safe": str(home / "safe"), "base": str(base),
+               "link": str(base / "link"), "/": "/"}
+    paths = _content_search_from(base, home, spelled[cwd], spelled.get(path, path), monkeypatch)
+    assert any("visible.txt" in p for p in paths)
+    assert not any("protected.txt" in p for p in paths)
+
+
+def test_real_ripgrep_file_glob_does_not_readmit_protected_folder(protected_home, monkeypatch):
+    base, home = protected_home
+    paths = _content_search_from(base, home, str(home), str(home), monkeypatch, file_glob="*.txt")
+    assert any("visible.txt" in p for p in paths)
+    assert not any("protected.txt" in p for p in paths)
