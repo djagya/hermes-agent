@@ -227,12 +227,14 @@ def _content_search_from(base, home, cwd, path, monkeypatch, **kwargs):
     ("home/safe", "home"),
     ("base", "home"),
     ("/", "home"),
+    ("home/Downloads", "home"),
     ("home/safe", ".."),
     ("base", "Users/alice"),
 ])
 def test_real_ripgrep_skips_protected_folder_from_any_working_directory(protected_home, monkeypatch, cwd, path):
     base, home = protected_home
     spelled = {"home": str(home), "home/safe": str(home / "safe"), "base": str(base),
+               "home/Downloads": str(home / "Downloads"),
                "/": "/"}
     paths = _content_search_from(base, home, spelled[cwd], spelled.get(path, path), monkeypatch)
     assert any("visible.txt" in p for p in paths)
@@ -246,18 +248,20 @@ def test_real_ripgrep_file_glob_does_not_readmit_protected_folder(protected_home
     assert not any("protected.txt" in p for p in paths)
 
 
-@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a non-root POSIX user for mode 000")
-@pytest.mark.parametrize("cwd", ["home", "home/safe"])
+@pytest.mark.platforms("posix")  # POSIX directory modes
+@pytest.mark.skipif(os.name == "posix" and os.geteuid() == 0, reason="root ignores directory modes")
+@pytest.mark.parametrize("cwd", ["home", "home/safe", "home/Downloads"])
 def test_real_ripgrep_never_opens_the_protected_folder(protected_home, monkeypatch, cwd):
     # Opening the folder is what raises the macOS privacy prompt, so excluding only
-    # its contents is not enough: a mode-000 folder shows whether rg tried to open it.
+    # its contents is not enough: an unreadable folder shows whether rg tried to open it
+    # (mode 111 when the search runs from inside it, so the working directory still works).
     _base, home = protected_home
     (home / "work" / "Downloads").mkdir(parents=True)
     (home / "work" / "Downloads" / "nested.txt").write_text("needle\n")
     protected = home / "Downloads"
-    protected.chmod(0)
+    protected.chmod(0o111 if cwd == "home/Downloads" else 0)
     try:
-        run_from = str(home if cwd == "home" else home / "safe")
+        run_from = str(home / cwd.removeprefix("home").lstrip("/"))
         ops = ShellFileOperations(LocalEnvironment(cwd=run_from), cwd=run_from)
         if not ops._has_command("rg"):
             pytest.skip("rg not installed")

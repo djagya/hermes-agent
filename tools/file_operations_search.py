@@ -818,7 +818,9 @@ class SearchMixin:
             else:
                 target = os.path.normpath(os.path.join(root, item))
                 spelling = os.path.relpath(target, cwd)
-                if spelling in (".", "..") or spelling.startswith("../"):
+                if spelling == ".":  # rg runs inside the dir: its entries print bare
+                    spelling = "*"
+                elif spelling == ".." or spelling.startswith("../"):
                     spelling = "**/" + target.lstrip("/")
             if "/" not in spelling:
                 spelling = "/" + spelling
