@@ -306,7 +306,8 @@ class PluginLoaderMixin:
         just the newcomer after a mid-run ``hermes plugins install/enable``, Desktop / dashboard /
         ``plugins.manage`` install-enable-update, a tool-triggered force re-discovery or the gateway's
         ``reload-plugins`` verb (all of which run ``discover_plugins(force=True)``; a non-forced call
-        short-circuits on ``_discovered`` and never fires). See
+        short-circuits on ``_discovered`` and never fires). Also fires, with that one plugin's summary,
+        when a memory provider's load (never part of a sweep) adds platform handler factories. See
         :func:`hermes_cli.plugins_activation.plugin_activation_summary` for the payload: ``activated_now``
         (gateway commands/transforms/hooks/callbacks, live at once) vs ``deferred`` (``tools``/``prompt``
         until the next session, ``mcp_servers`` — the plugin's mcp.json server names — until ``mcp.reload``).
@@ -327,11 +328,14 @@ class PluginLoaderMixin:
 
     def _notify_plugin_loaded(self, loaded_before: frozenset) -> None:
         """Fire every :meth:`on_plugin_loaded` listener for the plugins this sweep added over
-        ``loaded_before``; nothing new = no event. One raising listener never starves the rest."""
+        ``loaded_before``; nothing new = no event."""
         if not self._plugin_loaded_listeners:
             return
         from hermes_cli.plugins_activation import activation_summaries
-        summaries = [s for s in activation_summaries(self) if s["key"] not in loaded_before]
+        self._fire_plugin_loaded([s for s in activation_summaries(self) if s["key"] not in loaded_before])
+
+    def _fire_plugin_loaded(self, summaries: list[dict[str, Any]]) -> None:
+        """Call each listener with ``summaries``; one raising listener never starves the rest."""
         if not summaries:
             return
         for callback in list(self._plugin_loaded_listeners):

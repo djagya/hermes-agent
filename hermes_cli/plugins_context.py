@@ -33,6 +33,12 @@ def _facade():
     return facade
 
 
+def platform_handler_key(factory: Callable, plugin_name: str) -> tuple:
+    """Identity of a platform handler factory: ``(plugin, qualname)``. A force re-discovery hands back
+    NEW function objects for the same plugin, so object identity alone would count one handler twice."""
+    return plugin_name, getattr(factory, "__qualname__", None) or repr(factory)
+
+
 class PluginContext(PluginCapabilityCtxMixin):
     """Facade given to plugins so they can register tools and hooks."""
 
@@ -640,14 +646,19 @@ class PluginContext(PluginCapabilityCtxMixin):
         ``commands.Bot``, slack ``AsyncApp``, matrix client, teams ``App``, dingtalk
         ``DingTalkStreamClient``, line aiohttp ``web.Application``, others ``None``. Keep SDK imports
         inside the factory; exceptions are logged and the platform still connects. Scope handlers in
-        first-match dispatch tables so core flows keep working. Raises ``ValueError`` when not callable
-        or platform is empty."""
+        first-match dispatch tables so core flows keep working. Registering the same (plugin, factory)
+        again is a no-op: a memory provider's ``register()`` runs on every provider load. Raises
+        ``ValueError`` when not callable or platform is empty."""
         if not callable(factory):
             raise self._refuse("a platform handler factory with a non-callable factory")
         key = (platform or "").strip().lower()
         if not key:
             raise self._refuse("a platform handler factory with an empty platform name")
-        self._manager._platform_handler_factories.setdefault(key, []).append((factory, self.manifest.name))
+        factories = self._manager._platform_handler_factories.setdefault(key, [])
+        identity = platform_handler_key(factory, self.manifest.name)
+        if any(platform_handler_key(*entry) == identity for entry in factories):
+            return
+        factories.append((factory, self.manifest.name))
         _facade().logger.debug("Plugin %s registered %s handler factory: %s", self.manifest.name, key,
                                getattr(factory, "__name__", repr(factory)))
 
