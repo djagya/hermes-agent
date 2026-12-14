@@ -801,29 +801,28 @@ class SearchMixin:
         return any(part.startswith(".") and part not in (".", "..") for part in root.replace("\\", "/").split("/"))
 
     def _rg_exclusion_globs(self, path: str) -> list[str]:
-        """``--glob '!<dir>/**'`` pairs excluding protected dirs from an rg run.
+        """``--glob '!<dir>'`` pairs keeping rg out of the protected dirs.
 
         rg matches a glob against each path as it prints it, after stripping its own
-        working directory from an absolute path; it does not anchor at the search root.
-        So each dir is spelled every way rg can print it: under a relative root as
-        given, under an absolute root inside the working dir relative to that dir (as
-        spelled and resolved), and otherwise as the full path after ``**/``."""
+        working directory; it does not anchor at the search root. So each dir is spelled
+        as rg prints it: under a relative root as given, under an absolute root relative
+        to the working dir, else as the full path after ``**/``. The dir itself is
+        excluded (not ``<dir>/**``) so rg never opens it, which is what raises the
+        privacy prompt; a lone name gets a leading ``/`` so it stays anchored."""
         cwd = getattr(self.env, "cwd", None) or self.cwd
         root = os.path.expanduser(path)
-        absolute_root = os.path.isabs(root)
         out: list[str] = []
         for item in self._macos_search_exclusions(path):
-            target = os.path.normpath(os.path.join(root if absolute_root else os.path.join(cwd, root), item))
-            spellings = {"**/" + target.lstrip("/")}
-            if not absolute_root:
-                spellings.add(os.path.normpath(os.path.join(root, item)))
+            if not os.path.isabs(root):
+                spelling = os.path.normpath(os.path.join(root, item))
             else:
-                for base in (cwd, os.path.realpath(cwd)):
-                    relative = os.path.relpath(target, base)
-                    if relative != ".." and not relative.startswith("../"):
-                        spellings.add(relative)
-            for spelling in sorted(spellings):
-                out.extend(["--glob", self._escape_shell_arg(f"!{spelling}/**")])
+                target = os.path.normpath(os.path.join(root, item))
+                spelling = os.path.relpath(target, cwd)
+                if spelling in (".", "..") or spelling.startswith("../"):
+                    spelling = "**/" + target.lstrip("/")
+            if "/" not in spelling:
+                spelling = "/" + spelling
+            out.extend(["--glob", self._escape_shell_arg(f"!{spelling}")])
         return out
 
     def _path_exists_probe(self, path: str) -> ExecuteResult:

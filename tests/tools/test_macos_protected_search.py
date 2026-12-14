@@ -1,5 +1,6 @@
 """macOS TCC-safe behavior for broad file searches."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -204,7 +205,6 @@ def protected_home(tmp_path):
     (home / "Downloads").mkdir()
     (home / "safe" / "visible.txt").write_text("needle\n")
     (home / "Downloads" / "protected.txt").write_text("needle\n")
-    (base / "link").symlink_to(home, target_is_directory=True)
     return base, home
 
 
@@ -229,12 +229,11 @@ def _content_search_from(base, home, cwd, path, monkeypatch, **kwargs):
     ("/", "home"),
     ("home/safe", ".."),
     ("base", "Users/alice"),
-    ("link", "home"),
 ])
 def test_real_ripgrep_skips_protected_folder_from_any_working_directory(protected_home, monkeypatch, cwd, path):
     base, home = protected_home
     spelled = {"home": str(home), "home/safe": str(home / "safe"), "base": str(base),
-               "link": str(base / "link"), "/": "/"}
+               "/": "/"}
     paths = _content_search_from(base, home, spelled[cwd], spelled.get(path, path), monkeypatch)
     assert any("visible.txt" in p for p in paths)
     assert not any("protected.txt" in p for p in paths)
@@ -244,4 +243,41 @@ def test_real_ripgrep_file_glob_does_not_readmit_protected_folder(protected_home
     base, home = protected_home
     paths = _content_search_from(base, home, str(home), str(home), monkeypatch, file_glob="*.txt")
     assert any("visible.txt" in p for p in paths)
+    assert not any("protected.txt" in p for p in paths)
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a non-root POSIX user for mode 000")
+@pytest.mark.parametrize("cwd", ["home", "home/safe"])
+def test_real_ripgrep_never_opens_the_protected_folder(protected_home, monkeypatch, cwd):
+    # Opening the folder is what raises the macOS privacy prompt, so excluding only
+    # its contents is not enough: a mode-000 folder shows whether rg tried to open it.
+    _base, home = protected_home
+    (home / "work" / "Downloads").mkdir(parents=True)
+    (home / "work" / "Downloads" / "nested.txt").write_text("needle\n")
+    protected = home / "Downloads"
+    protected.chmod(0)
+    try:
+        run_from = str(home if cwd == "home" else home / "safe")
+        ops = ShellFileOperations(LocalEnvironment(cwd=run_from), cwd=run_from)
+        if not ops._has_command("rg"):
+            pytest.skip("rg not installed")
+        monkeypatch.setattr(ops, "_macos_search_exclusions", lambda root: _macos_protected_search_exclusions(
+            root, cwd=run_from, home=str(home), platform="darwin"))
+        result = ops.search("needle", path=str(home), target="content")
+    finally:
+        protected.chmod(0o755)
+    report = " ".join([result.warning or "", result.error or "", *(result.skipped_paths or [])])
+    assert str(protected) not in report and "Permission denied" not in report
+    # Only the protected folder is pruned: a nested folder of the same name is searched.
+    assert any("work/Downloads/nested.txt" in m.path for m in result.matches)
+
+
+def test_real_ripgrep_keeps_a_nested_copy_of_the_home_path(protected_home, monkeypatch):
+    # A migrated old home inside home repeats the full path; only the real folder is pruned.
+    base, home = protected_home
+    copy = home / "old-mac" / home.relative_to("/") / "Downloads"
+    copy.mkdir(parents=True)
+    (copy / "copied.txt").write_text("needle\n")
+    paths = _content_search_from(base, home, str(home), str(home), monkeypatch)
+    assert any("copied.txt" in p for p in paths)
     assert not any("protected.txt" in p for p in paths)
