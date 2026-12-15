@@ -76,13 +76,18 @@ def test_a_lock_never_returned_keeps_its_fill_only_rule_owner_go_presses(caption
     (True, surface.FILL_ONLY, {"paid": True}, ret.RETURNED_ASKED),
     (True, surface.FILL_ONLY, {"pay_at": ("frame", 1.0)}, ret.RETURNED_ASKED),
     (True, None, {"carried": True}, ret.RETURNED_NEW), (True, surface.FILL_ONLY, {"carried": True}, ret.RETURNED_FILL_ONLY),
-    (False, None, {"carried": True}, "")])
+    (False, None, {"carried": True}, ""),
+    # J-3897: a Pay press before the take back (it cleared pay_at, never the count) asks the owner; a new checkout's
+    # lock carries the count to its card instead
+    (True, None, {"pay_presses": 1}, ret.RETURNED_ASKED), (True, surface.FILL_ONLY, {"pay_presses": 1}, ret.RETURNED_ASKED),
+    (True, None, {"pay_presses": 1, "carried": True}, ret.RETURNED_NEW),
+    (True, surface.FILL_ONLY, {"pay_presses": 1, "carried": True}, ret.RETURNED_FILL_ONLY)])
 def test_what_a_press_needs_on_a_record_is_its_approval_after_a_return(returned, approved, seen, text):
     """D-2156 b, the rule's owner (``ret.pending``): owner_go counts for none of the texts it names; a record never
-    returned or one with a bound total needs nothing; an order detected or a Pay press since the take back is the
-    ask-the-owner text on a fill-only record."""
+    returned or one with a bound total needs nothing; an order detected or a Pay press in the lock taken back (before
+    the take back too) is the ask-the-owner text."""
     gen = SimpleNamespace(returned=returned, approved=approved, **{"paid": False, "ordered": False, "pay_at": None,
-                                                                  "carried": False, **seen})
+                                                                  "carried": False, "pay_presses": 0, **seen})
     assert ret.pending(gen, approved) == text
 
 
@@ -145,6 +150,26 @@ def test_after_an_order_or_a_pay_press_a_fill_only_returned_lock_tells_sera_to_a
             assert out["error_type"] == surface.GO_REQUIRED and out["error"] == "Nothing was pressed. " + text, out
         assert not _presses(sup) and not _total_reads(sup)
     assert "do not fill the card again" in ret.RETURNED_ASKED and "ask the owner (Danil)" in ret.RETURNED_ASKED
+
+
+@pytest.mark.parametrize("seen", [{"pay_presses": 1}, {"paid": True}, {"ordered": True}, {"pay_at": ("frame", 1.0)}])
+@pytest.mark.parametrize("approval", ["none", "fill_only"])
+def test_a_returned_page_that_takes_no_fill_asks_the_owner_once_pay_was_pressed_in_the_lock(approval, seen):
+    """J-3897 (D-0984 a, D-0961): once an order was detected or Sera pressed Pay in the lock taken back (before the
+    take back too: it keeps only the count), the way out of a page that takes no fill is the ask-the-owner text and
+    so is ``next``, never empty (the fill's base refusal: "the card has to be entered by hand")."""
+    sup = _claimed(approved=None)
+    with surface._LOCK:
+        surface._GENS[sup].returned = True
+    if approval == "fill_only":
+        surface.record_fill_only(sup)
+    with surface._LOCK:
+        for name, value in seen.items():
+            setattr(surface._GENS[sup], name, value)
+    out = ret.way_out(sup, "Stop. ")
+    assert out == ("Stop. If the page shows an order confirmation or a bank or 3-D Secure step, call browser_vault "
+                   "payment_done. " + ret.RETURNED_ASKED), out
+    assert ret.report(sup) == {"returned": True, "next": ret.RETURNED_ASKED}
 
 
 @pytest.mark.parametrize("approval", ["none", "fill_only"])

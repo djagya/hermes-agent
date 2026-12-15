@@ -32,7 +32,8 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   press goes out on it, not a step, link, checkbox, radio, Pay or shop confirm (``RETURNED_FILL_ONLY``). A page that
   shows the total and a Pay-like control gets the press-only card (his tap binds that total, so every press goes
   through the total check); a card page with no total ends this checkout: payment_close and a new one. Once an order
-  was detected or she pressed Pay since the take back, the owner is asked first (``RETURNED_ASKED``, D-0984 a). A later
+  was detected or she pressed Pay in the lock taken back (before the take back too), the owner is asked first: every
+  text of that lock says so (``RETURNED_ASKED``, D-0984 a). A later
   card he does not approve (declined, unanswered, expired) voids that tap (:func:`void`): the record waits for a fresh
   approval.
 - **New checkout** (D-2320 c, 2026-12-15). The task's next lock after payment_close carries the return (:func:`resume`:
@@ -40,21 +41,31 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   tap on its own card, which says it is a new checkout and that Approve confirms he has not already paid. That tap
   (fill-only too) makes it an ordinary lock (:func:`answered`): owner_go, steps and Pay as on any first purchase. The
   lock that was taken back stays strict.
-- **Any other page** (:func:`way_out`): payment_done for an order confirmation or a bank step, else the base way
-  out (``RETURNED_REFILL``); after a detected order, or once Sera pressed Pay since the take back (D-0984 a: the
-  owner is asked whether the order went through, and she does not buy again), the base texts. That the
-  payment came back, Sera's Pay presses and a detected order belong to the task (``_RETURNED``): that card says them.
+- **Any other page** (:func:`way_out`): payment_done for an order confirmation or a bank step, else payment_close and
+  a new checkout (``RETURNED_REFILL``); once the owner is asked, ``RETURNED_ASKED`` (D-0984 a: he is asked whether the
+  order went through, and she buys again only on a new checkout after he says it did not). That the payment came
+  back, Sera's Pay presses and a detected order belong to the task (``_RETURNED``): that card says them.
+- **Restart** (J-3885). ``_RETURNED``'s facts (Pay presses, presses known, an order detected) are also kept in
+  ``$HERMES_HOME/browser/payment-returned.json`` (:func:`_save` on every change), so a gateway restart between a take
+  back or payment_close and the task's next checkout does not forget them (the task id is the session's). A store that
+  cannot be read fails closed (:func:`_carry`): every task's next lock carries a return with unknown presses until
+  its carry ends (his tap on a new checkout's card, payment_done).
 
 The same holds when the supervisor was replaced for another reason while the lock held (the texts say so).
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
+import tempfile
 import time
+from pathlib import Path
 from typing import Any, Optional
 
+from hermes_constants import get_hermes_home
 from tools import browser_payment_surface as surface
 
 logger = logging.getLogger("tools.browser_payment_surface")
@@ -73,6 +84,10 @@ _PARKED: dict = {}
 # task id -> the task's latest returned lock record (its lock may have ended: payment_close), until payment_done
 # reads the order confirmation: the task's next lock starts from it (:func:`resume`). Under ``surface._LOCK``.
 _RETURNED: dict = {}
+# J-3885: whether this process read the store into ``_RETURNED`` yet, and (not None) that the store could not be read:
+# then every task's next lock carries a return with unknown presses, but the tasks whose carry ended since (this set).
+_LOADED = False
+_UNREAD: Optional[set] = None
 
 _OBSERVE_TIMEOUT_S = 6.0  # the one read of the page before a fresh approval card (unread: the card says so)
 RETURNED_NEXT = (
@@ -102,14 +117,14 @@ RETURNED_FILL_ONLY = (  # D-2156 b: after a fresh card that covered only the fil
     "him only to approve the Pay press against that total (press_only true); after his Approve press what the "
     "checkout needs. Otherwise press nothing more on this checkout: " + _NEW_CHECKOUT)
 RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
-    "An order may already have gone through in this payment (one was detected, or you pressed Pay since it came "
-    "back). Press nothing on this checkout (owner_go too), do not fill the card again here and do not buy again: ask "
+    "An order may already have gone through in this payment (one was detected, or you pressed Pay on this checkout, "
+    "before or after it came back). Press nothing on this checkout (owner_go too), do not fill the card again here and do not buy again: ask "
     "the owner (Danil) in chat whether the order went through. Only if he says it did not, "
     + _NEW_CHECKOUT)
 RETURNED_REFILL = (  # the one way out of a returned lock on a page that takes no fill and shows no order
     "call browser_vault payment_close (it closes the payment tab and ends the lock), open the checkout again, then "
-    "fill once more: that approval card still says the payment came back and how often you pressed Pay. If this "
-    "happens a second time, stop and tell the user.")
+    "fill once more: that approval card still says the payment came back and how often you pressed Pay, and his "
+    "Approve on it makes the new checkout an ordinary purchase (steps and Pay as on any other).")
 RETURNED_CLOSED = ("The payment tab was closed without a confirmation. Open the checkout again and fill: its approval "
                    "card tells the owner that this payment came back and how often you pressed Pay, and he decides.")
 RETURNED_CLOSED_ASKED = (  # D-0984 a: closed after an order was detected or Pay was pressed: the owner's answer decides
@@ -251,9 +266,9 @@ async def take_back(sup: Any) -> bool:
     with surface._LOCK:
         gen.ws, gen.owned, gen.returned, gen.carried, gen.ticket = ws, owned, True, False, ticket
         gen.approved, gen.admitted, gen.pay_at = None, False, None
+        _load()
         _RETURNED[sup.task_id] = gen
-        while len(_RETURNED) > _MAX_PARKED:
-            _RETURNED.pop(next(iter(_RETURNED)))
+        _save()
     sup._page_session_id = sid
     logger.warning("payment lock record %d taken back after a return (owning ids %d); its approval is void",
                    gen.serial, len(owned))
@@ -266,25 +281,110 @@ def _record(sup: Any) -> Any:
     return gen if gen is not None and gen.returned else None
 
 
+def _store() -> Path:
+    return Path(get_hermes_home()) / "browser" / "payment-returned.json"
+
+
+def _facts(known: Any, pay_presses: Any, ordered: Any) -> Any:
+    """A stored carry as a record :func:`resume` and :func:`observe` read (its presses, an order detected)."""
+    if not (type(known) is bool and type(pay_presses) is int and pay_presses >= 0 and type(ordered) is bool):
+        raise ValueError("not a stored carry")
+    gen = surface._LockGen(known=known)
+    gen.returned, gen.pay_presses, gen.ordered = True, pay_presses, ordered
+    return gen
+
+
+def _load() -> None:
+    """Must hold ``surface._LOCK``. Once per process, the store's carries join ``_RETURNED`` (a task already there
+    keeps its record). No store: no carry. One that cannot be read fails closed (``_UNREAD``, :func:`_carry`)."""
+    global _LOADED, _UNREAD
+    if _LOADED:
+        return
+    _LOADED = True
+    try:
+        tasks = json.loads(_store().read_text(encoding="utf-8"))["tasks"]
+        stored = {task: _facts(**facts) for task, facts in tasks.items()}
+    except FileNotFoundError:
+        return
+    except Exception as exc:  # health: allow BLE001 -- unreadable or not a store: fail closed, never open
+        _UNREAD = set()
+        logger.warning("payment return: carry store not read (%s); every task's next lock carries a return",
+                       type(exc).__name__)
+        return
+    for task, gen in stored.items():
+        _RETURNED.setdefault(task, gen)
+
+
+def _save() -> None:
+    """Must hold ``surface._LOCK``: ``_RETURNED``'s facts (the newest ``_MAX_PARKED`` tasks) replace the store. A failed
+    write is logged; the carry stays in memory."""
+    _load()
+    while len(_RETURNED) > _MAX_PARKED:
+        _RETURNED.pop(next(iter(_RETURNED)))
+    tasks = {task: {"known": gen.known, "pay_presses": gen.pay_presses, "ordered": bool(gen.ordered or gen.paid)}
+             for task, gen in _RETURNED.items()}
+    path = _store()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".payment-returned.", dir=str(path.parent))  # mode 0600
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"tasks": tasks}, fh)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    except OSError as exc:
+        logger.warning("payment return: carry store not written (%s)", type(exc).__name__)
+
+
+def _carry(task_id: Any) -> Any:
+    """Must hold ``surface._LOCK``. The record ``task_id``'s returned payment carries on in (``_RETURNED``, after a
+    restart the store's); while the store could not be read and the task's carry did not end in this process, a
+    return with unknown presses (fail closed); else None."""
+    _load()
+    gen = _RETURNED.get(task_id)
+    if gen is None and _UNREAD is not None and task_id not in _UNREAD:
+        gen = _facts(False, 0, False)
+    return gen
+
+
+def _end(task_id: Any) -> None:
+    """Must hold ``surface._LOCK``: the task's returned payment is answered or finished; its next lock is ordinary."""
+    _load()
+    if _UNREAD is not None:
+        _UNREAD.add(task_id)
+    if _RETURNED.pop(task_id, None) is not None:
+        _save()
+
+
+def booked(sup: Any, gen: Any) -> None:
+    """Must hold ``surface._LOCK``: a Pay press or a detected order changed ``gen``; the store follows when ``gen`` is
+    the record ``sup``'s task carries."""
+    if _RETURNED.get(getattr(sup, "task_id", None)) is gen:
+        _save()
+
+
 def resume(sup: Any, rec: Any) -> None:
     """Must hold ``surface._LOCK``. ``rec``: the record ``sup``'s confirmed claim just started. While the task's
     returned payment has not reached payment_done, ``rec`` is returned too and counts its Pay presses on (unknown stays
-    unknown), also after that lock ended (payment_close, the checkout again): ``carried`` (D-2320 c) until the owner's
-    tap on a new checkout's card (:func:`answered`). A detected order's refusal of Pay ends with its lock; that one was
-    detected (``ordered``) does not."""
-    old = _RETURNED.get(getattr(sup, "task_id", None))
+    unknown), also after that lock ended (payment_close, the checkout again) and after a restart (:func:`_carry`):
+    ``carried`` (D-2320 c) until the owner's tap on a new checkout's card (:func:`answered`). A detected order's
+    refusal of Pay ends with its lock; that one was detected (``ordered``) does not."""
+    old = _carry(getattr(sup, "task_id", None))
     if old is not None:
         if not rec.returned:  # not that lock's own re-fill, which ``_start_record`` carried
             rec.returned, rec.carried = True, True
             rec.known, rec.pay_presses = rec.known and old.known, rec.pay_presses + old.pay_presses
         rec.ordered = rec.ordered or old.ordered or old.paid
         _RETURNED[sup.task_id] = rec
+        _save()
 
 
 def settle(sup: Any) -> None:
     """payment_done read the order confirmation: the task's next lock starts as any other."""
     with surface._LOCK:
-        _RETURNED.pop(getattr(sup, "task_id", None), None)
+        _end(getattr(sup, "task_id", None))
 
 
 def answered(sup: Any, new_checkout: bool) -> None:
@@ -301,13 +401,15 @@ def answered(sup: Any, new_checkout: bool) -> None:
             return
         gen.returned = gen.carried = gen.ordered = False
         if _RETURNED.get(sup.task_id) is gen:
-            _RETURNED.pop(sup.task_id)
+            _end(sup.task_id)
     logger.info("payment lock record %d: the owner's tap on a new checkout's card answered the return", gen.serial)
 
 
 def _asked(gen: Any) -> bool:
-    """An order was detected in this payment, or Sera pressed Pay since the take back: the owner is asked (D-0984 a)."""
-    return bool(gen.paid or gen.ordered or gen.pay_at is not None)
+    """An order was detected in this payment, or Sera pressed Pay in the lock taken back (before the take back too:
+    it clears ``pay_at``, never the count) or since: the owner is asked (D-0984 a). A new checkout's lock (``carried``)
+    is asked only after a detected order: the Pay presses it carries are on its card, and his tap answers them."""
+    return bool(gen.paid or gen.ordered or gen.pay_at is not None or (gen.pay_presses and not gen.carried))
 
 
 def fill_only_next(gen: Any) -> str:
@@ -317,15 +419,16 @@ def fill_only_next(gen: Any) -> str:
 
 
 def way_on(sup: Any) -> str:
-    """How Sera goes on when ``sup``'s lock came back, no order was detected in its payment and she pressed no Pay
-    since: after a fill-only tap a press-only card or a new checkout (``RETURNED_FILL_ONLY``, D-2156 b, D-2320 c),
-    else she closes and fills again (``RETURNED_REFILL``); "" otherwise (the base text holds: she asks the owner,
-    D-0984 a)."""
+    """How Sera goes on when ``sup``'s lock came back: once the owner is asked, she asks him and presses and fills
+    nothing more there (``RETURNED_ASKED``, D-0984 a); else after a fill-only tap a press-only card or a new checkout
+    (``RETURNED_FILL_ONLY``, D-2156 b, D-2320 c), else she closes and fills again (``RETURNED_REFILL``). "" for a lock
+    that never came back (the base text holds)."""
     with surface._LOCK:
         gen = _record(sup)
-        if gen is None or _asked(gen):
+        if gen is None:
             return ""
-        return RETURNED_FILL_ONLY if gen.approved is surface.FILL_ONLY else RETURNED_REFILL
+        return RETURNED_ASKED if _asked(gen) else RETURNED_FILL_ONLY if gen.approved is surface.FILL_ONLY \
+            else RETURNED_REFILL
 
 
 def close_note(sup: Any) -> str:
@@ -342,7 +445,7 @@ def way_out(sup: Any, stop: str) -> str:
     if not nxt:
         return ""
     return stop + ("If the page shows an order confirmation or a bank or 3-D Secure step, call browser_vault "
-                   "payment_done. " + (nxt if nxt is RETURNED_FILL_ONLY else "Otherwise " + nxt))
+                   "payment_done. " + ("Otherwise " + nxt if nxt is RETURNED_REFILL else nxt))
 
 
 def void(sup: Any) -> None:
@@ -357,8 +460,9 @@ def void(sup: Any) -> None:
 
 def _next(gen: Any) -> str:
     """What a returned record with no approval bound tells Sera: ``RETURNED_NEW`` on a new checkout's lock (it only
-    carries the return, D-2320 c), else ``RETURNED_NEXT`` (the lock came back)."""
-    return RETURNED_NEW if gen.carried else RETURNED_NEXT
+    carries the return, D-2320 c), else ``RETURNED_ASKED`` once the owner is asked (D-0984 a), else ``RETURNED_NEXT``
+    (the lock came back)."""
+    return RETURNED_NEW if gen.carried else RETURNED_ASKED if _asked(gen) else RETURNED_NEXT
 
 
 def pending(gen: Any, approved: Any) -> str:
@@ -402,7 +506,7 @@ def observe(sup: Any) -> dict:
         gen = _record(sup)
         # a new checkout after payment_close (its page is not the one Sera pressed Pay on): the card says so
         fresh = gen is None or gen.carried
-        gen = gen or _RETURNED.get(getattr(sup, "task_id", None))
+        gen = gen or _carry(getattr(sup, "task_id", None))
         if gen is None:
             return {}
         presses = gen.pay_presses if gen.known else None

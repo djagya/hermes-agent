@@ -1387,6 +1387,9 @@ def _book_press(sup: Any, gate: _Gate, checked: bool, pay_press: bool, progress:
                 gen.pay_at, gen.pay_base = (top, time.monotonic()), base
                 if (node and node[0] == top) or gen.pay_node is None:
                     gen.pay_node, gen.pay_caption = node, caption
+                from tools.browser_payment_return import booked
+
+                booked(sup, gen)  # J-3885: a returned payment's Pay count outlasts a restart
     return None
 
 
