@@ -155,9 +155,10 @@ WRAP_ROWS = [{"i": 0, "role": "checkbox", "text": "I accept the terms", "disable
              {"i": 1, "role": "button", "text": "Pay order", "disabled": False}]
 
 
-def _wrapped(wrapper=KUSTOM, pins=None):
+def _wrapped(wrapper=KUSTOM, pins=None, checks=None):
     """A claimed Stripe card fill inside a checkout frame on ``wrapper`` (captured 2026-12-14 on a live merchant
-    checkout: merchant page -> Kustom Checkout frame -> Stripe card frame); ``pins``: the amount reading per session."""
+    checkout: merchant page -> Kustom Checkout frame -> Stripe card frame); ``pins``: the amount reading per session,
+    ``checks``: the Pay check's answer per session (default: passes)."""
     tree = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
             ("WRAP", "LW", wrapper + "/kco", wrapper, "PAGE"),
             ("CARD", "L1", STRIPE + "/v3/elements-inner-card.html", STRIPE, "WRAP"))
@@ -175,6 +176,8 @@ def _wrapped(wrapper=KUSTOM, pins=None):
                                     {"targetId": "CARD", "type": "iframe"}]}
         if method == "Runtime.evaluate" and params.get("returnByValue") and params["expression"].endswith(".pin()"):
             return {"result": {"type": "object", "value": pins.get(session)}}
+        if method == "Runtime.evaluate" and params.get("returnByValue") and checks and session in checks:
+            return {"result": {"type": "object", "value": checks[session]}}
         if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == surface._DESCRIBE:
             return {"result": {"value": WRAP_ROWS if session == "S-wrap" else ROWS}}
         return sup.default(method, params, session)
@@ -218,6 +221,13 @@ def test_pay_in_a_reviewed_checkout_frame_is_gated_on_its_total(pins, admitted):
         assert out["success"] is True and len(_presses(sup)) == 1
         return
     assert out["error_type"] == "payment_total_changed" and not _presses(sup)
+
+
+def test_a_checkout_frame_failing_the_pay_check_presses_nothing():
+    """Both documents show the approved total, but the checkout frame shows an amount in another currency."""
+    sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN},
+                   checks={"S-wrap": {"ok": False, "why": "currency"}})
+    assert surface.payment_click(sup, _pay_order(sup))["error_type"] == "payment_total_changed" and not _presses(sup)
 
 
 def test_a_checkout_frame_that_changed_during_the_total_read_presses_nothing():
