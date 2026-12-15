@@ -1389,7 +1389,7 @@ def _book_press(sup: Any, gate: _Gate, checked: bool, pay_press: bool, progress:
                     gen.pay_node, gen.pay_caption = node, caption
                 from tools.browser_payment_return import booked
 
-                booked(sup, gen)  # J-3885: a returned payment's Pay count outlasts a restart
+                booked(sup, gen)  # a returned payment's Pay count outlasts a restart
     return None
 
 

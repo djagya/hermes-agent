@@ -501,7 +501,7 @@ def _walk(flow, out, card, past=False, order=False, pressed=False):
     """Sera carries out the step each answer names. Within three calls (``out`` is the first one's answer) she holds
     a fresh approval card that names the return and her Pay press, or payment_done handed the order over, or (once
     an order was detected or she pressed Pay in the lock) she asks the owner whether the order went through (D-0984 a);
-    no answer comes twice and none hands a step to the owner (J-3897: never "by hand")."""
+    no answer comes twice and none hands a step to the owner (never "by hand")."""
     seen = []
     for call in range(3):
         if out.get("order_evidence"):
@@ -610,7 +610,7 @@ def test_every_page_a_returned_payment_can_be_on_leads_to_a_fresh_card_or_paymen
     flow = _returned(env, pressed=pressed, shows=shows)
     out, card = (first(flow, monkeypatch), None) if first else flow.card_fill("decline", past=past)
     end = _walk(flow, out, card, past, order=shows is THANKS, pressed=bool(flow.presses()))
-    asked = first in (_detected_not_reached, _total_gone) or (pressed and shows is SHIPPING)  # J-3897: no press-only card
+    asked = first in (_detected_not_reached, _total_gone) or (pressed and shows is SHIPPING)  # no press-only card
     assert end == ("payment_done" if shows is THANKS else "user" if asked else "card")
     if shows is THANKS:
         _reopen(flow)  # the purchase is finished: the task's next one is no returned payment
@@ -643,7 +643,7 @@ def test_detected_order_in_returned_lock_never_leads_to_close_and_refill(env):
 def test_returned_fill_on_bank_page_keeps_the_base_refusal(env):
     """Opus r9 M: after a return the payment tab is on a bank's 3-D Secure page (another origin): the fill's refusal
     is the base one, as on a lock never returned (never payment_close). A shop page that takes no fill after Sera's
-    Pay press since the take back asks the owner first (D-0984 a, J-3897: never the base "by hand" refusal)."""
+    Pay press since the take back asks the owner first (D-0984 a: never the base "by hand" refusal)."""
     flow = _returned(env, pressed=True)
     out, card = flow.card_fill(past="bank")
     assert card is None and out["error"] == "Merchant origin mismatch; inspect the checkout and request fresh consent."
@@ -1293,7 +1293,7 @@ def test_a_detected_order_carried_to_a_new_checkout_is_on_its_card_and_refuses_u
 
 
 def test_a_pay_press_before_the_take_back_asks_the_owner_on_every_page_read(env):
-    """J-3897 (D-0984 a, D-0961): Sera pressed Pay, then the owner took the tab and returned it on a page that takes no
+    """(D-0984 a, D-0961): Sera pressed Pay, then the owner took the tab and returned it on a page that takes no
     fill (``take_back`` clears ``pay_at``, keeps the count). Every read of that lock tells her to ask him whether the
     order went through and, only if it did not, to open a new checkout: payment_controls and a refused press (owner_go
     too), the fill on a page with no card form (never "the card has to be entered by hand"), payment_done not reached
@@ -1314,7 +1314,7 @@ def test_a_pay_press_before_the_take_back_asks_the_owner_on_every_page_read(env)
 
 
 def test_the_way_out_of_a_returned_lock_is_a_new_checkout_never_the_user():
-    """J-3897 (D-0961, D-2320 c): the refill way out sends Sera to payment_close and a new checkout whose card his tap
+    """(D-0961, D-2320 c): the refill way out sends Sera to payment_close and a new checkout whose card his tap
     answers; no "a second time, stop and tell the user" and no other step left to anyone."""
     text = ret.RETURNED_REFILL
     assert "payment_close" in text and "open the checkout again" in text and "ordinary purchase" in text, text
@@ -1322,7 +1322,7 @@ def test_the_way_out_of_a_returned_lock_is_a_new_checkout_never_the_user():
 
 
 def _restart(monkeypatch):
-    """A gateway restart (J-3885): this process's carry is gone; what is left is the store under HERMES_HOME."""
+    """A gateway restart: this process's carry is gone; what is left is the store under HERMES_HOME."""
     monkeypatch.setattr(ret, "_RETURNED", {})
     monkeypatch.setattr(ret, "_LOADED", False, raising=False)
     monkeypatch.setattr(ret, "_UNREAD", None, raising=False)
@@ -1345,7 +1345,7 @@ def _detected_after_the_take_back(env):
     (_first_attempt, PRESSED % "1 time"), (_pressed_after_the_take_back, PRESSED % "1 time"),
     (_detected_after_the_take_back, DETECTED)])
 def test_a_restart_before_the_next_checkout_keeps_the_return_until_his_tap(env, tmp_path, first, line):
-    """J-3885 (D-2320 c): Hermes restarts between payment_close and the task's next checkout (the session's task id
+    """(D-2320 c): Hermes restarts between payment_close and the task's next checkout (the session's task id
     stays). The new checkout's lock still carries the return: its card says the payment came back and what was seen
     (her Pay press before or after the take back, a detected order), every press is refused, owner_go too, until his
     tap on that card; then the lock is an ordinary one, exactly as without the restart."""
@@ -1376,7 +1376,7 @@ def test_a_restart_before_the_next_checkout_keeps_the_return_until_his_tap(env, 
 
 @pytest.mark.parametrize("stored", ["{", '{"tasks": []}', '{"tasks": {"t-other": {"known": true}}}'])
 def test_an_unreadable_carry_store_fails_closed_until_each_tasks_carry_ends(records, tmp_path, monkeypatch, stored):
-    """J-3885: after a restart a store that cannot be read (not JSON, not its shape) says nothing about any task, so
+    """After a restart a store that cannot be read (not JSON, not its shape) says nothing about any task, so
     every task's next lock carries a return with unknown presses (its card says a payment came back) until that
     task's carry ends (his tap on its new checkout's card); another task still carries it. The next write replaces
     the store with what this process knows."""

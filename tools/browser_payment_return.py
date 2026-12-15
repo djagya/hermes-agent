@@ -45,7 +45,7 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   a new checkout (``RETURNED_REFILL``); once the owner is asked, ``RETURNED_ASKED`` (D-0984 a: he is asked whether the
   order went through, and she buys again only on a new checkout after he says it did not). That the payment came
   back, Sera's Pay presses and a detected order belong to the task (``_RETURNED``): that card says them.
-- **Restart** (J-3885). ``_RETURNED``'s facts (Pay presses, presses known, an order detected) are also kept in
+- **Restart**. ``_RETURNED``'s facts (Pay presses, presses known, an order detected) are also kept in
   ``$HERMES_HOME/browser/payment-returned.json`` (:func:`_save` on every change), so a gateway restart between a take
   back or payment_close and the task's next checkout does not forget them (the task id is the session's). A store that
   cannot be read fails closed (:func:`_carry`): every task's next lock carries a return with unknown presses until
@@ -84,7 +84,7 @@ _PARKED: dict = {}
 # task id -> the task's latest returned lock record (its lock may have ended: payment_close), until payment_done
 # reads the order confirmation: the task's next lock starts from it (:func:`resume`). Under ``surface._LOCK``.
 _RETURNED: dict = {}
-# J-3885: whether this process read the store into ``_RETURNED`` yet, and (not None) that the store could not be read:
+# whether this process read the store into ``_RETURNED`` yet, and (not None) that the store could not be read:
 # then every task's next lock carries a return with unknown presses, but the tasks whose carry ended since (this set).
 _LOADED = False
 _UNREAD: Optional[set] = None

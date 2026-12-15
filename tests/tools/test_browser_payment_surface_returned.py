@@ -77,7 +77,7 @@ def test_a_lock_never_returned_keeps_its_fill_only_rule_owner_go_presses(caption
     (True, surface.FILL_ONLY, {"pay_at": ("frame", 1.0)}, ret.RETURNED_ASKED),
     (True, None, {"carried": True}, ret.RETURNED_NEW), (True, surface.FILL_ONLY, {"carried": True}, ret.RETURNED_FILL_ONLY),
     (False, None, {"carried": True}, ""),
-    # J-3897: a Pay press before the take back (it cleared pay_at, never the count) asks the owner; a new checkout's
+    # a Pay press before the take back (it cleared pay_at, never the count) asks the owner; a new checkout's
     # lock carries the count to its card instead
     (True, None, {"pay_presses": 1}, ret.RETURNED_ASKED), (True, surface.FILL_ONLY, {"pay_presses": 1}, ret.RETURNED_ASKED),
     (True, None, {"pay_presses": 1, "carried": True}, ret.RETURNED_NEW),
@@ -155,7 +155,7 @@ def test_after_an_order_or_a_pay_press_a_fill_only_returned_lock_tells_sera_to_a
 @pytest.mark.parametrize("seen", [{"pay_presses": 1}, {"paid": True}, {"ordered": True}, {"pay_at": ("frame", 1.0)}])
 @pytest.mark.parametrize("approval", ["none", "fill_only"])
 def test_a_returned_page_that_takes_no_fill_asks_the_owner_once_pay_was_pressed_in_the_lock(approval, seen):
-    """J-3897 (D-0984 a, D-0961): once an order was detected or Sera pressed Pay in the lock taken back (before the
+    """(D-0984 a, D-0961): once an order was detected or Sera pressed Pay in the lock taken back (before the
     take back too: it keeps only the count), the way out of a page that takes no fill is the ask-the-owner text and
     so is ``next``, never empty (the fill's base refusal: "the card has to be entered by hand")."""
     sup = _claimed(approved=None)

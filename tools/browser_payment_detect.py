@@ -210,7 +210,7 @@ def _spend(sup: Any, gate: Any, found: dict, caption: str) -> bool:
             return False
         if not gen.paid:
             gen.paid, gen.paid_by = True, {**found, "caption": caption}
-            booked(sup, gen)  # J-3885: a returned payment's detected order outlasts a restart
+            booked(sup, gen)  # a returned payment's detected order outlasts a restart
     logger.info("payment_click: payment detected (%s, %s); the approval is spent", found["where"], found["evidence"])
     return True
 
