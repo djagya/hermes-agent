@@ -42,7 +42,8 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   (fill-only too) makes it an ordinary lock (:func:`answered`): owner_go, steps and Pay as on any first purchase. The
   lock that was taken back stays strict.
 - **Any other page** (:func:`way_out`): payment_done for an order confirmation or a bank step, else payment_close and
-  a new checkout (``RETURNED_REFILL``); once the owner is asked, ``RETURNED_ASKED`` (D-0984 a: he is asked whether the
+  a new checkout (``RETURNED_REFILL``; once a close was already counted, ``RETURNED_REFILL_AGAIN`` sends her on to the
+  checkout's card-entry step instead); once the owner is asked, ``RETURNED_ASKED`` (D-0984 a: he is asked whether the
   order went through, and she buys again only on a new checkout after he says it did not). That the payment came
   back, Sera's Pay presses and a detected order belong to the task (``_RETURNED``): that card says them.
 - **Restart**. ``_RETURNED``'s facts (Pay presses, presses known, an order detected) are also kept in
@@ -127,6 +128,12 @@ RETURNED_REFILL = (  # the one way out of a returned lock on a page that takes n
     "call browser_vault payment_close (it closes the payment tab and ends the lock), open the checkout again, then "
     "fill once more: that approval card still says the payment came back and how often you pressed Pay, and his "
     "Approve on it makes the new checkout an ordinary purchase (steps and Pay as on any other).")
+RETURNED_REFILL_AGAIN = (  # D-0961: closing and opening it again met the same page: not the same text, never the owner
+    "do not close and open this page again: it showed the same page after the last time. The card form is a later "
+    "step of this checkout: open the checkout from its start and go on to the step where the card is entered, then "
+    "fill there: that approval card still says the payment came back and how often you pressed Pay, and his Approve "
+    "on it makes the new checkout an ordinary purchase (steps and Pay as on any other).")
+_REFILLS = (RETURNED_REFILL, RETURNED_REFILL_AGAIN)
 RETURNED_CLOSED = ("The payment tab was closed without a confirmation. Open the checkout again and fill: its approval "
                    "card tells the owner that this payment came back and how often you pressed Pay, and he decides.")
 RETURNED_CLOSED_ASKED = (  # D-0984 a: closed after an order was detected or Pay was pressed: the owner's answer decides
@@ -397,7 +404,7 @@ def resume(sup: Any, rec: Any) -> None:
         if not rec.returned:  # not that lock's own re-fill, which ``_start_record`` carried
             rec.returned, rec.carried = True, True
             rec.known, rec.pay_presses = rec.known and old.known, rec.pay_presses + old.pay_presses
-            rec.pay_before = old.pay_presses
+            rec.pay_before, rec.closes = old.pay_presses, old.closes
         rec.ordered = rec.ordered or old.ordered or old.paid
         _tasks(sup.home)[sup.task_id] = rec
         _save(sup.home)
@@ -451,7 +458,7 @@ def way_on(sup: Any) -> str:
         if gen is None:
             return ""
         return RETURNED_ASKED if _asked(gen) else RETURNED_FILL_ONLY if gen.approved is surface.FILL_ONLY \
-            else RETURNED_REFILL
+            else RETURNED_REFILL_AGAIN if gen.closes else RETURNED_REFILL
 
 
 def close_note(sup: Any) -> str:
@@ -459,7 +466,10 @@ def close_note(sup: Any) -> str:
     ``RETURNED_CLOSED_ASKED`` once the owner is asked (D-0984 a); "" for a lock that never came back."""
     with surface._LOCK:
         gen = _record(sup)
-        return "" if gen is None else RETURNED_CLOSED_ASKED if _asked(gen) else RETURNED_CLOSED
+        if gen is None:
+            return ""
+        gen.closes += 1
+        return RETURNED_CLOSED_ASKED if _asked(gen) else RETURNED_CLOSED
 
 
 def way_out(sup: Any, stop: str) -> str:
@@ -468,7 +478,7 @@ def way_out(sup: Any, stop: str) -> str:
     if not nxt:
         return ""
     return stop + ("If the page shows an order confirmation or a bank or 3-D Secure step, call browser_vault "
-                   "payment_done. " + ("Otherwise " + nxt if nxt is RETURNED_REFILL else nxt))
+                   "payment_done. " + ("Otherwise " + nxt if nxt in _REFILLS else nxt))
 
 
 def void(sup: Any) -> None:
