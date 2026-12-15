@@ -4,6 +4,7 @@
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import inspect
 import json
@@ -2817,25 +2818,47 @@ class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramH
             self._core_handler_ids = {id(h) for g, hs in table.items() for h in hs[core_before.get(g, 0):]}
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
-        """PTB dispatches the FIRST matching handler per group and core registers catch-alls
-        (``filters.COMMAND``, ``CallbackQueryHandler``), so a plugin handler appended after connect
-        would never fire. Move whatever a late factory added ahead of the first core handler of its
-        group, keeping the plugin handlers' own relative order."""
+        """Every callback a factory adds runs in the profile scope this adapter gives its own
+        messages (:meth:`_plugin_scoped`), so a plugin's secret read resolves without the plugin
+        binding a scope itself. PTB dispatches the FIRST matching handler per group and core
+        registers catch-alls (``filters.COMMAND``, ``CallbackQueryHandler``), so a plugin handler
+        appended after connect would never fire: move whatever a late factory added ahead of the
+        first core handler of its group, keeping the plugin handlers' own relative order."""
         handlers = getattr(native, "handlers", None)
-        core_ids = getattr(self, "_core_handler_ids", None)
-        if not isinstance(handlers, dict) or not core_ids:
-            super()._wire_plugin_handlers(native)  # first wire runs before core registers: nothing to hoist
+        if not isinstance(handlers, dict):
+            super()._wire_plugin_handlers(native)
             return
+        core_ids = getattr(self, "_core_handler_ids", None) or set()  # first wire runs before core registers
         before = {g: list(hs) for g, hs in handlers.items()}
         super()._wire_plugin_handlers(native)
         for group, current in handlers.items():
             prior = before.get(group, [])
             prior_ids = {id(h) for h in prior}
             added = [h for h in current if id(h) not in prior_ids]
+            for handler in added:
+                self._scope_plugin_handler(handler)
             first_core = next((i for i, h in enumerate(prior) if id(h) in core_ids), None)
-            if not added or first_core is None:
-                continue
-            current[:] = prior[:first_core] + added + prior[first_core:]
+            if added and first_core is not None:
+                current[:] = prior[:first_core] + added + prior[first_core:]
+
+    def _scope_plugin_handler(self, handler: Any) -> None:
+        """Scope ``handler``'s callback; a ``ConversationHandler`` has none of its own and
+        dispatches to its inner handlers, so those are scoped instead. Matching is untouched."""
+        states = getattr(handler, "states", None)
+        if isinstance(states, dict):
+            for inner in (*handler.entry_points, *(h for hs in states.values() for h in hs), *handler.fallbacks):
+                self._scope_plugin_handler(inner)
+            return
+        handler.callback = self._plugin_scoped(handler.callback)
+
+    def _plugin_scoped(self, callback: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        """``callback`` under the runner's ``_plugin_callback_scope`` for this bot (a secondary names
+        its owner profile); tasks and threads it starts copy the bound context."""
+        @functools.wraps(callback)
+        async def _scoped(*args: Any, **kwargs: Any) -> Any:
+            async with self.gateway_runner._plugin_callback_scope(self._owner_transport_profile()):
+                return await callback(*args, **kwargs)
+        return _scoped
 
     async def _build_ptb_requests(self) -> tuple:
         """Build the (general, getUpdates) HTTPXRequest pair: fallback-IP transport, explicit proxy, or
