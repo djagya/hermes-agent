@@ -20,6 +20,7 @@ from typing import Any
 from agent.vault_payment_policy import (
     PAYMENT_PSP_ORIGINS,
     UNSUPPORTED_PROVIDERS,
+    WRAPPER_ORIGINS,
     PaymentDestinationError,
     PaymentPolicyError,
     coverage_hint,
@@ -284,9 +285,10 @@ def _explained_card_documents(candidates: list, merchant: str, tree: tuple, allo
 
 def _frame_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool:
     """Whether a frame ``(id, loader, url, origin, parent)`` may hold card fields: the merchant or a
-    reviewed provider origin, on that provider's card-field path, under an ancestry of the same. False
-    = not a candidate (ads, a provider's wallet/login page); raises on a reviewed frame placed under an
-    unapproved ancestor."""
+    reviewed provider origin, on that provider's card-field path, under an ancestry of the same or of a
+    reviewed wrapper of that provider (``PaymentProvider.wrappers``). False = not a candidate (ads, a
+    provider's wallet/login page, a wrapper frame); raises on a reviewed frame placed under an unapproved
+    ancestor."""
     def on_card_path(r: tuple) -> bool:
         provider = provider_for_origin(r[3]) if r[3] != merchant else None
         return provider is None or provider.admits(r[2])
@@ -299,28 +301,48 @@ def _frame_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -
     if record[3] not in (merchant, *allowed) or not on_card_path(record):
         return False
     https_origin(record[3])
+    provider = provider_for_origin(record[3]) if record[3] != merchant else None
+    wrappers = provider.wrappers if provider else ()
     ancestor = record[4]
     while ancestor:
         above = by_id.get(ancestor)
-        if above is None or above[3] not in (merchant, *allowed) or not may_contain(above):
+        if above is None or not (above[3] in wrappers
+                                 or (above[3] in (merchant, *allowed) and may_contain(above))):
             raise PaymentPolicyError("Unapproved payment frame ancestry")  # e.g. inside a wallet page
         ancestor = above[4]
     return True
+
+
+def wrapper_frames(tree: tuple, card_frames) -> list:
+    """The rows of ``tree`` that are reviewed wrapper documents (``PaymentProvider.wrappers``) above one of the
+    ``card_frames`` on that frame's provider: the checkout frames that hold the order total and the Pay button
+    (Kustom Checkout). Never card documents; their own ancestors are not judged here (``_frame_admitted`` is)."""
+    by_id = {f[0]: f for f in tree}
+    out: dict = {}
+    for fid in card_frames:
+        row = by_id.get(fid)
+        provider = provider_for_origin(row[3]) if row else None
+        hops = 0
+        while provider is not None and row is not None and row[4] and hops <= _MAX_FRAME_DEPTH:
+            row, hops = by_id.get(row[4]), hops + 1
+            if row is not None and row[3] in provider.wrappers:
+                out[row[0]] = row
+    return list(out.values())
 
 
 def _unreviewed_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool:
     """dlz (v1 §3.2, v2 B1): whether a frame ``(id, loader, url, origin, parent)`` on an origin outside the reviewed
     set is a STRUCTURAL candidate for the discovery inspection. Never raises: an ad frame never breaks a checkout.
     - not the top document, not the merchant, not an allowed origin;
-    - no registry row (enabled or not: a reviewed provider that is off stays refused, D5) and not a reviewed
-      unsupported product;
+    - no registry row (enabled or not: a reviewed provider that is off stays refused, D5), not a reviewed
+      unsupported product and not a reviewed wrapper (a checkout frame, never a card form);
     - a canonical HTTPS origin, with a document URL on it (no about:blank, srcdoc, data: or blob:);
     - every ancestor up to the top is the merchant or this same origin (on an https URL of it), at most
       ``_MAX_UNREVIEWED_DEPTH`` levels below the top: a third origin anywhere in the chain (a wrapper) is refused."""
     _fid, _loader, url, origin, parent = record
     if not parent or origin == merchant or origin in allowed:
         return False
-    if provider_for_origin(origin) is not None or origin in UNSUPPORTED_PROVIDERS:
+    if provider_for_origin(origin) is not None or origin in UNSUPPORTED_PROVIDERS or origin in WRAPPER_ORIGINS:
         return False
     try:
         https_origin(origin)

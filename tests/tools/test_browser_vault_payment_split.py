@@ -1796,6 +1796,56 @@ def test_frame_admission_for_paypal_guest_form_and_payone(frames, target, expect
         assert sp._frame_admitted(rows[target], rows, MERCHANT, (_PP, _PAYONE)) is expected
 
 
+_KUSTOM = "https://js.live.kustom.co"
+_WRAPPER = "https://wrapper.example"
+# Captured 2026-12-14 on a live merchant checkout: the merchant page holds the Kustom Checkout frame
+# (id klarna-checkout-iframe) and a sibling klarna-fullscreen-iframe on the same origin; the Stripe frames sit
+# inside the checkout frame. Paths are synthetic.
+_KUSTOM_TREE = (("k", "", _KUSTOM + "/kco/checkout?klarna-checkout-iframe", _KUSTOM, "m"),
+                ("kf", "", _KUSTOM + "/kco/fullscreen?klarna-fullscreen-iframe", _KUSTOM, "m"),
+                ("s", "", STRIPE + "/v3/elements-inner-card.html", STRIPE, "k"))
+
+
+@pytest.mark.parametrize("frames,target,expected", [
+    # The reviewed Stripe card frame inside the reviewed Kustom checkout frame is a fill candidate.
+    (_KUSTOM_TREE, "s", True),
+    (_KUSTOM_TREE + (("a", "", "about:blank", _KUSTOM, "k"), ("s2", "", STRIPE + "/v3/x", STRIPE, "a")), "s2", True),
+    # The Kustom frames themselves are never fill targets.
+    (_KUSTOM_TREE, "k", False),
+    (_KUSTOM_TREE, "kf", False),
+    # The same Stripe frame under any other wrapper still refuses.
+    ((("w", "", _WRAPPER + "/checkout", _WRAPPER, "m"), ("s", "", STRIPE + "/v3/x", STRIPE, "w")), "s", "raise"),
+    # A Kustom frame under a third unreviewed origin refuses its Stripe frame.
+    ((("w", "", _WRAPPER + "/checkout", _WRAPPER, "m"), ("k", "", _KUSTOM + "/kco", _KUSTOM, "w"),
+      ("s", "", STRIPE + "/v3/x", STRIPE, "k")), "s", "raise"),
+    # Kustom wraps Stripe only: another reviewed provider's frame under it refuses.
+    ((("k", "", _KUSTOM + "/kco", _KUSTOM, "m"), ("d", "", DATATRANS + "/upp/x", DATATRANS, "k")), "d", "raise"),
+])
+def test_frame_admission_through_a_reviewed_wrapper(frames, target, expected):
+    rows = _rows(*frames)
+    if expected == "raise":
+        with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
+            sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS))
+    else:
+        assert sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS)) is expected
+
+
+def test_a_wrapper_frame_is_never_a_discovery_candidate():
+    """With owner-approved destinations on, the Kustom frame is still never inspected for card fields."""
+    rows = _rows(*_KUSTOM_TREE)
+    assert sp._unreviewed_admitted(rows["k"], rows, MERCHANT, (STRIPE,)) is False
+    other = _rows(("w", "", _WRAPPER + "/checkout", _WRAPPER, "m"))
+    assert sp._unreviewed_admitted(other["w"], other, MERCHANT, (STRIPE,)) is True  # the rule it narrows
+
+
+def test_wrapper_frames_are_the_reviewed_wrappers_holding_the_card_frames():
+    rows = _rows(*_KUSTOM_TREE, ("w", "", _WRAPPER + "/x", _WRAPPER, "m"), ("s3", "", STRIPE + "/v3/y", STRIPE, "w"))
+    tree = tuple(rows.values())
+    assert [r[0] for r in sp.wrapper_frames(tree, {"s"})] == ["k"]  # not the sibling fullscreen frame
+    assert sp.wrapper_frames(tree, {"s3"}) == []  # an unreviewed wrapper is no checkout frame
+    assert sp.wrapper_frames(tree, {"m"}) == []
+
+
 def test_payone_checkout_shape_is_five_documents_with_merchant_holder():
     docs = _card_documents([
         _candidate(MERCHANT, "cc-name", frame="page"),

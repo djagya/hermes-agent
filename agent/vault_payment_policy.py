@@ -24,6 +24,10 @@ class PaymentProvider:
     # Paths of the provider's own non-card documents that may CONTAIN a card-field document (PayPal's
     # guest card form renders inside its /smart/buttons frame). Never fill targets themselves.
     ancestor_paths: tuple = ()
+    # Exact production origins of reviewed third-party checkouts that render this provider's card-field
+    # documents inside their own frame (a wrapper). A wrapper frame may only CONTAIN them: it is never a fill
+    # target, never inspected for card fields, and on when this provider is.
+    wrappers: tuple = ()
 
     @staticmethod
     def _on(url: str, prefixes: tuple) -> bool:
@@ -41,9 +45,10 @@ class PaymentProvider:
 
 # Always on (the reviewed set before provider profiles existed). Datatrans Secure Fields puts the
 # number and the CVC in separate pay.datatrans.com frames; Shopify checkout puts every card field in
-# its own checkout.pci.shopifyinc.com frame.
+# its own checkout.pci.shopifyinc.com frame. Kustom Checkout (formerly Klarna Checkout) renders Stripe
+# card elements inside its js.live.kustom.co frame (captured 2026-12-14 on a live merchant checkout).
 DEFAULT_PROVIDERS = (
-    PaymentProvider("stripe-elements", ("https://js.stripe.com",)),
+    PaymentProvider("stripe-elements", ("https://js.stripe.com",), wrappers=("https://js.live.kustom.co",)),
     PaymentProvider("datatrans-secure-fields", ("https://pay.datatrans.com",)),
     PaymentProvider("shopify-checkout", ("https://checkout.pci.shopifyinc.com",)),
 )
@@ -76,6 +81,7 @@ UNSUPPORTED_PROVIDERS = {
     "https://www.computop-paygate.com": "Computop Paygate, not supported",
 }
 PAYMENT_PSP_ORIGINS = tuple(o for p in DEFAULT_PROVIDERS for o in p.origins)
+WRAPPER_ORIGINS = frozenset(o for p in PAYMENT_PROVIDERS for o in p.wrappers)
 
 
 def enabled_providers() -> tuple:
