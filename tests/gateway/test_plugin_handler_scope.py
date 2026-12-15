@@ -64,6 +64,11 @@ def _adapter(runner, owner=None) -> TelegramAdapter:
     return adapter
 
 
+def _ctx(adapter):
+    """The PTB context a bot's update carries: ``TelegramApplication`` keeps its adapter."""
+    return SimpleNamespace(application=SimpleNamespace(adapter=adapter))
+
+
 def _wired_callback(adapter, callback):
     """Wire one plugin factory that adds a handler with ``callback``; the callback PTB will call."""
     mgr = PluginManager()
@@ -87,19 +92,22 @@ def test_plugin_callback_runs_in_the_launch_profile_scope_when_multiplexed(launc
         with launch_profile_policy.launch_body(), launch_profile_policy.launch_profile_scope_if_multiplexed():
             return get_secret(KEY)
 
-    assert asyncio.run(_wired_callback(_adapter(runner), _read_key)(None, None)) == "launch-key"
-    assert asyncio.run(_wired_callback(_adapter(runner), _self_scoped)(None, None)) == "launch-key"
-    # A secondary's own bot binds that profile, never the launch profile's.
-    assert asyncio.run(_wired_callback(_adapter(runner, "roomie"), _read_key)(None, None)) == "roomie-key"
+    for callback_under_test, owner, expected in ((_read_key, None, "launch-key"),
+                                                 (_self_scoped, None, "launch-key"),
+                                                 # A secondary's own bot binds that profile, never the launch profile's.
+                                                 (_read_key, "roomie", "roomie-key")):
+        adapter = _adapter(runner, owner)
+        assert asyncio.run(_wired_callback(adapter, callback_under_test)(None, _ctx(adapter))) == expected
     with pytest.raises(UnscopedSecretError):  # the guard itself is not weakened
         get_secret(KEY)
 
 
 def test_plugin_callback_runs_in_the_standalone_launch_scope(launch):
     runner = _runner(multiplex=False)
-    callback = _wired_callback(_adapter(runner), _read_key)
+    adapter = _adapter(runner)
+    callback = _wired_callback(adapter, _read_key)
     launch_profile_policy.activate_multi_profile_hosting()  # a hosted room flipped the guard mid-run
-    assert asyncio.run(callback(None, None)) == "launch-key"
+    assert asyncio.run(callback(None, _ctx(adapter))) == "launch-key"
     with pytest.raises(UnscopedSecretError):
         get_secret(KEY)
 
@@ -111,8 +119,9 @@ def test_a_task_started_by_a_plugin_callback_keeps_the_scope(launch):
         task = asyncio.ensure_future(_read_key())
         return await task, await asyncio.to_thread(get_secret, KEY)
 
-    callback = _wired_callback(_adapter(_runner(multiplex=True)), _starts_work)
-    assert asyncio.run(callback(None, None)) == ("launch-key", "launch-key")
+    adapter = _adapter(_runner(multiplex=True))
+    callback = _wired_callback(adapter, _starts_work)
+    assert asyncio.run(callback(None, _ctx(adapter))) == ("launch-key", "launch-key")
 
 
 def test_a_rewired_plugin_handler_is_scoped(launch):
@@ -127,7 +136,7 @@ def test_a_rewired_plugin_handler_is_scoped(launch):
         ctx.register_platform_handler("telegram", lambda a, _adapter: a.add_handler(SimpleNamespace(callback=_read_key)))
         adapter.rewire_plugin_handlers()
     late = app.handlers[0][0]  # hoisted ahead of core's catch-alls
-    assert asyncio.run(late.callback(None, None)) == "launch-key"
+    assert asyncio.run(late.callback(None, _ctx(adapter))) == "launch-key"
 
 
 def test_a_conversation_handlers_inner_callbacks_are_scoped(launch):
@@ -140,6 +149,59 @@ def test_a_conversation_handlers_inner_callbacks_are_scoped(launch):
     ctx = PluginContext(manifest=PluginManifest(name="p", version="0", description=""), manager=mgr)
     ctx.register_platform_handler("telegram", lambda app, _adapter: app.add_handler(conversation))
     with patch("hermes_cli.plugins.get_plugin_manager", return_value=mgr):
-        _adapter(_runner(multiplex=True))._wire_plugin_handlers(_PtbApp())
+        adapter = _adapter(_runner(multiplex=True))
+        adapter._wire_plugin_handlers(_PtbApp())
     assert not hasattr(conversation, "callback")
-    assert [asyncio.run(h.callback(None, None)) for h in inner] == ["launch-key"] * 3
+    assert [asyncio.run(h.callback(None, _ctx(adapter))) for h in inner] == ["launch-key"] * 3
+
+
+def _wire(adapter, app, handler):
+    """Run one plugin factory that adds ``handler`` to ``app`` through ``adapter``'s wiring."""
+    mgr = PluginManager()
+    ctx = PluginContext(manifest=PluginManifest(name="p", version="0", description=""), manager=mgr)
+    ctx.register_platform_handler("telegram", lambda native, _adapter: native.add_handler(handler))
+    with patch("hermes_cli.plugins.get_plugin_manager", return_value=mgr):
+        adapter._wire_plugin_handlers(app)
+
+
+def test_a_handler_shared_by_two_bots_runs_each_tap_in_its_own_bots_profile(launch):
+    secret_scope.set_multiplex_active(True)
+    runner = _runner(multiplex=True)
+    primary, secondary = _adapter(runner), _adapter(runner, "roomie")
+    shared = SimpleNamespace(callback=_read_key)  # one handler object added to both bots' apps
+    _wire(primary, _PtbApp(), shared)
+    _wire(secondary, _PtbApp(), shared)
+    taps = [asyncio.run(shared.callback(None, _ctx(adapter))) for adapter in (primary, secondary, primary)]
+    assert taps == ["launch-key", "roomie-key", "launch-key"]
+
+
+def test_rewiring_the_same_handler_does_not_nest_scopes(launch):
+    secret_scope.set_multiplex_active(True)
+    adapter = _adapter(_runner(multiplex=True))
+    handler = SimpleNamespace(callback=_read_key)
+    for _ in range(3):  # reconnects wire the same handler object into a rebuilt app
+        _wire(adapter, _PtbApp(), handler)
+    assert handler.callback.__wrapped__ is _read_key
+    assert asyncio.run(handler.callback(None, _ctx(adapter))) == "launch-key"
+
+
+def test_a_callback_whose_adapter_cannot_be_resolved_binds_no_scope(launch):
+    secret_scope.set_multiplex_active(True)
+    adapter = _adapter(_runner(multiplex=True))
+    callback = _wired_callback(adapter, _read_key)
+    for context in (None, SimpleNamespace(), SimpleNamespace(application=SimpleNamespace())):
+        with pytest.raises(UnscopedSecretError):  # fail closed, as main does
+            asyncio.run(callback(None, context))
+
+
+def test_a_handler_without_a_callback_is_skipped_and_telegram_still_connects(launch):
+    secret_scope.set_multiplex_active(True)
+    adapter = _adapter(_runner(multiplex=True))
+    bare, good = SimpleNamespace(), SimpleNamespace(callback=_read_key)
+    mgr = PluginManager()
+    ctx = PluginContext(manifest=PluginManifest(name="p", version="0", description=""), manager=mgr)
+    ctx.register_platform_handler("telegram", lambda native, _adapter: (native.add_handler(bare), native.add_handler(good)))
+    with patch("hermes_cli.plugins.get_plugin_manager", return_value=mgr):
+        adapter._wire_plugin_handlers(_PtbApp())  # must not raise
+    assert not hasattr(bare, "callback")
+    assert asyncio.run(good.callback(None, _ctx(adapter))) == "launch-key"

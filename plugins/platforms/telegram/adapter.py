@@ -466,6 +466,24 @@ class _PollingStallError(RuntimeError):
     """
 
 
+def _plugin_scoped(callback: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """``callback`` under the runner's ``_plugin_callback_scope`` for the bot that received the update
+    (``context.application.adapter``, resolved per call like the admission wrapper does, since a
+    plugin may add one handler object to several apps). Unresolvable: bind nothing, fail closed.
+    Tasks and threads the callback starts copy the bound context."""
+    @functools.wraps(callback)
+    async def _scoped(*args: Any, **kwargs: Any) -> Any:
+        context = args[1] if len(args) > 1 else kwargs.get("context")
+        adapter = getattr(getattr(context, "application", None), "adapter", None)
+        runner = getattr(adapter, "gateway_runner", None)
+        if runner is None:
+            return await callback(*args, **kwargs)
+        async with runner._plugin_callback_scope(adapter._owner_transport_profile()):
+            return await callback(*args, **kwargs)
+    _scoped._plugin_scope_of = callback
+    return _scoped
+
+
 class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramHeldInboundMixin, TelegramReplacementMixin,
                       TelegramTopicRoutingMixin, TelegramPendingProbeMixin, TelegramMediaFloodMixin,
                       TelegramSendPathRecoveryMixin, TelegramApprovalCardsMixin, BasePlatformAdapter):
@@ -2819,7 +2837,7 @@ class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramH
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
         """Every callback a factory adds runs in the profile scope this adapter gives its own
-        messages (:meth:`_plugin_scoped`), so a plugin's secret read resolves without the plugin
+        messages (:func:`_plugin_scoped`), so a plugin's secret read resolves without the plugin
         binding a scope itself. PTB dispatches the FIRST matching handler per group and core
         registers catch-alls (``filters.COMMAND``, ``CallbackQueryHandler``), so a plugin handler
         appended after connect would never fire: move whatever a late factory added ahead of the
@@ -2843,22 +2861,18 @@ class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramH
 
     def _scope_plugin_handler(self, handler: Any) -> None:
         """Scope ``handler``'s callback; a ``ConversationHandler`` has none of its own and
-        dispatches to its inner handlers, so those are scoped instead. Matching is untouched."""
+        dispatches to its inner handlers, so those are scoped instead. Matching is untouched.
+        A callback scoped before (a handler reused across apps or reconnects) is re-wrapped, not nested."""
         states = getattr(handler, "states", None)
         if isinstance(states, dict):
             for inner in (*handler.entry_points, *(h for hs in states.values() for h in hs), *handler.fallbacks):
                 self._scope_plugin_handler(inner)
             return
-        handler.callback = self._plugin_scoped(handler.callback)
-
-    def _plugin_scoped(self, callback: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-        """``callback`` under the runner's ``_plugin_callback_scope`` for this bot (a secondary names
-        its owner profile); tasks and threads it starts copy the bound context."""
-        @functools.wraps(callback)
-        async def _scoped(*args: Any, **kwargs: Any) -> Any:
-            async with self.gateway_runner._plugin_callback_scope(self._owner_transport_profile()):
-                return await callback(*args, **kwargs)
-        return _scoped
+        callback = getattr(handler, "callback", None)
+        if not callable(callback):
+            logger.warning("[%s] Plugin handler %r has no callback; not scoped", self.name, handler)
+            return
+        handler.callback = _plugin_scoped(getattr(callback, "_plugin_scope_of", callback))
 
     async def _build_ptb_requests(self) -> tuple:
         """Build the (general, getUpdates) HTTPXRequest pair: fallback-IP transport, explicit proxy, or
