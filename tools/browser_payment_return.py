@@ -81,6 +81,10 @@ _TICKET_RE = re.compile(r"[0-9a-f]{64}")
 # start() then fails and the record is parked again (lost if control had already spent the ticket): nothing is pressed
 _CALL_TIMEOUT_S = 4.0
 _MAX_PARKED = 64
+PRESS_UNRECORDED = "payment_press_unrecorded"
+_PRESS_UNRECORDED_TEXT = (
+    "Hermes could not record this Pay press for the checkout that came back, so nothing was pressed. Call "
+    "payment_controls and try the press again.")
 # task id -> (lock record, its payments): left by a supervisor that ended, until the task's next one dials.
 # Read and written under ``surface._LOCK``.
 _PARKED: dict = {}
@@ -335,12 +339,13 @@ def _trim(items: dict) -> None:
         items.pop(next(iter(items)))
 
 
-def _save(home: str) -> None:
-    """Must hold ``surface._LOCK``: ``home``'s facts (its newest ``_MAX_PARKED`` tasks), and while its store was not
-    read the tasks whose carry ended since, replace its store. A failed write is logged; the carry stays in memory."""
+def _save(home: str, pressing: Any = None) -> bool:
+    """Must hold ``surface._LOCK``: ``home``'s facts (its newest ``_MAX_PARKED`` tasks, ``pressing``'s record with the
+    Pay press about to be booked counted), and while its store was not read the tasks whose carry ended since,
+    replace its store. A failed write is logged, the carry stays in memory, and False is returned."""
     carries = _tasks(home)
     _trim(carries)
-    stored = {"tasks": {task: {"known": gen.known, "pay_presses": gen.pay_presses,
+    stored = {"tasks": {task: {"known": gen.known, "pay_presses": gen.pay_presses + (gen is pressing),
                                "ordered": bool(gen.ordered or gen.paid)} for task, gen in carries.items()}}
     if home in _UNREAD:
         _trim(_UNREAD[home])
@@ -358,6 +363,8 @@ def _save(home: str) -> None:
             raise
     except OSError as exc:
         logger.warning("payment return: carry store not written (%s)", type(exc).__name__)
+        return False
+    return True
 
 
 def _carry(sup: Any) -> Any:
@@ -388,6 +395,19 @@ def booked(sup: Any, gen: Any) -> None:
     the record ``sup``'s task carries (a returned one: an ordinary lock carries nothing)."""
     if gen.returned and _tasks(sup.home).get(sup.task_id) is gen:
         _save(sup.home)
+
+
+def before_press(sup: Any, gen: Any) -> Optional[dict]:
+    """A Pay press is about to be checked one last time and dispatched (``surface._press_now``). When ``gen`` is the
+    record ``sup``'s task carries, the store takes the press first, so the last check before the press is the
+    page and deadline check, not a write that may stall past it; a store that cannot be written refuses the press
+    (nothing pressed) rather than press unrecorded. A refusal that is then not followed by a press leaves the count one
+    too high (more, never fewer)."""
+    with surface._LOCK:
+        if gen is not None and gen.returned and _tasks(sup.home).get(sup.task_id) is gen:
+            if not _save(sup.home, pressing=gen):
+                return surface._refusal(PRESS_UNRECORDED, _PRESS_UNRECORDED_TEXT)
+    return None
 
 
 def resume(sup: Any, rec: Any) -> None:

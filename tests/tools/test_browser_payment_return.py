@@ -1403,6 +1403,49 @@ def test_a_restart_before_the_next_checkout_keeps_the_return_until_his_tap(env, 
     assert "came back" not in flow.card_fill()[1], "his tap ended the carry in the store too"
 
 
+class _Clock:
+    """``surface.time`` with a monotonic clock that a test moves (no real wait)."""
+
+    def __init__(self):
+        self.skew = 0.0
+
+    def monotonic(self):
+        return time.monotonic() + self.skew
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@pytest.mark.parametrize("write, pressed, store_presses", [
+    ("fast", 1, 1), ("stalls", 0, 1), ("fails", 0, 0)])
+def test_the_carry_is_written_before_the_last_check_so_a_slow_or_failed_write_never_presses(
+        env, tmp_path, write, pressed, store_presses):
+    """The returned payment's Pay press is recorded before the last page and deadline check, not after it: a write that
+    stalls past the press's deadline (stubbed clock) refuses the press (nothing pressed, the count one too high:
+    fail closed), a write that fails refuses it too (never pressed unrecorded); a normal write presses once."""
+    env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _restart(env.monkeypatch)
+    flow = _returned(env)
+    assert flow.card_fill()[0]["success"] is True
+    before, clock, real = len(flow.presses()), _Clock(), ret.tempfile.mkstemp
+    store = tmp_path / "browser" / "payment-returned.json"
+
+    def mkstemp(*args, **kwargs):
+        if write == "fails":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        clock.skew += 1000 if write == "stalls" else 0
+        return real(*args, **kwargs)
+
+    env.monkeypatch.setattr(surface, "time", clock)
+    env.monkeypatch.setattr(ret.tempfile, "mkstemp", mkstemp)
+    out = flow.press("JETZT KAUFEN")
+    assert len(flow.presses()) - before == pressed, out
+    assert (out.get("pay_pressed") is True) == bool(pressed), out
+    if not pressed and write == "fails":
+        assert out["error_type"] == ret.PRESS_UNRECORDED, out
+    assert json.loads(store.read_text(encoding="utf-8"))["tasks"][flow.task]["pay_presses"] == store_presses
+
+
 @contextlib.contextmanager
 def _profile(home):
     """A tool call of the profile whose home is ``home`` (one gateway process serves several profiles)."""

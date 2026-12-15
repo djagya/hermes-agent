@@ -1217,6 +1217,8 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         node = await pay_node(sup, sid, element, clicked) if pay_like else None
         tabs = await detect.page_tabs(sup) if pay_like else None
         before = await _baseline(sup, page_sid, element, sid)
+        if pay_like and (refused := ret.before_press(sup, gate.gen)):  # a returned payment's Pay count outlasts a restart
+            return refused
         refused = await _press_now(sup, deadline, (page_sid, sid, fid, loader, element, tree, child_sessions),
                                    (x2, y2, outer2), top, lambda: _book_press(
                                        sup, gate, checked, pay_like, progress, node=node,
@@ -1388,9 +1390,6 @@ def _book_press(sup: Any, gate: _Gate, checked: bool, pay_press: bool, progress:
                 gen.pay_at, gen.pay_base = (top, time.monotonic()), base
                 if (node and node[0] == top) or gen.pay_node is None:
                     gen.pay_node, gen.pay_caption = node, caption
-                from tools.browser_payment_return import booked
-
-                booked(sup, gen)  # a returned payment's Pay count outlasts a restart
     return None
 
 
