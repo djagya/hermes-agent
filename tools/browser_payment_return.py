@@ -573,21 +573,24 @@ def observe(sup: Any) -> dict:
 
 
 async def _press_page(sup: Any, cents: int, currency: str, merchant: str) -> Optional[tuple]:
-    page_sid, _tree, child_sessions, listed = await surface._list_all(sup)
+    page_sid, _tree, child_sessions, listed, checkout = await surface._list_all(sup)
     try:
         top = await surface._top_frame(sup, page_sid)
-        pay = any(fid == top[0] and not c["disabled"] and surface._pay_press(c["role"], c["text"])
+        # the Pay control and the total are on the merchant page or in a reviewed checkout frame (as on the fill)
+        pay_frames = {top[0], *(c[0] for c in checkout)}
+        pay = any(fid in pay_frames and not c["disabled"] and surface._pay_press(c["role"], c["text"])
                   for fid, _sid, _arr, controls, _loader in listed for c in controls)
-        good = pay and surface._origin_of(top[2]) == merchant and await surface.shows_total(sup, page_sid, top, cents,
-                                                                                             currency)
-        return tuple(top[:2]) if good else None
+        good = pay and surface._origin_of(top[2]) == merchant and await surface.shows_total(
+            sup, page_sid, top, cents, currency, checkout)
+        where = "the merchant page and the checkout frame" if checkout else "the merchant page"  # where the total was read
+        return (tuple(top[:2]), where) if good else None
     finally:
         await surface._release(sup, child_sessions, listed)
 
 
 def press_page(sup: Any, cents: int, currency: str) -> Optional[tuple]:
-    """D-0961 (tool thread): the fill found no card fields. ``(record, top document, merchant)`` when ``sup``'s returned
-    record admitted no press under its current approval (none yet, or its bound page loaded again before the first
+    """D-0961 (tool thread): the fill found no card fields. ``(record, top document, merchant, where the total
+    was read)`` when ``sup``'s returned record admitted no press under its current approval (none yet, or its bound page loaded again before the first
     press) and the payment tab's top document is on the record's merchant, shows the total (the first press's own
     check) and an enabled Pay-like control; else None (also when the read fails)."""
     with surface._LOCK:
@@ -596,11 +599,11 @@ def press_page(sup: Any, cents: int, currency: str) -> Optional[tuple]:
             return None  # a detected order: no press-only card, the fill's refusal stands
         merchant = gen.merchant[2]
     try:
-        top = surface._wait(_press_page(sup, cents, currency, merchant), sup._loop, timeout=surface._ACTION_TIMEOUT_S)
+        read = surface._wait(_press_page(sup, cents, currency, merchant), sup._loop, timeout=surface._ACTION_TIMEOUT_S)
     except Exception as exc:  # health: allow BLE001 -- unread: no press-only card (the fill's refusal stands)
         logger.info("payment return: page past the card step not read (%s)", type(exc).__name__)
         return None
-    return (gen, top, merchant) if top else None
+    return (gen, read[0], merchant, read[1]) if read else None
 
 
 def bind_press(sup: Any, gen: Any, cents: int, currency: str, top: tuple, merchant: str) -> bool:

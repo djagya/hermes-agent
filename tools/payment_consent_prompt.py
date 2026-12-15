@@ -562,9 +562,9 @@ def request_payment_approval(facts: PaymentPromptFacts, *, timeout_seconds: Opti
 
 
 def _page_check(inspected) -> PageMatch:
-    """The page check the card shows. r4 C6 (peer r3 P2-3): Pay is gated on the merchant page alone, so a check that
-    matched across the merchant page and a payment form, but not on the merchant page by itself (or with that result
-    unknown), shows as ambiguous: the card is then fill-only."""
+    """The page check the card shows. r4 C6 (peer r3 P2-3): Pay is gated on the merchant page (with a reviewed
+    wrapper's checkout frame, ``merchant_match``) alone, so a check that matched across those and a payment form, but
+    not on them by themselves (or with that result unknown), shows as ambiguous: the card is then fill-only."""
     state, where = getattr(inspected, "page_match", ("not_checked", ""))
     if state == "matched" and getattr(inspected, "merchant_match", None) != "matched":
         state = "ambiguous"

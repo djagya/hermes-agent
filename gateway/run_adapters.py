@@ -1711,6 +1711,25 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             return self._make_default_profile_platform_event_handler()
         return self._standalone_scoped(self._handle_gateway_platform_event)
 
+    @contextlib.asynccontextmanager
+    async def _plugin_callback_scope(self, profile_name: Optional[str] = None):
+        """The scope a plugin's native handler callback (``ctx.register_platform_handler``) runs in:
+        the one the adapter gives its own messages, chosen per call because a second profile can
+        switch the gateway to multiplexing mid-run. ``profile_name`` names a secondary's own bot.
+        A callback carries no routed event, so a multiplexed primary binds its transport profile."""
+        from gateway.run import _async_profile_runtime_scope, get_hermes_home
+        if profile_name is not None:
+            async with self._async_scope_or_null(
+                    _async_profile_runtime_scope, self._routed_profile_home(profile_name)):
+                yield
+        elif self._multiplex_on() or getattr(self, 'session_authority', None) is not None:
+            async with _async_profile_runtime_scope(Path(get_hermes_home())):
+                yield
+        else:
+            from tui_gateway.launch_profile_policy import launch_body
+            with launch_body(), self._standalone_launch_scope():
+                yield
+
     @staticmethod
     def _adapter_credential_claim(platform: Platform, adapter: Any) -> Optional[tuple]:
         """Return the exclusive credential resource claimed by an adapter."""

@@ -2173,6 +2173,8 @@ def register(ctx):
 - Factories are queued at plugin-load time and invoked when the platform connects — for platforms where dispatch order matters (Telegram, Slack, Teams, aiohttp routers) they run **before** the core handlers register, so scoped plugin handlers take precedence and everything else falls through.
 - **Always scope handlers you add to first-match dispatch tables.** On Telegram, use `CallbackQueryHandler(..., pattern=r"^myplugin:")` — an unscoped handler would swallow the core button flows (exec approvals, model picker, clarify prompts).
 - Each factory is isolated: if it raises, the error is logged and the platform still connects.
+- On Telegram, every update-handler callback your factory adds with `add_handler` runs in the same profile scope the adapter gives its own messages (the bot's profile on a multiplexed gateway, the launch profile otherwise), and asyncio tasks and `asyncio.to_thread` workers it starts inherit it: `get_secret` resolves without your plugin binding a scope itself. A raw `threading.Thread` or an error handler added with `add_error_handler` gets no scope.
+- Build handler objects inside the factory, not at module level: the adapter replaces each added handler's `callback` with a scoped wrapper, so a handler object shared between factories or bots is rewrapped on every wiring.
 - Import platform SDKs inside the factory body, not at module level — `register()` must work when the SDK isn't installed.
 - One plugin can register factories for several platforms; each fires only when its platform connects.
 

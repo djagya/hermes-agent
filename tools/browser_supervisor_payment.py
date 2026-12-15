@@ -19,12 +19,17 @@ from typing import Any
 
 from agent.vault_payment_policy import (
     PAYMENT_PSP_ORIGINS,
-    UNSUPPORTED_PROVIDERS,
     PaymentDestinationError,
     PaymentPolicyError,
     coverage_hint,
     https_origin,
     provider_for_origin,
+)
+from tools.browser_supervisor_payment_admission import (  # re-exported: callers import these from this module
+    _MAX_FRAME_DEPTH,
+    _frame_admitted,
+    _unreviewed_admitted,
+    wrapper_frames,
 )
 from tools.browser_supervisor_payment_amount import (  # re-exported: callers import these from this module
     _AMOUNT_WITNESS,
@@ -46,9 +51,8 @@ _MAX_CARD_DOCUMENTS = 4
 # dlz (build C6): more than one tab on the merchant origin (typed, so Sera is told the one way on)
 MERCHANT_TAB_AMBIGUOUS = "payment_merchant_tab_ambiguous"
 # dlz (design v2 B3): global traversal bounds, both paths: frames in the whole tree, nesting depth below the top
-# document, and out-of-process iframe targets expanded into this page's tree.
+# document (``_MAX_FRAME_DEPTH``, in ``_admission``), and out-of-process iframe targets expanded into this page's tree.
 _MAX_FRAMES = 64
-_MAX_FRAME_DEPTH = 8
 _MAX_OOPIF_TARGETS = 32
 # dlz (Codex B r1 #9): iframe targets browser-wide that the ownership search may consider, and DOM.getFrameOwner
 # probes per tree walk: both bounded before traversal, so unrelated or unresolvable targets cannot stall a checkout.
@@ -56,10 +60,9 @@ _MAX_IFRAME_TARGETS = 128
 _MAX_OWNER_PROBES = 512
 # dlz (v1 §3.3, v2 B1-B4): the unreviewed-destination discovery. Frames on unreviewed origins that pass admission
 # and exposure and get the inspect closure; card documents on the ONE unreviewed origin (the PAYONE shape: number,
-# CVC, month, year, holder); nesting below the top for an unreviewed frame; pinned card-free admissible frames.
+# CVC, month, year, holder); pinned card-free admissible frames (the nesting bound: ``_admission``).
 _MAX_UNREVIEWED_FRAMES = 8
 _MAX_UNREVIEWED_DOCUMENTS = 5
-_MAX_UNREVIEWED_DEPTH = 3
 _MAX_ABSENCE_WITNESSES = 8
 _MAX_DESCRIBE_BYTES = 256 * 1024
 _DISCOVERY_LIMITS = {"inputs": 300, "shadow": 16, "text": 200, "bytes": _MAX_DESCRIBE_BYTES}
@@ -183,7 +186,9 @@ class PaymentInspection:
     adopted: bool = False
     approval: Any = field(default=None, repr=False, compare=False)
     approval_id: str = ""
-    merchant_match: str = "not_checked"  # approval-qol r4 C6: the merchant page's own result (Pay is gated on it)
+    # approval-qol r4 C6: the result of the documents Pay is gated on (the merchant page, and a reviewed wrapper's
+    # checkout frame: ``wrapper_frames``), without the payment forms'
+    merchant_match: str = "not_checked"
     stale: str = ""  # dlz (11-14): the part of the approved page the last freshness check found changed (a fixed code)
     # dlz (11-15, D-0094 "b"): config ``vault.payment_consent_strict_exposure`` at the discovery inspection (a re-inspection
     # carries it over). False (the default): the frames of an unreviewed fill are judged with the reviewed providers'
@@ -280,70 +285,6 @@ def _explained_card_documents(candidates: list, merchant: str, tree: tuple, allo
             raise explained from None
         exc.summary = summary or {}
         raise
-
-
-def _frame_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool:
-    """Whether a frame ``(id, loader, url, origin, parent)`` may hold card fields: the merchant or a
-    reviewed provider origin, on that provider's card-field path, under an ancestry of the same. False
-    = not a candidate (ads, a provider's wallet/login page); raises on a reviewed frame placed under an
-    unapproved ancestor."""
-    def on_card_path(r: tuple) -> bool:
-        provider = provider_for_origin(r[3]) if r[3] != merchant else None
-        return provider is None or provider.admits(r[2])
-
-    def may_contain(r: tuple) -> bool:
-        provider = provider_for_origin(r[3]) if r[3] != merchant else None
-        return provider is None or provider.admits_ancestor(r[2])
-
-    # Ignore unrelated ads, but never inspect/inject into an arbitrary PSP.
-    if record[3] not in (merchant, *allowed) or not on_card_path(record):
-        return False
-    https_origin(record[3])
-    ancestor = record[4]
-    while ancestor:
-        above = by_id.get(ancestor)
-        if above is None or above[3] not in (merchant, *allowed) or not may_contain(above):
-            raise PaymentPolicyError("Unapproved payment frame ancestry")  # e.g. inside a wallet page
-        ancestor = above[4]
-    return True
-
-
-def _unreviewed_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool:
-    """dlz (v1 §3.2, v2 B1): whether a frame ``(id, loader, url, origin, parent)`` on an origin outside the reviewed
-    set is a STRUCTURAL candidate for the discovery inspection. Never raises: an ad frame never breaks a checkout.
-    - not the top document, not the merchant, not an allowed origin;
-    - no registry row (enabled or not: a reviewed provider that is off stays refused, D5) and not a reviewed
-      unsupported product;
-    - a canonical HTTPS origin, with a document URL on it (no about:blank, srcdoc, data: or blob:);
-    - every ancestor up to the top is the merchant or this same origin (on an https URL of it), at most
-      ``_MAX_UNREVIEWED_DEPTH`` levels below the top: a third origin anywhere in the chain (a wrapper) is refused."""
-    _fid, _loader, url, origin, parent = record
-    if not parent or origin == merchant or origin in allowed:
-        return False
-    if provider_for_origin(origin) is not None or origin in UNSUPPORTED_PROVIDERS:
-        return False
-    try:
-        https_origin(origin)
-    except PaymentPolicyError:
-        return False
-    if not isinstance(url, str) or not url.startswith(origin + "/"):
-        return False
-    depth, ancestor = 1, parent
-    while True:
-        above = by_id.get(ancestor)
-        if above is None:
-            return False
-        if not above[4]:
-            return above[3] == merchant
-        if above[3] == origin:
-            if not str(above[2]).startswith(origin + "/"):
-                return False
-        elif above[3] != merchant:
-            return False
-        depth += 1
-        if depth > _MAX_UNREVIEWED_DEPTH:
-            return False
-        ancestor = above[4]
 
 
 def _receiving(candidates: list, merchant: str, allowed: tuple) -> list:
@@ -951,11 +892,14 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             return None
 
     async def _bind_amount_witnesses(self, inspection: PaymentInspection, cart: tuple, witnesses: list) -> None:
-        """B5: pin an amount witness in the top document and each unreviewed receiving document (a transcription
-        check only) and record the page-check result shown to the owner."""
-        places = [("merchant page", inspection.tree[0][0], inspection.page_session)] + [
-            ("payment form", d.frame_id, d.frame_session) for d in inspection.documents
-            if d.origin in inspection.unreviewed_origins]
+        """B5: pin an amount witness in the top document, each reviewed wrapper's checkout frame holding a card
+        document (``wrapper_frames``: Pay and the total live there) and each unreviewed receiving document (a
+        transcription check only) and record the page-check result shown to the owner."""
+        pay = [("merchant page", inspection.tree[0][0], inspection.page_session)] + [
+            ("checkout frame", row[0], inspection.child_sessions.get(row[0], inspection.page_session))
+            for row in wrapper_frames(inspection.tree, [d.frame_id for d in inspection.documents])]
+        places = pay + [("payment form", d.frame_id, d.frame_session) for d in inspection.documents
+                        if d.origin in inspection.unreviewed_origins]
         pins = []
         for place, wfid, wsid in places:
             pins.append((place, await self._amount_witness(wfid, wsid, inspection.operation_id, cart, witnesses)))
@@ -964,7 +908,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         # dlz (fill-auto): the reading itself, per witnessed document, for a re-inspection's comparison.
         inspection.cart = tuple(cart)
         inspection.cart_pins = tuple(sorted((place, json.dumps(pin, sort_keys=True)) for place, pin in pins))
-        inspection.merchant_match = _page_match(pins[:1], cart[0])[0]  # approval-qol r4 C6
+        inspection.merchant_match = _page_match(pins[:len(pay)], cart[0])[0]  # approval-qol r4 C6: Pay's documents
 
     async def _pin_frame_owners(self, documents: tuple, tree: tuple, page_sid: str, child_sessions: dict,
                                 groups: dict | None = None) -> dict:

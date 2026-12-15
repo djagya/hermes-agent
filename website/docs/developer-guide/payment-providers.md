@@ -64,6 +64,39 @@ Wallets (Apple Pay, Google Pay, PayPal buttons), BNPL, bank transfers, Click to 
 provisioning and recurring enrolment are excluded: their frames are on unlisted origins or excluded
 paths, and frames without card inputs are never targets. 3DS and device challenges stay with the human.
 
+## Reviewed checkout wrappers
+
+Some hosted checkouts render a reviewed provider's card frames inside their own frame. A card frame is
+otherwise admitted only under the merchant page or its own provider's origin ("Unapproved payment frame
+ancestry"), so a provider row may name **wrapper origins** (`PaymentProvider.wrappers`): exact production
+origins whose frames may contain that provider's card documents. A wrapper frame is never a fill target, never
+inspected for card fields (also not by the owner-approved destination discovery), and is on exactly when its
+provider is. The card values still go only into the provider's own frames, with every check of the direct case
+(owner chain, visibility, freshness, document bound); a wrapper under an unreviewed origin, an unreviewed wrapper,
+and another provider's frames under a reviewed wrapper all refuse.
+
+The wrapper frame that holds the card frames is the checkout's own page part: the fill's page check reads the
+total there beside the merchant page (`the merchant page and the checkout frame`), and under the payment lock
+`payment_controls` lists its controls, so the Pay button inside it can be pressed on the owner's approval. Before
+every press the approved total is read again in the merchant page and that frame together: the union must be the
+approved total, each passes the Pay check, and each is still the same document after the read. The frame is
+recorded with the claim (its id), so it is still found, and still read, after the checkout script removes its card
+frames; a reload of it is read again (the total is checked in its current document, and the press pins that
+document). A frame on a wrapper origin that was not on the page at the claim (the script recreated the iframe) makes
+every checked press refuse until the next fill records it.
+After a return to Sera the press-only card works the same way: a Pay control in that frame counts, and
+the total is read in the merchant page and the frame together. A fill that finds no complete card form while a
+wrapper frame of an enabled provider is on the page says so in its coverage hint (fixed text, the registry origin
+only): the card form inside the checkout frame is not open yet, press its add-card button first.
+
+| Wrapper origin | Wraps | Evidence | Status |
+|---|---|---|---|
+| `js.live.kustom.co` | `stripe-elements` | Kustom Checkout (formerly Klarna Checkout). Captured 2026-12-14 on a live merchant checkout: merchant page, then the checkout frame (title "Klarna Checkout", id `klarna-checkout-iframe`, with a sibling `klarna-fullscreen-iframe` on the same origin for its modal), then three `js.stripe.com` frames; the card form opens after the checkout frame's "add card details" button. The checkout frame holds the payment-method choice, the order total, the terms line and the Pay button. Kustom's docs name only `*.kustom.co` for `frame-src` (no exact host); the production origin is the observed one. | production topology observed; fixture-tested |
+
+Not listed: the playground (sandbox) origin, which must never receive a real card, and the legacy Klarna
+Checkout origins, not observed with reviewed card frames inside. No other production origin was seen in the card
+section: the card fields themselves are on `js.stripe.com`, already reviewed.
+
 ## Engine changes that the sandbox runs required
 
 - Inputs inside open shadow roots are inspected (Unzer v2).
