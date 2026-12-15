@@ -55,7 +55,7 @@ from tools.browser_payment_card_values import (
 from tools.browser_payment_order_evidence import order_evidence
 # parse_lock_status is re-exported: the one lock-state reader lives in browser_payment_surface.
 from tools.browser_payment_surface import _wait, lock_status, parse_lock_status, pay_press
-from tools.browser_supervisor_payment_admission import wrapper_frames
+from tools.browser_supervisor_payment_admission import wrapper_frames, wrapper_origin_frames
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +96,9 @@ class _Payment:
     # the checkout frames whose total is read. They outlive the card frames (a checkout script removes them after
     # tokenization), so the total check and Pay still find them.
     wrappers: frozenset = frozenset()
+    # frame ids of every non-top frame on a reviewed wrapper origin at the claim (the checkout frames above, and
+    # siblings such as a modal frame): a wrapper-origin frame not among them is new since the claim.
+    seen_wrappers: frozenset = frozenset()
 
     @property
     def frame_ids(self) -> frozenset:
@@ -164,6 +167,7 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
             merchant_fields=len(hosted) != len(docs),
             checkouts=frozenset({_checkout_key(tree[0][2])} - {""}),
             wrappers=frozenset(r[0] for r in wrapper_frames(tree, [d.frame_id for d in docs])),
+            seen_wrappers=frozenset(r[0] for r in wrapper_origin_frames(tree)),
         )
         if not (_valid_id(payment.tab) and isinstance(payment.loader, str) and payment.loader):
             raise ValueError("payment tab or loader unknown")
@@ -178,7 +182,8 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
                                old.receiving | payment.receiving, old.merchant_fields or payment.merchant_fields,
                                *((old.amount, old.currency) if adopted is True else ()),
                                checkouts=old.checkouts | payment.checkouts,
-                               wrappers=old.wrappers | payment.wrappers)
+                               wrappers=old.wrappers | payment.wrappers,
+                               seen_wrappers=old.seen_wrappers | payment.seen_wrappers)
         tabs[payment.tab] = payment
 
 
@@ -396,11 +401,13 @@ def card_frame_ids(supervisor: Any) -> frozenset:
     return frozenset(fid for payment in tabs for fid in payment.frame_ids)
 
 
-def wrapper_documents(supervisor: Any) -> frozenset:
-    """Frame ids of the reviewed wrapper frames of every payment this supervisor claimed."""
+def wrapper_documents(supervisor: Any) -> tuple:
+    """``(checkout, seen)``: frame ids of the reviewed checkout frames of every payment this supervisor claimed, and
+    of every wrapper-origin frame the claims saw."""
     with _LOCK:
         tabs = list((_PAYMENTS.get(supervisor) or {}).values())
-    return frozenset(w for payment in tabs for w in payment.wrappers)
+    return (frozenset(w for payment in tabs for w in payment.wrappers),
+            frozenset(w for payment in tabs for w in payment.seen_wrappers))
 
 
 async def top_document(sup: Any, page_sid: str, tree: tuple) -> Optional[tuple]:

@@ -65,6 +65,11 @@ def wrapper_frames(tree: tuple, card_frames) -> list:
     return list(out.values())
 
 
+def wrapper_origin_frames(tree: tuple) -> list:
+    """The rows of ``tree`` that are not the top document and sit on a reviewed wrapper origin."""
+    return [r for r in tree if r[4] and r[3] in WRAPPER_ORIGINS]
+
+
 def _unreviewed_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool:
     """dlz (v1 §3.2, v2 B1): whether a frame ``(id, loader, url, origin, parent)`` on an origin outside the reviewed
     set is a STRUCTURAL candidate for the discovery inspection. Never raises: an ad frame never breaks a checkout.

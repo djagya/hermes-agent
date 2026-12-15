@@ -155,13 +155,15 @@ WRAP_ROWS = [{"i": 0, "role": "checkbox", "text": "I accept the terms", "disable
              {"i": 1, "role": "button", "text": "Pay order", "disabled": False}]
 
 
-def _wrapped(wrapper=KUSTOM, pins=None, checks=None):
+def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False):
     """A claimed Stripe card fill inside a checkout frame on ``wrapper`` (captured 2026-12-14 on a live merchant
     checkout: merchant page -> Kustom Checkout frame -> Stripe card frame); ``pins``: the amount reading per session,
-    ``checks``: the Pay check's answer per session (default: passes)."""
+    ``checks``: the Pay check's answer per session (default: passes); ``modal``: the checkout's fullscreen sibling
+    frame on the same origin is on the page too (it holds no card frame)."""
     tree = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
             ("WRAP", "LW", wrapper + "/kco", wrapper, "PAGE"),
             ("CARD", "L1", STRIPE + "/v3/elements-inner-card.html", STRIPE, "WRAP"))
+    tree += (("MODAL", "LM", wrapper + "/kco/fullscreen", wrapper, "PAGE"),) if modal else ()
     sup = FakeSup()
     sup.tree = sup.listed = tree
     pins = {"S-page": NOT_FOUND_PIN, "S-wrap": MATCHED_PIN} if pins is None else pins
@@ -467,3 +469,106 @@ def test_a_checkout_frame_that_loaded_again_since_the_claim_is_read_again_once_t
     sup.tree = sup.listed = (sup.tree[0], ("WRAP", "LW2", *sup.tree[1][2:]))  # a new document since the claim
     ref = _pay_order(sup)
     assert surface.payment_click(sup, ref)["success"] is True and len(_presses(sup)) == 1
+
+
+# ---------------------------------------------- the checkout script recreates its iframe after the card was taken
+
+def _recreated(pins, new_pin, modal=False):
+    """A claimed wrapped fill whose checkout script removed the card frames and recreated the wrapper iframe under a
+    new frame id (``WRAP2``, same origin) that shows ``new_pin``; the merchant page lists a Pay control."""
+    sup = _wrapped(pins=pins, modal=modal)
+    ref = _top_pay(sup)
+    tree = (sup.tree[0], ("WRAP2", "LW2", *sup.tree[1][2:])) + sup.tree[3:]
+    sup.tree = sup.listed = tree
+
+    async def payment_tree(sid, child_sessions):
+        child_sessions.update(WRAP2="S-wrap2")
+        return tree
+
+    sup._payment_tree = payment_tree
+    pins["S-wrap2"] = new_pin
+    return sup, ref
+
+
+def test_a_top_page_pay_is_refused_when_the_checkout_frame_was_recreated_showing_another_total():
+    pins = {"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN}
+    sup, ref = _recreated(pins, {**MATCHED_PIN, "state": "ambiguous", "labelled": [12000]})
+    out = surface.payment_click(sup, ref)
+    assert out["error_type"] == "payment_total_changed" and not _presses(sup)
+
+
+def test_a_recreated_checkout_frame_refuses_every_press_even_at_the_approved_total_until_a_fill_records_it():
+    """Fail closed on purpose: the new frame is not the document that was recorded, so even its approved total is not
+    enough; the way on is the ordinary re-fill, which records it."""
+    pins = {"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN}
+    sup, ref = _recreated(pins, MATCHED_PIN)
+    out = surface.payment_click(sup, ref)
+    assert out["error_type"] == "payment_total_changed" and not _presses(sup)
+    # the re-fill: the card form is open again in the new frame, the owner approves, the claim records the frame
+    tree = sup.tree + (("CARD2", "L2", STRIPE + "/v3/elements-inner-card.html", STRIPE, "WRAP2"),)
+    sup.tree = sup.listed = tree
+    inspected = SimpleNamespace(documents=(SimpleNamespace(frame_id="CARD2", frame_session="S-card", origin=STRIPE),),
+                                page_session="S-page", page_id="PAGE", tree=tree, merchant_origin="https://shop.test",
+                                child_sessions={"WRAP2": "S-wrap2", "CARD2": "S-card"})
+    assert surface.claim_payment_surface(sup, inspected) is None
+    surface.record_approved_total(sup, *APPROVED)
+    ref = next(c["ref"] for c in surface.payment_controls(sup)["controls"] if c["text"] == "Pay now")
+    assert surface.payment_click(sup, ref)["success"] is True and len(_presses(sup)) == 1
+
+
+def test_a_wrapper_origin_frame_seen_at_the_claim_does_not_stop_the_press():
+    """The checkout's fullscreen sibling is on the page at the claim: it was recorded as seen (no card frame in it,
+    never read), so the payment goes on. Guards the refusal above against firing on every Kustom checkout."""
+    sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN}, modal=True)
+    assert surface.payment_click(sup, _top_pay(sup))["success"] is True and len(_presses(sup)) == 1
+    assert ("MODAL", "S-page") not in {(c[1]["frameId"], c[2]) for c in _total_reads(sup)}
+
+
+def test_a_recorded_frame_id_now_on_another_origin_is_neither_listed_nor_read():
+    """The recorded id is no checkout frame once its document is on an origin that is no reviewed wrapper's."""
+    sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN})
+    _top_pay(sup)
+    tree = (sup.tree[0], ("WRAP", "LW", WRAPPER + "/kco", WRAPPER, "PAGE"))
+    sup.tree = sup.listed = tree
+
+    async def payment_tree(sid, child_sessions):
+        child_sessions.update(WRAP="S-wrap")
+        return tree
+
+    sup._payment_tree = payment_tree
+    listing = surface.payment_controls(sup)
+    assert listing["documents"] == 1  # the merchant page only
+    assert "WRAP" not in {fid for fid, _sid, _loader in asyncio.run(surface._documents(sup))[4]}
+    ref = next(c["ref"] for c in listing["controls"] if c["text"] == "Pay now")
+    assert surface.payment_click(sup, ref)["success"] is True
+    assert {(c[1]["frameId"], c[2]) for c in _total_reads(sup)} == {("PAGE", "S-page")}
+
+
+# ---------------------------------------------- the press-only card says where the total was read
+
+def test_the_press_only_page_says_where_its_total_was_read():
+    ret = __import__("tools.browser_payment_return", fromlist=["_press_page"])
+    wrapped = _past_the_card_step(_wrapped())
+    got = asyncio.run(ret._press_page(wrapped, APPROVED[0], APPROVED[1], "https://shop.test"))
+    assert got[1] == "the merchant page and the checkout frame"
+    plain = _wrapped(WRAPPER, pins={"S-page": MATCHED_PIN})  # no checkout frame: the merchant page's own Pay
+    _top_pay(plain)
+    got = asyncio.run(ret._press_page(plain, APPROVED[0], APPROVED[1], "https://shop.test"))
+    assert got[1] == "the merchant page"
+
+
+def test_the_press_only_card_names_the_documents_the_total_was_read_in(monkeypatch):
+    from tools import browser_payment_return as ret
+    from tools import browser_vault_payment as vault
+    from tools import payment_consent_prompt as prompt
+
+    asked = []
+    monkeypatch.setattr(ret, "press_page", lambda sup, cents, currency: (
+        object(), ("PAGE", "LP"), "https://shop.test", "the merchant page and the checkout frame"))
+    monkeypatch.setattr(ret, "observe", lambda sup: {"returned": "not_seen"})
+    monkeypatch.setattr(prompt, "pays_once", lambda facts: True)
+    monkeypatch.setattr(prompt, "request_payment_approval", lambda facts, timeout_seconds: asked.append(facts))
+    monkeypatch.setattr(vault, "_not_approved", lambda sup, consent, expires_at: {"stop": True})
+    stated = prompt.StatedCart((prompt.CartItem("Ticket", 1),), "22.66", "EUR")
+    assert vault._press_only(object(), SimpleNamespace(label="Visa"), stated) == {"stop": True}
+    assert asked[0].page_match.where == "the merchant page and the checkout frame"

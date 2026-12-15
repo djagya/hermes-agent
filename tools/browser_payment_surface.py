@@ -1029,8 +1029,8 @@ async def _documents(sup: Any) -> tuple:
         raise SurfaceRefused("supervised browser required")
     child_sessions: dict = {}
     tree = await sup._payment_tree(page_sid, child_sessions)
-    from agent.vault_payment_policy import WRAPPER_ORIGINS
     from tools.browser_payment_done import card_frame_ids, top_document, wrapper_documents
+    from tools.browser_supervisor_payment_admission import wrapper_origin_frames
 
     # The payment's card documents (claimed by this supervisor), the reviewed checkout frames recorded with them (Kustom
     # Checkout: its order total and Pay), then, since under the slot lock agent CDP cannot click anything, the
@@ -1038,10 +1038,14 @@ async def _documents(sup: Any) -> tuple:
     frames = card_frame_ids(sup)
     # (frame id, session, current loader) of each reviewed checkout frame recorded at the claim and still in the tree;
     # they stay after the card frames go. The total is read in the current document and the press fence pins it.
-    recorded = wrapper_documents(sup)
-    checkout = tuple((r[0], child_sessions.get(r[0], page_sid), r[1]) for r in tree
-                     if r[0] in recorded and r[3] in WRAPPER_ORIGINS and r[4])
-    pages = {c[0] for c in checkout}
+    recorded, seen = wrapper_documents(sup)
+    rows = wrapper_origin_frames(tree)
+    checkout = tuple((r[0], child_sessions.get(r[0], page_sid), r[1]) for r in rows if r[0] in recorded)
+    # A wrapper-origin frame new since the claim (a checkout script recreated its iframe) has no recorded document and
+    # shows an unrecorded total: loader None never matches, so every checked press refuses until a fill records it.
+    if recorded:
+        checkout += tuple((r[0], child_sessions.get(r[0], page_sid), None) for r in rows if r[0] not in seen)
+    pages = {c[0] for c in checkout if c[2]}
     # (frame id, session, document key = frame id + loader, loader, a page-like document with the long listing?)
     docs = [(f[0], child_sessions.get(f[0], page_sid), f"{f[0]}|{f[1]}", f[1], f is tree[0] or f[0] in pages)
             for f in tree if (f[0] in frames or f[0] in pages) and isinstance(f[1], str) and f[1]]
@@ -1668,7 +1672,7 @@ async def _pay_gate(sup: Any, page_sid: str, gate: _Gate, clicked: tuple, elemen
 
 async def shows_total(sup: Any, page_sid: str, top: tuple, cents: int, currency: str, checkout: tuple = ()) -> bool:
     """Top document ``top`` and each reviewed checkout frame ``(frame id, session, loader)`` in ``checkout`` together
-    show the total ``matched`` by the fill's own rule (the union of their readings, as the fill's page check merges
+    (loader None: a frame new since the claim, never the same document, so this is False) show the total ``matched`` by the fill's own rule (the union of their readings, as the fill's page check merges
     its documents), each passes the Pay check, and each is still the same document after the read."""
     from tools.browser_supervisor_payment import _page_match, _valid_pin
 

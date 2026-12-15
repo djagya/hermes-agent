@@ -1262,12 +1262,12 @@ def _press_only(supervisor, meta, stated) -> dict | None:
     page = press_page(supervisor, *_cents(stated)) if stated is not None else None
     if page is None:
         return None
-    gen, top, merchant = page
+    gen, top, merchant, where = page
     expires_at = time.monotonic() + INSPECTION_WINDOW_S
     try:
         facts = PaymentPromptFacts(ref=secrets.token_hex(16), card_label=meta.label, merchant_origin=merchant,
                                    receiving=(), expires_in_s=INSPECTION_WINDOW_S, cart=stated,
-                                   page_match=PageMatch("matched", "the merchant page"), press_only=True,
+                                   page_match=PageMatch("matched", where), press_only=True,
                                    **observe(supervisor))
     except Exception:  # health: allow BLE001 -- facts out of bounds: no prompt, nothing bound
         return None
