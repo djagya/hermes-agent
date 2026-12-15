@@ -1029,19 +1029,30 @@ async def _documents(sup: Any) -> tuple:
         raise SurfaceRefused("supervised browser required")
     child_sessions: dict = {}
     tree = await sup._payment_tree(page_sid, child_sessions)
-    from tools.browser_payment_done import card_frame_ids, top_document
+    from tools.browser_payment_done import card_frame_ids, top_document, wrapper_documents
+    from tools.browser_supervisor_payment_admission import wrapper_origin_frames
 
-    # The payment's card documents (claimed by this supervisor), then, since under the slot lock agent CDP
-    # cannot click anything, the payment tab's own top document (merchant page, 3-D Secure redirect) unless
-    # it is a card frame.
+    # The payment's card documents (claimed by this supervisor), the reviewed checkout frames recorded with them (Kustom
+    # Checkout: its order total and Pay), then, since under the slot lock agent CDP cannot click anything, the
+    # payment tab's own top document (merchant page, 3-D Secure redirect) unless it is a card frame.
     frames = card_frame_ids(sup)
-    # (frame id, session, document key = frame id + loader, loader, top document?)
-    docs = [(f[0], child_sessions.get(f[0], page_sid), f"{f[0]}|{f[1]}", f[1], f is tree[0])
-            for f in tree if f[0] in frames and isinstance(f[1], str) and f[1]]
+    # (frame id, session, current loader) of each reviewed checkout frame recorded at the claim and still in the tree;
+    # they stay after the card frames go. The total is read in the current document and the press fence pins it.
+    recorded, seen = wrapper_documents(sup)
+    rows = wrapper_origin_frames(tree)
+    checkout = tuple((r[0], child_sessions.get(r[0], page_sid), r[1]) for r in rows if r[0] in recorded)
+    # A wrapper-origin frame new since the claim (a checkout script recreated its iframe) has no recorded document and
+    # shows an unrecorded total: loader None never matches, so every checked press refuses until a fill records it.
+    if recorded:
+        checkout += tuple((r[0], child_sessions.get(r[0], page_sid), None) for r in rows if r[0] not in seen)
+    pages = {c[0] for c in checkout if c[2]}
+    # (frame id, session, document key = frame id + loader, loader, a page-like document with the long listing?)
+    docs = [(f[0], child_sessions.get(f[0], page_sid), f"{f[0]}|{f[1]}", f[1], f is tree[0] or f[0] in pages)
+            for f in tree if (f[0] in frames or f[0] in pages) and isinstance(f[1], str) and f[1]]
     top = await top_document(sup, page_sid, tree)
     if top is not None and top[0] not in {d[0] for d in docs}:
         docs.append((*top, tree[0][1], True))
-    return page_sid, tree, child_sessions, docs
+    return page_sid, tree, child_sessions, docs, checkout
 
 
 async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: bool, nonce: str) -> tuple:
@@ -1072,7 +1083,8 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
 
 
 async def _list_all(sup: Any, nonce: str = "") -> tuple:
-    page_sid, tree, child_sessions, docs = await _documents(sup)
+    """``(page session, tree, child sessions, listed documents, checkout frames)``."""
+    page_sid, tree, child_sessions, docs, checkout = await _documents(sup)
     listed = []
     try:
         for fid, sid, key, loader, top in docs:
@@ -1081,7 +1093,7 @@ async def _list_all(sup: Any, nonce: str = "") -> tuple:
     except BaseException:
         await _release(sup, child_sessions, listed)
         raise
-    return page_sid, tree, child_sessions, listed
+    return page_sid, tree, child_sessions, listed, checkout
 
 
 async def _release(sup: Any, child_sessions: dict, listed: list) -> None:
@@ -1098,7 +1110,7 @@ async def _controls(sup: Any) -> dict:
     from tools.browser_payment_return import report
 
     nonce = secrets.token_hex(8)
-    _page_sid, _tree, child_sessions, listed = await _list_all(sup, nonce)
+    _page_sid, _tree, child_sessions, listed, _checkout = await _list_all(sup, nonce)
     try:
         controls = [c for _f, _s, _a, cs, _l in listed for c in cs]
         with _LOCK:
@@ -1171,7 +1183,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
     checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
     if not checked and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
         return _refusal(GO_REQUIRED, _GO_REQUIRED_TEXT)
-    page_sid, tree, child_sessions, listed = await _list_all(sup)
+    page_sid, tree, child_sessions, listed, checkout = await _list_all(sup)
     element = None
     sid = ""
     try:
@@ -1205,7 +1217,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         await _same_document(sup, sid, fid, loader)
         top = None
         if checked:
-            refused, top = await _pay_gate(sup, page_sid, gate, clicked, element, sid, pay_like)
+            refused, top = await _pay_gate(sup, page_sid, gate, clicked, element, sid, pay_like, checkout)
             if refused:
                 return refused
         kept = None
@@ -1216,7 +1228,9 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         node = await pay_node(sup, sid, element, clicked) if pay_like else None
         tabs = await detect.page_tabs(sup) if pay_like else None
         before = await _baseline(sup, page_sid, element, sid)
-        refused = await _press_now(sup, deadline, (page_sid, sid, fid, loader, element, tree, child_sessions),
+        refused = await _press_now(sup, deadline,
+                                   (page_sid, sid, fid, loader, element, tree, child_sessions,
+                                    checkout if checked else ()),
                                    (x2, y2, outer2), top, lambda: _book_press(
                                        sup, gate, checked, pay_like, progress, node=node,
                                        caption=_caption(control["text"], sup), top=tree[0][0], base=kept),
@@ -1271,13 +1285,16 @@ async def _press_now(sup: Any, deadline: float, doc: tuple, point: tuple, top: O
                      checked: bool, last=None) -> Optional[dict]:
     """r4 C2/C3: from here to the press no claim can start (the claim lock is held), and everything the gate's awaits
     could have let change is read once more: the document, the hit target, the owner chain and point, the top
-    document the gate judged, and (last, with no await before the press, ``book``: ``_book_press``) the claim
-    generation. ``doc``: ``(page session, session, frame id, loader, element, tree, child sessions)``; ``checked``: the
-    press was checked against an approved total (else an owner_go press). A refusal means nothing was pressed."""
-    page_sid, sid, fid, loader, element, tree, child_sessions = doc
+    document the gate judged, each checkout frame whose total it read, and (last, with no await before the press,
+    ``book``: ``_book_press``) the claim generation. ``doc``: ``(page session, session, frame id, loader, element,
+    tree, child sessions, checked checkout frames)``; ``checked``: the press was checked against an approved total
+    (else an owner_go press). A refusal means nothing was pressed."""
+    page_sid, sid, fid, loader, element, tree, child_sessions, checkout = doc
     fence = await _fence(sup, deadline)
     try:
         await _same_document(sup, sid, fid, loader)
+        for wfid, wsid, wloader in checkout:  # the total was read in these documents: still the same ones
+            await _same_document(sup, wsid, wfid, wloader)
         refused, _x, _y, _o = await _target_holds(sup, sid, element, page_sid, tree, child_sessions, point,
                                                   card=fid != tree[0][0])
         if refused:
@@ -1623,7 +1640,7 @@ async def _top_frame(sup: Any, sid: str) -> tuple:
 
 
 async def _pay_gate(sup: Any, page_sid: str, gate: _Gate, clicked: tuple, element: str, sid: str,
-                    pay_like: bool = False) -> tuple:
+                    pay_like: bool = False, checkout: tuple = ()) -> tuple:
     """B1 (owner 2026-11-13): ``(None, top)`` when this press may go out, else ``(payment_total_changed, top)``.
     ``clicked``: the pressed control's document ``(frame id, loader, url, is the top)``.
 
@@ -1636,7 +1653,8 @@ async def _pay_gate(sup: Any, page_sid: str, gate: _Gate, clicked: tuple, elemen
     replaced one of the payment's card documents under the bound checkout (r4 C5) have no merchant total: they are
     pressed with the caption check only. build G2 (Codex P1-1): a Pay-like press (``pay_like``) on a top document on a
     payment provider's or card origin (the fill's frames moved there after Pay) is no bank step: it keeps the total
-    check, as in the live build (where a provider's page after Pay was refused outright)."""
+    check, as in the live build (where a provider's page after Pay was refused outright). ``checkout``: the reviewed
+    checkout frames holding the card documents (``shows_total``), read with the top document."""
     cents, currency, fid, loader, merchant = gate.approved
     top = await _top_frame(sup, page_sid)
     no = _refusal(TOTAL_CHANGED, _TOTAL_CHANGED_TEXT)
@@ -1649,18 +1667,25 @@ async def _pay_gate(sup: Any, page_sid: str, gate: _Gate, clicked: tuple, elemen
             return no, top
         if cross_site(top[2], merchant) and not (pay_like and _provider_site(sup, top[2])):
             return None, top
-    return (None, top) if await shows_total(sup, page_sid, top, cents, currency) else (no, top)
+    return (None, top) if await shows_total(sup, page_sid, top, cents, currency, checkout) else (no, top)
 
 
-async def shows_total(sup: Any, page_sid: str, top: tuple, cents: int, currency: str) -> bool:
-    """Top document ``top`` shows the total ``matched`` by the fill's own rule and passes the Pay check, and is still
-    the top document after the read."""
+async def shows_total(sup: Any, page_sid: str, top: tuple, cents: int, currency: str, checkout: tuple = ()) -> bool:
+    """Top document ``top`` and each reviewed checkout frame ``(frame id, session, loader)`` in ``checkout`` together
+    (loader None: a frame new since the claim, never the same document, so this is False) show the total ``matched`` by the fill's own rule (the union of their readings, as the fill's page check merges
+    its documents), each passes the Pay check, and each is still the same document after the read."""
     from tools.browser_supervisor_payment import _page_match, _valid_pin
 
-    pin, page_ok = await _page_total(sup, page_sid, top[0], cents, currency)
+    readings = [await _page_total(sup, page_sid, top[0], cents, currency)]
+    for fid, sid, _loader in checkout:
+        readings.append(await _page_total(sup, sid, fid, cents, currency))
     if (await _top_frame(sup, page_sid))[:2] != top[:2]:  # the document changed during the read
         return False
-    return page_ok and _valid_pin(pin) and _page_match([("merchant page", pin)], cents)[0] == "matched"
+    for fid, sid, loader in checkout:
+        if await _loader_of(sup, sid, fid) != loader:
+            return False
+    return (all(ok and _valid_pin(pin) for pin, ok in readings)
+            and _page_match([("page", pin) for pin, _ok in readings], cents)[0] == "matched")
 
 
 def _bank_challenge(sup: Any, clicked: tuple, merchant: str) -> bool:

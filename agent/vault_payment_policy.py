@@ -24,6 +24,10 @@ class PaymentProvider:
     # Paths of the provider's own non-card documents that may CONTAIN a card-field document (PayPal's
     # guest card form renders inside its /smart/buttons frame). Never fill targets themselves.
     ancestor_paths: tuple = ()
+    # Exact production origins of reviewed third-party checkouts that render this provider's card-field
+    # documents inside their own frame (a wrapper). A wrapper frame may only CONTAIN them: it is never a fill
+    # target, never inspected for card fields, and on when this provider is.
+    wrappers: tuple = ()
 
     @staticmethod
     def _on(url: str, prefixes: tuple) -> bool:
@@ -41,9 +45,10 @@ class PaymentProvider:
 
 # Always on (the reviewed set before provider profiles existed). Datatrans Secure Fields puts the
 # number and the CVC in separate pay.datatrans.com frames; Shopify checkout puts every card field in
-# its own checkout.pci.shopifyinc.com frame.
+# its own checkout.pci.shopifyinc.com frame. Kustom Checkout (formerly Klarna Checkout) renders Stripe
+# card elements inside its js.live.kustom.co frame (captured 2026-12-14 on a live merchant checkout).
 DEFAULT_PROVIDERS = (
-    PaymentProvider("stripe-elements", ("https://js.stripe.com",)),
+    PaymentProvider("stripe-elements", ("https://js.stripe.com",), wrappers=("https://js.live.kustom.co",)),
     PaymentProvider("datatrans-secure-fields", ("https://pay.datatrans.com",)),
     PaymentProvider("shopify-checkout", ("https://checkout.pci.shopifyinc.com",)),
 )
@@ -76,6 +81,7 @@ UNSUPPORTED_PROVIDERS = {
     "https://www.computop-paygate.com": "Computop Paygate, not supported",
 }
 PAYMENT_PSP_ORIGINS = tuple(o for p in DEFAULT_PROVIDERS for o in p.origins)
+WRAPPER_ORIGINS = frozenset(o for p in PAYMENT_PROVIDERS for o in p.wrappers)
 
 
 def enabled_providers() -> tuple:
@@ -107,13 +113,14 @@ def coverage_hint(tree: tuple, merchant: str, allowed: tuple, paths: bool = True
     """Why a checkout yielded no complete reviewed card document, from frame origins and paths only
     (nothing is read from an unreviewed frame). ``tree`` rows are ``(id, loader, url, origin,
     parent)`` with the browser's security origin. Only constant provider text and a sanitized path
-    of a reviewed origin appear; '' when nothing specific applies. dlz: ``paths=False`` (typed results,
+    of a reviewed origin or wrapper appear; '' when nothing specific applies. dlz: ``paths=False`` (typed results,
     Codex B r1 #8) leaves the page-controlled path out: registry origins and fixed text only."""
     notes = []
     for _fid, _loader, url, origin, parent in tree:
         if not parent or origin == merchant:
             continue
         provider = provider_for_origin(origin)
+        wrapped = next((p for p in PAYMENT_PROVIDERS if origin in p.wrappers), None)
         if origin in UNSUPPORTED_PROVIDERS:
             notes.append(f"card frames on {origin}: {UNSUPPORTED_PROVIDERS[origin]}")
         elif provider is not None and origin not in allowed:
@@ -122,6 +129,10 @@ def coverage_hint(tree: tuple, merchant: str, allowed: tuple, paths: bool = True
             path = re.sub(r"[^A-Za-z0-9/_.-]", "", urlsplit(url).path)[:40] if paths else ""
             notes.append(f"{origin}{path} is not a {provider.name} card-field document "
                          "(wallet, buttons and guest-checkout pages are out of scope)")
+        elif wrapped is not None and any(o in allowed for o in wrapped.origins):
+            # a reviewed checkout frame shows its card form only after its add-card button (fixed text, registry origin)
+            notes.append(f"card form inside the checkout frame of {origin} is not open yet: "
+                         "press its add-card button first")
     return "; ".join(dict.fromkeys(notes))[:400]
 
 
