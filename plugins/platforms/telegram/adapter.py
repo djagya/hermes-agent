@@ -208,6 +208,7 @@ from plugins.platforms.telegram.telegram_typing_gate import typing_may_fire
 from plugins.platforms.telegram.telegram_group_observe import apply_group_observe_attribution, shared_sender_suffix
 from plugins.platforms.telegram.telegram_picker_labels import model_button_labels
 from plugins.platforms.telegram.telegram_topic_routing import TelegramTopicRoutingMixin
+from plugins.platforms.telegram.plugin_handler_scope import wire_scoped
 from utils import env_float, env_int
 
 _TELEGRAM_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".avif"}
@@ -2817,25 +2818,7 @@ class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramH
             self._core_handler_ids = {id(h) for g, hs in table.items() for h in hs[core_before.get(g, 0):]}
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
-        """PTB dispatches the FIRST matching handler per group and core registers catch-alls
-        (``filters.COMMAND``, ``CallbackQueryHandler``), so a plugin handler appended after connect
-        would never fire. Move whatever a late factory added ahead of the first core handler of its
-        group, keeping the plugin handlers' own relative order."""
-        handlers = getattr(native, "handlers", None)
-        core_ids = getattr(self, "_core_handler_ids", None)
-        if not isinstance(handlers, dict) or not core_ids:
-            super()._wire_plugin_handlers(native)  # first wire runs before core registers: nothing to hoist
-            return
-        before = {g: list(hs) for g, hs in handlers.items()}
-        super()._wire_plugin_handlers(native)
-        for group, current in handlers.items():
-            prior = before.get(group, [])
-            prior_ids = {id(h) for h in prior}
-            added = [h for h in current if id(h) not in prior_ids]
-            first_core = next((i for i, h in enumerate(prior) if id(h) in core_ids), None)
-            if not added or first_core is None:
-                continue
-            current[:] = prior[:first_core] + added + prior[first_core:]
+        wire_scoped(self, native, super()._wire_plugin_handlers)
 
     async def _build_ptb_requests(self) -> tuple:
         """Build the (general, getUpdates) HTTPXRequest pair: fallback-IP transport, explicit proxy, or
