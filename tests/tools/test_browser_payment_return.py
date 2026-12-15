@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import errno
 import itertools
 import json
 import re
@@ -1508,6 +1509,23 @@ def test_an_unreadable_carry_store_fails_closed_until_each_tasks_carry_ends(reco
         "unread": True, "ended": ["t-unread"]}
     (aside,) = [f for f in store.parent.iterdir() if f != store]
     assert aside.read_text(encoding="utf-8") == stored and aside.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_failed_write_of_the_replacement_store_leaves_the_unreadable_original_failing_closed(
+        records, tmp_path, monkeypatch):
+    """The unreadable store is linked aside and its replacement cannot be written (disk full): the original must still
+    be in place, so the next restart reads nothing again and the task fails closed, not open."""
+    store = _store_in(tmp_path, monkeypatch, "{")
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as disk:
+        disk.setattr(ret.tempfile, "mkstemp", full)
+        assert _claimed(_Sup("t-full")).carried is True
+    assert store.read_text(encoding="utf-8") == "{" and len(list(store.parent.iterdir())) == 2  # original + aside
+    _restart(monkeypatch)
+    assert _claimed(_Sup("t-full")).carried is True, "the restart reads the original again: still fails closed"
 
 
 def test_an_unread_store_keeps_failing_closed_for_every_task_after_a_transient_read_error_and_two_restarts(

@@ -51,8 +51,9 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   change (:func:`_save`), so a gateway restart between a take back or payment_close and the task's next checkout
   does not forget them (the task id is the session's). A store that cannot be read fails closed (:func:`_carry`):
   every task of that home gets a next lock that carries a return with unknown presses until its carry ends (his tap
-  on a new checkout's card, payment_done). The unreadable file is renamed aside (mode 0600) and the replacement
-  store says ``unread`` with the tasks whose carry ended since, so every later process fails closed the same way.
+  on a new checkout's card, payment_done). The unreadable file is linked aside (mode 0600) and replaced by a
+  store that says ``unread`` with the tasks whose carry ended since, so every later process fails closed the same way;
+  when that write fails the original stays and fails closed again.
 
 The same holds when the supervisor was replaced for another reason while the lock held (the texts say so).
 """
@@ -299,7 +300,8 @@ def _facts(known: Any, pay_presses: Any, ordered: Any) -> Any:
 def _tasks(home: str) -> dict:
     """Must hold ``surface._LOCK``. ``home``'s carries (task id -> record); the first call per home in this process
     reads its store. No store: no carry. One that cannot be read fails closed (``_UNREAD``, :func:`_carry`) and is
-    kept aside, the replacement store saying so (``unread``, and the tasks whose carry ended since)."""
+    kept aside by a hard link (a replacement that cannot be written leaves the original, which fails closed again),
+    the replacement store saying so (``unread``, and the tasks whose carry ended since)."""
     tasks = _RETURNED.get(home)
     if tasks is None:
         tasks = _RETURNED[home] = {}
@@ -318,8 +320,9 @@ def _tasks(home: str) -> dict:
             _UNREAD[home] = {}
             logger.warning("payment return: carry store not read (%s); every task's next lock carries a return",
                            type(exc).__name__)
-            try:
-                aside = _store(home).replace(_store(home).with_suffix(f".unread-{time.time_ns()}"))
+            try:  # a second name for the original, so a failed save below leaves it in place (it fails closed again)
+                aside = _store(home).with_suffix(f".unread-{time.time_ns()}")
+                os.link(_store(home), aside)
                 aside.chmod(0o600)
             except OSError:
                 pass
