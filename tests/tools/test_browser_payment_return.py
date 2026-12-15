@@ -1533,7 +1533,10 @@ def _store_in(tmp_path, monkeypatch, text):
     return store
 
 
-@pytest.mark.parametrize("stored", ["{", '{"tasks": []}', '{"tasks": {"t-other": {"known": true}}}'])
+@pytest.mark.parametrize("stored", [
+    "{", '{"tasks": []}', '{"tasks": {"t-other": {"known": true}}}', '{"tasks": {}, "unread": true, "ended": null}',
+    '{"tasks": {}, "unread": true, "ended": "t-a"}', '{"tasks": {}, "unread": true, "ended": [1]}',
+    '{"tasks": {}, "unread": "yes", "ended": []}'])
 def test_an_unreadable_carry_store_fails_closed_until_each_tasks_carry_ends(records, tmp_path, monkeypatch, stored):
     """After a restart a store that cannot be read (not JSON, not its shape) says nothing about any task, so
     every task's next lock carries a return with unknown presses (its card says a payment came back) until that

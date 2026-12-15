@@ -312,11 +312,11 @@ def _tasks(home: str) -> dict:
         try:
             stored = json.loads(_store(home).read_text(encoding="utf-8"))
             loaded = {task: _facts(**facts) for task, facts in stored["tasks"].items()}
-            ended = stored.get("ended", []) if stored.get("unread") is True else None
-            if ended is not None and not all(isinstance(task, str) for task in ended):
+            unread, ended = stored.get("unread", False), stored.get("ended", [])
+            if type(unread) is not bool or not (type(ended) is list and all(type(task) is str for task in ended)):
                 raise ValueError("not a stored carry")
             tasks.update(loaded)
-            if ended is not None:
+            if unread:
                 _UNREAD[home] = dict.fromkeys(ended)
         except FileNotFoundError:
             pass
