@@ -245,6 +245,45 @@ def test_a_checkout_frame_that_changed_during_the_total_read_presses_nothing():
     assert surface.payment_click(sup, ref)["error_type"] == "payment_total_changed" and not _presses(sup)
 
 
+def _top_pay(sup):
+    """The merchant page itself lists a Pay control (the checkout frame lists its own, ``WRAP_ROWS``)."""
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "Target.getTargetInfo":  # the payment tab's top document is listed too
+            return {"targetInfo": {"targetId": "PAGE"}}
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == surface._DESCRIBE \
+                and session == "S-page":
+            return {"result": {"value": [{"i": 0, "role": "button", "text": "Pay now", "disabled": False}]}}
+        return base(method, params, session)
+
+    sup.on = on
+    return next(c["ref"] for c in surface.payment_controls(sup)["controls"] if c["text"] == "Pay now")
+
+
+def test_a_top_page_pay_is_not_pressed_once_the_checked_checkout_frame_was_replaced():
+    """Kimi r1: the total gate read the merchant page and the checkout frame; the frame loaded again after that read
+    and before the press, so the total that was checked is no longer on the page: nothing is dispatched."""
+    sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN})
+    ref = _top_pay(sup)
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "DOM.describeNode":  # the press is prepared, the total is already read
+            sup.tree = (sup.tree[0], ("WRAP", "LW2", *sup.tree[1][2:]), sup.tree[2])
+        return base(method, params, session)
+
+    sup.on = on
+    out = surface.payment_click(sup, ref)
+    assert out["success"] is False and not _presses(sup)
+    assert len(_total_reads(sup)) == 2  # it was read (and passed) before the frame changed
+
+
+def test_a_top_page_pay_goes_when_the_checked_checkout_frame_is_unchanged():
+    sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN})
+    assert surface.payment_click(sup, _top_pay(sup))["success"] is True and len(_presses(sup)) == 1
+
+
 # ---------------------------------------------- the return path (D-0961): a returned Kustom checkout
 
 def _past_the_card_step(sup):

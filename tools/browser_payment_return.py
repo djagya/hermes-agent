@@ -418,15 +418,10 @@ def observe(sup: Any) -> dict:
 
 
 async def _press_page(sup: Any, cents: int, currency: str, merchant: str) -> Optional[tuple]:
-    from tools.browser_payment_done import card_frame_ids
-    from tools.browser_supervisor_payment_admission import wrapper_frames
-
-    page_sid, tree, child_sessions, listed = await surface._list_all(sup)
+    page_sid, _tree, child_sessions, listed, checkout = await surface._list_all(sup)
     try:
         top = await surface._top_frame(sup, page_sid)
         # the Pay control and the total are on the merchant page or in a reviewed checkout frame (as on the fill)
-        checkout = tuple((r[0], child_sessions.get(r[0], page_sid), r[1])
-                         for r in wrapper_frames(tree, card_frame_ids(sup)))
         pay_frames = {top[0], *(c[0] for c in checkout)}
         pay = any(fid in pay_frames and not c["disabled"] and surface._pay_press(c["role"], c["text"])
                   for fid, _sid, _arr, controls, _loader in listed for c in controls)
