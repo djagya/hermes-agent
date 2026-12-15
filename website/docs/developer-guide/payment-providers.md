@@ -84,7 +84,7 @@ recorded with the claim (its id), so it is still found, and still read, after th
 frames; a reload of it is read again (the total is checked in its current document, and the press pins that
 document). A frame on a wrapper origin that was not on the page at the claim (the script recreated the iframe) makes
 every checked press refuse until the next fill records it.
-After a return to Sera (D-0961) the press-only card works the same way: a Pay control in that frame counts, and
+After a return to Sera the press-only card works the same way: a Pay control in that frame counts, and
 the total is read in the merchant page and the frame together. A fill that finds no complete card form while a
 wrapper frame of an enabled provider is on the page says so in its coverage hint (fixed text, the registry origin
 only): the card form inside the checkout frame is not open yet, press its add-card button first.
