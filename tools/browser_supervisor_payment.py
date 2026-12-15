@@ -184,7 +184,9 @@ class PaymentInspection:
     adopted: bool = False
     approval: Any = field(default=None, repr=False, compare=False)
     approval_id: str = ""
-    merchant_match: str = "not_checked"  # approval-qol r4 C6: the merchant page's own result (Pay is gated on it)
+    # approval-qol r4 C6: the result of the documents Pay is gated on (the merchant page, and a reviewed wrapper's
+    # checkout frame: ``wrapper_frames``), without the payment forms'
+    merchant_match: str = "not_checked"
     stale: str = ""  # dlz (11-14): the part of the approved page the last freshness check found changed (a fixed code)
     # dlz (11-15, D-0094 "b"): config ``vault.payment_consent_strict_exposure`` at the discovery inspection (a re-inspection
     # carries it over). False (the default): the frames of an unreviewed fill are judged with the reviewed providers'
@@ -973,11 +975,14 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             return None
 
     async def _bind_amount_witnesses(self, inspection: PaymentInspection, cart: tuple, witnesses: list) -> None:
-        """B5: pin an amount witness in the top document and each unreviewed receiving document (a transcription
-        check only) and record the page-check result shown to the owner."""
-        places = [("merchant page", inspection.tree[0][0], inspection.page_session)] + [
-            ("payment form", d.frame_id, d.frame_session) for d in inspection.documents
-            if d.origin in inspection.unreviewed_origins]
+        """B5: pin an amount witness in the top document, each reviewed wrapper's checkout frame holding a card
+        document (``wrapper_frames``: Pay and the total live there) and each unreviewed receiving document (a
+        transcription check only) and record the page-check result shown to the owner."""
+        pay = [("merchant page", inspection.tree[0][0], inspection.page_session)] + [
+            ("checkout frame", row[0], inspection.child_sessions.get(row[0], inspection.page_session))
+            for row in wrapper_frames(inspection.tree, [d.frame_id for d in inspection.documents])]
+        places = pay + [("payment form", d.frame_id, d.frame_session) for d in inspection.documents
+                        if d.origin in inspection.unreviewed_origins]
         pins = []
         for place, wfid, wsid in places:
             pins.append((place, await self._amount_witness(wfid, wsid, inspection.operation_id, cart, witnesses)))
@@ -986,7 +991,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         # dlz (fill-auto): the reading itself, per witnessed document, for a re-inspection's comparison.
         inspection.cart = tuple(cart)
         inspection.cart_pins = tuple(sorted((place, json.dumps(pin, sort_keys=True)) for place, pin in pins))
-        inspection.merchant_match = _page_match(pins[:1], cart[0])[0]  # approval-qol r4 C6
+        inspection.merchant_match = _page_match(pins[:len(pay)], cart[0])[0]  # approval-qol r4 C6: Pay's documents
 
     async def _pin_frame_owners(self, documents: tuple, tree: tuple, page_sid: str, child_sessions: dict,
                                 groups: dict | None = None) -> dict:
