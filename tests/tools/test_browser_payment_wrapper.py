@@ -300,3 +300,26 @@ def test_a_returned_page_with_no_pay_anywhere_offers_nothing():
 
     sup.on = on
     assert _press_page(sup) is None
+
+
+# ---------------------------------------------- the refusal before the checkout's card form is open
+
+@pytest.mark.parametrize("frames, allowed, hinted", [
+    (KUSTOM_TREE[:1] + (("s", "", STRIPE + "/v3/elements-inner-controller.html", STRIPE, "k"),), (STRIPE,), True),
+    (KUSTOM_TREE[:1], (STRIPE,), True),  # not even Stripe's frames yet
+    (KUSTOM_TREE[:1] + KUSTOM_TREE[2:], (DATATRANS,), False),  # the provider the wrapper wraps is not enabled
+    (KUSTOM_TREE[:1], (), False),
+    ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"),), (STRIPE,), False),  # an unreviewed wrapper: no such advice
+    ((("k", "", KUSTOM + "/hpp", KUSTOM, ""),), (STRIPE,), False),  # the wrapper's own top page is no frame
+    ((), (STRIPE,), False),
+])
+def test_a_fill_before_the_checkout_frames_card_form_is_open_says_to_open_it(frames, allowed, hinted):
+    """The Kustom frame shows its card form only after its add-card button; the refusal names that cause from the
+    registry origin alone (fixed text; no page text, no path), also in the typed result's path-free form."""
+    rows = tuple(_rows(*frames).values())
+    note = f"card form inside the checkout frame of {KUSTOM} is not open yet: press its add-card button first"
+    for paths in (True, False):
+        assert (note in sp.coverage_hint(rows, MERCHANT, allowed, paths=paths)) is hinted
+    with pytest.raises(PaymentPolicyError) as raised:
+        sp._explained_card_documents([], MERCHANT, rows, allowed)
+    assert (note in str(raised.value)) is hinted

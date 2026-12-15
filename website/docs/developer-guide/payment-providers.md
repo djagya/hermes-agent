@@ -80,6 +80,10 @@ total there beside the merchant page (`the merchant page and the checkout frame`
 `payment_controls` lists its controls, so the Pay button inside it can be pressed on the owner's approval. Before
 every press the approved total is read again in the merchant page and that frame together: the union must be the
 approved total, each passes the Pay check, and each is still the same document after the read.
+After a return to Sera (D-0961) the press-only card works the same way: a Pay control in that frame counts, and
+the total is read in the merchant page and the frame together. A fill that finds no complete card form while a
+wrapper frame of an enabled provider is on the page says so in its coverage hint (fixed text, the registry origin
+only): the card form inside the checkout frame is not open yet, press its add-card button first.
 
 | Wrapper origin | Wraps | Evidence | Status |
 |---|---|---|---|

@@ -113,13 +113,14 @@ def coverage_hint(tree: tuple, merchant: str, allowed: tuple, paths: bool = True
     """Why a checkout yielded no complete reviewed card document, from frame origins and paths only
     (nothing is read from an unreviewed frame). ``tree`` rows are ``(id, loader, url, origin,
     parent)`` with the browser's security origin. Only constant provider text and a sanitized path
-    of a reviewed origin appear; '' when nothing specific applies. dlz: ``paths=False`` (typed results,
+    of a reviewed origin or wrapper appear; '' when nothing specific applies. dlz: ``paths=False`` (typed results,
     Codex B r1 #8) leaves the page-controlled path out: registry origins and fixed text only."""
     notes = []
     for _fid, _loader, url, origin, parent in tree:
         if not parent or origin == merchant:
             continue
         provider = provider_for_origin(origin)
+        wrapped = next((p for p in PAYMENT_PROVIDERS if origin in p.wrappers), None)
         if origin in UNSUPPORTED_PROVIDERS:
             notes.append(f"card frames on {origin}: {UNSUPPORTED_PROVIDERS[origin]}")
         elif provider is not None and origin not in allowed:
@@ -128,6 +129,10 @@ def coverage_hint(tree: tuple, merchant: str, allowed: tuple, paths: bool = True
             path = re.sub(r"[^A-Za-z0-9/_.-]", "", urlsplit(url).path)[:40] if paths else ""
             notes.append(f"{origin}{path} is not a {provider.name} card-field document "
                          "(wallet, buttons and guest-checkout pages are out of scope)")
+        elif wrapped is not None and any(o in allowed for o in wrapped.origins):
+            # a reviewed checkout frame shows its card form only after its add-card button (fixed text, registry origin)
+            notes.append(f"card form inside the checkout frame of {origin} is not open yet: "
+                         "press its add-card button first")
     return "; ".join(dict.fromkeys(notes))[:400]
 
 
