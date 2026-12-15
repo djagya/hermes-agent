@@ -1,4 +1,4 @@
-"""D-0878 a, D-2156 b: a returned payment lock after the owner's fresh card covered only the fill (``FILL_ONLY``):
+"""D-0878 a, D-2156 b, D-2320 c: a returned payment lock (the one taken back) after the owner's fresh card covered only the fill (``FILL_ONLY``):
 owner_go presses nothing (no step, link, checkbox, radio, Pay), a bound press-only total is checked as ever, and a
 card not approved voids the tap."""
 
@@ -74,13 +74,15 @@ def test_a_lock_never_returned_keeps_its_fill_only_rule_owner_go_presses(caption
     (False, None, {}, ""), (False, surface.FILL_ONLY, {}, ""), (True, None, {}, ret.RETURNED_NEXT),
     (True, surface.FILL_ONLY, {}, ret.RETURNED_FILL_ONLY), (True, APPROVED, {}, ""),
     (True, surface.FILL_ONLY, {"paid": True}, ret.RETURNED_ASKED),
-    (True, surface.FILL_ONLY, {"pay_at": ("frame", 1.0)}, ret.RETURNED_ASKED)])
+    (True, surface.FILL_ONLY, {"pay_at": ("frame", 1.0)}, ret.RETURNED_ASKED),
+    (True, None, {"carried": True}, ret.RETURNED_NEW), (True, surface.FILL_ONLY, {"carried": True}, ret.RETURNED_FILL_ONLY),
+    (False, None, {"carried": True}, "")])
 def test_what_a_press_needs_on_a_record_is_its_approval_after_a_return(returned, approved, seen, text):
     """D-2156 b, the rule's owner (``ret.pending``): owner_go counts for none of the texts it names; a record never
     returned or one with a bound total needs nothing; an order detected or a Pay press since the take back is the
     ask-the-owner text on a fill-only record."""
     gen = SimpleNamespace(returned=returned, approved=approved, **{"paid": False, "ordered": False, "pay_at": None,
-                                                                  **seen})
+                                                                  "carried": False, **seen})
     assert ret.pending(gen, approved) == text
 
 
@@ -91,7 +93,8 @@ def test_a_fill_that_was_not_written_leaves_the_returned_lock_waiting_for_a_card
     sup = _claimed(_RowsSup([_row("Weiter")]), approved=None)
     with surface._LOCK:
         surface._GENS[sup].returned = True
-    facts = SimpleNamespace(cart=None, page_match=SimpleNamespace(state="not_checked"), pay_once_on=True)
+    facts = SimpleNamespace(cart=None, page_match=SimpleNamespace(state="not_checked"), pay_once_on=True,
+                            new_checkout=False)
     assert bvp._bind_approved_total(sup, SimpleNamespace(), None, facts, {"success": filled}) is False
     assert ret.report(sup) == {"returned": True, "next": ret.RETURNED_FILL_ONLY if filled else ret.RETURNED_NEXT}
     out = surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"], owner_go=True)
@@ -145,10 +148,10 @@ def test_after_an_order_or_a_pay_press_a_fill_only_returned_lock_tells_sera_to_a
 
 
 @pytest.mark.parametrize("approval", ["none", "fill_only"])
-def test_a_returned_page_that_takes_no_fill_hands_the_checkout_over_after_a_fill_only_tap(approval):
-    """D-2156 b: a page that takes no fill after the fill-only tap gets the fill-only text (nothing more is pressed,
-    the owner finishes the checkout); without that tap the way out stays close and fill again. Either way an order
-    confirmation goes to payment_done."""
+def test_a_returned_page_that_takes_no_fill_goes_to_a_new_checkout_after_a_fill_only_tap(approval):
+    """D-2156 b, D-2320 c: a page that takes no fill after the fill-only tap gets the fill-only text (nothing more is
+    pressed on it: payment_close and a new checkout); without that tap the way out stays close and fill again. Either
+    way an order confirmation goes to payment_done."""
     sup = _claimed(approved=None)
     with surface._LOCK:
         surface._GENS[sup].returned = True
