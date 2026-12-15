@@ -460,8 +460,10 @@ def test_a_returned_checkout_with_the_card_frames_gone_still_offers_the_press_on
     assert _press_page(sup) is not None and not _presses(sup)
 
 
-def test_a_checkout_frame_that_loaded_again_since_the_claim_presses_nothing_once_the_card_frames_are_gone():
+# Fix check r4: a harmless reload of the checkout frame after the claim must not stop the payment and hand it to the
+# owner; its total is read again in the new document, and the press fence pins that document.
+def test_a_checkout_frame_that_loaded_again_since_the_claim_is_read_again_once_the_card_frames_are_gone():
     sup = _card_frames_gone(_wrapped())
-    ref = _pay_order(sup)
     sup.tree = sup.listed = (sup.tree[0], ("WRAP", "LW2", *sup.tree[1][2:]))  # a new document since the claim
-    assert surface.payment_click(sup, ref)["success"] is False and not _presses(sup)
+    ref = _pay_order(sup)
+    assert surface.payment_click(sup, ref)["success"] is True and len(_presses(sup)) == 1

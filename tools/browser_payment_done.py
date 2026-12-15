@@ -92,9 +92,9 @@ class _Payment:
     # build F: origin + path of the checkout's top document at each fill (``_checkout_key``): a document there is not
     # a confirmation by itself
     checkouts: frozenset = frozenset()
-    # (frame id, loader) of each reviewed wrapper frame (``wrapper_frames``) above a card document when the card was
-    # claimed: the checkout frames whose total was read. They outlive the card frames (a checkout script removes
-    # them after tokenization), so the total check and Pay still find them.
+    # frame ids of the reviewed wrapper frames (``wrapper_frames``) above a card document when the card was claimed:
+    # the checkout frames whose total is read. They outlive the card frames (a checkout script removes them after
+    # tokenization), so the total check and Pay still find them.
     wrappers: frozenset = frozenset()
 
     @property
@@ -163,7 +163,7 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
             | frozenset(getattr(inspected, "unreviewed_origins", ()) or ()),
             merchant_fields=len(hosted) != len(docs),
             checkouts=frozenset({_checkout_key(tree[0][2])} - {""}),
-            wrappers=frozenset((r[0], r[1]) for r in wrapper_frames(tree, [d.frame_id for d in docs])),
+            wrappers=frozenset(r[0] for r in wrapper_frames(tree, [d.frame_id for d in docs])),
         )
         if not (_valid_id(payment.tab) and isinstance(payment.loader, str) and payment.loader):
             raise ValueError("payment tab or loader unknown")
@@ -178,8 +178,7 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
                                old.receiving | payment.receiving, old.merchant_fields or payment.merchant_fields,
                                *((old.amount, old.currency) if adopted is True else ()),
                                checkouts=old.checkouts | payment.checkouts,
-                               wrappers=frozenset(w for w in old.wrappers if w[0] not in
-                                                  {n[0] for n in payment.wrappers}) | payment.wrappers)
+                               wrappers=old.wrappers | payment.wrappers)
         tabs[payment.tab] = payment
 
 
@@ -398,7 +397,7 @@ def card_frame_ids(supervisor: Any) -> frozenset:
 
 
 def wrapper_documents(supervisor: Any) -> frozenset:
-    """``(frame id, loader)`` of the reviewed wrapper frames of every payment this supervisor claimed."""
+    """Frame ids of the reviewed wrapper frames of every payment this supervisor claimed."""
     with _LOCK:
         tabs = list((_PAYMENTS.get(supervisor) or {}).values())
     return frozenset(w for payment in tabs for w in payment.wrappers)

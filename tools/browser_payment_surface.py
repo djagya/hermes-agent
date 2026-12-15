@@ -1036,11 +1036,11 @@ async def _documents(sup: Any) -> tuple:
     # Checkout: its order total and Pay), then, since under the slot lock agent CDP cannot click anything, the
     # payment tab's own top document (merchant page, 3-D Secure redirect) unless it is a card frame.
     frames = card_frame_ids(sup)
-    # (frame id, session, loader) of each reviewed checkout frame still in the tree, with the loader recorded at the
-    # claim (a frame that loaded again fails the total read and the press fence); they stay after the card frames go
+    # (frame id, session, current loader) of each reviewed checkout frame recorded at the claim and still in the tree;
+    # they stay after the card frames go. The total is read in the current document and the press fence pins it.
     recorded = wrapper_documents(sup)
-    checkout = tuple((r[0], child_sessions.get(r[0], page_sid), loader) for r in tree
-                     for fid, loader in recorded if r[0] == fid and r[3] in WRAPPER_ORIGINS and r[4])
+    checkout = tuple((r[0], child_sessions.get(r[0], page_sid), r[1]) for r in tree
+                     if r[0] in recorded and r[3] in WRAPPER_ORIGINS and r[4])
     pages = {c[0] for c in checkout}
     # (frame id, session, document key = frame id + loader, loader, a page-like document with the long listing?)
     docs = [(f[0], child_sessions.get(f[0], page_sid), f"{f[0]}|{f[1]}", f[1], f is tree[0] or f[0] in pages)
