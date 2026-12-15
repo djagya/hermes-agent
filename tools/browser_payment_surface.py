@@ -1029,15 +1029,18 @@ async def _documents(sup: Any) -> tuple:
         raise SurfaceRefused("supervised browser required")
     child_sessions: dict = {}
     tree = await sup._payment_tree(page_sid, child_sessions)
-    from tools.browser_payment_done import card_frame_ids, top_document
-    from tools.browser_supervisor_payment_admission import wrapper_frames
+    from agent.vault_payment_policy import WRAPPER_ORIGINS
+    from tools.browser_payment_done import card_frame_ids, top_document, wrapper_documents
 
-    # The payment's card documents (claimed by this supervisor), the reviewed checkout frames holding them (Kustom
+    # The payment's card documents (claimed by this supervisor), the reviewed checkout frames recorded with them (Kustom
     # Checkout: its order total and Pay), then, since under the slot lock agent CDP cannot click anything, the
     # payment tab's own top document (merchant page, 3-D Secure redirect) unless it is a card frame.
     frames = card_frame_ids(sup)
-    # (frame id, session, loader) of each reviewed checkout frame: what the total gate reads and the press fence checks
-    checkout = tuple((r[0], child_sessions.get(r[0], page_sid), r[1]) for r in wrapper_frames(tree, frames))
+    # (frame id, session, loader) of each reviewed checkout frame still in the tree, with the loader recorded at the
+    # claim (a frame that loaded again fails the total read and the press fence); they stay after the card frames go
+    recorded = wrapper_documents(sup)
+    checkout = tuple((r[0], child_sessions.get(r[0], page_sid), loader) for r in tree
+                     for fid, loader in recorded if r[0] == fid and r[3] in WRAPPER_ORIGINS and r[4])
     pages = {c[0] for c in checkout}
     # (frame id, session, document key = frame id + loader, loader, a page-like document with the long listing?)
     docs = [(f[0], child_sessions.get(f[0], page_sid), f"{f[0]}|{f[1]}", f[1], f is tree[0] or f[0] in pages)

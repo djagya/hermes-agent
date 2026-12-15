@@ -419,3 +419,49 @@ def test_a_wrapper_of_another_provider_is_no_provider_site_of_the_payment():
         payment = done._PAYMENTS[sup]["PAGE"]
         done._PAYMENTS[sup]["PAGE"] = dataclasses.replace(payment, receiving=frozenset({DATATRANS}))
     assert _provider_site(sup, KUSTOM + "/hpp") is False  # Kustom wraps Stripe, which this payment did not use
+
+
+# ---------------------------------------------- the checkout script removes its card frames after the card was taken
+
+def _card_frames_gone(sup):
+    """The checkout script removed its card iframes after tokenization: the tree holds the page and the wrapper only."""
+    sup.tree = sup.listed = sup.tree[:2]
+
+    async def payment_tree(sid, child_sessions):
+        child_sessions.update(WRAP="S-wrap")
+        return sup.tree
+
+    sup._payment_tree = payment_tree
+    return sup
+
+
+def test_pay_in_the_checkout_frame_stays_listed_and_pressable_once_the_card_frames_are_gone():
+    sup = _card_frames_gone(_wrapped())
+    assert "Pay order" in {c["text"] for c in surface.payment_controls(sup)["controls"]}
+    assert surface.payment_click(sup, _pay_order(sup))["success"] is True and len(_presses(sup)) == 1
+
+
+def test_a_top_page_pay_is_refused_when_the_checkout_frame_shows_another_total_after_the_card_frames_are_gone():
+    sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN})
+    ref = _top_pay(sup)
+    _card_frames_gone(sup)
+    other = {**MATCHED_PIN, "state": "ambiguous", "labelled": [12000]}
+    base = sup.on
+    sup.on = lambda m, p, s: ({"result": {"type": "object", "value": other}}
+                              if m == "Runtime.evaluate" and p.get("returnByValue")
+                              and p["expression"].endswith(".pin()") and s == "S-wrap" else base(m, p, s))
+    out = surface.payment_click(sup, ref)
+    assert out["error_type"] == "payment_total_changed" and not _presses(sup)
+    assert ("WRAP", "S-wrap") in {(c[1]["frameId"], c[2]) for c in _total_reads(sup)}
+
+
+def test_a_returned_checkout_with_the_card_frames_gone_still_offers_the_press_only_card():
+    sup = _card_frames_gone(_past_the_card_step(_wrapped()))
+    assert _press_page(sup) is not None and not _presses(sup)
+
+
+def test_a_checkout_frame_that_loaded_again_since_the_claim_presses_nothing_once_the_card_frames_are_gone():
+    sup = _card_frames_gone(_wrapped())
+    ref = _pay_order(sup)
+    sup.tree = sup.listed = (sup.tree[0], ("WRAP", "LW2", *sup.tree[1][2:]))  # a new document since the claim
+    assert surface.payment_click(sup, ref)["success"] is False and not _presses(sup)
