@@ -627,7 +627,7 @@ def test_detected_order_in_returned_lock_never_leads_to_close_and_refill(env):
     out, card = flow.card_fill(past=True)
     assert card is None and ret.RETURNED_REFILL not in out["error"], out
     closed = flow.close()
-    assert closed["lock_released"] is True and closed["note"] == done._CLOSE_DONE[True], closed
+    assert closed["lock_released"] is True and closed["note"] == ret.RETURNED_CLOSED_ASKED, closed  # r2 fix 1
     _reopen(flow)
     out, card = flow.card_fill("decline")
     assert out["error_type"] == "payment_declined" and DETECTED in card and "order wording" not in card, card
@@ -669,7 +669,8 @@ def test_never_returned_total_changed_keeps_base_text(env):
 
 def test_unconfirmed_press_after_return_asks_the_user_not_refill(env):
     """D-0984 a ("984 - a"): after a return Sera pressed Pay (the fresh approval) and the confirmation did not come:
-    payment_done not reached answers "ask the user", and payment_close the base note, never close and fill again.
+    payment_done not reached answers "ask the user", and payment_close says to open the checkout again only if he says
+    the order did not go through (r2 fix 1; the base note told her never to pay again, whatever he said).
     If he then says it did not go through and she opens the checkout again, her next card still says it came back
     and that she pressed Pay once."""
     flow = _returned(env)
@@ -677,7 +678,7 @@ def test_unconfirmed_press_after_return_asks_the_user_not_refill(env):
     out = json.loads(vault_tool._payment_done_action(flow.task, ""))
     assert out["error"] == done._NOT_REACHED + done._NOT_REACHED_ASK and ret.RETURNED_REFILL not in out["error"], out
     closed = flow.close()
-    assert closed["lock_released"] is True and closed["note"] == done._CLOSE_DONE[True], closed
+    assert closed["lock_released"] is True and closed["note"] == ret.RETURNED_CLOSED_ASKED, closed  # r2 fix 1
     _reopen(flow)
     out, card = flow.card_fill("decline")
     assert out["error_type"] == "payment_declined" and "came back to Sera" in card and PRESSED % "1 time" in card, card
@@ -703,14 +704,15 @@ NEW_CHECKOUT = "<b>This is a new checkout; Hermes did not see the page Sera pres
 
 def test_card_after_reopen_does_not_reassure_about_fresh_checkout(env):
     """Opus r10 Low 1: after payment_close and the checkout again the page read is of a new page, so its "no order
-    wording" is no comfort: the card says so instead. Inside the returned lock it is still the page read. The
+    wording" is no comfort: the card says so beside it (r2 fix 4). Inside the returned lock it is still the page read. The
     detected-order line stands alone (no "only advises" after it)."""
     flow = _returned(env, pressed=True, shows=SHIPPING)
     assert flow.card_fill(past=True)[1] is None
     assert flow.close()["lock_released"] is True
     _reopen(flow)
     out, card = flow.card_fill()
-    assert out["success"] is True and NEW_CHECKOUT in card and "No order wording" not in card, card
+    assert out["success"] is True and NEW_CHECKOUT in card, card  # r2 fix 4: said beside the page read, whatever it saw
+    assert "<b>No order wording seen on the checked page.</b>" in card
     assert "came back to Sera" in card and PRESSED % "1 time" in card
     out, card = _returned(env).card_fill()
     assert "<b>No order wording seen on the checked page.</b>" in card and "new checkout" not in card
@@ -719,7 +721,7 @@ def test_card_after_reopen_does_not_reassure_about_fresh_checkout(env):
     assert flow.close()["lock_released"] is True
     _reopen(flow)
     card = flow.card_fill("decline")[1]
-    assert DETECTED in card and "only advises" not in card and "new checkout" not in card, card
+    assert DETECTED in card and "only advises" not in card and NEW_CHECKOUT in card, card
 
 
 def test_no_press_only_card_after_detected_order(env):
@@ -1251,10 +1253,10 @@ def test_a_new_checkouts_lock_stays_returned_until_the_owners_own_tap_on_its_car
 
     def refused():
         listed = flow.act()
-        assert listed["returned"] is True and listed["next"] == ret.RETURNED_NEXT, listed
+        assert listed["returned"] is True and listed["next"] == ret.RETURNED_NEW, listed  # r2 fix 3
         for owner_go in (False, True):
             out = flow.press("Weiter", owner_go=owner_go)
-            assert out["error_type"] == surface.GO_REQUIRED and "fill the card again" in out["error"], out
+            assert out["error_type"] == surface.GO_REQUIRED and ret.RETURNED_NEW in out["error"], out
         assert len(flow.presses()) == 1, "the first checkout's Buy press only"
 
     refused()
@@ -1292,8 +1294,8 @@ def test_the_lock_taken_back_never_hands_the_checkout_to_the_owner():
     """D-0961, D-2320 c: where the checkout that came back cannot go on, its texts never leave a step to the owner:
     they send Sera to payment_close and a new checkout (after asking him whether the order went through, when an
     order was detected or she pressed Pay since the return)."""
-    for text in (ret.RETURNED_NEXT, ret.RETURNED_FILL_ONLY, ret.RETURNED_ASKED, ret.RETURNED_REFILL,
-                 ret.RETURNED_CLOSED, prompt.RETURNED_NO_GO):
+    for text in (ret.RETURNED_NEXT, ret.RETURNED_NEW, ret.RETURNED_FILL_ONLY, ret.RETURNED_ASKED, ret.RETURNED_REFILL,
+                 ret.RETURNED_CLOSED, ret.RETURNED_CLOSED_ASKED, prompt.RETURNED_NO_GO):
         assert not _HAND_OVER.search(text), text
     for text in (ret.RETURNED_FILL_ONLY, ret.RETURNED_ASKED):
         assert "payment_close" in text and "open the checkout again" in text and "ordinary purchase" in text, text
@@ -1367,14 +1369,75 @@ def test_a_new_checkouts_card_confirms_he_has_not_paid_and_leaves_pay_to_his_go(
     """D-0942 a, D-2320 c: a new checkout's fill-only card leads with "Approve confirms you have not already paid this
     purchase" and leaves Pay to his go in chat, as on any purchase; its fill + Pay card reads as the returned one."""
     monkeypatch.setattr(prompt, "payment_pay_once_enabled", lambda: True)
-    for state, line in prompt.RETURNED_LINES.items():
+    for state, line in prompt.RETURNED_LINES.items():  # r2 fix 4: the new-checkout statement stands beside every read
         card, facts = _card(state, cart=False, new_checkout=True)
         assert "<b>Approve confirms you have not already paid this purchase. Sera fills the card only" in card, card
         assert GO_IN_CHAT in card and f"<b>{line}</b>" in card and "covers no press" not in card
-        assert "One tap covers one fill only: pressing Pay needs your go in chat." in card
+        assert f"<b>{prompt.NEW_CHECKOUT_LINE}</b>" in card and prompt.NEW_CHECKOUT_LINE not in _card(state, cart=False)[0]
+        assert ("One tap covers one fill only: pressing Pay needs your go in chat, given after this card and for this "
+                "checkout (a go for the earlier checkout does not count).") in card  # r2 fix 5
+        assert "a go for the earlier checkout" not in _card(state, cart=False)[0]
         assert prompt.approved_toast(facts) == "Approved: Sera fills the card. Pay needs your go in chat."
         assert prompt.PaymentPromptFacts.from_dict(facts.to_dict()) == facts
-    card, facts = _card("new", new_checkout=True)
+    card, facts = _card("not_seen", new_checkout=True)
     assert prompt.scope_line(facts) == APPROVE and prompt.approve_label(facts) == "Approve: fill + Pay"
     with pytest.raises(prompt.FactsInvalid):
         _card("", new_checkout=True)
+
+
+# r2 review Lows (fix 1, 3, 4, 5), each on the unit that owns the text.
+@pytest.mark.parametrize("seen, note", [
+    ({}, "RETURNED_CLOSED"), ({"pay_at": ("frame", 1.0)}, "RETURNED_CLOSED_ASKED"),
+    ({"paid": True}, "RETURNED_CLOSED_ASKED"), ({"ordered": True}, "RETURNED_CLOSED_ASKED")])
+def test_payment_close_after_a_return_names_the_checkout_again_and_asks_first_once_pay_was_pressed(records, seen, note):
+    """D-0984 a, r2 fix 1: closing a lock that came back says to open the checkout again; once Sera pressed Pay since the
+    take back or an order was detected, it says to do so only if the owner said the order did not go through, never
+    "do not pay again" whatever he says (the base note). A lock that never came back keeps the base note."""
+    sup, gen = _Sup("t-close"), surface._LockGen(known=True)
+    assert ret.close_note(sup) == "", "no record: the base note"
+    gen.returned = True
+    for name, value in seen.items():
+        setattr(gen, name, value)
+    _held(sup, gen)
+    text = ret.close_note(sup)
+    assert text == getattr(ret, note)
+    assert "open the checkout again" in text.lower() and "approval card" in text and "do not pay again" not in text.lower()
+    assert ("if the owner" in text.lower() or "until the owner" in text.lower()) is (note == "RETURNED_CLOSED_ASKED")
+    gen.returned = False
+    assert ret.close_note(sup) == "", "a lock that never came back"
+
+
+def test_a_carried_locks_text_is_a_new_checkouts_not_a_connections_return():
+    """r2 fix 3: before his tap a new checkout's lock says so: an earlier payment came back, this is a new checkout,
+    fill, his tap on its card makes it ordinary. The "new browser connection" text is for the lock that came back."""
+    new, came = ret.RETURNED_NEW, ret.RETURNED_NEXT
+    assert "new checkout" in new and "ordinary purchase" in new and "new browser connection" not in new
+    assert "new browser connection" in came and "ordinary purchase" not in came
+    gen = surface._LockGen(known=True)
+    gen.returned = True
+    assert ret.pending(gen, None) == came
+    gen.carried = True
+    assert ret.pending(gen, None) == new
+
+
+@pytest.mark.parametrize("state", ["seen", "not_seen", "unread", "ordered"])
+def test_a_new_checkouts_card_says_so_beside_every_page_read(monkeypatch, state):
+    """r2 fix 4: the new-checkout statement depends on ``new_checkout`` alone (it was said only for a "new" read);
+    the page read's line stands beside it, and a card of the checkout taken back does not say it."""
+    monkeypatch.setattr(prompt, "payment_pay_once_enabled", lambda: True)
+    said = "<b>This is a new checkout; Hermes did not see the page Sera pressed Pay on.</b>"
+    card, _facts = _card(state, new_checkout=True)
+    assert said in card and f"<b>{prompt.RETURNED_LINES[state]}</b>" in card, card
+    assert "new checkout" not in _card(state)[0]
+    with pytest.raises(prompt.FactsInvalid):
+        _card("new")
+
+
+def test_his_go_for_pay_counts_only_when_given_after_the_new_checkouts_card():
+    """r2 fix 5, text only: a go he gave in chat for the earlier checkout (before its unconfirmed Buy) must not be
+    reused as owner_go on the new one: its fill-only card and the go-required text Sera gets say the go comes after
+    the card, for this checkout."""
+    card, _facts = _card("seen", cart=False, new_checkout=True)
+    assert "your go in chat, given after this card and for this checkout (a go for the earlier checkout does not count)" in card
+    assert "given after this checkout's card (a go for an earlier checkout does not count)" in surface._GO_REQUIRED_TEXT
+    assert "given after that card" in ret.RETURNED_NEW

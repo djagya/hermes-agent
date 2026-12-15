@@ -1413,8 +1413,9 @@ _GO_REQUIRED_TEXT = (
     "Hermes holds no approved total for Pay in this payment lock, so nothing was pressed. Either the card was fill-only "
     "(no stated total, or the page check did not match it), Pay-once approvals are switched off "
     "(vault.payment_pay_once), or this lock's approval is not known to this Hermes process (after a restart or a "
-    "replaced browser connection). Ask the owner (Danil) in chat; only after his explicit go for this purchase call "
-    "payment_click again with owner_go true.")
+    "replaced browser connection). Ask the owner (Danil) in chat; only after his explicit go for this purchase, "
+    "given after this checkout's card (a go for an earlier checkout does not count), call payment_click again with "
+    "owner_go true.")
 _TOTAL_UNBOUND_TEXT = (
     "The owner's card covered one Pay press, but Hermes could not bind its approved total to this payment lock, so it "
     "cannot check the total before the press. Nothing was pressed, and owner_go does not change this. Stop and tell "

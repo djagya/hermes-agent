@@ -69,10 +69,11 @@ TYPED_APPROVE_HELD = ("A card payment is waiting: only the owner's Approve butto
 RETURNED_LINES = {
     "seen": "Order wording seen on the checked page.",
     "not_seen": "No order wording seen on the checked page.",
-    "new": "This is a new checkout; Hermes did not see the page Sera pressed Pay on.",
     "unread": "Hermes could not check the page for order wording.",
     "ordered": "Sera detected an order in this payment before; check your e-mail or bank.",
 }
+# D-2320 c: the card of a new checkout (whatever the page read saw): the page Sera pressed Pay on was not read
+NEW_CHECKOUT_LINE = "This is a new checkout; Hermes did not see the page Sera pressed Pay on."
 RETURNED_CONFIRMS = "Approve confirms you have not already paid this purchase."
 RETURNED_NO_GO = (", and after a return your go in chat covers no press on this checkout (where the page shows no "
                   "total, Sera opens a new checkout, whose card you answer again)")  # D-2156 b, D-2320 c
@@ -244,7 +245,7 @@ class PaymentPromptFacts:
             raise FactsInvalid("supplied fields must be holder_name or billing_postal_code")
         object.__setattr__(self, "supplied_fields", tuple(n for n in SUPPLIED_FIELD_NAMES if n in supplied))
         if self.returned not in ("", *RETURNED_LINES):
-            raise FactsInvalid("returned must be empty, seen, not_seen, new, unread or ordered")
+            raise FactsInvalid("returned must be empty, seen, not_seen, unread or ordered")
         if self.pay_presses is not None and not (type(self.pay_presses) is int
                                                  and 0 <= self.pay_presses <= 999):
             raise FactsInvalid("pay_presses must be None or a small count")
@@ -423,6 +424,7 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
     lines += [bold(esc(scope_line(facts))), ""]
     if facts.returned:
         lines += ["This payment came back to Sera (you returned its tab, or her browser connection was replaced). "
+                  + (bold(NEW_CHECKOUT_LINE) + " " if facts.new_checkout else "")
                   + bold(RETURNED_LINES[facts.returned])
                   + ("" if facts.returned == "ordered" else
                      " This check only advises: Hermes cannot tell whether you already paid."), ""]
@@ -449,7 +451,10 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
         lines.append(f"Total (stated by Sera): {bold(esc(facts.cart.total + ' ' + facts.cart.currency))}")
         where = f" Checked on {esc(facts.page_match.where)}." if facts.page_match.where else ""
         lines.append(esc(PAGE_MATCH_LINES[facts.page_match.state]) + where)
-    go = "a new card that covers it" if _strict(facts) else "your go in chat"
+    go = ("a new card that covers it" if _strict(facts) else
+          # D-2320 c: a go he gave for the checkout that came back does not count on the new one
+          "your go in chat, given after this card and for this checkout (a go for the earlier checkout does not count)"
+          if facts.new_checkout else "your go in chat")
     covers = (f"One tap covers {'' if facts.press_only else 'one fill and '}one purchase at this checkout (Sera presses "
               "through its steps); any other payment needs a new approval."
               if pays_once(facts) else

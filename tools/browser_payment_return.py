@@ -83,6 +83,13 @@ RETURNED_NEXT = (
     "has not already paid; his Approve covers the presses this checkout needs (when the card page shows no "
     "total it covers only the fill: payment_controls' next then says how to go on). If the page shows an order "
     "confirmation, call payment_done instead; a fill this page cannot take says how to go on.")
+RETURNED_NEW = (  # D-2320 c: a new checkout whose lock carries the earlier payment's return until his tap on its card
+    "This is a new checkout after an earlier payment of this task came back to Hermes. Until the owner approves this "
+    "checkout's own card no press goes out (owner_go does not count): fill the card with the current cart (on a page "
+    "past the card step the same call asks him only to approve the Pay press). Its card says what the page shows and "
+    "asks him to confirm he has not already paid; his Approve makes this an ordinary purchase (steps and Pay as on any "
+    "other; a go he gives in chat for Pay counts only when given after that card). If the page shows an order "
+    "confirmation, call payment_done instead.")
 # D-2320 c: the way on from a checkout that came back and cannot go on: a new checkout, whose card his tap answers
 _NEW_CHECKOUT = ("call browser_vault payment_close (it closes the payment tab and ends the lock), open the checkout "
                  "again and fill once more: on that new checkout his Approve on the card makes it an ordinary "
@@ -105,6 +112,10 @@ RETURNED_REFILL = (  # the one way out of a returned lock on a page that takes n
     "happens a second time, stop and tell the user.")
 RETURNED_CLOSED = ("The payment tab was closed without a confirmation. Open the checkout again and fill: its approval "
                    "card tells the owner that this payment came back and how often you pressed Pay, and he decides.")
+RETURNED_CLOSED_ASKED = (  # D-0984 a: closed after an order was detected or Pay was pressed: the owner's answer decides
+    "The payment tab was closed without a confirmation, but an order may already have gone through in this payment. "
+    "Do not buy again until the owner (Danil) has said in chat that it did not (ask him if you have not). Then open "
+    "the checkout again and fill: its approval card names your Pay presses and he decides.")
 LOCK_MOVING = (
     "Nothing was read, written or pressed: the owner has this payment's tab, or it is moving to a new browser "
     "connection of this task (he returned it, or the connection was replaced). Retry this call: once the tab is back, "
@@ -185,7 +196,7 @@ def came_back(task_id: str) -> str:
         if held is None:
             return ""
         return "Nothing was written or pressed. " + (fill_only_next(held) if held.approved is surface.FILL_ONLY
-                                                     else RETURNED_NEXT)
+                                                     else _next(held))
 
 
 def _adopted(result: Any, tab: str) -> Optional[frozenset]:
@@ -317,6 +328,14 @@ def way_on(sup: Any) -> str:
         return RETURNED_FILL_ONLY if gen.approved is surface.FILL_ONLY else RETURNED_REFILL
 
 
+def close_note(sup: Any) -> str:
+    """payment_close's note when ``sup``'s lock came back or carries the return: ``RETURNED_CLOSED``, or
+    ``RETURNED_CLOSED_ASKED`` once the owner is asked (D-0984 a); "" for a lock that never came back."""
+    with surface._LOCK:
+        gen = _record(sup)
+        return "" if gen is None else RETURNED_CLOSED_ASKED if _asked(gen) else RETURNED_CLOSED
+
+
 def way_out(sup: Any, stop: str) -> str:
     """``stop``, payment_done for an order confirmation or a bank step, and :func:`way_on`; "" when that is ""."""
     nxt = way_on(sup)
@@ -336,13 +355,19 @@ def void(sup: Any) -> None:
             gen.approved = None
 
 
+def _next(gen: Any) -> str:
+    """What a returned record with no approval bound tells Sera: ``RETURNED_NEW`` on a new checkout's lock (it only
+    carries the return, D-2320 c), else ``RETURNED_NEXT`` (the lock came back)."""
+    return RETURNED_NEW if gen.carried else RETURNED_NEXT
+
+
 def pending(gen: Any, approved: Any) -> str:
     """What a returned record ``gen`` still needs before any press, as text, given the approval a press was admitted
-    with: ``RETURNED_NEXT`` while none is bound, ``fill_only_next`` after a fill-only one (owner_go counts for
-    neither), else "" (also a record never returned)."""
+    with: ``_next`` while none is bound, ``fill_only_next`` after a fill-only one (owner_go counts for neither), else
+    "" (also a record never returned)."""
     if not gen.returned:
         return ""
-    return RETURNED_NEXT if approved is None else fill_only_next(gen) if approved is surface.FILL_ONLY else ""
+    return _next(gen) if approved is None else fill_only_next(gen) if approved is surface.FILL_ONLY else ""
 
 
 def report(sup: Any) -> dict:
@@ -368,15 +393,14 @@ def observe(sup: Any) -> dict:
     """Before a card fill's approval card is built (tool thread): the card's facts of a return
     (``PaymentPromptFacts.returned`` and ``pay_presses``), ``{}`` when neither ``sup`` nor its task has a returned one.
     ``returned``: the one bounded, value-free read of the payment tab's top document (only booleans leave the page):
-    ``"seen"`` (order wording), ``"not_seen"``, ``"new"`` (none seen, on a new checkout), or ``"unread"`` (failed or
-    timed out; not read again); ``"ordered"``,
+    ``"seen"`` (order wording), ``"not_seen"``, or ``"unread"`` (failed or timed out; not read again); ``"ordered"``,
     unread, once an order was detected in this payment (a fresh checkout would read as none).
     ``pay_presses``: Sera's Pay-like presses in this lock (None: unknown). ``new_checkout`` (D-2320 c): the fill is not
     on the lock taken back (none is held, or the held one only carries the return), so his tap on its card makes the
     lock an ordinary one (:func:`answered`). For the card only."""
     with surface._LOCK:
         gen = _record(sup)
-        # a new checkout after payment_close: its page is not the one Sera pressed Pay on
+        # a new checkout after payment_close (its page is not the one Sera pressed Pay on): the card says so
         fresh = gen is None or gen.carried
         gen = gen or _RETURNED.get(getattr(sup, "task_id", None))
         if gen is None:
@@ -389,7 +413,7 @@ def observe(sup: Any) -> dict:
     except Exception as exc:  # health: allow BLE001 -- unread: the card says it could not check (the type only)
         logger.info("payment return: page not read for the approval card (%s)", type(exc).__name__)
         scan = None
-    state = "unread" if scan is None else "seen" if scan["order"] else "new" if fresh else "not_seen"
+    state = "unread" if scan is None else "seen" if scan["order"] else "not_seen"
     return {"returned": state, "pay_presses": presses, "new_checkout": fresh}
 
 

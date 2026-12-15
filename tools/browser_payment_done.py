@@ -1157,7 +1157,7 @@ def payment_close(supervisor: Any) -> dict:
     tab is opened first only when the browser would otherwise be left without one. ``pressed_in_lock``: whether a
     payment_click of this Hermes process started a press during this lock (not whether that press was Pay); null
     when this process did not hold the lock since it started, so it cannot know (see ``admit_close``)."""
-    from tools.browser_payment_return import RETURNED_CLOSED, way_on
+    from tools.browser_payment_return import close_note
     from tools.browser_payment_surface import _FENCE_WAIT_S, _claim_lock, admit_close, end_close
 
     loop = getattr(supervisor, "_loop", None)
@@ -1179,9 +1179,9 @@ def payment_close(supervisor: Any) -> dict:
         if not admitted:  # dlz (Opus r2): never close the tab under a payment_click still on the wire
             return _refusal("payment_close_busy", _CLOSE_BUSY, closed_tabs=0, lock_released=False)
         try:
-            refill = bool(way_on(supervisor))  # D-0961, D-2320 c: a new checkout next; read before the close ends it
+            closed = close_note(supervisor)  # D-0961, D-0984 a, D-2320 c: read before the close ends the record
             out = {**_close_admitted(supervisor, loop, release, pressed), "pressed_in_lock": pressed}
-            return {**out, "note": RETURNED_CLOSED} if refill and out.get("note") == _CLOSE_DONE[pressed] else out
+            return {**out, "note": closed} if closed and out.get("note") == _CLOSE_DONE[pressed] else out
         finally:
             end_close()
     finally:
