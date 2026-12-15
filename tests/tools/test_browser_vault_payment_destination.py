@@ -950,60 +950,6 @@ def test_discovery_admits_the_exposed_unreviewed_form_and_pins_the_rest():
     assert "doc-ad" in page.released and "doc-top" not in page.released
 
 
-KUSTOM = "https://js.live.kustom.co"
-# Captured 2026-12-14 on a live merchant checkout (paths synthetic): the Kustom Checkout frame and its fullscreen
-# sibling on the merchant page, Stripe's card element inside the checkout frame. The checkout frame shows the total.
-_KUSTOM_PAGE = (("top", "L0", MERCHANT + "/checkout", MERCHANT, ""),
-                ("k", "L1", KUSTOM + "/kco/checkout", KUSTOM, "top"),
-                ("kf", "L2", KUSTOM + "/kco/fullscreen", KUSTOM, "top"),
-                ("s", "L3", STRIPE + "/v3/elements-inner-card.html", STRIPE, "k"))
-_STRIPE_CARD = [_desc(0, "cc-number"), _desc(1, "cc-exp"), _desc(2, "cc-csc")]
-
-
-class _WrappedPage(_DiscoveryPage):
-    """``_DiscoveryPage`` whose amount witnesses read ``pins`` per frame (none: nothing on the page)."""
-
-    def __init__(self, *args, pins, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.pins = pins
-
-    async def _cdp(self, method, params=None, session_id=None, timeout=None):
-        if method == "Runtime.callFunctionOn" and "pin()" in params["functionDeclaration"]:
-            labelled = self.pins.get(params["objectId"][2:], [])
-            return {"result": {"result": {"value": {"state": "matched" if labelled == [2266] else "not_found",
-                                                    "labelled": labelled, "stated": len(labelled),
-                                                    "unclear": False}}}}
-        return await super()._cdp(method, params, session_id, timeout)
-
-
-@pytest.mark.parametrize("pins, match", [
-    ({"k": [2266]}, ("matched", "the merchant page and the checkout frame")),  # the total only in the Kustom frame
-    ({"top": [2266], "k": [2266]}, ("matched", "the merchant page and the checkout frame")),
-    ({"top": [2266], "k": [2500]}, ("ambiguous", "the merchant page and the checkout frame")),  # disagree: no Pay
-])
-def test_a_wrapped_stripe_card_fills_in_stripe_and_the_total_is_read_in_the_checkout_frame(pins, match):
-    """The reviewed pass admits Stripe's card frame inside the Kustom frame and fills it there. The Kustom frames
-    get no inspect closure (their card-like inputs are never read), and the Kustom frame holding the card frame is
-    an amount witness beside the merchant page: its total is what Pay is gated on."""
-    page = _WrappedPage(_KUSTOM_PAGE, exposed={"k", "kf", "s"}, pins=pins,
-                        controls={"s": _STRIPE_CARD, "k": _STRIPE_CARD, "kf": _STRIPE_CARD})
-    i = asyncio.run(page._inspect_payment("", (), (STRIPE,), cart=(2266, "EUR")))
-    assert [(d.frame_id, d.origin) for d in i.documents] == [("s", STRIPE)]
-    assert [fid for kind, fid, _ in page.evaluated if kind == "doc"] == ["top", "s"]
-    assert [fid for kind, fid, _ in page.evaluated if kind == "w"] == ["top", "k"]
-    assert i.page_match == match and i.merchant_match == match[0]
-    assert "k" in i.frame_owners["top"][1][0] and "s" in i.frame_owners["k"][1][0]  # the chain stays pinned
-
-
-def test_stripe_under_an_unreviewed_wrapper_still_refuses_the_inspection():
-    tree = tuple((f, l, u.replace(KUSTOM, "https://wrapper.example"), o.replace(KUSTOM, "https://wrapper.example"), p)
-                 for f, l, u, o, p in _KUSTOM_PAGE)
-    page = _WrappedPage(tree, exposed={"k", "kf", "s"}, pins={}, controls={"s": _STRIPE_CARD})
-    with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
-        asyncio.run(page._inspect_payment("", (), (STRIPE,), cart=(2266, "EUR")))
-    assert not [fid for kind, fid, _ in page.evaluated if fid == "s"]
-
-
 def test_discovery_chooses_by_the_strict_rule_first_so_a_clipped_copy_stays_out():
     """r8 (Opus P2-1): a same-origin copy the strict rule skips but the shown rule passes (clipped away in a collapsed
     accordion, or under an overlay). The strict pass finds the form, so the copy is no candidate, as before 11-15. Only

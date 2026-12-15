@@ -1,0 +1,235 @@
+"""Reviewed checkout wrappers (Kustom Checkout around Stripe's card elements): frame admission, the fill's
+inspection and total witness, and the Pay press inside the checkout frame under the payment lock. Fake CDP only,
+synthetic data; the frame tree as captured 2026-12-14 on a live merchant checkout."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from agent.vault_payment_policy import PaymentPolicyError
+from tests.tools.test_browser_payment_surface import APPROVED, MATCHED_PIN, ROWS, FakeSup
+from tests.tools.test_browser_vault_payment_destination import _desc, _DiscoveryPage
+from tools import browser_payment_surface as surface
+from tools import browser_supervisor_payment as sp
+
+MERCHANT = "https://shop.example"
+STRIPE = "https://js.stripe.com"
+DATATRANS = "https://pay.datatrans.com"
+KUSTOM = "https://js.live.kustom.co"
+WRAPPER = "https://wrapper.example"
+
+
+def _rows(*frames):
+    """(id, loader, url, origin, parent) rows under a merchant page "m"."""
+    return {r[0]: r for r in (("m", "", MERCHANT + "/checkout", MERCHANT, ""), *frames)}
+
+
+@pytest.fixture(autouse=True)
+def _unmanaged(monkeypatch):
+    monkeypatch.setattr(surface, "_managed", lambda: False)  # as test_browser_payment_surface's fakes run
+    monkeypatch.setattr(surface, "_SETTLE_S", 0.02)
+
+
+def _presses(sup):
+    return [c for c in sup.sent("Input.dispatchMouseEvent") if c[1]["type"] == "mousePressed"]
+
+
+def _total_reads(sup):
+    return [c for c in sup.sent("Page.createIsolatedWorld") if c[1]["worldName"] == "hermes-payment-total"]
+
+
+# ---------------------------------------------- admission
+
+# Captured 2026-12-14 on a live merchant checkout: the merchant page holds the Kustom Checkout frame
+# (id klarna-checkout-iframe) and a sibling klarna-fullscreen-iframe on the same origin; the Stripe frames sit
+# inside the checkout frame. Paths are synthetic.
+KUSTOM_TREE = (("k", "", KUSTOM + "/kco/checkout?klarna-checkout-iframe", KUSTOM, "m"),
+                ("kf", "", KUSTOM + "/kco/fullscreen?klarna-fullscreen-iframe", KUSTOM, "m"),
+                ("s", "", STRIPE + "/v3/elements-inner-card.html", STRIPE, "k"))
+
+
+@pytest.mark.parametrize("frames,target,expected", [
+    # The reviewed Stripe card frame inside the reviewed Kustom checkout frame is a fill candidate.
+    (KUSTOM_TREE, "s", True),
+    (KUSTOM_TREE + (("a", "", "about:blank", KUSTOM, "k"), ("s2", "", STRIPE + "/v3/x", STRIPE, "a")), "s2", True),
+    # The Kustom frames themselves are never fill targets.
+    (KUSTOM_TREE, "k", False),
+    (KUSTOM_TREE, "kf", False),
+    # The same Stripe frame under any other wrapper still refuses.
+    ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"), ("s", "", STRIPE + "/v3/x", STRIPE, "w")), "s", "raise"),
+    # A Kustom frame under a third unreviewed origin refuses its Stripe frame.
+    ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"), ("k", "", KUSTOM + "/kco", KUSTOM, "w"),
+      ("s", "", STRIPE + "/v3/x", STRIPE, "k")), "s", "raise"),
+    # Kustom wraps Stripe only: another reviewed provider's frame under it refuses.
+    ((("k", "", KUSTOM + "/kco", KUSTOM, "m"), ("d", "", DATATRANS + "/upp/x", DATATRANS, "k")), "d", "raise"),
+])
+def test_frame_admission_through_a_reviewed_wrapper(frames, target, expected):
+    rows = _rows(*frames)
+    if expected == "raise":
+        with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
+            sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS))
+    else:
+        assert sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS)) is expected
+
+
+def test_a_wrapper_frame_is_never_a_discovery_candidate():
+    """With owner-approved destinations on, the Kustom frame is still never inspected for card fields."""
+    rows = _rows(*KUSTOM_TREE)
+    assert sp._unreviewed_admitted(rows["k"], rows, MERCHANT, (STRIPE,)) is False
+    other = _rows(("w", "", WRAPPER + "/checkout", WRAPPER, "m"))
+    assert sp._unreviewed_admitted(other["w"], other, MERCHANT, (STRIPE,)) is True  # the rule it narrows
+
+
+def test_wrapper_frames_are_the_reviewed_wrappers_holding_the_card_frames():
+    rows = _rows(*KUSTOM_TREE, ("w", "", WRAPPER + "/x", WRAPPER, "m"), ("s3", "", STRIPE + "/v3/y", STRIPE, "w"))
+    tree = tuple(rows.values())
+    assert [r[0] for r in sp.wrapper_frames(tree, {"s"})] == ["k"]  # not the sibling fullscreen frame
+    assert sp.wrapper_frames(tree, {"s3"}) == []  # an unreviewed wrapper is no checkout frame
+    assert sp.wrapper_frames(tree, {"m"}) == []
+    hosted = (("k", "", KUSTOM + "/hpp", KUSTOM, ""), ("s", "", STRIPE + "/v3/x", STRIPE, "k"))
+    assert sp.wrapper_frames(hosted, {"s"}) == []  # a checkout on the wrapper's own top page: the top, not a frame
+
+
+# ---------------------------------------------- the fill's inspection over a fake CDP
+
+# Captured 2026-12-14 on a live merchant checkout (paths synthetic): the Kustom Checkout frame and its fullscreen
+# sibling on the merchant page, Stripe's card element inside the checkout frame. The checkout frame shows the total.
+_KUSTOM_PAGE = (("top", "L0", MERCHANT + "/checkout", MERCHANT, ""),
+                ("k", "L1", KUSTOM + "/kco/checkout", KUSTOM, "top"),
+                ("kf", "L2", KUSTOM + "/kco/fullscreen", KUSTOM, "top"),
+                ("s", "L3", STRIPE + "/v3/elements-inner-card.html", STRIPE, "k"))
+_STRIPE_CARD = [_desc(0, "cc-number"), _desc(1, "cc-exp"), _desc(2, "cc-csc")]
+
+
+class _WrappedPage(_DiscoveryPage):
+    """``_DiscoveryPage`` whose amount witnesses read ``pins`` per frame (none: nothing on the page)."""
+
+    def __init__(self, *args, pins, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.pins = pins
+
+    async def _cdp(self, method, params=None, session_id=None, timeout=None):
+        if method == "Runtime.callFunctionOn" and "pin()" in params["functionDeclaration"]:
+            labelled = self.pins.get(params["objectId"][2:], [])
+            return {"result": {"result": {"value": {"state": "matched" if labelled == [2266] else "not_found",
+                                                    "labelled": labelled, "stated": len(labelled),
+                                                    "unclear": False}}}}
+        return await super()._cdp(method, params, session_id, timeout)
+
+
+@pytest.mark.parametrize("pins, match", [
+    ({"k": [2266]}, ("matched", "the merchant page and the checkout frame")),  # the total only in the Kustom frame
+    ({"top": [2266], "k": [2266]}, ("matched", "the merchant page and the checkout frame")),
+    ({"top": [2266], "k": [2500]}, ("ambiguous", "the merchant page and the checkout frame")),  # disagree: no Pay
+])
+def test_a_wrapped_stripe_card_fills_in_stripe_and_the_total_is_read_in_the_checkout_frame(pins, match):
+    """The reviewed pass admits Stripe's card frame inside the Kustom frame and fills it there. The Kustom frames
+    get no inspect closure (their card-like inputs are never read), and the Kustom frame holding the card frame is
+    an amount witness beside the merchant page: its total is what Pay is gated on."""
+    page = _WrappedPage(_KUSTOM_PAGE, exposed={"k", "kf", "s"}, pins=pins,
+                        controls={"s": _STRIPE_CARD, "k": _STRIPE_CARD, "kf": _STRIPE_CARD})
+    i = asyncio.run(page._inspect_payment("", (), (STRIPE,), cart=(2266, "EUR")))
+    assert [(d.frame_id, d.origin) for d in i.documents] == [("s", STRIPE)]
+    assert [fid for kind, fid, _ in page.evaluated if kind == "doc"] == ["top", "s"]
+    assert [fid for kind, fid, _ in page.evaluated if kind == "w"] == ["top", "k"]
+    assert i.page_match == match and i.merchant_match == match[0]
+    assert "k" in i.frame_owners["top"][1][0] and "s" in i.frame_owners["k"][1][0]  # the chain stays pinned
+
+
+def test_stripe_under_an_unreviewed_wrapper_still_refuses_the_inspection():
+    tree = tuple((f, l, u.replace(KUSTOM, WRAPPER), o.replace(KUSTOM, WRAPPER), p)
+                 for f, l, u, o, p in _KUSTOM_PAGE)
+    page = _WrappedPage(tree, exposed={"k", "kf", "s"}, pins={}, controls={"s": _STRIPE_CARD})
+    with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
+        asyncio.run(page._inspect_payment("", (), (STRIPE,), cart=(2266, "EUR")))
+    assert not [fid for kind, fid, _ in page.evaluated if fid == "s"]
+
+
+# ---------------------------------------------- under the payment lock: the checkout frame's controls and its total
+
+NOT_FOUND_PIN = {"state": "not_found", "labelled": [], "stated": 0, "unclear": False}
+WRAP_ROWS = [{"i": 0, "role": "checkbox", "text": "I accept the terms", "disabled": False},
+             {"i": 1, "role": "button", "text": "Pay order", "disabled": False}]
+
+
+def _wrapped(wrapper=KUSTOM, pins=None):
+    """A claimed Stripe card fill inside a checkout frame on ``wrapper`` (captured 2026-12-14 on a live merchant
+    checkout: merchant page -> Kustom Checkout frame -> Stripe card frame); ``pins``: the amount reading per session."""
+    tree = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
+            ("WRAP", "LW", wrapper + "/kco", wrapper, "PAGE"),
+            ("CARD", "L1", STRIPE + "/v3/elements-inner-card.html", STRIPE, "WRAP"))
+    sup = FakeSup()
+    sup.tree = sup.listed = tree
+    pins = {"S-page": NOT_FOUND_PIN, "S-wrap": MATCHED_PIN} if pins is None else pins
+
+    async def payment_tree(sid, child_sessions):
+        child_sessions.update(WRAP="S-wrap", CARD="S-card")
+        return tree
+
+    def on(method, params, session):
+        if method == "Target.getTargets":
+            return {"targetInfos": [{"targetId": "PAGE", "type": "page"}, {"targetId": "WRAP", "type": "iframe"},
+                                    {"targetId": "CARD", "type": "iframe"}]}
+        if method == "Runtime.evaluate" and params.get("returnByValue") and params["expression"].endswith(".pin()"):
+            return {"result": {"type": "object", "value": pins.get(session)}}
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == surface._DESCRIBE:
+            return {"result": {"value": WRAP_ROWS if session == "S-wrap" else ROWS}}
+        return sup.default(method, params, session)
+
+    sup._payment_tree, sup.on = payment_tree, on
+    docs = (SimpleNamespace(frame_id="CARD", frame_session="S-card", origin=STRIPE),)
+    inspected = SimpleNamespace(documents=docs, page_session="S-page", page_id="PAGE", tree=tree,
+                                merchant_origin="https://shop.test",
+                                child_sessions={"WRAP": "S-wrap", "CARD": "S-card"})
+    assert surface.claim_payment_surface(sup, inspected) is None
+    surface.record_approved_total(sup, *APPROVED)
+    return sup
+
+
+def _pay_order(sup):
+    return next(c["ref"] for c in surface.payment_controls(sup)["controls"] if c["text"] == "Pay order")
+
+
+def test_the_controls_of_a_reviewed_checkout_frame_holding_the_card_are_listed():
+    sup = _wrapped()
+    out = surface.payment_controls(sup)
+    assert out["documents"] == 2 and {"I accept the terms", "Pay order"} <= {c["text"] for c in out["controls"]}
+    assert ("WRAP", "S-wrap") in [(c[1]["frameId"], c[2]) for c in sup.sent("Page.createIsolatedWorld")]
+    # A frame on any other origin above the card frame is no checkout frame: its controls are never listed.
+    assert surface.payment_controls(_wrapped(WRAPPER))["documents"] == 1
+
+
+@pytest.mark.parametrize("pins, admitted", [
+    ({"S-page": NOT_FOUND_PIN, "S-wrap": MATCHED_PIN}, True),  # the total only in the checkout frame
+    ({"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN}, True),
+    ({"S-page": NOT_FOUND_PIN, "S-wrap": NOT_FOUND_PIN}, False),  # no total anywhere
+    ({"S-page": MATCHED_PIN, "S-wrap": {**MATCHED_PIN, "state": "ambiguous", "labelled": [12000]}}, False),
+    ({"S-page": MATCHED_PIN, "S-wrap": None}, False),  # the checkout frame unreadable
+    ({"S-page": {**MATCHED_PIN, "unclear": True}, "S-wrap": MATCHED_PIN}, False),
+])
+def test_pay_in_a_reviewed_checkout_frame_is_gated_on_its_total(pins, admitted):
+    sup = _wrapped(pins=pins)
+    out = surface.payment_click(sup, _pay_order(sup))
+    assert {(c[1]["frameId"], c[2]) for c in _total_reads(sup)} == {("PAGE", "S-page"), ("WRAP", "S-wrap")}
+    if admitted:
+        assert out["success"] is True and len(_presses(sup)) == 1
+        return
+    assert out["error_type"] == "payment_total_changed" and not _presses(sup)
+
+
+def test_a_checkout_frame_that_changed_during_the_total_read_presses_nothing():
+    sup = _wrapped()
+    ref = _pay_order(sup)
+    base = sup.on
+
+    def on(method, params, session):
+        out = base(method, params, session)
+        if method == "Runtime.evaluate" and params.get("returnByValue") and session == "S-wrap":
+            sup.tree = (sup.tree[0], ("WRAP", "LW2", *sup.tree[1][2:]), sup.tree[2])  # the frame loaded again
+        return out
+
+    sup.on = on
+    assert surface.payment_click(sup, ref)["error_type"] == "payment_total_changed" and not _presses(sup)

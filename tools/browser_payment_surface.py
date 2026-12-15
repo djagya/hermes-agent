@@ -1030,7 +1030,7 @@ async def _documents(sup: Any) -> tuple:
     child_sessions: dict = {}
     tree = await sup._payment_tree(page_sid, child_sessions)
     from tools.browser_payment_done import card_frame_ids, top_document
-    from tools.browser_supervisor_payment import wrapper_frames
+    from tools.browser_supervisor_payment_admission import wrapper_frames
 
     # The payment's card documents (claimed by this supervisor), the reviewed checkout frames holding them (Kustom
     # Checkout: its order total and Pay), then, since under the slot lock agent CDP cannot click anything, the
@@ -1165,7 +1165,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
     from tools import browser_payment_detect as detect
     from tools import browser_payment_return as ret
     from tools.browser_payment_done import card_frame_ids
-    from tools.browser_supervisor_payment import wrapper_frames
+    from tools.browser_supervisor_payment_admission import wrapper_frames
 
     if gate.approved is UNBOUND:  # r4 C8: the card covered Pay but its total is not bound: never the owner_go path
         return _refusal(TOTAL_UNBOUND, _TOTAL_UNBOUND_TEXT)
