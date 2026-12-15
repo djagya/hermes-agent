@@ -115,8 +115,9 @@ RETURNED_NEW = (  # D-2320 c: a new checkout whose lock carries the earlier paym
     "confirmation, call payment_done instead.")
 # D-2320 c: the way on from a checkout that came back and cannot go on: a new checkout, whose card his tap answers
 _NEW_CHECKOUT = ("call browser_vault payment_close (it closes the payment tab and ends the lock), open the checkout "
-                 "again and fill once more: on that new checkout his Approve on the card makes it an ordinary "
-                 "purchase (steps and Pay as on any other).")
+                 "again, go on to the step where the card form shows (no lock is held then: take the steps with the "
+                 "browser tools as usual) and only then fill: on that new checkout his Approve on the card makes it an "
+                 "ordinary purchase (steps and Pay as on any other).")
 RETURNED_FILL_ONLY = (  # D-2156 b: after a fresh card that covered only the fill on the checkout taken back
     "This payment came back after a return, and the owner's fresh approval on this checkout covered only the card "
     "fill, not Pay. On the checkout that came back nothing goes out on owner_go (his go for this purchase in chat): "

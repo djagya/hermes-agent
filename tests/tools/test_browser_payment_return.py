@@ -1325,6 +1325,15 @@ def test_the_way_out_of_a_returned_lock_is_a_new_checkout_never_the_user():
     assert not re.search(r"second time|tell the user|stop", text, re.IGNORECASE), text
 
 
+@pytest.mark.parametrize("name", ["RETURNED_ASKED", "RETURNED_FILL_ONLY", "RETURNED_REFILL"])
+def test_every_way_to_a_new_checkout_reaches_the_card_form_before_it_fills(name):
+    """Final review 3 (M1): each text that sends Sera to a new checkout gives the order that works on a checkout whose
+    card form comes a step later (close, open again, take the steps with the browser tools, only then fill). Filling
+    on the first page of the new checkout meets "the card has to be entered by hand": a manual step for the owner."""
+    text = getattr(ret, name)
+    assert "card form shows" in text and "only then fill" in text and "fill once more" not in text, text
+
+
 def test_the_refill_order_works_on_a_checkout_that_shows_the_card_form_one_step_later(env):
     """(D-0961, D-2320 c): follow ``RETURNED_REFILL`` to the letter on a checkout whose first page after the close has
     no card form. Closing and filling on that first page again meets the same text (one order, never a second text
