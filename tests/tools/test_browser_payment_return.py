@@ -1324,11 +1324,13 @@ def test_the_way_out_of_a_returned_lock_is_a_new_checkout_never_the_user():
     assert not re.search(r"second time|tell the user|stop", text, re.IGNORECASE), text
 
 
-def test_the_second_refill_on_the_same_page_leads_to_the_cards_entry_step_never_to_the_owner(env):
-    """(D-0961, D-2320 c): a page with no card form and no total after a return: Sera closes and opens the checkout
-    again and meets the same page. The first answer sends her to close and open again; the second is not that text
-    again (no loop) and not a step for the owner: it sends her to the checkout's card-entry step, where the fill
-    shows him the card whose tap makes the new checkout an ordinary purchase."""
+def test_the_refill_order_works_on_a_checkout_that_shows_the_card_form_one_step_later(env):
+    """(D-0961, D-2320 c): follow ``RETURNED_REFILL`` to the letter on a checkout whose first page after the close has
+    no card form. Closing and filling on that first page again meets the same text (one order, never a second text
+    that forbids the close, the only thing that releases the lock); the order itself works: payment_close, open the
+    checkout again, take the step with the browser tools (no lock is held), reach the card form, fill: the card is
+    offered."""
+    assert "card form shows" in ret.RETURNED_REFILL and not hasattr(ret, "RETURNED_REFILL_AGAIN")
     flow = _returned(env, shows=SHIPPING)
     out, card = flow.card_fill(past=True)
     assert card is None and out["error"].endswith(ret.RETURNED_REFILL), out
@@ -1336,11 +1338,16 @@ def test_the_second_refill_on_the_same_page_leads_to_the_cards_entry_step_never_
     _reopen(flow)
     assert flow.card_fill(shows="not_found", commit=False)[0]["success"] is False  # claimed, nothing bound: it carries
     _page_is(flow, SHIPPING)  # the return; the checkout moved on to a page with no card form and no total
-    for _ in range(2):  # and every read of that lock after it
-        out, card = flow.card_fill(past=True)
-        assert card is None and out["error"].endswith(ret.RETURNED_REFILL_AGAIN), out
-    assert ret.RETURNED_REFILL_AGAIN != ret.RETURNED_REFILL and "card is entered" in ret.RETURNED_REFILL_AGAIN
-    assert not _HAND_OVER.search(ret.RETURNED_REFILL_AGAIN) and "tell the user" not in ret.RETURNED_REFILL_AGAIN
+    out, card = flow.card_fill(past=True)  # the second fill on that page: the same text, which still works
+    assert card is None and out["error"].endswith(ret.RETURNED_REFILL), out
+    assert flow.close()["lock_released"] is True
+    _reopen(flow)
+    _page_is(flow, SHIPPING)  # the checkout opens on its shipping page again
+    held = flow.act()  # no lock is held: the payment tools send her to the browser tools for the step
+    assert held["error_type"] == "payment_surface_none" and "use the browser tools as usual" in held["error"], held
+    _page_is(flow, CARD_STEP)  # she took the step there: the card form shows
+    out, card = flow.card_fill(shows="not_found")
+    assert card is not None and "came back to Sera" in card and out["success"] is True, (out, card)
 
 
 def _restart(monkeypatch):
@@ -1550,7 +1557,7 @@ def test_the_lock_taken_back_never_hands_the_checkout_to_the_owner():
     they send Sera to payment_close and a new checkout (after asking him whether the order went through, when an
     order was detected or she pressed Pay since the return)."""
     for text in (ret.RETURNED_NEXT, ret.RETURNED_NEW, ret.RETURNED_FILL_ONLY, ret.RETURNED_ASKED, ret.RETURNED_REFILL,
-                 ret.RETURNED_REFILL_AGAIN, ret.RETURNED_CLOSED, ret.RETURNED_CLOSED_ASKED, prompt.RETURNED_NO_GO):
+                 ret.RETURNED_CLOSED, ret.RETURNED_CLOSED_ASKED, prompt.RETURNED_NO_GO):
         assert not _HAND_OVER.search(text), text
     for text in (ret.RETURNED_FILL_ONLY, ret.RETURNED_ASKED):
         assert "payment_close" in text and "open the checkout again" in text and "ordinary purchase" in text, text

@@ -1747,7 +1747,7 @@ class _LockGen:
     press may have landed in it), when control already reported the slot locked, or when control's lock already
     held other tabs. Read and written under ``_LOCK``."""
 
-    __slots__ = ("admitted", "approved", "carried", "closes", "known", "merchant", "native_lost", "ordered", "owned",
+    __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "owned",
                  "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node", "pay_presses",
                  "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
 
@@ -1803,9 +1803,6 @@ class _LockGen:
         self.carried = False
         self.pay_presses = self.pay_before = 0
         self.ordered = False
-        # how often payment_close closed a lock of this returned payment up to this one (``close_note``): a page that
-        # takes no fill gets the close-and-open-again text only once (``way_on``)
-        self.closes = 0
 
 
 # supervisor -> its current lock (set by a claim that starts one, dropped when an unlock is proven)
