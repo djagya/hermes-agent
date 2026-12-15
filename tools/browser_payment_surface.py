@@ -1386,7 +1386,7 @@ def _book_press(sup: Any, gate: _Gate, checked: bool, pay_press: bool, progress:
             if checked:  # r4 C7: a press checked against this approval (not owner_go)
                 gen.admitted = True
             if pay_press:
-                gen.pay_presses += 1
+                gen.pay_presses, gen.pay_reserved = gen.pay_presses + 1, 0
                 gen.pay_at, gen.pay_base = (top, time.monotonic()), base
                 if (node and node[0] == top) or gen.pay_node is None:
                     gen.pay_node, gen.pay_caption = node, caption
@@ -1748,10 +1748,12 @@ class _LockGen:
 
     __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "owned",
                  "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node", "pay_presses",
-                 "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
+                 "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
+        # a Pay press the carry store already counts (``browser_payment_return.before_press``) but not yet booked
+        self.pay_reserved = 0
         # build C2: control's owning set at this record's confirmed claim (None: no confirmed claim yet), and a
         # process-local serial for the log (ids only)
         self.owned: Optional[frozenset] = None

@@ -1446,6 +1446,29 @@ def test_the_carry_is_written_before_the_last_check_so_a_slow_or_failed_write_ne
     assert json.loads(store.read_text(encoding="utf-8"))["tasks"][flow.task]["pay_presses"] == store_presses
 
 
+def test_another_tasks_write_between_the_reserved_and_the_booked_pay_press_keeps_the_press_in_the_store(env, tmp_path):
+    """Fix check r5 (A): every write of a home writes every task in it. A write by another task of the same home that
+    lands after the returned payment's Pay press was reserved in the store and before it was booked must keep that
+    press: the store never shows fewer presses than were made (the card after a restart names them)."""
+    env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _restart(env.monkeypatch)
+    flow = _returned(env)
+    assert flow.card_fill()[0]["success"] is True
+    before, real = len(flow.presses()), ret.before_press
+
+    def before_press(sup, gen):
+        out = real(sup, gen)
+        with surface._LOCK:
+            ret._save(sup.home)  # another task of this home writes the store now
+        return out
+
+    env.monkeypatch.setattr(ret, "before_press", before_press)
+    out = flow.press("JETZT KAUFEN")
+    assert len(flow.presses()) - before == 1 and out.get("pay_pressed") is True, out
+    store = json.loads((tmp_path / "browser" / "payment-returned.json").read_text(encoding="utf-8"))
+    assert store["tasks"][flow.task]["pay_presses"] == 1, store
+
+
 @contextlib.contextmanager
 def _profile(home):
     """A tool call of the profile whose home is ``home`` (one gateway process serves several profiles)."""

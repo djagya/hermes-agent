@@ -84,7 +84,8 @@ _MAX_PARKED = 64
 PRESS_UNRECORDED = "payment_press_unrecorded"
 _PRESS_UNRECORDED_TEXT = (
     "Hermes could not record this Pay press for the checkout that came back, so nothing was pressed. Call "
-    "payment_controls and try the press again.")
+    "payment_controls and try the press again; if it is refused again, tell the owner Hermes cannot record Pay "
+    "presses (its disk may be full) and press nothing.")
 # task id -> (lock record, its payments): left by a supervisor that ended, until the task's next one dials.
 # Read and written under ``surface._LOCK``.
 _PARKED: dict = {}
@@ -339,13 +340,13 @@ def _trim(items: dict) -> None:
         items.pop(next(iter(items)))
 
 
-def _save(home: str, pressing: Any = None) -> bool:
-    """Must hold ``surface._LOCK``: ``home``'s facts (its newest ``_MAX_PARKED`` tasks, ``pressing``'s record with the
-    Pay press about to be booked counted), and while its store was not read the tasks whose carry ended since,
+def _save(home: str) -> bool:
+    """Must hold ``surface._LOCK``: ``home``'s facts (its newest ``_MAX_PARKED`` tasks, each with the Pay press it has
+    reserved and not yet booked counted), and while its store was not read the tasks whose carry ended since,
     replace its store. A failed write is logged, the carry stays in memory, and False is returned."""
     carries = _tasks(home)
     _trim(carries)
-    stored = {"tasks": {task: {"known": gen.known, "pay_presses": gen.pay_presses + (gen is pressing),
+    stored = {"tasks": {task: {"known": gen.known, "pay_presses": gen.pay_presses + gen.pay_reserved,
                                "ordered": bool(gen.ordered or gen.paid)} for task, gen in carries.items()}}
     if home in _UNREAD:
         _trim(_UNREAD[home])
@@ -402,10 +403,12 @@ def before_press(sup: Any, gen: Any) -> Optional[dict]:
     record ``sup``'s task carries, the store takes the press first, so the last check before the press is the
     page and deadline check, not a write that may stall past it; a store that cannot be written refuses the press
     (nothing pressed) rather than press unrecorded. A refusal that is then not followed by a press leaves the count one
-    too high (more, never fewer)."""
+    too high (more, never fewer): the reservation stays on the record until a press books it, so another task's write
+    in between keeps it too."""
     with surface._LOCK:
         if gen is not None and gen.returned and _tasks(sup.home).get(sup.task_id) is gen:
-            if not _save(sup.home, pressing=gen):
+            gen.pay_reserved = 1
+            if not _save(sup.home):
                 return surface._refusal(PRESS_UNRECORDED, _PRESS_UNRECORDED_TEXT)
     return None
 
