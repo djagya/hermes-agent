@@ -1123,21 +1123,27 @@ def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> 
     press. Never raises (the result must still say what was written). r4 C8: a covered card whose total could not be
     bound marks the lock unbound (every press refused, owner_go too); a fill-only card binds its approval without a
     total (``FILL_ONLY``: presses need the owner's go; after a return his tap was the fresh approval, D-0878 a, but
-    no press goes out on his go: D-2156 b).
+    no press goes out on his go on the checkout taken back: D-2156 b). D-2320 c: a bound approval on a new checkout's
+    card makes its lock an ordinary one (``browser_payment_return.answered``).
     True only when the total was bound: the fill result's ``one_tap.covered`` follows it (:func:`_bound_tap`)."""
     if not result.get("success") or facts is None:
         return False
     try:
         from tools import browser_payment_surface as surface
+        from tools.browser_payment_return import answered
         from tools.payment_consent_prompt import pays_once
 
         if stated is None or not pays_once(facts):
             surface.record_fill_only(supervisor)
+            bound = False
+        elif surface.record_approved_total(supervisor, *_cents(stated), tuple(inspected.tree[0][:2]),
+                                           inspected.merchant_origin):
+            bound = True
+        else:
+            surface.mark_unbound(supervisor)
             return False
-        if surface.record_approved_total(supervisor, *_cents(stated), tuple(inspected.tree[0][:2]),
-                                         inspected.merchant_origin):
-            return True
-        surface.mark_unbound(supervisor)
+        answered(supervisor, facts.new_checkout)
+        return bound
     except Exception as exc:  # health: allow BLE001 -- r4 C8: unbound, so every press of this lock is refused
         logger.info("approved total not bound to the payment lock (%s)", type(exc).__name__)
         _mark_unbound(supervisor)
@@ -1249,7 +1255,7 @@ def _press_only(supervisor, meta, stated) -> dict | None:
     When the page is past the card step (``press_page``), the approval card's press-only form: the same facts but the
     fill, the same gateway path and window; the owner's tap binds the stated total to the lock as a fill's would.
     None: not this case (the fill's own refusal stands)."""
-    from tools.browser_payment_return import PRESS_APPROVED, bind_press, observe, press_page
+    from tools.browser_payment_return import PRESS_APPROVED, answered, bind_press, observe, press_page
     from tools.browser_supervisor_payment import INSPECTION_WINDOW_S
     from tools.payment_consent_prompt import PageMatch, PaymentPromptFacts, pays_once, request_payment_approval
 
@@ -1273,6 +1279,7 @@ def _press_only(supervisor, meta, stated) -> dict | None:
         return refusal
     if not pays_once(facts) or not bind_press(supervisor, gen, *_cents(stated), top, merchant):
         return _browser_changed(supervisor.task_id)
+    answered(supervisor, facts.new_checkout)  # D-2320 c
     return {"success": True, "press_only": True, "message": PRESS_APPROVED}
 
 

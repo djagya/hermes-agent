@@ -323,7 +323,7 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
     lock still holds and its record was known, the new record carries its presses instead. Either is unknown when
     the owning set holds a page that is not this claim's tab or its holder (``others``). build C r4: ``merchant``
     (``_merchant_identity``) is kept with the record. D-0878: while the old lock still holds, the new record also
-    keeps that the lock was returned and that an order was detected in it."""
+    keeps that the lock was returned (and whether only carried: D-2320 c) and that an order was detected in it."""
     global _RECORD_SEQ
     from tools.browser_payment_return import resume
 
@@ -346,8 +346,9 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
             if carry:
                 rec.presses, rec.pressed, rec.pay_presses = old.presses, old.pressed, old.pay_presses
             if old is not None and still_held:  # D-0878: what belongs to the lock, not to the approval: it was
-                # returned, and an order was detected in it (a re-fill or a way back to the checkout never forgets it)
-                rec.returned, rec.paid, rec.paid_by = old.returned, old.paid, old.paid_by
+                # returned (taken back, or carried: D-2320 c), and an order was detected in it (a re-fill or a way
+                # back to the checkout never forgets it)
+                rec.returned, rec.carried, rec.paid, rec.paid_by = old.returned, old.carried, old.paid, old.paid_by
             replaced = old.serial if old is not None else 0
         rec.owned, rec.ws, rec.merchant = owned, ws, merchant
         resume(supervisor, rec)  # D-0878: that the task's payment was returned outlasts its lock
@@ -1524,8 +1525,8 @@ class _Unbound:
 # r4 C8: the lock's approval covered Pay, but its total could not be bound (``_LockGen.approved``).
 UNBOUND = _Unbound()
 # D-0878 a: the owner approved a fill-only card in this lock: no total is bound, a press needs owner_go (as with none);
-# after a return his tap on that card was the fresh approval, but not for any press (D-2156 b:
-# ``browser_payment_return.pending``).
+# after a return his tap on that card was the fresh approval, but not for any press on the lock taken back (D-2156 b:
+# ``browser_payment_return.pending``); on a new checkout it makes the lock an ordinary one (D-2320 c).
 FILL_ONLY = object()
 
 
@@ -1743,7 +1744,7 @@ class _LockGen:
 
     __slots__ = ("admitted", "approved", "known", "merchant", "native_lost", "ordered", "owned", "paid", "paid_by",
                  "pay_at", "pay_base", "pay_caption", "pay_node", "pay_presses", "pay_tabs", "pressed", "presses",
-                 "returned", "serial", "ticket", "ws")
+                 "returned", "carried", "serial", "ticket", "ws")
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
@@ -1787,9 +1788,13 @@ class _LockGen:
         # the tab cannot be taken back), whether the owner had the tab and returned it during this lock (then only
         # a new approval card counts, never owner_go), and the Pay-like presses booked in this lock (carried with
         # ``presses``, and from the task's returned payment before this lock; the card after a return names them),
-        # and whether an order was detected in an earlier lock of that returned payment (the card names it)
+        # and whether an order was detected in an earlier lock of that returned payment (the card names it).
+        # ``carried`` (D-2320 c): ``returned`` only because the task's returned payment carried on into this lock (a
+        # new checkout, ``browser_payment_return.resume``), not because this lock was taken back; the owner's tap on
+        # a new checkout's card makes it an ordinary lock (``browser_payment_return.answered``)
         self.ticket: Optional[str] = None
         self.returned = False
+        self.carried = False
         self.pay_presses = 0
         self.ordered = False
 
