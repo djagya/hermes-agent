@@ -323,3 +323,60 @@ def test_a_fill_before_the_checkout_frames_card_form_is_open_says_to_open_it(fra
     with pytest.raises(PaymentPolicyError) as raised:
         sp._explained_card_documents([], MERCHANT, rows, allowed)
     assert (note in str(raised.value)) is hinted
+
+
+# ---------------------------------------------- after an admitted press: the checkout wrapper's own top page
+
+def _after_the_terms_press(pin):
+    """A claimed wrapped fill whose terms checkbox was pressed (an admitted press), then the merchant tab navigated
+    to a full-page checkout on the wrapper's origin whose only control is Pay; ``pin``: what that page shows."""
+    pins = {"S-page": NOT_FOUND_PIN, "S-wrap": MATCHED_PIN}
+    sup = _wrapped(pins=pins)
+    terms = next(c["ref"] for c in surface.payment_controls(sup)["controls"] if c["text"] == "I accept the terms")
+    assert surface.payment_click(sup, terms)["success"] is True
+    page = ("PAGE", "LP2", KUSTOM + "/hpp", KUSTOM, "")
+    sup.tree = sup.listed = (page,)
+
+    async def payment_tree(sid, child_sessions):
+        return sup.tree
+
+    sup._payment_tree = payment_tree
+    pins["S-page"] = pin
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "Target.getTargetInfo":  # the payment tab's top document is listed too
+            return {"targetInfo": {"targetId": "PAGE"}}
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == surface._DESCRIBE:
+            return {"result": {"value": WRAP_ROWS[1:]}}
+        return base(method, params, session)
+
+    sup.on = on
+    return sup
+
+
+@pytest.mark.parametrize("pin, pressed", [
+    ({**MATCHED_PIN, "labelled": [12000]}, False),  # another total: nothing goes
+    (MATCHED_PIN, True),  # the approved total: the press goes as on any returned page
+])
+def test_a_full_page_checkout_wrapper_after_an_admitted_press_is_held_to_the_total(pin, pressed):
+    """Kimi r1: a wrapper of the payment's provider is no bank's page, so its own top page keeps the total check."""
+    sup = _after_the_terms_press(pin)
+    before, out = len(_presses(sup)), surface.payment_click(sup, _pay_order(sup))
+    assert (out["success"] is True) is pressed and len(_presses(sup)) == before + pressed
+    if not pressed:
+        assert out["error_type"] == "payment_total_changed"
+
+
+def test_a_wrapper_of_another_provider_is_no_provider_site_of_the_payment():
+    import dataclasses
+
+    from tools import browser_payment_done as done
+    from tools.browser_payment_surface_after_pay import _provider_site
+
+    sup = _wrapped()
+    assert _provider_site(sup, KUSTOM + "/hpp") is True and _provider_site(sup, WRAPPER + "/hpp") is False
+    with done._LOCK:
+        payment = done._PAYMENTS[sup]["PAGE"]
+        done._PAYMENTS[sup]["PAGE"] = dataclasses.replace(payment, receiving=frozenset({DATATRANS}))
+    assert _provider_site(sup, KUSTOM + "/hpp") is False  # Kustom wraps Stripe, which this payment did not use
