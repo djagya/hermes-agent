@@ -80,14 +80,18 @@ def test_a_lock_never_returned_keeps_its_fill_only_rule_owner_go_presses(caption
     # a Pay press before the take back (it cleared pay_at, never the count) asks the owner; a new checkout's
     # lock carries the count to its card instead
     (True, None, {"pay_presses": 1}, ret.RETURNED_ASKED), (True, surface.FILL_ONLY, {"pay_presses": 1}, ret.RETURNED_ASKED),
-    (True, None, {"pay_presses": 1, "carried": True}, ret.RETURNED_NEW),
-    (True, surface.FILL_ONLY, {"pay_presses": 1, "carried": True}, ret.RETURNED_FILL_ONLY)])
+    (True, None, {"pay_presses": 1, "pay_before": 1, "carried": True}, ret.RETURNED_NEW),
+    (True, surface.FILL_ONLY, {"pay_presses": 1, "pay_before": 1, "carried": True}, ret.RETURNED_FILL_ONLY),
+    # a new checkout he answered, taken back: only a Pay press on it (past the carried ones) asks the owner
+    (True, None, {"pay_presses": 1, "pay_before": 1}, ret.RETURNED_NEXT),
+    (True, None, {"pay_presses": 2, "pay_before": 1}, ret.RETURNED_ASKED)])
 def test_what_a_press_needs_on_a_record_is_its_approval_after_a_return(returned, approved, seen, text):
     """D-2156 b, the rule's owner (``ret.pending``): owner_go counts for none of the texts it names; a record never
     returned or one with a bound total needs nothing; an order detected or a Pay press in the lock taken back (before
     the take back too) is the ask-the-owner text."""
     gen = SimpleNamespace(returned=returned, approved=approved, **{"paid": False, "ordered": False, "pay_at": None,
-                                                                  "carried": False, "pay_presses": 0, **seen})
+                                                                  "carried": False, "pay_presses": 0, "pay_before": 0,
+                                                                  **seen})
     assert ret.pending(gen, approved) == text
 
 

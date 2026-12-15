@@ -344,7 +344,8 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
                      and bool(owned & old.owned))
             rec = _GENS[supervisor] = _LockGen(known=not (pressing_at_start or others or (still_held and not carry)))
             if carry:
-                rec.presses, rec.pressed, rec.pay_presses = old.presses, old.pressed, old.pay_presses
+                rec.presses, rec.pressed, rec.pay_presses, rec.pay_before = (old.presses, old.pressed,
+                                                                             old.pay_presses, old.pay_before)
             if old is not None and still_held:  # D-0878: what belongs to the lock, not to the approval: it was
                 # returned (taken back, or carried: D-2320 c), and an order was detected in it (a re-fill or a way
                 # back to the checkout never forgets it)
@@ -1747,8 +1748,8 @@ class _LockGen:
     held other tabs. Read and written under ``_LOCK``."""
 
     __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "owned", "paid",
-                 "paid_by", "pay_at", "pay_base", "pay_caption", "pay_node", "pay_presses", "pay_tabs", "pressed",
-                 "presses", "returned", "serial", "ticket", "ws")
+                 "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node", "pay_presses", "pay_tabs",
+                 "pressed", "presses", "returned", "serial", "ticket", "ws")
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
@@ -1795,11 +1796,12 @@ class _LockGen:
         # and whether an order was detected in an earlier lock of that returned payment (the card names it).
         # ``carried`` (D-2320 c): ``returned`` only because the task's returned payment carried on into this lock (a
         # new checkout, ``browser_payment_return.resume``), not because this lock was taken back; the owner's tap on
-        # a new checkout's card makes it an ordinary lock (``browser_payment_return.answered``)
+        # a new checkout's card makes it an ordinary lock (``browser_payment_return.answered``). ``pay_before``: the
+        # Pay presses of ``pay_presses`` carried in from the task's earlier locks (only the rest were in this lock)
         self.ticket: Optional[str] = None
         self.returned = False
         self.carried = False
-        self.pay_presses = 0
+        self.pay_presses = self.pay_before = 0
         self.ordered = False
 
 

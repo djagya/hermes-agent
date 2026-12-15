@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
+from hermes_constants import hermes_home_key
 from tools.browser_supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
@@ -197,6 +198,9 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisi
         self.cdp_url = cdp_url
         self.dialog_policy = dialog_policy
         self.dialog_timeout_s = float(dialog_timeout_s)
+        # dlz: the profile home of the tool call that made it (its own thread binds none): the payment return's
+        # carry store (``browser_payment_return``)
+        self.home = hermes_home_key()
 
         # State protected by ``_state_lock`` for cross-thread reads.
         self._state_lock = threading.Lock()
@@ -841,7 +845,6 @@ class _SupervisorRegistry:
         different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced. dlz (D-0878): so
         is one that dialled before its task's payment lock record was parked (``browser_payment_return.stranded``):
         the replacement takes the record back on its first dial, so every later call (a payment action) adopts it."""
-        from hermes_constants import hermes_home_key
         from tools.browser_payment_return import stranded
         home = hermes_home_key()
         with self._lock:

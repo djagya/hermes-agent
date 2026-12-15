@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hermes_constants import hermes_home_key
 from tools import browser_payment_done as done
 from tools import browser_payment_order_evidence as evidence
 from tools import browser_payment_surface as surface
@@ -47,6 +48,7 @@ class FakeSup:
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
         self._state_lock = threading.Lock()
         self._page_session_id, self._active = "S-page", True
+        self.task_id, self.home = None, hermes_home_key()  # no task; the home of the tool call that made it
         self.trees, self.tree = list(trees), None
         self.page = dict(SNAPSHOT)
         self.status = status if status is not None else dict(UNLOCKED)
