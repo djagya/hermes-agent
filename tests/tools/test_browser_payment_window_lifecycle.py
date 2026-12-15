@@ -10,6 +10,7 @@ import pytest
 
 from agent import redact
 from agent.redact_vault import CARD_PLACEHOLDER
+from hermes_constants import hermes_home_key
 from tools import browser_payment_card_values as card_values
 from tools import browser_payment_privacy as privacy
 from tools import browser_payment_surface as surface
@@ -202,7 +203,7 @@ def _fill(monkeypatch, years):
     inspection, committed = _payone_inspection(years), []
 
     class Supervisor:
-        task_id = "task"
+        task_id, home = "task", hermes_home_key()  # its task and the profile home of the tool call that made it
 
         def inspect_payment(self, *a, **k):
             return inspection

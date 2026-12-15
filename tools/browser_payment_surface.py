@@ -344,7 +344,8 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
                      and bool(owned & old.owned))
             rec = _GENS[supervisor] = _LockGen(known=not (pressing_at_start or others or (still_held and not carry)))
             if carry:
-                rec.presses, rec.pressed, rec.pay_presses = old.presses, old.pressed, old.pay_presses
+                rec.presses, rec.pressed, rec.pay_presses, rec.pay_before = (old.presses, old.pressed,
+                                                                             old.pay_presses, old.pay_before)
             if old is not None and still_held:  # D-0878: what belongs to the lock, not to the approval: it was
                 # returned (taken back, or carried: D-2320 c), and an order was detected in it (a re-fill or a way
                 # back to the checkout never forgets it)
@@ -1228,6 +1229,8 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         node = await pay_node(sup, sid, element, clicked) if pay_like else None
         tabs = await detect.page_tabs(sup) if pay_like else None
         before = await _baseline(sup, page_sid, element, sid)
+        if pay_like and (refused := ret.before_press(sup, gate.gen)):  # a returned payment's Pay count outlasts a restart
+            return refused
         refused = await _press_now(sup, deadline,
                                    (page_sid, sid, fid, loader, element, tree, child_sessions,
                                     checkout if checked else ()),
@@ -1400,7 +1403,7 @@ def _book_press(sup: Any, gate: _Gate, checked: bool, pay_press: bool, progress:
             if checked:  # r4 C7: a press checked against this approval (not owner_go)
                 gen.admitted = True
             if pay_press:
-                gen.pay_presses += 1
+                gen.pay_presses, gen.pay_reserved = gen.pay_presses + 1, 0
                 gen.pay_at, gen.pay_base = (top, time.monotonic()), base
                 if (node and node[0] == top) or gen.pay_node is None:
                     gen.pay_node, gen.pay_caption = node, caption
@@ -1768,12 +1771,14 @@ class _LockGen:
     press may have landed in it), when control already reported the slot locked, or when control's lock already
     held other tabs. Read and written under ``_LOCK``."""
 
-    __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "owned", "paid",
-                 "paid_by", "pay_at", "pay_base", "pay_caption", "pay_node", "pay_presses", "pay_tabs", "pressed",
-                 "presses", "returned", "serial", "ticket", "ws")
+    __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "owned",
+                 "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node", "pay_presses",
+                 "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
+        # a Pay press the carry store already counts (``browser_payment_return.before_press``) but not yet booked
+        self.pay_reserved = 0
         # build C2: control's owning set at this record's confirmed claim (None: no confirmed claim yet), and a
         # process-local serial for the log (ids only)
         self.owned: Optional[frozenset] = None
@@ -1817,11 +1822,12 @@ class _LockGen:
         # and whether an order was detected in an earlier lock of that returned payment (the card names it).
         # ``carried`` (D-2320 c): ``returned`` only because the task's returned payment carried on into this lock (a
         # new checkout, ``browser_payment_return.resume``), not because this lock was taken back; the owner's tap on
-        # a new checkout's card makes it an ordinary lock (``browser_payment_return.answered``)
+        # a new checkout's card makes it an ordinary lock (``browser_payment_return.answered``). ``pay_before``: the
+        # Pay presses of ``pay_presses`` carried in from the task's earlier locks (only the rest were in this lock)
         self.ticket: Optional[str] = None
         self.returned = False
         self.carried = False
-        self.pay_presses = 0
+        self.pay_presses = self.pay_before = 0
         self.ordered = False
 
 

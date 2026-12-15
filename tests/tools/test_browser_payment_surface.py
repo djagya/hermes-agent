@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hermes_constants import hermes_home_key
 from tools import browser_cdp_tool as cdp_tool
 from tools import browser_payment_surface as surface
 from tools import browser_use_cli
@@ -77,6 +78,7 @@ class FakeSup:
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
         self._ws, self._state_lock = object(), threading.Lock()
         self._page_session_id, self._active = "S-page", True
+        self.task_id, self.home = None, hermes_home_key()  # no task; the home of the tool call that made it
         self.calls, self.status = [], {"locked": False, "native": False, "tabs": [], "unverified": False}
         self.hit, self.at_point = True, 77
         self.on = on or self.default

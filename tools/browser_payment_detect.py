@@ -202,6 +202,7 @@ async def _scan_new_tabs(sup: Any, gate: Any, before: frozenset, only: Optional[
 def _spend(sup: Any, gate: Any, found: dict, caption: str) -> bool:
     """Book the detection on this approval's lock record (still the current one): the approval is spent."""
     from tools import browser_payment_surface as surface
+    from tools.browser_payment_return import booked
 
     with surface._LOCK:
         gen = gate.gen
@@ -209,6 +210,7 @@ def _spend(sup: Any, gate: Any, found: dict, caption: str) -> bool:
             return False
         if not gen.paid:
             gen.paid, gen.paid_by = True, {**found, "caption": caption}
+            booked(sup, gen)  # a returned payment's detected order outlasts a restart
     logger.info("payment_click: payment detected (%s, %s); the approval is spent", found["where"], found["evidence"])
     return True
 
