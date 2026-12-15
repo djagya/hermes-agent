@@ -327,7 +327,7 @@ def wrapper_frames(tree: tuple, card_frames) -> list:
         hops = 0
         while provider is not None and row is not None and row[4] and hops <= _MAX_FRAME_DEPTH:
             row, hops = by_id.get(row[4]), hops + 1
-            if row is not None and row[3] in provider.wrappers:
+            if row is not None and row[4] and row[3] in provider.wrappers:  # the top document is read as such
                 out[row[0]] = row
     return list(out.values())
 

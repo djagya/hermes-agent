@@ -1844,6 +1844,8 @@ def test_wrapper_frames_are_the_reviewed_wrappers_holding_the_card_frames():
     assert [r[0] for r in sp.wrapper_frames(tree, {"s"})] == ["k"]  # not the sibling fullscreen frame
     assert sp.wrapper_frames(tree, {"s3"}) == []  # an unreviewed wrapper is no checkout frame
     assert sp.wrapper_frames(tree, {"m"}) == []
+    hosted = ((("k", "", _KUSTOM + "/hpp", _KUSTOM, "")), ("s", "", STRIPE + "/v3/x", STRIPE, "k"))
+    assert sp.wrapper_frames(hosted, {"s"}) == []  # a checkout on the wrapper's own top page: the top, not a frame
 
 
 def test_payone_checkout_shape_is_five_documents_with_merchant_holder():
