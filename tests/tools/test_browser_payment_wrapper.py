@@ -243,3 +243,60 @@ def test_a_checkout_frame_that_changed_during_the_total_read_presses_nothing():
 
     sup.on = on
     assert surface.payment_click(sup, ref)["error_type"] == "payment_total_changed" and not _presses(sup)
+
+
+# ---------------------------------------------- the return path (D-0961): a returned Kustom checkout
+
+def _past_the_card_step(sup):
+    """What a returned checkout shows: no card form, the top page only a terms link, and the Pay button in the
+    checkout frame."""
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == surface._DESCRIBE \
+                and session == "S-page":
+            return {"result": {"value": [{"i": 0, "role": "link", "text": "Terms", "disabled": False}]}}
+        return base(method, params, session)
+
+    sup.on = on
+    return sup
+
+
+def _press_page(sup):
+    from tools import browser_payment_return as ret
+
+    return asyncio.run(ret._press_page(sup, APPROVED[0], APPROVED[1], "https://shop.test"))
+
+
+@pytest.mark.parametrize("pins, offered", [
+    ({"S-page": NOT_FOUND_PIN, "S-wrap": MATCHED_PIN}, True),  # Pay and the total only in the checkout frame
+    ({"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN}, True),
+    ({"S-page": NOT_FOUND_PIN, "S-wrap": NOT_FOUND_PIN}, False),  # no total anywhere: no card
+    ({"S-page": MATCHED_PIN, "S-wrap": {**MATCHED_PIN, "state": "ambiguous", "labelled": [12000]}}, False),
+    ({"S-page": MATCHED_PIN, "S-wrap": None}, False),  # the checkout frame unreadable
+])
+def test_a_returned_checkout_frame_with_pay_offers_the_press_only_card_on_its_total(pins, offered):
+    """D-0961: past the card step, Pay in the reviewed checkout frame counts as the merchant page's Pay does, and
+    the total is read in the top page and the checkout frame together (the fill's and the press's rule)."""
+    sup = _past_the_card_step(_wrapped(pins=pins))
+    got = _press_page(sup)
+    assert (got is not None) is offered
+    assert {(c[1]["frameId"], c[2]) for c in _total_reads(sup)} >= {("PAGE", "S-page")} if offered else True
+    assert not _presses(sup)  # offering the card presses nothing
+
+
+def test_a_returned_checkout_frame_on_an_unreviewed_wrapper_offers_nothing():
+    assert _press_page(_past_the_card_step(_wrapped(WRAPPER))) is None
+
+
+def test_a_returned_page_with_no_pay_anywhere_offers_nothing():
+    sup = _past_the_card_step(_wrapped())
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == surface._DESCRIBE:
+            return {"result": {"value": [{"i": 0, "role": "button", "text": "Pay order", "disabled": True}]}}
+        return base(method, params, session)
+
+    sup.on = on
+    assert _press_page(sup) is None
