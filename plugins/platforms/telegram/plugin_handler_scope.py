@@ -13,7 +13,7 @@ def plugin_scoped(callback: Callable[..., Awaitable[Any]]) -> Callable[..., Awai
     """``callback`` under the runner's ``_plugin_callback_scope`` for the bot that received the update
     (``context.application.adapter``, resolved per call like the admission wrapper does, since a
     plugin may add one handler object to several apps). Unresolvable: bind nothing, fail closed.
-    Tasks and threads the callback starts copy the bound context."""
+    Asyncio tasks and ``asyncio.to_thread`` workers it starts copy the bound context; a raw thread does not."""
     @functools.wraps(callback)
     async def _scoped(*args: Any, **kwargs: Any) -> Any:
         context = args[1] if len(args) > 1 else None  # PTB calls callback(update, context)
