@@ -312,7 +312,7 @@ def _tasks(home: str) -> dict:
     if tasks is None:
         tasks = _RETURNED[home] = {}
         try:
-            stored = json.loads(_store(home).read_text(encoding="utf-8"))
+            stored = json.loads(_store(home).read_text(encoding="utf-8-sig"))
             loaded = {task: _facts(**facts) for task, facts in stored["tasks"].items()}
             unread, ended = stored.get("unread", False), stored.get("ended", [])
             if type(unread) is not bool or not (type(ended) is list and all(type(task) is str for task in ended)):
