@@ -1030,14 +1030,16 @@ async def _documents(sup: Any) -> tuple:
     child_sessions: dict = {}
     tree = await sup._payment_tree(page_sid, child_sessions)
     from tools.browser_payment_done import card_frame_ids, top_document
+    from tools.browser_supervisor_payment import wrapper_frames
 
-    # The payment's card documents (claimed by this supervisor), then, since under the slot lock agent CDP
-    # cannot click anything, the payment tab's own top document (merchant page, 3-D Secure redirect) unless
-    # it is a card frame.
+    # The payment's card documents (claimed by this supervisor), the reviewed checkout frames holding them (Kustom
+    # Checkout: its order total and Pay), then, since under the slot lock agent CDP cannot click anything, the
+    # payment tab's own top document (merchant page, 3-D Secure redirect) unless it is a card frame.
     frames = card_frame_ids(sup)
-    # (frame id, session, document key = frame id + loader, loader, top document?)
-    docs = [(f[0], child_sessions.get(f[0], page_sid), f"{f[0]}|{f[1]}", f[1], f is tree[0])
-            for f in tree if f[0] in frames and isinstance(f[1], str) and f[1]]
+    checkout = {row[0] for row in wrapper_frames(tree, frames)}
+    # (frame id, session, document key = frame id + loader, loader, a page-like document with the long listing?)
+    docs = [(f[0], child_sessions.get(f[0], page_sid), f"{f[0]}|{f[1]}", f[1], f is tree[0] or f[0] in checkout)
+            for f in tree if (f[0] in frames or f[0] in checkout) and isinstance(f[1], str) and f[1]]
     top = await top_document(sup, page_sid, tree)
     if top is not None and top[0] not in {d[0] for d in docs}:
         docs.append((*top, tree[0][1], True))
@@ -1162,6 +1164,8 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
     """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
     from tools import browser_payment_detect as detect
     from tools import browser_payment_return as ret
+    from tools.browser_payment_done import card_frame_ids
+    from tools.browser_supervisor_payment import wrapper_frames
 
     if gate.approved is UNBOUND:  # r4 C8: the card covered Pay but its total is not bound: never the owner_go path
         return _refusal(TOTAL_UNBOUND, _TOTAL_UNBOUND_TEXT)
@@ -1205,7 +1209,9 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         await _same_document(sup, sid, fid, loader)
         top = None
         if checked:
-            refused, top = await _pay_gate(sup, page_sid, gate, clicked, element, sid, pay_like)
+            checkout = tuple((r[0], child_sessions.get(r[0], page_sid), r[1])
+                             for r in wrapper_frames(tree, card_frame_ids(sup)))
+            refused, top = await _pay_gate(sup, page_sid, gate, clicked, element, sid, pay_like, checkout)
             if refused:
                 return refused
         kept = None
@@ -1623,7 +1629,7 @@ async def _top_frame(sup: Any, sid: str) -> tuple:
 
 
 async def _pay_gate(sup: Any, page_sid: str, gate: _Gate, clicked: tuple, element: str, sid: str,
-                    pay_like: bool = False) -> tuple:
+                    pay_like: bool = False, checkout: tuple = ()) -> tuple:
     """B1 (owner 2026-11-13): ``(None, top)`` when this press may go out, else ``(payment_total_changed, top)``.
     ``clicked``: the pressed control's document ``(frame id, loader, url, is the top)``.
 
@@ -1636,7 +1642,8 @@ async def _pay_gate(sup: Any, page_sid: str, gate: _Gate, clicked: tuple, elemen
     replaced one of the payment's card documents under the bound checkout (r4 C5) have no merchant total: they are
     pressed with the caption check only. build G2 (Codex P1-1): a Pay-like press (``pay_like``) on a top document on a
     payment provider's or card origin (the fill's frames moved there after Pay) is no bank step: it keeps the total
-    check, as in the live build (where a provider's page after Pay was refused outright)."""
+    check, as in the live build (where a provider's page after Pay was refused outright). ``checkout``: the reviewed
+    checkout frames holding the card documents (``shows_total``), read with the top document."""
     cents, currency, fid, loader, merchant = gate.approved
     top = await _top_frame(sup, page_sid)
     no = _refusal(TOTAL_CHANGED, _TOTAL_CHANGED_TEXT)
@@ -1649,18 +1656,25 @@ async def _pay_gate(sup: Any, page_sid: str, gate: _Gate, clicked: tuple, elemen
             return no, top
         if cross_site(top[2], merchant) and not (pay_like and _provider_site(sup, top[2])):
             return None, top
-    return (None, top) if await shows_total(sup, page_sid, top, cents, currency) else (no, top)
+    return (None, top) if await shows_total(sup, page_sid, top, cents, currency, checkout) else (no, top)
 
 
-async def shows_total(sup: Any, page_sid: str, top: tuple, cents: int, currency: str) -> bool:
-    """Top document ``top`` shows the total ``matched`` by the fill's own rule and passes the Pay check, and is still
-    the top document after the read."""
+async def shows_total(sup: Any, page_sid: str, top: tuple, cents: int, currency: str, checkout: tuple = ()) -> bool:
+    """Top document ``top`` and each reviewed checkout frame ``(frame id, session, loader)`` in ``checkout`` together
+    show the total ``matched`` by the fill's own rule (the union of their readings, as the fill's page check merges
+    its documents), each passes the Pay check, and each is still the same document after the read."""
     from tools.browser_supervisor_payment import _page_match, _valid_pin
 
-    pin, page_ok = await _page_total(sup, page_sid, top[0], cents, currency)
+    readings = [await _page_total(sup, page_sid, top[0], cents, currency)]
+    for fid, sid, _loader in checkout:
+        readings.append(await _page_total(sup, sid, fid, cents, currency))
     if (await _top_frame(sup, page_sid))[:2] != top[:2]:  # the document changed during the read
         return False
-    return page_ok and _valid_pin(pin) and _page_match([("merchant page", pin)], cents)[0] == "matched"
+    for fid, sid, loader in checkout:
+        if await _loader_of(sup, sid, fid) != loader:
+            return False
+    return (all(ok and _valid_pin(pin) for pin, ok in readings)
+            and _page_match([("page", pin) for pin, _ok in readings], cents)[0] == "matched")
 
 
 def _bank_challenge(sup: Any, clicked: tuple, merchant: str) -> bool:
