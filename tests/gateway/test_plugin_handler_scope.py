@@ -128,3 +128,18 @@ def test_a_rewired_plugin_handler_is_scoped(launch):
         adapter.rewire_plugin_handlers()
     late = app.handlers[0][0]  # hoisted ahead of core's catch-alls
     assert asyncio.run(late.callback(None, None)) == "launch-key"
+
+
+def test_a_conversation_handlers_inner_callbacks_are_scoped(launch):
+    """A ``ConversationHandler`` has no callback of its own (wiring must not crash on it); the
+    callbacks of its entry, state and fallback handlers are what PTB runs."""
+    secret_scope.set_multiplex_active(True)
+    inner = [SimpleNamespace(callback=_read_key) for _ in range(3)]
+    conversation = SimpleNamespace(entry_points=[inner[0]], states={1: [inner[1]]}, fallbacks=[inner[2]])
+    mgr = PluginManager()
+    ctx = PluginContext(manifest=PluginManifest(name="p", version="0", description=""), manager=mgr)
+    ctx.register_platform_handler("telegram", lambda app, _adapter: app.add_handler(conversation))
+    with patch("hermes_cli.plugins.get_plugin_manager", return_value=mgr):
+        _adapter(_runner(multiplex=True))._wire_plugin_handlers(_PtbApp())
+    assert not hasattr(conversation, "callback")
+    assert [asyncio.run(h.callback(None, None)) for h in inner] == ["launch-key"] * 3
