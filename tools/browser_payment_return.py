@@ -51,7 +51,8 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   change (:func:`_save`), so a gateway restart between a take back or payment_close and the task's next checkout
   does not forget them (the task id is the session's). A store that cannot be read fails closed (:func:`_carry`):
   every task of that home gets a next lock that carries a return with unknown presses until its carry ends (his tap
-  on a new checkout's card, payment_done).
+  on a new checkout's card, payment_done). The unreadable file is renamed aside (mode 0600) and the replacement
+  store says ``unread`` with the tasks whose carry ended since, so every later process fails closed the same way.
 
 The same holds when the supervisor was replaced for another reason while the lock held (the texts say so).
 """
@@ -296,37 +297,57 @@ def _facts(known: Any, pay_presses: Any, ordered: Any) -> Any:
 
 def _tasks(home: str) -> dict:
     """Must hold ``surface._LOCK``. ``home``'s carries (task id -> record); the first call per home in this process
-    reads its store. No store: no carry. One that cannot be read fails closed (``_UNREAD``, :func:`_carry`)."""
+    reads its store. No store: no carry. One that cannot be read fails closed (``_UNREAD``, :func:`_carry`) and is
+    kept aside, the replacement store saying so (``unread``, and the tasks whose carry ended since)."""
     tasks = _RETURNED.get(home)
     if tasks is None:
         tasks = _RETURNED[home] = {}
         try:
-            stored = json.loads(_store(home).read_text(encoding="utf-8"))["tasks"]
-            tasks.update({task: _facts(**facts) for task, facts in stored.items()})
+            stored = json.loads(_store(home).read_text(encoding="utf-8"))
+            loaded = {task: _facts(**facts) for task, facts in stored["tasks"].items()}
+            ended = stored.get("ended", []) if stored.get("unread") is True else None
+            if ended is not None and not all(isinstance(task, str) for task in ended):
+                raise ValueError("not a stored carry")
+            tasks.update(loaded)
+            if ended is not None:
+                _UNREAD[home] = dict.fromkeys(ended)
         except FileNotFoundError:
             pass
         except Exception as exc:  # health: allow BLE001 -- unreadable or not a store: fail closed, never open
-            _UNREAD[home] = set()
+            _UNREAD[home] = {}
             logger.warning("payment return: carry store not read (%s); every task's next lock carries a return",
                            type(exc).__name__)
+            try:
+                aside = _store(home).replace(_store(home).with_suffix(f".unread-{time.time_ns()}"))
+                aside.chmod(0o600)
+            except OSError:
+                pass
+            _save(home)
     return tasks
 
 
+def _trim(items: dict) -> None:
+    while len(items) > _MAX_PARKED:
+        items.pop(next(iter(items)))
+
+
 def _save(home: str) -> None:
-    """Must hold ``surface._LOCK``: ``home``'s facts (its newest ``_MAX_PARKED`` tasks) replace its store. A failed
-    write is logged; the carry stays in memory."""
+    """Must hold ``surface._LOCK``: ``home``'s facts (its newest ``_MAX_PARKED`` tasks), and while its store was not
+    read the tasks whose carry ended since, replace its store. A failed write is logged; the carry stays in memory."""
     carries = _tasks(home)
-    while len(carries) > _MAX_PARKED:
-        carries.pop(next(iter(carries)))
-    tasks = {task: {"known": gen.known, "pay_presses": gen.pay_presses, "ordered": bool(gen.ordered or gen.paid)}
-             for task, gen in carries.items()}
+    _trim(carries)
+    stored = {"tasks": {task: {"known": gen.known, "pay_presses": gen.pay_presses,
+                               "ordered": bool(gen.ordered or gen.paid)} for task, gen in carries.items()}}
+    if home in _UNREAD:
+        _trim(_UNREAD[home])
+        stored.update(unread=True, ended=list(_UNREAD[home]))
     path = _store(home)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".payment-returned.", dir=str(path.parent))  # mode 0600
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"tasks": tasks}, fh)
+                json.dump(stored, fh)
             os.replace(tmp, path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
@@ -353,8 +374,8 @@ def _end(sup: Any) -> None:
     ordinary."""
     tasks = _tasks(sup.home)
     if sup.home in _UNREAD:
-        _UNREAD[sup.home].add(sup.task_id)
-    if tasks.pop(sup.task_id, None) is not None:
+        _UNREAD[sup.home][sup.task_id] = None
+    if tasks.pop(sup.task_id, None) is not None or sup.home in _UNREAD:
         _save(sup.home)
 
 

@@ -1445,34 +1445,85 @@ def test_a_new_checkout_he_answered_and_taken_back_asks_only_for_its_own_pay_pre
     assert listed["returned"] is True and listed["next"] == nxt, listed
 
 
-@pytest.mark.parametrize("stored", ["{", '{"tasks": []}', '{"tasks": {"t-other": {"known": true}}}'])
-def test_an_unreadable_carry_store_fails_closed_until_each_tasks_carry_ends(records, tmp_path, monkeypatch, stored):
-    """After a restart a store that cannot be read (not JSON, not its shape) says nothing about any task, so
-    every task's next lock carries a return with unknown presses (its card says a payment came back) until that
-    task's carry ends (his tap on its new checkout's card); another task still carries it. The next write replaces
-    the store with what this process knows."""
+def _claimed(who):
+    """``who``'s task claims a new lock: :func:`resume` runs on its record."""
+    rec = surface._LockGen(known=True)
+    _held(who, rec)
+    with surface._LOCK:
+        ret.resume(who, rec)
+    return rec
+
+
+def _store_in(tmp_path, monkeypatch, text):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _restart(monkeypatch)
     store = tmp_path / "browser" / "payment-returned.json"
     store.parent.mkdir()
-    store.write_text(stored, encoding="utf-8")
+    store.write_text(text, encoding="utf-8")
+    return store
+
+
+@pytest.mark.parametrize("stored", ["{", '{"tasks": []}', '{"tasks": {"t-other": {"known": true}}}'])
+def test_an_unreadable_carry_store_fails_closed_until_each_tasks_carry_ends(records, tmp_path, monkeypatch, stored):
+    """After a restart a store that cannot be read (not JSON, not its shape) says nothing about any task, so
+    every task's next lock carries a return with unknown presses (its card says a payment came back) until that
+    task's carry ends (his tap on its new checkout's card); another task still carries it. The unreadable original
+    is kept aside (mode 0600), and the replacement store keeps the fail-closed state and the tasks that ended."""
+    store = _store_in(tmp_path, monkeypatch, stored)
     sup, other = _Sup("t-unread"), _Sup("t-unread-2")
-
-    def claimed(who):
-        rec = surface._LockGen(known=True)
-        _held(who, rec)
-        with surface._LOCK:
-            ret.resume(who, rec)
-        return rec
-
-    rec = claimed(sup)
+    rec = _claimed(sup)
     assert (rec.returned, rec.carried, rec.known, rec.pay_presses) == (True, True, False, 0)
     assert ret.report(sup) == {"returned": True, "next": ret.RETURNED_NEW}
     ret.answered(sup, True)
-    assert ret.report(sup) == {} and claimed(sup).returned is False, "his tap ended this task's carry"
-    assert claimed(other).carried is True
+    assert ret.report(sup) == {} and _claimed(sup).returned is False, "his tap ended this task's carry"
+    assert _claimed(other).carried is True
     assert json.loads(store.read_text(encoding="utf-8")) == {
-        "tasks": {"t-unread-2": {"known": False, "pay_presses": 0, "ordered": False}}}
+        "tasks": {"t-unread-2": {"known": False, "pay_presses": 0, "ordered": False}},
+        "unread": True, "ended": ["t-unread"]}
+    (aside,) = [f for f in store.parent.iterdir() if f != store]
+    assert aside.read_text(encoding="utf-8") == stored and aside.stat().st_mode & 0o777 == 0o600
+
+
+def test_an_unread_store_keeps_failing_closed_for_every_task_after_a_transient_read_error_and_two_restarts(
+        records, tmp_path, monkeypatch):
+    """Task b's returned payment (a Pay press) is in the store when a transient I/O error fails its read: this
+    process fails closed. Task a resumes and his tap answers its card (the store is written). After the next
+    restart b's first checkout still carries a return (the store says it was not read), not an ordinary one."""
+    carried = {"known": True, "pay_presses": 1, "ordered": False}
+    store = _store_in(tmp_path, monkeypatch, json.dumps({"tasks": {"t-b": carried}}))
+    real = type(store).read_text
+    failing = [True]
+
+    def read_text(self, *args, **kwargs):
+        if failing[0] and self == store:
+            failing[0] = False
+            raise OSError(5, "input/output error")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(store), "read_text", read_text)
+    a = _Sup("t-a")
+    assert _claimed(a).carried is True
+    ret.answered(a, True)
+    _restart(monkeypatch)
+    rec = _claimed(_Sup("t-b"))
+    assert (rec.returned, rec.carried, rec.known) == (True, True, False)
+
+
+def test_a_store_not_read_in_the_first_restart_still_fails_closed_for_a_task_that_opens_a_checkout_after_the_second(
+        records, tmp_path, monkeypatch):
+    """The store is malformed after restart one. Task a opens a checkout (a valid store is written); task b has not
+    opened one yet. After restart two b's first checkout still carries a return, not an ordinary one."""
+    _store_in(tmp_path, monkeypatch, "{")
+    assert _claimed(_Sup("t-a")).carried is True
+    _restart(monkeypatch)
+    assert _claimed(_Sup("t-a")).carried is True, "a's carry has not ended"
+    b = _Sup("t-b")
+    rec = _claimed(b)
+    assert (rec.returned, rec.carried, rec.known) == (True, True, False)
+    ret.answered(b, True)
+    _restart(monkeypatch)
+    assert _claimed(_Sup("t-b")).returned is False, "his tap ended b's carry, and the store says so"
+    assert _claimed(_Sup("t-c")).carried is True, "a task the store never named still fails closed"
 
 
 def test_the_lock_taken_back_never_hands_the_checkout_to_the_owner():
