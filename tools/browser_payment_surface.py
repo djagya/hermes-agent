@@ -544,7 +544,7 @@ def native_lost_refusal(supervisor: Any) -> Optional[dict]:
     - build C r2 (P6): this process holds no claim on this supervisor (a replaced supervisor, a restarted gateway)
       and control reports the slot locked with this socket not native: ``payment_lock_foreign`` instead (to retry
       when a record of this task waits to be taken back: ``browser_payment_return.stranded``).
-    First, when control says the lock has no native connection at all (orphaned) or the task's stored lock
+    First, when control says the lock has no native connection at all (orphaned) or a stored lock of the slot
     ended without this process, ``browser_payment_orphan.meet`` answers (it closes, asks the owner or says retry).
     An unlocked slot is never "lost": the action then answers as it does without a payment."""
     with _LOCK:

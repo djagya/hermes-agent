@@ -1019,7 +1019,7 @@ def test_a_cleanup_waits_once_for_all_busy_releases_at_most_ten_seconds(monkeypa
     retry_after_s control named (25 s here) capped at 10 s, one retry of each, the still-busy one put back."""
     replies = {"lease-1": [dict(BUSY), {"released": True}],
                "lease-2": [dict(BUSY, retry_after_s=25), dict(BUSY, retry_after_s=25)]}
-    route, entry, posts, pauses = _release_control(monkeypatch, [])
+    route, _, posts, pauses = _release_control(monkeypatch, [])
     monkeypatch.setattr(route, "_post", lambda control, path, body: posts.append(body["lease_id"])
                         or replies[body["lease_id"]].pop(0))
     route._held_leases["t1|work|isolated"] = {MANAGED_LEASE_ENV: "lease-2", MANAGED_TOKEN_ENV: "tok-2",
