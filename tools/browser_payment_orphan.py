@@ -11,6 +11,9 @@ never by an adoption without a ticket.
   when control says this connection runs the claiming task, it is this task's): Hermes closes the lock's owning tabs
   with ``Hermes.closePaymentSurface`` and waits, bounded, for control's watcher to release the slot; Sera then opens
   the checkout again and fills.
+- **Settled** (payment_done read its order confirmation, but the payment tab stayed open, and Hermes restarted): the
+  purchase is done. The lock's tabs are closed the same way and the answer says so (``payment_lock_settled``): never
+  "nothing was pressed, fill again", never a new purchase.
 - **Otherwise** (a Pay press, a detected order, unknown presses, the owner had the tab, no file or more than one):
   nothing is closed. Sera asks the owner whether the order went through and, after either answer, calls
   payment_close (which closes an orphaned lock the same way); she buys again only if he said it did not. The file
@@ -45,6 +48,7 @@ _sleep = time.sleep
 CLOSED = "payment_lock_closed"
 ORPHANED = "payment_lock_orphaned"
 UNANSWERED = "payment_lock_unanswered"
+SETTLED = "payment_lock_settled"
 _CLOSED_TEXT = (
     "This browser held a card-payment lock whose Hermes connection was gone (Hermes restarted), and Hermes' record of "
     "it shows no Pay press and no order, so Hermes closed that payment tab and browser control released the browser. "
@@ -53,6 +57,15 @@ _CLOSING_TEXT = (
     "This browser held a card-payment lock whose Hermes connection was gone, with no Pay press and no order in it, so "
     "Hermes closed that payment tab; browser control has not confirmed the release yet. Nothing was pressed. Retry "
     "this call in a moment.")
+_SETTLED_TEXT = (
+    "This browser held a card-payment lock whose Hermes connection was gone (Hermes restarted), and its order "
+    "confirmation was already read: the purchase is done. Hermes closed that payment tab. Do not buy it again; tell "
+    "the owner it is done if you have not.")
+_SETTLED_CLOSING_TEXT = (
+    _SETTLED_TEXT + " Browser control has not confirmed the release yet: retry the call you wanted in a moment.")
+_SETTLED_NOTE = ("The payment tab of a lock whose Hermes connection was gone was closed: its order confirmation was "
+                 "already read, so the purchase is done. Do not buy it again; tell the owner it is done if you have "
+                 "not.")
 _ON_ANSWER = (  # D-0984 a: either answer ends the earlier payment; only "it did not" leads to a new purchase
     "If he says it went through, do not buy it again: tell him it is done. If he says it did not, open the checkout "
     "again, go on to the step where the card form shows and fill.")
@@ -141,25 +154,31 @@ def _owning(sup: Any) -> Optional[frozenset]:
     return tabs if state == "locked" else None
 
 
-def _asks(sup: Any, tabs: frozenset, task_match: bool) -> bool:
-    """Whether the orphaned lock owning ``tabs`` asks the owner: unless exactly one file of the slot holds them and
-    asks nothing, and (when control says this connection runs the claiming task) it is this task's."""
+def _verdict(sup: Any, tabs: frozenset, task_match: bool) -> str:
+    """What the orphaned lock owning ``tabs`` is: ``"ask"`` (the owner is asked) unless exactly one file of the slot
+    holds them (and, when control says this connection runs the claiming task, it is this task's); then ``"settled"``
+    (its order confirmation was read), ``"ask"`` again when it asks, else ``"clean"``."""
     from tools.browser_payment_card_values import slot_of
 
     found = [rec for _name, rec in claims.read(sup.home, slot_of(sup)) if set(rec["tabs"]) & tabs]
-    return len(found) != 1 or claims.asks(found[0]) or (task_match and found[0]["task"] != sup.task_id)
+    if len(found) != 1 or (task_match and found[0]["task"] != sup.task_id):
+        return "ask"
+    return "settled" if found[0]["settled"] else "ask" if claims.asks(found[0]) else "clean"
 
 
 def _orphan(sup: Any, task_match: bool) -> dict:
     tabs = _owning(sup)
     if tabs is None:
         return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
-    if _asks(sup, tabs, task_match):
+    verdict = _verdict(sup, tabs, task_match)
+    if verdict == "ask":
         logger.warning("payment lock orphaned with a possible Pay press or order (or unknown): the owner is asked")
         return surface._refusal(ORPHANED, _ASK_TEXT)
     closed, released = _close(sup)
     if not closed:
         return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
+    if verdict == "settled":
+        return surface._refusal(SETTLED, _SETTLED_TEXT if released else _SETTLED_CLOSING_TEXT)
     return surface._refusal(CLOSED, _CLOSED_TEXT if released else _CLOSING_TEXT)
 
 
@@ -206,9 +225,9 @@ def close(sup: Any) -> Optional[dict]:
     tabs = _owning(sup)
     if tabs is None:
         return {**surface._refusal(UNANSWERED, _UNANSWERED_TEXT), "closed_tabs": 0, "lock_released": False}
-    asked = _asks(sup, tabs, owner[2])
+    verdict = _verdict(sup, tabs, owner[2])
     closed, released = _close(sup)
     if not closed:
         return {**surface._refusal(UNANSWERED, _UNANSWERED_TEXT), "closed_tabs": 0, "lock_released": False}
     return {"success": True, "closed_tabs": closed, "lock_released": released,
-            "note": _ANSWERED_NOTE if asked else _CLEAN_CLOSE_NOTE}
+            "note": {"ask": _ANSWERED_NOTE, "settled": _SETTLED_NOTE}.get(verdict, _CLEAN_CLOSE_NOTE)}

@@ -219,6 +219,9 @@ class PaymentPromptFacts:
     new_checkout: bool = False
     # D-0984 a: that new checkout carries another task's orphaned lock, not a payment of this one that came back
     other_task: bool = False
+    # the claim files that card names (``browser_payment_return.observe``): his tap answers exactly those. In-process
+    # only: not part of the card's wire form.
+    named: tuple = field(default=(), repr=False, compare=False)
 
     def __post_init__(self):
         if not isinstance(self.ref, str) or not _REF_RE.fullmatch(self.ref):
@@ -260,6 +263,9 @@ class PaymentPromptFacts:
             raise FactsInvalid("a new checkout's card is for a returned payment")
         if type(self.other_task) is not bool or self.other_task and not self.new_checkout:
             raise FactsInvalid("another task's earlier payment is named on a new checkout's card only")
+        if not isinstance(self.named, tuple) or not all(isinstance(n, str) for n in self.named) \
+                or self.named and not self.new_checkout:
+            raise FactsInvalid("named payments are file names on a new checkout's card only")
 
     def to_dict(self) -> dict:
         return {
@@ -584,11 +590,12 @@ def _page_check(inspected) -> PageMatch:
 
 def facts_for_inspection(inspected, *, card_label: str, cart: Optional[StatedCart] = None,
                          supplied: tuple = (), returned: str = "", pay_presses: Optional[int] = 0,
-                         new_checkout: bool = False, other_task: bool = False) -> PaymentPromptFacts:
+                         new_checkout: bool = False, other_task: bool = False,
+                         named: tuple = ()) -> PaymentPromptFacts:
     """Facts for a fill: the inspected documents' origins and fields. dlz (Track B): with ``cart`` (Sera's stated
     cart), the page check the inspection pinned (``inspected.page_match``: state and where it looked) goes with it;
-    without one the card says no cart was stated. ``returned``, ``pay_presses``, ``new_checkout``, ``other_task``:
-    ``PaymentPromptFacts``'."""
+    without one the card says no cart was stated. ``returned``, ``pay_presses``, ``new_checkout``, ``other_task``,
+    ``named``: ``PaymentPromptFacts``'."""
     from agent.vault_payment_policy import provider_for_origin
 
     merchant = inspected.merchant_origin
@@ -606,4 +613,5 @@ def facts_for_inspection(inspected, *, card_label: str, cart: Optional[StatedCar
         cart=cart,
         page_match=_page_check(inspected) if cart is not None else PageMatch(),
         unreviewed=any(r.status == "UNREVIEWED" for r in receiving), supplied_fields=tuple(supplied),
-        returned=returned, pay_presses=pay_presses, new_checkout=new_checkout, other_task=other_task)
+        returned=returned, pay_presses=pay_presses, new_checkout=new_checkout, other_task=other_task,
+        named=named)

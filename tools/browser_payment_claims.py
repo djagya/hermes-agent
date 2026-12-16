@@ -12,7 +12,7 @@ gone (a restart, the owner's take) is still known by it: ``<profile home>/browse
 - **No copy in memory**: every decision reads the slot's files (:func:`read`). The key is the claim, never the task:
   one task on two slots has two files, and an orphaned lock is matched to its file by slot and owning tabs.
 - **Removed** only once control reported the slot unlocked (every lock of it ended) and the file asks nothing
-  (:func:`sweep`), or by the owner's tap on a card that named it (:func:`drop`). Nothing else removes one.
+  (:func:`sweep`), or by the owner's tap on a card that named it (:func:`drop`: only the files it named). Nothing else removes one.
 
 An older runtime does not read this directory."""
 
@@ -144,7 +144,7 @@ def sweep(home: str, slot: str) -> None:
     _remove(home, slot, lambda _name, rec: asks(rec))
 
 
-def drop(home: str, slot: str, keep: str) -> None:
-    """The owner tapped a card that named the slot's earlier payments: every file of ``slot`` but ``keep`` (the
-    current lock's) goes."""
-    _remove(home, slot, lambda name, _rec: name == keep)
+def drop(home: str, slot: str, named: Any) -> None:
+    """The owner tapped a card that named these files of ``slot`` (``browser_payment_return.observe``): they go,
+    every other file stays."""
+    _remove(home, slot, lambda name, _rec: name not in named)

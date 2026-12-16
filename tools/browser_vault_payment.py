@@ -1142,7 +1142,7 @@ def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> 
         else:
             surface.mark_unbound(supervisor)
             return False
-        answered(supervisor, facts.new_checkout)
+        answered(supervisor, facts.new_checkout, facts.named)
         return bound
     except Exception as exc:  # health: allow BLE001 -- r4 C8: unbound, so every press of this lock is refused
         logger.info("approved total not bound to the payment lock (%s)", type(exc).__name__)
@@ -1285,7 +1285,7 @@ def _press_only(supervisor, meta, stated) -> dict | None:
         return refusal
     if not pays_once(facts) or not bind_press(supervisor, gen, *_cents(stated), top, merchant):
         return _browser_changed(supervisor.task_id)
-    answered(supervisor, facts.new_checkout)  # D-2320 c
+    answered(supervisor, facts.new_checkout, facts.named)  # D-2320 c
     return {"success": True, "press_only": True, "message": PRESS_APPROVED}
 
 

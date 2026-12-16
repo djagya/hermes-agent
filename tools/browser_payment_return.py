@@ -461,7 +461,7 @@ def settle(sup: Any) -> None:
             _claim_write(sup, gen, settled=True)
 
 
-def answered(sup: Any, new_checkout: bool) -> None:
+def answered(sup: Any, new_checkout: bool, named: tuple = ()) -> None:
     """D-2320 c: the owner's tap bound an approval (fill-only too) to ``sup``'s lock. When its card was a new
     checkout's (``new_checkout``, from :func:`observe`: it named the return, Sera's Pay presses and a detected order,
     and his tap confirms he has not already paid) and the lock only carries the task's returned payment
@@ -469,14 +469,12 @@ def answered(sup: Any, new_checkout: bool) -> None:
     Pay, the total check and the payment detection as on a lock that never came back. Its own detection (``paid``)
     stays. Its Pay-press count stays too: a later take back's card names it (more, never fewer), and only the presses
     on this checkout (past ``pay_before``) make Sera ask the owner (:func:`_asked`). The lock taken back stays
-    strict. The slot's earlier payments that card named (files of locks that ended: :func:`observe`) are answered
-    too: their files go (``browser_payment_claims.drop``)."""
+    strict. The slot's earlier payments that card named (``named``, the file names :func:`observe` read) are
+    answered too: those files go (``browser_payment_claims.drop``), no other."""
     from tools.browser_payment_card_values import slot_of
 
-    with surface._LOCK:
-        held = surface._GENS.get(sup) if sup in surface._HELD else None
-    if new_checkout and held is not None:
-        claims.drop(sup.home, slot_of(sup), held.claim)
+    if new_checkout and named:
+        claims.drop(sup.home, slot_of(sup), named)
     with surface._LOCK:
         gen = _record(sup)
         if not (new_checkout and gen is not None and gen.carried):
@@ -599,12 +597,14 @@ def observe(sup: Any) -> dict:
         held = surface._GENS.get(sup) if sup in surface._HELD else None
         own = held.claim if held is not None else ""
     files = claims.read(sup.home, slot_of(sup)) if fresh and task is not None else ()
-    earlier = [rec for name, rec in files if name != own and claims.asks(rec) and (gen is None or rec["task"] != task)]
+    named = {name: rec for name, rec in files
+             if name != own and claims.asks(rec) and (gen is None or rec["task"] != task)}
+    earlier = list(named.values())
     if gen is None and not earlier:
         return {}
     known = (gen is None or gen.known) and all(rec["known"] for rec in earlier)
     presses = (gen.pay_presses if gen else 0) + sum(rec["pay_presses"] for rec in earlier) if known else None
-    facts = {"pay_presses": presses, "new_checkout": fresh,
+    facts = {"pay_presses": presses, "new_checkout": fresh, "named": tuple(named),
              **({"other_task": True} if gen is None and all(rec["task"] != task for rec in earlier) else {})}
     if (gen is not None and (gen.paid or gen.ordered)) or any(rec["ordered"] for rec in earlier):
         return {"returned": "ordered", **facts}
