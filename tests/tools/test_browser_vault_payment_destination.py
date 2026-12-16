@@ -358,7 +358,7 @@ def test_the_drawn_predicate_alone_checks_the_hit_at_the_centre_and_the_label(ca
 _INSPECT_HARNESS = _DOM + r"""
 let mono = 1000;
 const performance = {now: () => mono};
-class HTMLInputElement { get value() { return ''; } set value(v) {} }
+class HTMLInputElement { get value() { return this._v; } set value(v) { this._v = v; } }
 class HTMLSelectElement { get value() { return ''; } set value(v) {} }
 class Event {} class InputEvent extends Event {} class FocusEvent extends Event {}
 const location = {href: 'https://kps.example/customer/wallet/pc/WalletInput.jsp'};
@@ -374,9 +374,12 @@ spec.inputs.forEach(([token, alternate, extra], n) => {
   if (lab) { lab.covered = L.covered; labs.push(lab); }
   const labels = lab ? [lab] : null;
   const el = node(rect, x.css, alternate ? transparent : shown, {tagName: 'INPUT', autocomplete: token, name: 'f' + n,
-    id: 'f' + n, labels, value: x.value || '', placeholder: '', type: 'text', form: null, maxLength: 0, disabled: false,
+    id: 'f' + n, labels, _v: x.value || '', placeholder: '', type: 'text', form: null, maxLength: 0, disabled: false,
     readOnly: false, tabIndex: 0, shadowRoot: null, getAttribute: () => null, hasAttribute: () => false,
-    style: {setProperty() {}}});
+    style: {setProperty() {}}, focus() {}, blur() {},
+    // the page's layer of typed digits: a written CVC's label is painted over ('cover'), or its value replaced too
+    dispatchEvent(ev) { if (lab && ev instanceof InputEvent && spec.layer && token === 'cc-csc') {
+      lab.covered = true; if (spec.layer === 'replace') this._v = '999'; } }});
   Object.setPrototypeOf(el, HTMLInputElement.prototype);
   inputs.push(el);
 });
@@ -392,8 +395,9 @@ const api = __INSPECT__;
 const d = api.describe();
 const before = api.valid();
 if (spec.reveal) transparent.css = {};  // page code shows the alternate form after inspection
+const commit = spec.fills ? api.commit(spec.fills, 60000) : null;
 process.stdout.write(JSON.stringify({describe: Array.isArray(d) ? d.map(x => x.index) : d, before,
-                                     valid: api.valid()}));
+                                     valid: api.valid(), commit, retained: commit && api.retained()}));
 """
 
 
@@ -446,6 +450,22 @@ def test_a_transparent_cvc_without_a_shown_label_or_reachable_centre_is_dropped(
     inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", alternate, cvc]]
     assert _inspect(sp._INSPECT, inputs) == [0, 1]
     assert _inspect(sp._INSPECT_DISCOVERY, inputs) == [0, 1]
+
+
+@pytest.mark.parametrize("layer, success", [("cover", True), ("replace", False)])
+def test_a_drawn_cvc_the_commit_wrote_is_not_judged_by_its_covered_label(layer, success):
+    """dlz (12-16): the CVC is written before the card number; the page's digit layer then covers its label at the
+    label's centre. The checks before the number's write and the retention check keep the CVC: the commit wrote it
+    and it holds that value. A page that also replaced the value gets the label's hit test again: refused."""
+    inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", False, _DRAWN_CVC]]
+    fills = [{"index": n, "token": t, "value": v} for n, (t, v) in enumerate(
+        [("cc-number", "4111111111111111"), ("cc-exp", "0735"), ("cc-csc", "123")])]
+    out = _inspect(sp._INSPECT, inputs, full=True, fills=fills, layer=layer)
+    assert out["commit"]["success"] is success, out
+    if success:
+        assert out["commit"]["filled_fields"] == 3 and out["retained"][2]["state"] == "held", out
+    else:
+        assert out["commit"]["error_type"] == "payment_fields_changed" and out["commit"]["filled_fields"] == 2, out
 
 
 def test_revealing_a_hidden_duplicate_in_a_receiving_document_changes_it():
