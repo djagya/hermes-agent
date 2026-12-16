@@ -13,11 +13,17 @@ _DRAWN_CSS = ("<style>.w{margin:12px 0}.box{height:56px;position:relative}.g{bor
               "height:56px;padding:0 12px;box-sizing:border-box}.g input{background:transparent;border:0;height:100%;"
               "width:100%;font-size:16px;outline:none;padding:0}.g input::placeholder{color:transparent}"
               ".ph{background:#fff;position:absolute;left:8px;top:18px;padding:0 4px;line-height:21px;font-size:16px}"
-              ".cvv .g input{opacity:0!important}.dots{position:absolute;left:12px;bottom:0;line-height:56px}</style>")
+              ".ph.has-value{top:0;transform:translateY(-50%);font-size:12px}.cvv .g input{opacity:0!important}"
+              ".dots{position:absolute;left:12px;bottom:0;line-height:56px;letter-spacing:2.8px}</style>")
 _DRAWN_BOX = ('<div class="w{cls}" style="width:{w}px{css}"><div class="box"><span class="g"><input id="{id}" type="{type}"'
               ' autocomplete="{ac}"{extra}></span>{label}{after}</div></div>')
-_DRAWN_MASK = ("<script>for(const el of document.querySelectorAll('.cvv input'))el.addEventListener('input',()=>{"
-               "el.closest('.box').querySelector('.dots').textContent='*'.repeat(el.value.length)})</script>")
+# The cashier's script: a focused or filled field's label floats up onto the box's top edge (``has-value``), and the
+# CVC's digit layer, after the label in DOM order and painted over it, shows one mask glyph per typed digit: a
+# written CVC's label is covered at its centre.
+_DRAWN_MASK = ("<script>for(const el of document.querySelectorAll('.box input')){const b=el.closest('.box'),"
+               "l=b.querySelector('.ph'),d=b.querySelector('.dots'),up=()=>{if(l)l.classList.toggle('has-value',"
+               "!!el.value||document.activeElement===el);if(d)d.textContent='*'.repeat(el.value.length)};"
+               "for(const t of ['input','focus','blur'])el.addEventListener(t,up)}</script>")
 
 
 def _drawn_box(id_, type_, ac, text, w, cls="", css="", extra="", label_css="", after=""):
