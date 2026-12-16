@@ -7,13 +7,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.waiting import wait_until
 from tools import browser_payment_claims as claims
 
 _REPO = Path(__file__).resolve().parents[2]
 _WRITER = """import sys
+from pathlib import Path
 from tools import browser_payment_claims as claims
-home, name, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
-sys.stdin.readline()
+home, name, n, ready = sys.argv[1], sys.argv[2], int(sys.argv[3]), Path(sys.argv[4])
+assert claims.update(home, name, "t-cron", ["TAB"], True, presses=1)  # its first read of the file
+ready.touch()
+sys.stdin.readline()  # the parent's go: both writers start together, after the child's imports and first read
 for _ in range(n):
     assert claims.update(home, name, "t-cron", ["TAB"], True, presses=1)
 """
@@ -21,25 +25,35 @@ for _ in range(n):
 
 def test_two_processes_writing_one_profiles_claim_keep_every_pay_press(tmp_path):
     """The gateway and a detached cron worker share the profile home. Each write reads the file under the file lock,
-    so neither erases a press the other wrote: two processes pressing into the same file keep the sum."""
+    so neither erases a press the other wrote: two processes pressing into the same file keep the sum.
+    The writers really interleave: the child has read the file once (a copy cached in it would now be stale) and
+    signals it through a file; only then the parent releases it and writes at the same time. Red on a copy whose
+    ``update`` takes the record from a per-process cache and on one without the file lock."""
     home, name, n = str(tmp_path), claims.new_name("s1"), 150
+    ready = tmp_path / "child-ready"
     assert claims.update(home, name, "t-gw", ["TAB"], True)
-    child = subprocess.Popen([sys.executable, "-c", _WRITER, home, name, str(n)], stdin=subprocess.PIPE, cwd=_REPO,
-                             text=True)
-    child.stdin.write("go\n")
-    child.stdin.flush()
-    for _ in range(n):
-        assert claims.update(home, name, "t-gw", ["TAB"], True, presses=1)
-    child.stdin.close()
-    assert child.wait(timeout=120) == 0
+    child = subprocess.Popen([sys.executable, "-c", _WRITER, home, name, str(n), str(ready)], stdin=subprocess.PIPE,
+                             cwd=_REPO, text=True)
+    try:
+        wait_until(lambda: ready.exists() or child.poll() is not None, timeout=60, what="the child's first write")
+        assert child.poll() is None
+        child.stdin.write("go\n")
+        child.stdin.flush()
+        for _ in range(n):
+            assert claims.update(home, name, "t-gw", ["TAB"], True, presses=1)
+        child.stdin.close()
+        assert child.wait(timeout=120) == 0
+    finally:
+        child.kill()
     (rec,) = [rec for _name, rec in claims.read(home, "s1")]
-    assert rec["pay_presses"] == 2 * n, rec
+    assert rec["pay_presses"] == 2 * n + 1, rec
 
 
-def test_sweep_keeps_every_file_that_asks_and_the_owners_tap_drops_all_but_the_current_lock(tmp_path):
+def test_sweep_keeps_every_file_that_asks_and_the_owners_tap_drops_only_the_files_its_card_named(tmp_path):
     """Control reported the slot unlocked: clean and settled files go, every one that asks stays (a Pay press, an
     order, the owner had the tab, an unreadable file: unknown presses, no tabs). His tap on a card that named them
-    drops all but the current lock's. Another slot's files are never touched."""
+    drops exactly those it named: a file it did not name (one written after the card was built) stays. Another slot's
+    files are never touched."""
     home = str(tmp_path)
     cases = {"clean": {}, "pressed": {"presses": 1}, "ordered": {"ordered": True}, "owner_had": {"owner_had": True},
              "settled": {"presses": 1, "ordered": True, "settled": True}}
@@ -56,6 +70,6 @@ def test_sweep_keeps_every_file_that_asks_and_the_owners_tap_drops_all_but_the_c
                                      "ordered": False, "owner_had": False, "settled": False}
     assert claims.update(home, unreadable.name, "t-a", ["TAB-x"], True, presses=1)
     assert dict(claims.read(home, "s1"))[unreadable.name]["known"] is False, "unknown stays unknown"
-    claims.drop(home, "s1", names["pressed"])
-    assert [name for name, _rec in claims.read(home, "s1")] == [names["pressed"]]
+    claims.drop(home, "s1", (names["pressed"], names["ordered"]))
+    assert sorted(name for name, _rec in claims.read(home, "s1")) == sorted([names["owner_had"], unreadable.name])
     assert [rec["task"] for _name, rec in claims.read(home, "s2")] == ["t-b"]
