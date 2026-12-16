@@ -410,13 +410,19 @@ def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_f
     caller.ctl.task_match = same_task
     if via == "call":
         out = caller.act()
-        assert out["error_type"] == orphan.SETTLED and out["error"] == orphan._SETTLED_TEXT, out
+        want = orphan._SETTLED_TEXT if same_task else orphan._SETTLED_OTHER_TEXT
+        assert out["error_type"] == orphan.SETTLED and out["error"] == want, out
         text = out["error"]
     else:
         out = caller.close()
-        assert out["success"] is True and out["closed_tabs"] == 1 and out["note"] == orphan._SETTLED_NOTE, out
+        want = orphan._SETTLED_NOTE if same_task else orphan._SETTLED_OTHER_NOTE
+        assert out["success"] is True and out["closed_tabs"] == 1 and out["note"] == want, out
         text = out["note"]
-    assert "purchase is done" in text and "Do not buy it again" in text, text
+    if same_task:
+        assert "purchase is done" in text and "Do not buy it again" in text, text
+    else:  # another task's earlier purchase: never told its own purchase is done, and given its way on
+        assert "another of Sera's tasks" in text and "not the purchase you are working on" in text, text
+        assert "retry the call you wanted" in text and "Do not buy it again" not in text, text
     assert "Nothing was pressed" not in text and "nothing was pressed" not in text and "fill" not in text, text
     assert len(caller.ctl.closes()) == 1 and caller.ctl.lock == set() and caller.ctl.adoptions() == []
     assert _files()[0]["settled"] is True and _files()[0]["ordered"] is True

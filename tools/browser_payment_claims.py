@@ -123,6 +123,8 @@ def update(home: str, name: str, task: str, tabs: Any, known: bool, presses: int
         rec["known"] = rec["known"] and known
         rec["pay_presses"] += presses
         rec.update({k: True for k, v in flags.items() if v and k in _FLAGS})
+        if (presses or flags.get("ordered")) and not flags.get("settled"):
+            rec["settled"] = False  # a Pay press or order after the confirmation was read asks again (D-0984 a)
         try:
             write_json(_dir(home) / name, rec)
         except OSError as exc:

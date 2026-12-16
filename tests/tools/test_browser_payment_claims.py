@@ -73,3 +73,18 @@ def test_sweep_keeps_every_file_that_asks_and_the_owners_tap_drops_only_the_file
     claims.drop(home, "s1", (names["pressed"], names["ordered"]))
     assert sorted(name for name, _rec in claims.read(home, "s1")) == sorted([names["owner_had"], unreadable.name])
     assert [rec["task"] for _name, rec in claims.read(home, "s2")] == ["t-b"]
+
+
+def test_a_pay_press_or_an_order_after_the_confirmation_was_read_asks_again(tmp_path):
+    """D-0984 a: settled only covers what came before it. A re-fill in the same lock reuses its claim file, so a Pay
+    press (or a detected order) after the confirmation was read makes the file ask again; settling it again ends that."""
+    home = str(tmp_path)
+    for change in ({"presses": 1}, {"ordered": True}):
+        name = claims.new_name("s1")
+        assert claims.update(home, name, "t-a", ["TAB"], True, presses=1, ordered=True)
+        assert claims.update(home, name, "t-a", ["TAB"], True, settled=True)
+        assert not claims.asks(dict(claims.read(home, "s1"))[name])
+        assert claims.update(home, name, "t-a", ["TAB"], True, **change)
+        assert claims.asks(dict(claims.read(home, "s1"))[name]), change
+        assert claims.update(home, name, "t-a", ["TAB"], True, settled=True)
+        assert not claims.asks(dict(claims.read(home, "s1"))[name])
