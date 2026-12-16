@@ -6,6 +6,35 @@ JavaScript only, run in an isolated world of the card document; no Python logic 
 
 from __future__ import annotations
 
+# dlz (12-16): a field the page draws itself. The input is transparent by its own opacity alone (no ancestor is), a
+# shown <label> with text names it, and in the viewport it is the element hit at its centre; a page layer shows what
+# is typed (a masked security code). The user's click and keys reach it, so it counts as shown. Every other
+# transparent field stays hidden: a click-through focus trap, an unlabelled autofill trap, a transparent form copy.
+# A centre outside the viewport is left to the per-setter hit test, as in ``_EXPOSED``.
+_DRAWN = r"""(e => {
+  try {
+    const doc = e.ownerDocument, win = doc && doc.defaultView;
+    if (!win || !e.labels || !e.labels.length || Number(win.getComputedStyle(e).opacity) > 0) return false;
+    for (let n = e, k = 0; (n = n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null); k++)
+      if (k > 256 || !(Number(win.getComputedStyle(n).opacity) > 0)) return false;
+    const r = e.getBoundingClientRect(), cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const top = doc.documentElement, body = doc.body, sx = win.scrollX || 0, sy = win.scrollY || 0;
+    const w = Math.max(top ? top.scrollWidth : 0, body ? body.scrollWidth : 0);
+    const h = Math.max(top ? top.scrollHeight : 0, body ? body.scrollHeight : 0);
+    if (r.right + sx <= 0 || r.bottom + sy <= 0 || r.left + sx >= w || r.top + sy >= h) return false;  // off the page
+    if (cx >= 0 && cy >= 0 && cx < win.innerWidth && cy < win.innerHeight) {
+      const root = e.getRootNode ? e.getRootNode() : doc;
+      if ((root && typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(cx, cy) !== e) return false;
+    }
+    return Array.from(e.labels).some(l => {
+      const a = l.getBoundingClientRect(), s = win.getComputedStyle(l);
+      return l.getClientRects().length > 0 && a.width > 2 && a.height > 2 && s.visibility === 'visible' &&
+        Number(s.opacity) > 0 && String(l.textContent || '').trim() !== '' &&
+        (typeof l.checkVisibility !== 'function' || l.checkVisibility({opacityProperty: true, visibilityProperty: true}));
+    });
+  } catch (_) { return false; }
+})"""
+
 _INSPECT_TEMPLATE = r"""(() => {
   // dlz (B2, B3): null on the reviewed path; the discovery inspection's limits and exposure test otherwise.
   const LIM = __LIMITS__;
@@ -75,13 +104,14 @@ _INSPECT_TEMPLATE = r"""(() => {
       e.getAttribute('aria-hidden') === 'true' || e.tabIndex < 0 || e.hasAttribute('data-honeypot-field')) &&
     shown(e);
   // Laid out and visible to the user; also what the settled retention check requires of a written field.
+  const drawnByPage = __DRAWN__;
   const shown = e => {
-    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e), drawn = drawnByPage(e);
     // Mollie keeps a transparent, click-through focus-trap input beside each real field.
     return e.getClientRects().length>0 && r.width > 2 && r.height > 2 && s.visibility !== 'hidden' &&
-      Number(s.opacity) > 0 && s.pointerEvents !== 'none' &&
+      (Number(s.opacity) > 0 || drawn) && s.pointerEvents !== 'none' &&
       (typeof e.checkVisibility !== 'function' ||
-       e.checkVisibility({opacityProperty: true, visibilityProperty: true}));  // a transparent ancestor too
+       e.checkVisibility({opacityProperty: !drawn, visibilityProperty: true}));  // a transparent ancestor too
   };
   const skipped = ['hidden','submit','button','reset','file','image','checkbox','radio','select-multiple'];
   // dlz (B2): discovery also drops a field the user is not actually shown (clipped, covered, offscreen,
@@ -661,4 +691,4 @@ _INSPECT_TEMPLATE = r"""(() => {
     },
     resume: answer => advance(answer)
   };
-})()"""
+})()""".replace("__DRAWN__", _DRAWN)

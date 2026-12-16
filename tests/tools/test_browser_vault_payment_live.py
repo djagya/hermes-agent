@@ -21,6 +21,7 @@ from urllib.request import urlopen
 
 import pytest
 
+from agent.vault_payment_policy import PaymentPolicyError
 from tests.waiting import wait_until
 
 pytestmark = [
@@ -500,6 +501,71 @@ def _adyen_page(path, origins):
     return None
 
 
+# dlz (12-16): a cashier with a plain same-document CVC input the page draws itself (seen live on a travel cashier;
+# its public stylesheet sets the CVC input to opacity:0 and an absolutely placed layer shows the typed digits
+# masked). Four inputs in the top document, each in a bordered box with a floating <label>; sibling iframes that
+# hold no field (the cashier's German UI text). ``?v=`` names one variant of the CVC; the fail-closed ones must refuse.
+_DRAWN_CSS = ("<style>.w{margin:12px 0}.box{height:56px;position:relative}.g{border:1px solid #dadfe6;display:flex;"
+              "height:56px;padding:0 12px;box-sizing:border-box}.g input{background:transparent;border:0;height:100%;"
+              "width:100%;font-size:16px;outline:none;padding:0}.g input::placeholder{color:transparent}"
+              ".ph{background:#fff;position:absolute;left:8px;top:18px;padding:0 4px;line-height:21px;font-size:16px}"
+              ".cvv .g input{opacity:0!important}.dots{position:absolute;left:12px;bottom:0;line-height:56px}</style>")
+_DRAWN_BOX = ('<div class="w{cls}" style="width:{w}px{css}"><div class="box"><span class="g"><input id="{id}" type="{type}"'
+              ' autocomplete="{ac}"{extra}></span>{label}{after}</div></div>')
+_DRAWN_MASK = ("<script>for(const el of document.querySelectorAll('.cvv input'))el.addEventListener('input',()=>{"
+               "el.closest('.box').querySelector('.dots').textContent='*'.repeat(el.value.length)})</script>")
+
+
+def _drawn_box(id_, type_, ac, text, w, cls="", css="", extra="", label_css="", after=""):
+    label = f'<label class="ph" for="{id_}" style="{label_css}">{text}</label>' if text is not None else ""
+    return _DRAWN_BOX.format(cls=cls, w=w, css=css, id=id_, type=type_, ac=ac, extra=extra, label=label, after=after)
+
+
+def _drawn_cvc(variant):
+    """The CVC box of ``variant`` (or "" when the variant has no CVC in the top document)."""
+    css, extra, label_css, text, after = "", ' maxlength="3"', "", "CVV/CVC", '<div class="dots"></div>'
+    if variant in ("missing", "other_origin"):
+        return ""
+    css = {"display_none": ";display:none", "offscreen": ";position:absolute;left:-9999px",
+           "transparent_parent": ";opacity:0"}.get(variant, "")
+    if variant == "transparent_box":  # only the input's own box, not its label
+        return _drawn_box("verify_no", "tel", "cc-csc", text, 231, " cvv", extra=extra, after=after).replace(
+            '<span class="g">', '<span class="g" style="opacity:0">')
+    extra += {"visibility": ' style="visibility:hidden"', "zero": ' style="width:0;height:0"'}.get(variant, "")
+    label_css = {"hidden_label": "visibility:hidden"}.get(variant, "")
+    text = {"unlabelled": None, "empty_label": ""}.get(variant, text)
+    if variant == "covered":
+        after += '<div style="position:absolute;left:60px;top:6px;width:120px;height:44px;background:#fff"></div>'
+    return _drawn_box("verify_no", "tel", "cc-csc", text, 231, " cvv", css, extra, label_css, after)
+
+
+def _drawn_page(path, origins):
+    page, _, query = path.partition("?")
+    variant = query.removeprefix("v=") or "drawn"
+    if page == "/drawn-cvc-frame":
+        return _DRAWN_CSS + _drawn_cvc("drawn") + _DRAWN_MASK
+    if page == "/drawn-beacon":
+        return "<p></p>"
+    if page != "/drawn-cvc":
+        return None
+    frame = (f'<iframe src="{origins["psp"]}/drawn-cvc-frame" style="width:260px;height:90px;border:0"></iframe>'
+             if variant == "other_origin" else "")
+    return ('<meta charset="utf-8">' + _DRAWN_CSS + "<p>2 × Erwachsene, Reihe 6</p><p>Gesamtbetrag 22,66 €</p>"
+            '<div style="width:526px">'
+            + _drawn_box("cardNum", "tel", "cc-number", "Kartennummer", 526)
+            + _drawn_box("card_holder", "text", "off", "Karteninhaber", 526,
+                         extra=' placeholder="Name (wie bei der Kontoerstellung angegeben)"')
+            + '<div style="display:flex;gap:16px">'
+            + _drawn_box("validity", "tel", "cc-exp", "Gültig bis", 257, extra=' placeholder="MM/JJ"')
+            + _drawn_cvc(variant) + frame + "</div>"
+            + (_drawn_box("cvc2", "tel", "cc-csc", "Prüfnummer", 231) if variant == "two" else "")
+            + '<button type="button" id="pay">Pay 22,66 €</button></div>'
+            + '<iframe src="about:blank" style="display:none"></iframe>'
+            + "".join(f'<iframe src="{origins["psp"]}/drawn-beacon?{n}" width="0" height="0" style="border:0">'
+                      "</iframe>" for n in range(2))
+            + _DRAWN_MASK)
+
+
 def _provider_page(path, origins):
     psp = origins.get("psp", "")
     merchants = {
@@ -572,7 +638,8 @@ def payment_browser(tmp_path, record_property):
             }.get(self.path) or _shopify_page(self.path, origins) or _paypal_page(self.path, origins) \
                 or _payone_page(self.path, origins) or _kps_page(self.path, origins) \
                 or _datatrans_page(self.path, origins) or _fill_auto_page(self.path, origins) \
-                or _provider_page(self.path, origins) or _adyen_page(self.path, origins) or FIELDS
+                or _provider_page(self.path, origins) or _adyen_page(self.path, origins) \
+                or _drawn_page(self.path, origins) or FIELDS
             body = (
                 '<!doctype html><form onsubmit="window.submitted=true;return false">'
                 + body
@@ -1982,3 +2049,82 @@ def test_fill_auto_datatrans_shaped_re_renders(payment_browser, tmp_path, monkey
         held = sorted(k for k, v in states.items() if v == "held")
         assert len(held) == 1 and "other" not in states.values(), (variant, states)
         assert states.get("num", "empty") == "empty" and states.get("name", "empty") in ("empty", "held"), (variant, states)
+
+
+# dlz (12-16): the cashier with a CVC the page draws itself (``_drawn_page``).
+def _drawn_inspect(sup, origins, variant="drawn", unreviewed=False):
+    navigate(sup, origins["merchant"] + "/drawn-cvc" + ("" if variant == "drawn" else "?v=" + variant))
+    return sup.inspect_payment(origins["merchant"], unreviewed=unreviewed)
+
+
+def _drawn_values(sup):
+    return json.loads(sup.evaluate_runtime(
+        "JSON.stringify([...document.querySelectorAll('input')].map(e=>[e.id,e.value]))")["result"])
+
+
+@pytest.mark.parametrize("unreviewed", [False, True], ids=["reviewed", "discovery"])
+def test_a_cashier_cvc_the_page_draws_is_found_with_the_other_card_fields(payment_browser, unreviewed):
+    """The CVC input is transparent by its own opacity, labelled, the element hit at its centre: the reviewed pass
+    and the discovery both find one document on the merchant's origin with each card field once. Before the fix both
+    dropped it before classification (tokens cc-exp, cc-name, cc-number; nothing unrecognised)."""
+    sup, origins = payment_browser
+    inspected = _drawn_inspect(sup, origins, unreviewed=unreviewed)
+    try:
+        assert [(d.origin, sorted(c.token for c in d.controls)) for d in inspected.documents] == [
+            (origins["merchant"], ["cc-csc", "cc-exp", "cc-name", "cc-number"])]
+        assert inspected.unreviewed_origins == ()
+    finally:
+        sup.discard_payment(inspected)
+
+
+@pytest.mark.parametrize("variant", ["missing", "display_none", "visibility", "zero", "offscreen", "covered",
+                                     "unlabelled", "empty_label", "hidden_label", "transparent_parent",
+                                     "transparent_box"])
+@pytest.mark.parametrize("unreviewed", [False, True], ids=["reviewed", "discovery"])
+def test_a_cashier_cvc_that_is_missing_hidden_or_covered_refuses(payment_browser, variant, unreviewed):
+    """Missing, display:none, visibility:hidden, zero-size, off the page, covered at its centre by another element,
+    transparent without a shown label with text, or inside a transparent box (with its label, or without it): no
+    complete card form, on both passes;
+    the summary lists the three other fields only."""
+    sup, origins = payment_browser
+    with pytest.raises(PaymentPolicyError) as refused:
+        sup.discard_payment(_drawn_inspect(sup, origins, variant, unreviewed))
+    if unreviewed:
+        assert refused.value.error_type == "payment_fields_unsupported", refused.value
+        summary = refused.value.detail["inspection"]
+    else:
+        assert str(refused.value) == "Incomplete or ambiguous card fields"
+        summary = refused.value.summary
+    assert summary["tokens"] == ["cc-exp", "cc-name", "cc-number"] and summary["documents"] == 1, summary
+
+
+@pytest.mark.parametrize("unreviewed", [False, True], ids=["reviewed", "discovery"])
+def test_a_second_cvc_beside_the_drawn_one_is_ambiguous(payment_browser, unreviewed):
+    sup, origins = payment_browser
+    with pytest.raises(PaymentPolicyError) as refused:
+        sup.discard_payment(_drawn_inspect(sup, origins, "two", unreviewed))
+    if unreviewed:
+        assert refused.value.error_type == "payment_fields_ambiguous", refused.value
+    else:
+        assert str(refused.value) == "Incomplete or ambiguous card fields"
+        assert refused.value.summary["tokens_duplicated"] == 1, refused.value.summary
+
+
+def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_consent=None, approve=()):
+    page = "/drawn-cvc" + ("" if variant == "drawn" else "?v=" + variant)
+    first, raw, asked, _state, sup = _kps_fill(payment_browser, tmp_path, monkeypatch, page=page,
+                                               frames="/no-frame-read", approve=approve, on_consent=on_consent)
+    return first, json.loads(raw), asked, sup
+
+
+def test_a_drawn_cvc_in_another_origin_than_the_merchant_is_never_filled_unapproved(payment_browser, tmp_path,
+                                                                                   monkeypatch):
+    """The drawn CVC in a frame of another origin: the fill names that origin and writes nothing until the owner
+    approves it."""
+    first, out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "other_origin")
+    _sup, origins = payment_browser
+    assert first["error_type"] == "payment_destination_approval_required", first
+    assert first["approval_origins"] == [origins["merchant"], origins["psp"]], first
+    assert first["receiving"][-1] == {"origin": origins["psp"], "reviewed": False, "fields": ["cc-csc"]}, first
+    assert out["success"] is False and out["error_type"] == "payment_destination_approval_required", out
+    assert not asked and not any(v for _id, v in _drawn_values(sup)), _drawn_values(sup)

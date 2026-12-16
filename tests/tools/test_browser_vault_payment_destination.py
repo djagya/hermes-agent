@@ -246,9 +246,14 @@ const EXPOSED = __EXPOSED__;
 const spec = __CASE__;
 const wrap = node(R(...spec.wrap), spec.wrapCss, body);
 const el = node(R(...spec.rect), spec.css, wrap);
+if (spec.label) el.labels = [node(R(...spec.label.rect), spec.label.css, wrap, {textContent: spec.label.text})];
 hit = spec.covered ? body : el;
 process.stdout.write(JSON.stringify({exposed: EXPOSED(el)}));
 """
+
+
+_DRAWN_LABEL = {"rect": [108, 105, 60, 20], "css": {}, "text": "CVV/CVC"}
+_DRAWN_CASE = {"rect": [100, 100, 200, 30], "wrap": [0, 0, 1000, 600], "css": {"opacity": "0"}, "label": _DRAWN_LABEL}
 
 
 @pytest.mark.parametrize("case, exposed", [
@@ -282,6 +287,20 @@ process.stdout.write(JSON.stringify({exposed: EXPOSED(el)}));
     # that does not report them (here: none of them) keeps the clip.
     ({"rect": [100, 100, 200, 30], "wrap": [100, 100, 200, 0], "css": {"position": "absolute"},
       "wrapCss": {"position": "static", "overflowX": "hidden", "overflowY": "hidden"}}, False),
+    # dlz (12-16): a field the page draws itself (``_DRAWN``): transparent by its own opacity, named by a shown label
+    # with text. Shown; covered, in a transparent box, off the page, unlabelled or with a hidden or empty label: not.
+    ({**_DRAWN_CASE}, True),
+    ({**_DRAWN_CASE, "covered": True}, False),
+    ({**_DRAWN_CASE, "wrapCss": {"opacity": "0"}}, False),
+    ({**_DRAWN_CASE, "rect": [-9999, 100, 200, 30]}, False),
+    ({**_DRAWN_CASE, "rect": [100, 9500, 200, 30], "wrap": [0, 0, 1000, 9900]}, False),
+    ({**_DRAWN_CASE, "label": None}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "css": {"visibility": "hidden"}}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "css": {"opacity": "0"}}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "rect": [100, 80, 0, 0]}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "text": " "}}, False),
+    # below the fold its hit test is left to the per-setter check, as for any field
+    ({**_DRAWN_CASE, "rect": [100, 1500, 200, 30], "wrap": [0, 0, 1000, 2000], "covered": True}, True),
 ])
 def test_exposure_predicate_table(case, exposed):
     case = {"wrapCss": {}, "css": {}, "covered": False, **case}
@@ -300,10 +319,11 @@ const spec = __CASE__;
 const shown = node(R(0, 0, 1000, 9000), {}, body);
 const transparent = node(R(0, 0, 1000, 9000), spec.altCss || {opacity: '0'}, body);
 const inputs = [];
-spec.inputs.forEach(([token, alternate], n) => {
-  const rect = R(10, (alternate && spec.altTop || 10) + n * 25, 300, 20);
-  const el = node(rect, {}, alternate ? transparent : shown, {tagName: 'INPUT', autocomplete: token, name: 'f' + n,
-    id: 'f' + n, labels: null, placeholder: '', type: 'text', form: null, maxLength: 0, disabled: false,
+spec.inputs.forEach(([token, alternate, extra], n) => {
+  const x = extra || {}, rect = R(10, (alternate && spec.altTop || 10) + n * 25, 300, 20);
+  const labels = x.label ? [node(R(320, rect.top, 60, 18), x.label.css, shown, {textContent: x.label.text})] : null;
+  const el = node(rect, x.css, alternate ? transparent : shown, {tagName: 'INPUT', autocomplete: token, name: 'f' + n,
+    id: 'f' + n, labels, placeholder: '', type: 'text', form: null, maxLength: 0, disabled: false,
     readOnly: false, tabIndex: 0, shadowRoot: null, getAttribute: () => null, hasAttribute: () => false,
     style: {setProperty() {}}});
   Object.setPrototypeOf(el, HTMLInputElement.prototype);
@@ -311,7 +331,9 @@ spec.inputs.forEach(([token, alternate], n) => {
 });
 document.querySelectorAll = () => inputs;
 // The hit test answers with the input under the point (the visible form's inputs; the alternate form is below).
-document.elementFromPoint = (x, y) => inputs.find(e => !spec.inputs[inputs.indexOf(e)][1] &&
+document.elementFromPoint = (x, y) => inputs.find(e => (!spec.inputs[inputs.indexOf(e)][1] ||
+  (spec.inputs[inputs.indexOf(e)][2] || {}).hittable) &&
+  !(spec.inputs[inputs.indexOf(e)][2] || {}).covered &&
   e.getBoundingClientRect().top <= y && y <= e.getBoundingClientRect().bottom) || body;
 const api = __INSPECT__;
 const d = api.describe();
@@ -336,6 +358,33 @@ def test_a_transparent_alternate_form_is_no_candidate_in_discovery():
               ["cc-number", True], ["cc-csc", True], ["cc-exp", True]]
     assert _inspect(sp._INSPECT_DISCOVERY, inputs) == [0, 1, 2]
     assert _inspect(sp._INSPECT, inputs) == [0, 1, 2, 3, 4, 5]
+
+
+_DRAWN_CVC = {"css": {"opacity": "0"}, "label": {"css": {}, "text": "CVV/CVC"}}
+
+
+def test_a_cvc_the_page_draws_under_its_shown_label_is_described_on_both_passes():
+    """dlz (12-16): a CVC input transparent by its own opacity (the page shows the typed digits in a layer of its
+    own) and named by a shown label: both closures describe it with the other card fields."""
+    inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", False, _DRAWN_CVC]]
+    assert _inspect(sp._INSPECT, inputs) == [0, 1, 2]
+    assert _inspect(sp._INSPECT_DISCOVERY, inputs) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("cvc, alternate", [
+    ({"css": {"opacity": "0"}}, False),  # no label
+    ({**_DRAWN_CVC, "label": {"css": {"visibility": "hidden"}, "text": "CVV/CVC"}}, False),
+    ({**_DRAWN_CVC, "label": {"css": {"opacity": "0"}, "text": "CVV/CVC"}}, False),
+    ({**_DRAWN_CVC, "label": {"css": {}, "text": ""}}, False),
+    ({**_DRAWN_CVC, "covered": True}, False),  # another element at its centre
+    (_DRAWN_CVC, True),  # inside a transparent box
+    ({**_DRAWN_CVC, "hittable": True}, True),  # in a transparent box its shown label is outside of
+])
+def test_a_transparent_cvc_without_a_shown_label_or_reachable_centre_is_dropped(cvc, alternate):
+    """Every other transparent CVC stays hidden on both passes, so the form has no CVC."""
+    inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", alternate, cvc]]
+    assert _inspect(sp._INSPECT, inputs) == [0, 1]
+    assert _inspect(sp._INSPECT_DISCOVERY, inputs) == [0, 1]
 
 
 def test_revealing_a_hidden_duplicate_in_a_receiving_document_changes_it():
