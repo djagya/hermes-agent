@@ -34,6 +34,7 @@ from tests.tools.test_browser_payment_surface_honesty import _row
 from tests.waiting import wait_until
 from tools import browser_payment_detect as detect
 from tools import browser_payment_done as done
+from tools import browser_payment_claims as claims
 from tools import browser_payment_return as ret
 from tools import browser_payment_surface as surface
 from tools import browser_supervisor as bs
@@ -1436,7 +1437,7 @@ def test_the_carry_is_written_before_the_last_check_so_a_slow_or_failed_write_ne
     _restart(env.monkeypatch)
     flow = _returned(env)
     assert flow.card_fill()[0]["success"] is True
-    before, clock, real = len(flow.presses()), _Clock(), ret.tempfile.mkstemp
+    before, clock, real = len(flow.presses()), _Clock(), claims.tempfile.mkstemp
     store = tmp_path / "browser" / "payment-returned.json"
 
     def mkstemp(*args, **kwargs):
@@ -1446,32 +1447,13 @@ def test_the_carry_is_written_before_the_last_check_so_a_slow_or_failed_write_ne
         return real(*args, **kwargs)
 
     env.monkeypatch.setattr(surface, "time", clock)
-    env.monkeypatch.setattr(ret.tempfile, "mkstemp", mkstemp)
+    env.monkeypatch.setattr(claims.tempfile, "mkstemp", mkstemp)
     out = flow.press("JETZT KAUFEN")
     assert len(flow.presses()) - before == pressed, out
     assert (out.get("pay_pressed") is True) == bool(pressed), out
     if not pressed and write == "fails":
         assert out["error_type"] == ret.PRESS_UNRECORDED, out
     assert json.loads(store.read_text(encoding="utf-8"))["tasks"][flow.task]["pay_presses"] == store_presses
-
-
-def test_a_store_that_cannot_be_written_refuses_pay_on_an_ordinary_lock_and_says_to_tell_the_owner(env, tmp_path):
-    """Every lock's Pay press is in the store before it goes out (after a restart an orphan of the lock is decided by
-    it), so a store that cannot be written (disk full) refuses Pay on a lock that never came back too (fail closed):
-    nothing is pressed, and Sera is told to tell the owner Hermes cannot record Pay presses and to press nothing."""
-    env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _restart(env.monkeypatch)
-    flow = Flow(env)
-    flow.fill()
-    before = len(flow.presses())
-
-    def full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    env.monkeypatch.setattr(ret.tempfile, "mkstemp", full)
-    out = flow.press("JETZT KAUFEN")
-    assert len(flow.presses()) == before and out["error_type"] == ret.PRESS_UNRECORDED, out
-    assert "tell the owner Hermes cannot record Pay presses (its disk may be full) and press nothing" in out["error"]
 
 
 def test_another_tasks_write_between_the_reserved_and_the_booked_pay_press_keeps_the_press_in_the_store(env, tmp_path):
@@ -1602,7 +1584,7 @@ def test_an_unreadable_carry_store_fails_closed_until_each_tasks_carry_ends(reco
     assert ret.report(sup) == {} and _claimed(sup).returned is False, "his tap ended this task's carry"
     assert _claimed(other).carried is True
     assert json.loads(store.read_text(encoding="utf-8")) == {
-        "tasks": {"t-unread-2": {"known": False, "pay_presses": 0, "ordered": False}}, "locks": {},
+        "tasks": {"t-unread-2": {"known": False, "pay_presses": 0, "ordered": False}},
         "unread": True, "ended": ["t-unread"]}
     (aside,) = [f for f in store.parent.iterdir() if f != store]
     assert aside.read_text(encoding="utf-8") == stored and aside.stat().st_mode & 0o777 == 0o600
@@ -1618,7 +1600,7 @@ def test_a_failed_write_of_the_replacement_store_leaves_the_unreadable_original_
         raise OSError(errno.ENOSPC, "No space left on device")
 
     with monkeypatch.context() as disk:
-        disk.setattr(ret.tempfile, "mkstemp", full)
+        disk.setattr(claims.tempfile, "mkstemp", full)
         assert _claimed(_Sup("t-full")).carried is True
     assert store.read_text(encoding="utf-8") == "{" and len(list(store.parent.iterdir())) == 2  # original + aside
     _restart(monkeypatch)
@@ -1741,7 +1723,7 @@ def test_observe_names_a_new_checkout_for_a_carried_lock_and_not_for_the_lock_ta
     sup, old = _Sup("t-observe"), surface._LockGen(known=True)
     old.returned, old.ordered = True, True
     _carries(sup)["t-observe"] = old
-    assert ret.observe(sup) == {"returned": "ordered", "pay_presses": 0, "new_checkout": True, "other_task": False}
+    assert ret.observe(sup) == {"returned": "ordered", "pay_presses": 0, "new_checkout": True}
     _held(sup, old)
     assert ret.observe(sup)["new_checkout"] is False, "the lock taken back"
     old.carried = True

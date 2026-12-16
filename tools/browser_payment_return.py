@@ -431,13 +431,15 @@ def resume(sup: Any, rec: Any) -> None:
     returned payment has not reached payment_done, ``rec`` is returned too and counts its Pay presses on (unknown stays
     unknown), also after that lock ended (payment_close, the checkout again) and after a restart (:func:`_carry`):
     ``carried`` (D-2320 c) until the owner's tap on a new checkout's card (:func:`answered`). A detected order's
-    refusal of Pay ends with its lock; that one was detected (``ordered``) does not. On a managed slot ``rec`` gets the
-    file of its claim (``browser_payment_claims.claim``: the same lock's on a re-fill)."""
+    refusal of Pay ends with its lock; that one was detected (``ordered``) does not. On a managed slot the file of
+    ``rec``'s claim is written first (``browser_payment_claims``: a new one; a re-fill in the same lock keeps its
+    file, ``surface._start_record``)."""
     from tools.browser_payment_card_values import slot_of
 
     slot = slot_of(sup)
-    if getattr(sup, "task_id", None) is not None and rec.owned and claims.valid_slot(slot):
-        rec.claim = claims.claim(sup.home, slot, sup.task_id, rec.owned, rec.known)
+    if getattr(sup, "task_id", None) is not None and rec.owned and (rec.claim or claims.valid_slot(slot)):
+        rec.claim = rec.claim or claims.new_name(slot)
+        _claim_write(sup, rec)
     old = _carry(sup)
     if old is not None:
         if not rec.returned:  # not that lock's own re-fill, which ``_start_record`` carried
@@ -474,7 +476,7 @@ def answered(sup: Any, new_checkout: bool) -> None:
     with surface._LOCK:
         held = surface._GENS.get(sup) if sup in surface._HELD else None
     if new_checkout and held is not None:
-        claims.drop(sup.home, slot_of(sup), held.claim, held.owned)
+        claims.drop(sup.home, slot_of(sup), held.claim)
     with surface._LOCK:
         gen = _record(sup)
         if not (new_checkout and gen is not None and gen.carried):
@@ -595,10 +597,9 @@ def observe(sup: Any) -> dict:
         fresh = gen is None or gen.carried
         gen = gen or _carry(sup)
         held = surface._GENS.get(sup) if sup in surface._HELD else None
-        own, owned = (held.claim, held.owned or frozenset()) if held is not None else ("", frozenset())
+        own = held.claim if held is not None else ""
     earlier = [rec for name, rec in (claims.read(sup.home, slot_of(sup)) if fresh else ())
-               if name != own and claims.asks(rec) and not set(rec["tabs"]) & owned
-               and (gen is None or rec["task"] != task)]
+               if name != own and claims.asks(rec) and (gen is None or rec["task"] != task)]
     if gen is None and not earlier:
         return {}
     known = (gen is None or gen.known) and all(rec["known"] for rec in earlier)

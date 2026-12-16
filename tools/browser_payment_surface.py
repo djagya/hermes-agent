@@ -350,6 +350,7 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
                 # returned (taken back, or carried: D-2320 c), and an order was detected in it (a re-fill or a way
                 # back to the checkout never forgets it)
                 rec.returned, rec.carried, rec.paid, rec.paid_by = old.returned, old.carried, old.paid, old.paid_by
+                rec.claim = old.claim  # the same lock: its claim's file (``browser_payment_claims``) goes on
             replaced = old.serial if old is not None else 0
         rec.owned, rec.ws, rec.merchant = owned, ws, merchant
         resume(supervisor, rec)  # D-0878: that the task's payment was returned outlasts its lock
