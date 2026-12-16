@@ -1004,6 +1004,12 @@ def _forget_minted_handoffs(slot: str, lease_id: str) -> None:
             _minted_handoffs.pop(key, None)
 
 
+def _slot_busy(result: dict) -> bool:
+    """Control's ``busy`` while the slot changes hands; not its handoff deferral (also ``busy``), which is an outcome."""
+    deferred = result.get("deferred") is True or result.get("reason") == "handoff_pending"
+    return result.get("error") == "busy" and not deferred
+
+
 def release_lease_outcome(
     env: dict[str, str], *, revoke_unused_handoff: bool = False, keep_if_revocable: bool = False, retry: bool = True
 ) -> tuple[str, Optional[str]]:
@@ -1058,13 +1064,13 @@ def release_lease_outcome(
         body["revoke_unused_handoff"] = True
     try:
         result = _post(control, "/v1/release", body)
-        if retry and result.get("error") == "busy" and _pause(_retry_after(result) or RETRY_AFTER_MIN_S):
+        if retry and _slot_busy(result) and _pause(_retry_after(result) or RETRY_AFTER_MIN_S):
             result = _post(control, "/v1/release", body)
     except http.client.HTTPException as exc:  # e.g. IncompleteRead on a truncated body: the lease may still be live
         _restore()
         logger.warning("browser control: release of lease=%s failed: %s", lease_id[:12], exc)
         return "", f"unavailable: release reply unreadable: {type(exc).__name__}"
-    if result.get("error") == "busy":  # the lease is still live: a later cleanup releases it
+    if _slot_busy(result):  # the lease is still live: a later cleanup releases it
         _restore()
         logger.info("browser control: release of lease=%s refused busy; kept for a later release", lease_id[:12])
         return "", _format_error(result)
