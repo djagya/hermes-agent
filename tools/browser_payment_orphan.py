@@ -13,7 +13,8 @@ never by an adoption without a ticket.
   the checkout again and fills.
 - **Settled** (payment_done read its order confirmation, but the payment tab stayed open, and Hermes restarted): the
   purchase is done. The lock's tabs are closed the same way and the answer says so (``payment_lock_settled``): never
-  "nothing was pressed, fill again", never a new purchase.
+  "nothing was pressed, fill again". The same task never buys again; another session (the same purchase may be asked
+  again in a new session) buys only a purchase that is surely a different one, else it tells the owner and asks.
 - **Otherwise** (a Pay press, a detected order, unknown presses, the owner had the tab, no file or more than one):
   nothing is closed. Sera asks the owner whether the order went through and, after either answer, calls
   payment_close (which closes an orphaned lock the same way); she buys again only if he said it did not. The file
@@ -61,11 +62,12 @@ _SETTLED = (
     "This browser held a card-payment lock of yours whose Hermes connection was gone (Hermes restarted), and its "
     "order confirmation was already read: that purchase is done. Hermes closed that payment tab. Do not buy it again; "
     "tell the owner it is done if you have not.")
-_SETTLED_OTHER = (  # another task's settled lock: not the purchase this task is working on
-    "This browser held the card-payment lock of an earlier purchase by another of Sera's tasks, whose Hermes "
-    "connection was gone (Hermes restarted); its order confirmation was already read, so that earlier purchase is "
-    "done. It is not the purchase you are working on: nothing of yours was bought or pressed. Hermes closed that "
-    "payment tab.")
+_SETTLED_OTHER = (  # another session's settled lock: it may be the same purchase asked again in a new session
+    "This browser held the card-payment lock of an earlier purchase by another of Sera's sessions, whose Hermes "
+    "connection was gone (Hermes restarted); its order confirmation was already read, so that purchase is done. "
+    "Hermes closed that payment tab. If the owner's request may be that same "
+    "purchase (he asked for it before, or its result never reached him), do not buy it again: tell him it is done and "
+    "ask him before any new purchase. Only a different purchase goes on.")
 _RETRY_NOW = " Browser control released the browser: retry the call you wanted."
 _RETRY_SOON = " Browser control has not confirmed the release yet: retry the call you wanted in a moment."
 _SETTLED_TEXT = _SETTLED + _RETRY_NOW
@@ -75,9 +77,7 @@ _SETTLED_OTHER_CLOSING_TEXT = _SETTLED_OTHER + _RETRY_SOON
 _SETTLED_NOTE = ("The payment tab of a lock of yours whose Hermes connection was gone was closed: its order "
                  "confirmation was already read, so that purchase is done. Do not buy it again; tell the owner it is "
                  "done if you have not.")
-_SETTLED_OTHER_NOTE = ("The payment tab of an earlier purchase by another of Sera's tasks, whose Hermes connection was "
-                       "gone, was closed: its order confirmation was already read, so that earlier purchase is done. "
-                       "It is not the purchase you are working on: retry the call you wanted.")
+_SETTLED_OTHER_NOTE = _SETTLED_OTHER + " For a different purchase, retry the call you wanted."
 _ON_ANSWER = (  # D-0984 a: either answer ends the earlier payment; only "it did not" leads to a new purchase
     "If he says it went through, do not buy it again: tell him it is done. If he says it did not, open the checkout "
     "again, go on to the step where the card form shows and fill.")

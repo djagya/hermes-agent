@@ -453,7 +453,7 @@ def resume(sup: Any, rec: Any) -> None:
 
 def settle(sup: Any) -> None:
     """payment_done read the order confirmation: the task's next lock starts as any other, and the file of the lock's
-    claim says it is settled (it asks nothing more)."""
+    claim says it is settled (it asks nothing more, until a later Pay press or order in it)."""
     with surface._LOCK:
         gen = surface._GENS.get(sup) if sup in surface._HELD else None
         _end(sup)

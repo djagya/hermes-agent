@@ -114,7 +114,8 @@ def new_name(slot: str) -> str:
 def update(home: str, name: str, task: str, tabs: Any, known: bool, presses: int = 0, **flags: bool) -> bool:
     """Under the lock: ``name``'s record (missing: a new one of ``task``; unreadable: the same with presses unknown)
     with the lock's owning ``tabs`` and ``known`` (unknown stays unknown), ``presses`` added and each of ``flags``
-    (ordered, owner_had, settled) set. False when it could not be written (logged)."""
+    (ordered, owner_had, settled) set; a press or an order written without ``settled`` clears it (it asks again).
+    False when it could not be written (logged)."""
     with _lock(home):
         rec = _load(_dir(home) / name)
         if rec is None or rec["task"] is None:

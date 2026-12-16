@@ -84,6 +84,8 @@ def test_a_pay_press_or_an_order_after_the_confirmation_was_read_asks_again(tmp_
         assert claims.update(home, name, "t-a", ["TAB"], True, presses=1, ordered=True)
         assert claims.update(home, name, "t-a", ["TAB"], True, settled=True)
         assert not claims.asks(dict(claims.read(home, "s1"))[name])
+        assert claims.update(home, name, "t-a", ["TAB"], True)  # a re-fill's own write keeps it settled
+        assert not claims.asks(dict(claims.read(home, "s1"))[name])
         assert claims.update(home, name, "t-a", ["TAB"], True, **change)
         assert claims.asks(dict(claims.read(home, "s1"))[name]), change
         assert claims.update(home, name, "t-a", ["TAB"], True, settled=True)

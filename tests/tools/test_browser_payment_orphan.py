@@ -420,9 +420,11 @@ def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_f
         text = out["note"]
     if same_task:
         assert "purchase is done" in text and "Do not buy it again" in text, text
-    else:  # another task's earlier purchase: never told its own purchase is done, and given its way on
-        assert "another of Sera's tasks" in text and "not the purchase you are working on" in text, text
-        assert "retry the call you wanted" in text and "Do not buy it again" not in text, text
+    else:  # another session's: it may be the same purchase asked again, so it never says whose it is (review r12)
+        assert "another of Sera's sessions" in text and "that purchase is done" in text, text
+        assert "If the owner's request may be that same purchase" in text and "do not buy it again" in text, text
+        assert "ask him before any new purchase" in text and "retry the call you wanted" in text, text
+        assert "not the purchase you are working on" not in text and "nothing of yours was bought" not in text, text
     assert "Nothing was pressed" not in text and "nothing was pressed" not in text and "fill" not in text, text
     assert len(caller.ctl.closes()) == 1 and caller.ctl.lock == set() and caller.ctl.adoptions() == []
     assert _files()[0]["settled"] is True and _files()[0]["ordered"] is True
