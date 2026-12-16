@@ -1078,7 +1078,7 @@
         "rules": "answered only to the locked slot's native connection; persisted on the current lock before the reply, so no reply means no press: the runtime sends press before every press it makes (Pay-like or not) and presses only on this reply; press adds 1 to presses, ordered sets ordered, settled sets settled; a press or an ordered clears settled; refused with nothing changed off the native connection, on an unlocked slot or on malformed params; a claimed_at that is not the current lock's is refused and makes the current lock's known false (and clears settled); a record control cannot store is refused (the fact stays in control's memory, toward asking)"
       },
       "Hermes.answerPaymentLock": {
-        "params": "claimed_at (an ended row's or the current lock's); no other key",
+        "params": "claimed_at (an ended row's; the current lock is refused); no other key",
         "result": "answered=true, claimed_at",
         "errors": [
           "payment_lock_answer_refused",

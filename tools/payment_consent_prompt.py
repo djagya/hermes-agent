@@ -72,6 +72,7 @@ RETURNED_LINES = {
     "unread": "Hermes could not check the page for order wording.",
     "ordered": "Sera detected an order in this payment before; check your e-mail or bank.",
 }
+ORDERED_EARLIER = "Sera detected an order in that earlier payment; check your e-mail or bank."
 # D-2320 c: the card of a new checkout (whatever the page read saw): the page Sera pressed Pay on was not read
 NEW_CHECKOUT_LINE = "This is a new checkout; Hermes did not see the page Sera pressed Pay on."
 # a new checkout's card names every earlier checkout on the browser that ended without a read confirmation, this task's
@@ -443,7 +444,8 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
                    else "This payment came back to Sera (you returned its tab, or her browser connection was "
                    "replaced).") + " "
                   + (bold(NEW_CHECKOUT_LINE) + " " if facts.new_checkout else "")
-                  + bold(RETURNED_LINES[facts.returned])
+                  + bold(ORDERED_EARLIER if facts.returned == "ordered" and facts.other_task
+                         else RETURNED_LINES[facts.returned])
                   + ("" if facts.returned == "ordered" else
                      " This check only advises: Hermes cannot tell whether you already paid."), ""]
         n = facts.pay_presses

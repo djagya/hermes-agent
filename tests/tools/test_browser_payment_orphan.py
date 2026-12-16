@@ -185,6 +185,19 @@ def test_accepting_a_shops_confirm_is_noted_first_so_a_restart_after_it_asks_the
     assert "othing was pressed" not in out["error"] and flow.ctl.closes() == [] and flow.ctl.lock == {"TAB"}
 
 
+def test_an_accepted_confirm_counts_as_a_press_when_sera_closes_the_lock(env):
+    """r17 fix check (GLM): the accept is booked like a press in this process too, so payment_close with no order
+    read says a payment control was pressed (Sera asks the owner, D-0984 a), never "Hermes pressed nothing"."""
+    from tools import browser_payment_done as done
+
+    flow = _flow(env)
+    flow.fill()
+    assert rt._answer(flow, rt._confirm(flow), True)["answered"] == "accept"
+    closed = flow.close()
+    assert closed["success"] is True and closed["note"] == done._CLOSE_DONE[True], closed
+    assert "pressed nothing" not in closed["note"]
+
+
 @pytest.mark.parametrize("control", ["refuse", "silent"])  # control's fake: an older control / no answer
 def test_a_confirm_is_not_accepted_when_control_does_not_confirm_its_note(env, monkeypatch, control):
     """No acknowledgement, no accept: refused like an unrecorded press, the dialog stays pending (it can still be

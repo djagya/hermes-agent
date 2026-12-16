@@ -320,10 +320,15 @@ def before_accept(sup: Any) -> Optional[dict]:
     if gen is None:
         return None
     try:
-        return surface._wait(before_press(sup, gen), sup._loop, timeout=record._NOTE_TIMEOUT_S + 2)
+        refused = surface._wait(before_press(sup, gen), sup._loop, timeout=record._NOTE_TIMEOUT_S + 2)
     except Exception as exc:  # health: allow BLE001 -- not recorded: the dialog stays unanswered
         logger.warning("payment lock dialog accept not noted (%s)", type(exc).__name__)
         return surface._refusal(PRESS_UNRECORDED, _PRESS_UNRECORDED_TEXT)
+    if refused is None:  # booked like a press, so payment_close tells Sera to ask the owner (D-0984 a)
+        with surface._LOCK:
+            gen.pressed = True
+            gen.presses += 1
+    return refused
 
 
 def resume(sup: Any, rec: Any) -> None:

@@ -1263,6 +1263,9 @@ def test_the_approval_card_after_a_return(monkeypatch):
     assert PRESSED % "3 times" in _card("seen", pay_presses=3)[0]
     assert ("<b>Hermes does not know whether Sera already pressed Pay or another checkout button in this payment"
             in _card("seen", pay_presses=None)[0])
+    # r17 fix check (GLM): another session's detected order is named as that earlier payment's, not "this payment"
+    other = _card("ordered", new_checkout=True, other_task=True)[0]
+    assert f"<b>{prompt.ORDERED_EARLIER}</b>" in other and "order in this payment" not in other
     card, facts = _card("")  # no return: the card as it was
     assert "pays once for 22.66 EUR" in card and "already paid" not in card and "came back" not in card
     payload = facts.to_dict()
