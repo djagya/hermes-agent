@@ -1215,7 +1215,7 @@ def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple
     about (``browser_payment_orphan.meet``: its result dict)."""
     from tools import browser_payment_orphan as orphan
 
-    met = orphan.meet(supervisor, fill=True) if vault._is_managed() else None
+    met = orphan.meet(supervisor) if vault._is_managed() else None
     if met is not None:
         return met
     try:

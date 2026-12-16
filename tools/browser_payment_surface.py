@@ -544,8 +544,8 @@ def native_lost_refusal(supervisor: Any) -> Optional[dict]:
     - build C r2 (P6): this process holds no claim on this supervisor (a replaced supervisor, a restarted gateway)
       and control reports the slot locked with this socket not native: ``payment_lock_foreign`` instead (to retry
       when a record of this task waits to be taken back: ``browser_payment_return.stranded``).
-    First, when control says the lock has no native connection at all (orphaned) or a stored lock of the slot
-    ended without this process, ``browser_payment_orphan.meet`` answers (it closes, asks the owner or says retry).
+    First, when control says the lock has no native connection at all (orphaned), ``browser_payment_orphan.meet``
+    answers (it closes, asks the owner or says retry).
     An unlocked slot is never "lost": the action then answers as it does without a payment."""
     with _LOCK:
         gen = _GENS.get(supervisor) if supervisor in _HELD else None
@@ -1778,10 +1778,9 @@ class _LockGen:
     press may have landed in it), when control already reported the slot locked, or when control's lock already
     held other tabs. Read and written under ``_LOCK``."""
 
-    __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "other_task",
-                 "owned", "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node",
-                 "pay_presses", "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "slot", "ticket",
-                 "ws")
+    __slots__ = ("admitted", "approved", "carried", "claim", "known", "merchant", "native_lost", "ordered", "owned",
+                 "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node", "pay_presses",
+                 "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
@@ -1835,11 +1834,9 @@ class _LockGen:
         self.ticket: Optional[str] = None
         self.returned = False
         self.carried = False
-        # ``carried`` from another task's orphaned lock Sera asked the owner about (its card says so, not "came back")
-        self.other_task = False
         self.pay_presses = self.pay_before = 0
         self.ordered = False
-        self.slot = ""  # the managed slot of the claim, kept with the task's stored lock (browser_payment_orphan)
+        self.claim = ""  # the file of this lock's claim (``browser_payment_claims``), set by a confirmed claim
 
 
 # supervisor -> its current lock (set by a claim that starts one, dropped when an unlock is proven)

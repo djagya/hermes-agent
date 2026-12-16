@@ -54,6 +54,11 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   on a new checkout's card, payment_done). The unreadable file is linked aside (mode 0600) and replaced by a
   store that says ``unread`` with the tasks whose carry ended since, so every later process fails closed the same way;
   when that write fails the original stays and fails closed again.
+- **Every lock** (one that never came back too) also has the file of its claim (``browser_payment_claims``): its
+  Pay presses (each written before it goes out), a detected order, that the owner had its tab (:func:`park` after
+  the lease ended) and its confirmation (:func:`settle`). A lock whose Hermes connection is gone is decided by it
+  (``browser_payment_orphan``), and once such a lock ended the slot's next card names it (:func:`observe`) until his
+  tap on that card (:func:`answered`).
 
 The same holds when the supervisor was replaced for another reason while the lock held (the texts say so).
 """
@@ -64,11 +69,11 @@ import json
 import logging
 import os
 import re
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
 
+from tools import browser_payment_claims as claims
 from tools import browser_payment_surface as surface
 
 logger = logging.getLogger("tools.browser_payment_surface")
@@ -96,12 +101,6 @@ _RETURNED: dict = {}
 # profile home whose store could not be read -> the tasks whose carry ended since: every other task of that home
 # gets a next lock that carries a return with unknown presses. Under ``surface._LOCK``.
 _UNREAD: dict = {}
-# Profile home -> {task id -> the record of the task's latest confirmed claim}, stored as ``locks`` (its slot, owning
-# tabs, Pay presses with a reserved one, a detected order) so a lock a restart left without its native connection is
-# still known by its tabs, and one control closed by its slot (``browser_payment_orphan``). Read with ``_RETURNED``; an
-# entry leaves when this process ends the lock itself (payment_done or payment_close seeing the tab closed, an orphan
-# close), when it asks nothing once found ended, or by payment_close after the owner's answer. Under ``surface._LOCK``.
-_LOCKS: dict = {}
 
 _OBSERVE_TIMEOUT_S = 6.0  # the one read of the page before a fresh approval card (unread: the card says so)
 RETURNED_NEXT = (
@@ -113,8 +112,7 @@ RETURNED_NEXT = (
     "total it covers only the fill: payment_controls' next then says how to go on). If the page shows an order "
     "confirmation, call payment_done instead; a fill this page cannot take says how to go on.")
 RETURNED_NEW = (  # D-2320 c: a new checkout whose lock carries the earlier payment's return until his tap on its card
-    "This is a new checkout after an earlier payment came back to Hermes or lost its Hermes connection (this "
-    "task's, or another task's on this browser that the owner was asked about). Until the owner approves this "
+    "This is a new checkout after an earlier payment of this task came back to Hermes. Until the owner approves this "
     "checkout's own card no press goes out (owner_go does not count): fill the card with the current cart (on a page "
     "past the card step the same call asks him only to approve the Pay press). Its card says what the page shows and "
     "asks him to confirm he has not already paid; his Approve makes this an ordinary purchase (steps and Pay as on any "
@@ -184,15 +182,19 @@ def keep_ticket(supervisor: Any, loop: Any, ws: Any) -> None:
             gen.ticket = ticket
 
 
-def park(supervisor: Any) -> None:
+def park(supervisor: Any, taken: bool = False) -> None:
     """``supervisor``'s thread ended. A lock record it holds (a confirmed claim not proven released) and its payments
-    leave it and wait for the task's next supervisor; an older parked record of the task is replaced."""
+    leave it and wait for the task's next supervisor; an older parked record of the task is replaced. ``taken``: it
+    ended because its lease ended while the lock held (the owner took the tab): its claim's file says so first, so a
+    restart before the take back still asks the owner and names it on the next card."""
     from tools import browser_payment_done as done
 
     with surface._LOCK:
         gen = surface._GENS.get(supervisor) if supervisor in surface._HELD else None
         if gen is None or gen.owned is None:
             return
+        if taken:
+            _claim_write(supervisor, gen, owner_had=True)
         surface._GENS.pop(supervisor, None)
         surface._HELD.discard(supervisor)
     with done._LOCK:
@@ -302,58 +304,30 @@ def _store(home: str) -> Path:
     return Path(home) / "browser" / "payment-returned.json"
 
 
-def _facts(known: Any, pay_presses: Any, ordered: Any, other_task: Any = False) -> Any:
-    """A stored carry as a record :func:`resume` and :func:`observe` read (its presses, an order detected, and
-    whether it came from another task's orphaned lock)."""
-    if not (type(known) is bool and type(pay_presses) is int and pay_presses >= 0 and type(ordered) is bool
-            and type(other_task) is bool):
+def _facts(known: Any, pay_presses: Any, ordered: Any) -> Any:
+    """A stored carry as a record :func:`resume` and :func:`observe` read (its presses, an order detected)."""
+    if not (type(known) is bool and type(pay_presses) is int and pay_presses >= 0 and type(ordered) is bool):
         raise ValueError("not a stored carry")
     gen = surface._LockGen(known=known)
-    gen.returned, gen.pay_presses, gen.ordered, gen.other_task = True, pay_presses, ordered, other_task
+    gen.returned, gen.pay_presses, gen.ordered = True, pay_presses, ordered
     return gen
-
-
-def _held(tabs: Any, known: Any, pay_presses: Any, ordered: Any, slot: Any) -> Any:
-    """A stored lock (``locks``) as a record: its slot, its owning tabs and the facts :func:`asks` reads."""
-    if not (isinstance(tabs, list) and 0 < len(tabs) <= surface._MAX_STATUS_TABS
-            and all(surface._valid_id(t) for t in tabs) and type(slot) is str):
-        raise ValueError("not a stored lock")
-    gen = _facts(known, pay_presses, ordered)
-    gen.returned, gen.owned, gen.slot = False, frozenset(tabs), slot
-    return gen
-
-
-def pending_pay(gen: Any) -> int:
-    """The Pay presses of ``gen`` the owner has not answered (a reserved one counts): all of them on a lock that only
-    carries a return (his tap on its card answers the earlier ones), else those past ``pay_before``."""
-    return gen.pay_presses + gen.pay_reserved - (0 if gen.carried else gen.pay_before)
-
-
-def asks(gen: Any) -> bool:
-    """The owner is asked whether the order went through before ``gen``'s lock is closed by Hermes
-    or bought again: presses unknown, an order detected, or a Pay press he has not answered."""
-    return not gen.known or bool(gen.ordered or gen.paid) or pending_pay(gen) > 0
 
 
 def _tasks(home: str) -> dict:
     """Must hold ``surface._LOCK``. ``home``'s carries (task id -> record); the first call per home in this process
-    reads its store (its stored locks too: ``_LOCKS``). No store: no carry. One that cannot be read fails closed
-    (``_UNREAD``, :func:`_carry`; no stored lock: an orphaned lock asks the owner) and is
+    reads its store. No store: no carry. One that cannot be read fails closed (``_UNREAD``, :func:`_carry`) and is
     kept aside by a hard link (a replacement that cannot be written leaves the original, which fails closed again),
     the replacement store saying so (``unread``, and the tasks whose carry ended since)."""
     tasks = _RETURNED.get(home)
     if tasks is None:
         tasks = _RETURNED[home] = {}
-        locks = _LOCKS[home] = {}
         try:
             stored = json.loads(_store(home).read_text(encoding="utf-8-sig"))
             loaded = {task: _facts(**facts) for task, facts in stored["tasks"].items()}
-            held = {task: _held(**facts) for task, facts in stored.get("locks", {}).items()}
             unread, ended = stored.get("unread", False), stored.get("ended", [])
             if type(unread) is not bool or not (type(ended) is list and all(type(task) is str for task in ended)):
                 raise ValueError("not a stored carry")
             tasks.update(loaded)
-            locks.update(held)
             if unread:
                 _UNREAD[home] = dict.fromkeys(ended)
         except FileNotFoundError:
@@ -372,12 +346,6 @@ def _tasks(home: str) -> dict:
     return tasks
 
 
-def _locks(home: str) -> dict:
-    """Must hold ``surface._LOCK``: ``home``'s stored locks (read with its carries)."""
-    _tasks(home)
-    return _LOCKS.setdefault(home, {})
-
-
 def _trim(items: dict) -> None:
     while len(items) > _MAX_PARKED:
         items.pop(next(iter(items)))
@@ -387,30 +355,15 @@ def _save(home: str) -> bool:
     """Must hold ``surface._LOCK``: ``home``'s facts (its newest ``_MAX_PARKED`` tasks, each with the Pay press it has
     reserved and not yet booked counted), and while its store was not read the tasks whose carry ended since,
     replace its store. A failed write is logged, the carry stays in memory, and False is returned."""
-    carries, locks = _tasks(home), _locks(home)
+    carries = _tasks(home)
     _trim(carries)
-    _trim(locks)
     stored = {"tasks": {task: {"known": gen.known, "pay_presses": gen.pay_presses + gen.pay_reserved,
-                               "ordered": bool(gen.ordered or gen.paid), **({"other_task": True} if gen.other_task
-                                                                           else {})}
-                        for task, gen in carries.items()},
-              "locks": {task: {"tabs": sorted(gen.owned), "known": gen.known, "pay_presses": pending_pay(gen),
-                               "ordered": bool(gen.ordered or gen.paid), "slot": gen.slot}
-                        for task, gen in locks.items()}}
+                               "ordered": bool(gen.ordered or gen.paid)} for task, gen in carries.items()}}
     if home in _UNREAD:
         _trim(_UNREAD[home])
         stored.update(unread=True, ended=list(_UNREAD[home]))
-    path = _store(home)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".payment-returned.", dir=str(path.parent))  # mode 0600
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(stored, fh)
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        claims.write_json(_store(home), stored)
     except OSError as exc:
         logger.warning("payment return: carry store not written (%s)", type(exc).__name__)
         return False
@@ -440,67 +393,37 @@ def _end(sup: Any) -> None:
         _save(sup.home)
 
 
-def _stored(sup: Any, gen: Any) -> bool:
-    """Must hold ``surface._LOCK``: ``gen`` is in ``sup``'s home's store, as the return its task carries or as the
-    task's latest lock."""
-    if gen is None or getattr(sup, "task_id", None) is None:
-        return False
-    return (gen.returned and _tasks(sup.home).get(sup.task_id) is gen) or _locks(sup.home).get(sup.task_id) is gen
-
-
-def stored_locks(sup: Any) -> dict:
-    """Must hold ``surface._LOCK``: ``sup``'s home's stored locks (task id -> record); a copy."""
-    return dict(_locks(sup.home))
-
-
-def untrack(sup: Any, task: str, gen: Any) -> None:
-    """Must hold ``surface._LOCK``: ``task``'s stored lock ``gen`` was ended or handled by this process (a newer one
-    of the task stays)."""
-    locks = _locks(sup.home)
-    if gen is not None and locks.get(task) is gen:
-        locks.pop(task)
-        _save(sup.home)
+def _claim_write(sup: Any, gen: Any, presses: int = 0, **flags: bool) -> bool:
+    """``gen``'s claim file takes ``presses`` and ``flags`` (``browser_payment_claims.update``); True when ``gen`` has
+    none (no confirmed claim with a slot)."""
+    return not gen.claim or claims.update(sup.home, gen.claim, sup.task_id, gen.owned, gen.known, presses, **flags)
 
 
 def booked(sup: Any, gen: Any) -> None:
-    """Must hold ``surface._LOCK``: a Pay press or a detected order changed ``gen``; the store follows when ``gen`` is
-    stored (:func:`_stored`)."""
-    if _stored(sup, gen):
+    """Must hold ``surface._LOCK``: an order was detected in ``gen``'s lock; its claim's file says so, and the store
+    follows when ``gen`` is the record ``sup``'s task carries (a returned one: an ordinary lock carries nothing)."""
+    _claim_write(sup, gen, ordered=True)
+    if gen.returned and _tasks(sup.home).get(sup.task_id) is gen:
         _save(sup.home)
 
 
 def before_press(sup: Any, gen: Any) -> Optional[dict]:
-    """A Pay press is about to be checked one last time and dispatched (``surface._press_now``). When ``gen`` is
-    stored (:func:`_stored`: the return the task carries or its latest lock), the store takes the press first, so
-    the last check before the press is the
-    page and deadline check, not a write that may stall past it; a store that cannot be written refuses the press
-    (nothing pressed) rather than press unrecorded. A refusal that is then not followed by a press leaves the count one
-    too high (more, never fewer): the reservation stays on the record until a press books it, so another task's write
-    in between keeps it too."""
+    """A Pay press is about to be checked one last time and dispatched (``surface._press_now``). The file of ``gen``'s
+    claim, and the store when ``gen`` is the record ``sup``'s task carries, take the press first, so the last check
+    before the press is the page and deadline check, not a write that may stall past it; one that cannot be written
+    refuses the press (nothing pressed) rather than press unrecorded. A refusal that is then not followed by a press
+    leaves the count one too high (more, never fewer): the reservation stays on the record until a press books it,
+    so another task's write in between keeps it too, and the claim's file is not counted again for it."""
     with surface._LOCK:
-        if _stored(sup, gen):
-            gen.pay_reserved = 1
-            if not _save(sup.home):
+        if gen is None:
+            return None
+        if not gen.pay_reserved:
+            if not _claim_write(sup, gen, presses=1):
                 return surface._refusal(PRESS_UNRECORDED, _PRESS_UNRECORDED_TEXT)
+            gen.pay_reserved = 1
+        if gen.returned and _tasks(sup.home).get(sup.task_id) is gen and not _save(sup.home):
+            return surface._refusal(PRESS_UNRECORDED, _PRESS_UNRECORDED_TEXT)
     return None
-
-
-def carry_asked(sup: Any, gen: Any, other_task: bool) -> None:
-    """Must hold ``surface._LOCK``. The owner is asked about an orphaned lock (``gen``: its stored
-    record; None: unknown; ``other_task``: control says another task claimed it). ``sup``'s task carries its facts as
-    a returned payment (presses unknown when ``gen`` is None), merged into a carry it already has (more, never fewer),
-    so its next checkout's card names them (as another task's earlier payment when all of them were) and only his
-    tap on that card answers them."""
-    if getattr(sup, "task_id", None) is None:
-        return
-    known, presses, ordered = (False, 0, False) if gen is None else (gen.known, pending_pay(gen),
-                                                                     bool(gen.ordered or gen.paid))
-    old = _carry(sup)
-    if old is not None:
-        known, presses, ordered = known and old.known, max(presses, old.pay_presses), ordered or old.ordered
-        other_task = other_task and old.other_task
-    _tasks(sup.home)[sup.task_id] = _facts(known, presses, ordered, other_task)
-    _save(sup.home)
 
 
 def resume(sup: Any, rec: Any) -> None:
@@ -508,9 +431,13 @@ def resume(sup: Any, rec: Any) -> None:
     returned payment has not reached payment_done, ``rec`` is returned too and counts its Pay presses on (unknown stays
     unknown), also after that lock ended (payment_close, the checkout again) and after a restart (:func:`_carry`):
     ``carried`` (D-2320 c) until the owner's tap on a new checkout's card (:func:`answered`). A detected order's
-    refusal of Pay ends with its lock; that one was detected (``ordered``) does not. ``rec`` is the task's
-    stored lock from now on when it owns tabs; the store is written when either changed (a failed write leaves the
-    lock unknown to a later process: an orphan of it asks the owner)."""
+    refusal of Pay ends with its lock; that one was detected (``ordered``) does not. On a managed slot ``rec`` gets the
+    file of its claim (``browser_payment_claims.claim``: the same lock's on a re-fill)."""
+    from tools.browser_payment_card_values import slot_of
+
+    slot = slot_of(sup)
+    if getattr(sup, "task_id", None) is not None and rec.owned and claims.valid_slot(slot):
+        rec.claim = claims.claim(sup.home, slot, sup.task_id, rec.owned, rec.known)
     old = _carry(sup)
     if old is not None:
         if not rec.returned:  # not that lock's own re-fill, which ``_start_record`` carried
@@ -518,33 +445,18 @@ def resume(sup: Any, rec: Any) -> None:
             rec.known, rec.pay_presses = rec.known and old.known, rec.pay_presses + old.pay_presses
             rec.pay_before = old.pay_presses
         rec.ordered = rec.ordered or old.ordered or old.paid
-        rec.other_task = rec.carried and old.other_task
         _tasks(sup.home)[sup.task_id] = rec
-    tracked = getattr(sup, "task_id", None) is not None and bool(rec.owned)
-    if tracked:
-        from tools.browser_payment_card_values import slot_of
-
-        rec.slot = slot_of(sup)
-        locks = _locks(sup.home)
-        locks.pop(sup.task_id, None)  # newest last: ``_trim`` drops the oldest
-        locks[sup.task_id] = rec
-    if tracked or old is not None:
         _save(sup.home)
 
 
 def settle(sup: Any) -> None:
-    """payment_done read the order confirmation: the task's next lock starts as any other. Its stored lock stays
-    until payment_done saw the payment tab closed (:func:`forget`): a restart before that finds it."""
+    """payment_done read the order confirmation: the task's next lock starts as any other, and the file of the lock's
+    claim says it is settled (it asks nothing more)."""
     with surface._LOCK:
+        gen = surface._GENS.get(sup) if sup in surface._HELD else None
         _end(sup)
-
-
-def forget(sup: Any) -> None:
-    """This process ended ``sup``'s task's lock itself (payment_done, payment_close): no stored lock of the task is
-    left for an orphan check."""
-    if getattr(sup, "task_id", None) is not None:
-        with surface._LOCK:
-            untrack(sup, sup.task_id, _locks(sup.home).get(sup.task_id))
+        if gen is not None:
+            _claim_write(sup, gen, settled=True)
 
 
 def answered(sup: Any, new_checkout: bool) -> None:
@@ -555,12 +467,19 @@ def answered(sup: Any, new_checkout: bool) -> None:
     Pay, the total check and the payment detection as on a lock that never came back. Its own detection (``paid``)
     stays. Its Pay-press count stays too: a later take back's card names it (more, never fewer), and only the presses
     on this checkout (past ``pay_before``) make Sera ask the owner (:func:`_asked`). The lock taken back stays
-    strict."""
+    strict. The slot's earlier payments that card named (files of locks that ended: :func:`observe`) are answered
+    too: their files go (``browser_payment_claims.drop``)."""
+    from tools.browser_payment_card_values import slot_of
+
+    with surface._LOCK:
+        held = surface._GENS.get(sup) if sup in surface._HELD else None
+    if new_checkout and held is not None:
+        claims.drop(sup.home, slot_of(sup), held.claim, held.owned)
     with surface._LOCK:
         gen = _record(sup)
         if not (new_checkout and gen is not None and gen.carried):
             return
-        gen.returned = gen.carried = gen.ordered = gen.other_task = False
+        gen.returned = gen.carried = gen.ordered = False
         if _tasks(sup.home).get(sup.task_id) is gen:
             _end(sup)
     logger.info("payment lock record %d: the owner's tap on a new checkout's card answered the return", gen.serial)
@@ -656,32 +575,45 @@ async def _wording(sup: Any) -> Optional[dict]:
 
 def observe(sup: Any) -> dict:
     """Before a card fill's approval card is built (tool thread): the card's facts of a return
-    (``PaymentPromptFacts.returned`` and ``pay_presses``), ``{}`` when neither ``sup`` nor its task has a returned one.
+    (``PaymentPromptFacts.returned`` and ``pay_presses``), ``{}`` when neither ``sup`` nor its task has a returned one
+    and the slot has no earlier payment to name.
     ``returned``: the one bounded, value-free read of the payment tab's top document (only booleans leave the page):
     ``"seen"`` (order wording), ``"not_seen"``, or ``"unread"`` (failed or timed out; not read again); ``"ordered"``,
     unread, once an order was detected in this payment (a fresh checkout would read as none).
     ``pay_presses``: Sera's Pay-like presses in this lock (None: unknown). ``new_checkout`` (D-2320 c): the fill is not
     on the lock taken back (none is held, or the held one only carries the return), so his tap on its card makes the
-    lock an ordinary one (:func:`answered`). ``other_task``: that new checkout carries another task's orphaned lock
-    (:func:`carry_asked`), not a payment of this task that came back. For the card only."""
+    lock an ordinary one (:func:`answered`). A new checkout's card also names the slot's earlier payments whose locks
+    ended and that ask (``browser_payment_claims``: a Pay press, an order, the owner had the tab, unknown presses;
+    another task's too, the task's own when it carries no return: that carry counts its own): their facts are added,
+    and ``other_task`` says when all of them are another task's. For the card only."""
+    from tools.browser_payment_card_values import slot_of
+
+    task = getattr(sup, "task_id", None)
     with surface._LOCK:
         gen = _record(sup)
         # a new checkout after payment_close (its page is not the one Sera pressed Pay on): the card says so
         fresh = gen is None or gen.carried
         gen = gen or _carry(sup)
-        if gen is None:
-            return {}
-        presses = gen.pay_presses if gen.known else None
-        other = fresh and gen.other_task
-        if gen.paid or gen.ordered:
-            return {"returned": "ordered", "pay_presses": presses, "new_checkout": fresh, "other_task": other}
+        held = surface._GENS.get(sup) if sup in surface._HELD else None
+        own, owned = (held.claim, held.owned or frozenset()) if held is not None else ("", frozenset())
+    earlier = [rec for name, rec in (claims.read(sup.home, slot_of(sup)) if fresh else ())
+               if name != own and claims.asks(rec) and not set(rec["tabs"]) & owned
+               and (gen is None or rec["task"] != task)]
+    if gen is None and not earlier:
+        return {}
+    known = (gen is None or gen.known) and all(rec["known"] for rec in earlier)
+    presses = (gen.pay_presses if gen else 0) + sum(rec["pay_presses"] for rec in earlier) if known else None
+    facts = {"pay_presses": presses, "new_checkout": fresh,
+             **({"other_task": True} if gen is None and all(rec["task"] != task for rec in earlier) else {})}
+    if (gen is not None and (gen.paid or gen.ordered)) or any(rec["ordered"] for rec in earlier):
+        return {"returned": "ordered", **facts}
     try:
         scan = surface._wait(_wording(sup), sup._loop, timeout=_OBSERVE_TIMEOUT_S)
     except Exception as exc:  # health: allow BLE001 -- unread: the card says it could not check (the type only)
         logger.info("payment return: page not read for the approval card (%s)", type(exc).__name__)
         scan = None
     state = "unread" if scan is None else "seen" if scan["order"] else "not_seen"
-    return {"returned": state, "pay_presses": presses, "new_checkout": fresh, "other_task": other}
+    return {"returned": state, **facts}
 
 
 async def _press_page(sup: Any, cents: int, currency: str, merchant: str) -> Optional[tuple]:

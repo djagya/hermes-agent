@@ -1552,7 +1552,7 @@ BROWSER_VAULT_SCHEMA = {
         "payment is on its way back to this task, retry now: the next call takes it back). A lock whose Hermes "
         "connection is gone (a restart): payment_lock_closed when Hermes closed it (nothing was pressed in it: "
         "open the checkout again and fill), payment_lock_orphaned when Pay may have been pressed or an order "
-        "detected in it, also after browser control closed it (ask the owner whether the order went through; after "
+        "detected in it or the owner had its tab (ask the owner whether the order went through; after "
         "either answer payment_close; if it went through do not buy it again, tell him it is done; only if it did "
         "not, a new checkout), payment_lock_unanswered: retry the call. "
         "After the owner took the payment tab over and returned it (or your connection was replaced), the payment "
