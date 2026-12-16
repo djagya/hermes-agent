@@ -1750,14 +1750,16 @@ _OWNER_RENDERED = ("function(){const r=this.getBoundingClientRect();return this.
 # inset() (a rounded one included) or a legacy clip on an
 # ancestor (it can only hide more, so a rectangle already too small stays false) with the centre outside the
 # viewport, a tree deeper than 256 or any exception. Callers never read null as hidden.
-_EXPOSED = r"""(e => {
+# dlz (12-16): ``inner`` (only ever the literal true: a map passes an index) lets a descendant take the hit, for the
+# label ``_DRAWN`` asks about.
+_EXPOSED = r"""(function exposed(e, inner) {
   try {
     if (!e || !e.isConnected) return false;
     const doc = e.ownerDocument, win = doc && doc.defaultView;
     if (!win) return false;
     const r = e.getBoundingClientRect();
     if (!e.getClientRects().length || !(r.width > 2 && r.height > 2)) return false;
-    const drawn = (__DRAWN__)(e);
+    const drawn = (__DRAWN__)(e, exposed);
     if (typeof e.checkVisibility === 'function' && !e.checkVisibility({opacityProperty: !drawn,
         visibilityProperty: true, contentVisibilityAuto: true})) return false;
     const own = win.getComputedStyle(e);
@@ -1821,7 +1823,8 @@ _EXPOSED = r"""(e => {
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
     if (cx >= 0 && cy >= 0 && cx < win.innerWidth && cy < win.innerHeight) {
       const root = e.getRootNode ? e.getRootNode() : doc;
-      return (root && typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(cx, cy) === e;
+      const hit = (root && typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(cx, cy);
+      return hit === e || (inner === true && !!hit && e.contains(hit));
     }
     return unknown ? null : true;
   } catch (_) { return null; }
@@ -1934,6 +1937,6 @@ def _partial(result: dict, filled_before: int) -> dict:
     return {**result, "filled_fields": filled_before + result.get("filled_fields", 0), "partially_filled": True}
 
 
-_INSPECT = _INSPECT_TEMPLATE.replace("__LIMITS__", "null").replace("__EXPOSED__", "null")
+_INSPECT = _INSPECT_TEMPLATE.replace("__LIMITS__", "null").replace("__EXPOSED__", _EXPOSED)
 _INSPECT_DISCOVERY = (_INSPECT_TEMPLATE.replace("__LIMITS__", json.dumps(_DISCOVERY_LIMITS))
                       .replace("__EXPOSED__", _EXPOSED))

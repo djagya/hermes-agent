@@ -36,11 +36,19 @@ def _drawn_cvc(variant):
         return _drawn_box("verify_no", "tel", "cc-csc", text, 231, " cvv", extra=extra, after=after).replace(
             '<span class="g">', '<span class="g" style="opacity:0">')
     extra += {"visibility": ' style="visibility:hidden"', "zero": ' style="width:0;height:0"'}.get(variant, "")
-    label_css = {"hidden_label": "visibility:hidden"}.get(variant, "")
-    text = {"unlabelled": None, "empty_label": ""}.get(variant, text)
+    label_css = {"hidden_label": "visibility:hidden", "label_clipped": "clip-path:inset(100%)",
+                 "label_offpage": "left:-9999px"}.get(variant, "")
+    text = {"unlabelled": None, "empty_label": "", "label_text_hidden": '<span style="display:none">CVV/CVC</span>'
+            }.get(variant, text)
     if variant == "covered":
         after += '<div style="position:absolute;left:60px;top:6px;width:120px;height:44px;background:#fff"></div>'
-    return _drawn_box("verify_no", "tel", "cc-csc", text, 231, " cvv", css, extra, label_css, after)
+    if variant == "label_covered":  # over the label only: the input's centre stays hit by the input
+        after += '<div style="position:absolute;left:4px;top:14px;width:90px;height:30px;background:#fff"></div>'
+    box = _drawn_box("verify_no", "tel", "cc-csc", text, 231, " cvv", css, extra, label_css, after)
+    if variant == "label_in_clipped_box":  # the label sits in a zero-size box that clips its overflow
+        box = box.replace("<label ", '<span style="position:absolute;width:0;height:0;overflow:hidden"><label ').replace(
+            "</label>", "</label></span>")
+    return box
 
 
 def _drawn_page(path, origins):

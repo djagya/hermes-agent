@@ -56,11 +56,13 @@ def test_a_cashier_cvc_the_page_draws_is_found_with_the_other_card_fields(paymen
 
 @pytest.mark.parametrize("variant", ["missing", "display_none", "visibility", "zero", "offscreen", "covered",
                                      "unlabelled", "empty_label", "hidden_label", "transparent_parent",
-                                     "transparent_box"])
+                                     "transparent_box", "label_clipped", "label_in_clipped_box", "label_offpage",
+                                     "label_covered", "label_text_hidden"])
 @pytest.mark.parametrize("unreviewed", [False, True], ids=["reviewed", "discovery"])
 def test_a_cashier_cvc_that_is_missing_hidden_or_covered_refuses(payment_browser, variant, unreviewed):
     """Missing, display:none, visibility:hidden, zero-size, off the page, covered at its centre by another element,
-    transparent without a shown label with text, or inside a transparent box (with its label, or without it): no
+    transparent without a shown label with text (a label clipped, in a clipping box, off the page, covered, or with its
+    text only in a hidden child is not shown), or inside a transparent box (with its label, or without it): no
     complete card form, on both passes;
     the summary lists the three other fields only."""
     sup, origins = payment_browser
@@ -171,6 +173,20 @@ def test_a_drawn_cvc_cashier_whose_total_changed_after_the_approval_writes_nothi
     assert out["success"] is False and not out.get("filled_fields"), out
     assert out["error_type"] == "payment_cart_changed", out
     assert len(asked) == 1 and not any(v for _id, v in _drawn_values(sup)), _drawn_values(sup)
+
+
+def test_a_drawn_cvc_covered_after_the_approval_writes_nothing(payment_browser, tmp_path, monkeypatch):
+    """The form changes while the owner decides: an opaque element now covers the CVC at its centre. Refused, and no
+    field holds a value."""
+    def cover_cvc(sup, _origins):
+        sup.evaluate_runtime(
+            "const r = document.getElementById('verify_no').getBoundingClientRect(), d = document.createElement('div');"
+            "d.style.cssText = `position:fixed;background:#fff;left:${r.left}px;top:${r.top}px;width:${r.width}px;"
+            "height:${r.height}px`; document.body.appendChild(d)")
+
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, on_consent=cover_cvc)
+    assert out["success"] is False and not out.get("filled_fields"), out
+    assert len(asked) == 1 and not any(v for _id, v in _drawn_values(sup)), (out, _drawn_values(sup))
 
 
 def _press_pay(sup, origins):

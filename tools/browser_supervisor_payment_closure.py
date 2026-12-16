@@ -1,7 +1,7 @@
 """The inspect-and-commit closure that ``tools.browser_supervisor_payment`` pins in each card document.
 
 JavaScript only, run in an isolated world of the card document; no Python logic lives here. The facade fills
-``__LIMITS__`` / ``__EXPOSED__`` for the reviewed and the discovery inspection.
+``__LIMITS__`` (null on the reviewed path) and ``__EXPOSED__`` for the reviewed and the discovery inspection.
 """
 
 from __future__ import annotations
@@ -10,8 +10,9 @@ from __future__ import annotations
 # shown <label> with text names it, and in the viewport it is the element hit at its centre; a page layer shows what
 # is typed (a masked security code). The user's click and keys reach it, so it counts as shown. Every other
 # transparent field stays hidden: a click-through focus trap, an unlabelled autofill trap, a transparent form copy.
-# A centre outside the viewport is left to the per-setter hit test, as in ``_EXPOSED``.
-_DRAWN = r"""(e => {
+# A centre outside the viewport is left to the per-setter hit test, as in ``_EXPOSED``. The label is shown the way the
+# field is (``exposed``: ``_EXPOSED`` itself, a descendant may take the hit) and its text is its rendered text.
+_DRAWN = r"""((e, exposed) => {
   try {
     const doc = e.ownerDocument, win = doc && doc.defaultView;
     if (!win || !e.labels || !e.labels.length || Number(win.getComputedStyle(e).opacity) > 0) return false;
@@ -26,19 +27,14 @@ _DRAWN = r"""(e => {
       const root = e.getRootNode ? e.getRootNode() : doc;
       if ((root && typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(cx, cy) !== e) return false;
     }
-    return Array.from(e.labels).some(l => {
-      const a = l.getBoundingClientRect(), s = win.getComputedStyle(l);
-      return l.getClientRects().length > 0 && a.width > 2 && a.height > 2 && s.visibility === 'visible' &&
-        Number(s.opacity) > 0 && String(l.textContent || '').trim() !== '' &&
-        (typeof l.checkVisibility !== 'function' || l.checkVisibility({opacityProperty: true, visibilityProperty: true}));
-    });
+    return Array.from(e.labels).some(l => exposed(l, true) === true && String(l.innerText || '').trim() !== '');
   } catch (_) { return false; }
 })"""
 
 _INSPECT_TEMPLATE = r"""(() => {
   // dlz (B2, B3): null on the reviewed path; the discovery inspection's limits and exposure test otherwise.
   const LIM = __LIMITS__;
-  const exposedFn = LIM ? __EXPOSED__ : null;
+  const exposedBy = __EXPOSED__, exposedFn = LIM ? exposedBy : null;
   // dlz: the document's monotonic clock at creation; commit deadlines count from here (_renderer_deadline_ms).
   const born = performance.now();
   // dlz: and its wall clock. Commit requires BOTH elapsed times inside the deadline: the monotonic one
@@ -104,7 +100,7 @@ _INSPECT_TEMPLATE = r"""(() => {
       e.getAttribute('aria-hidden') === 'true' || e.tabIndex < 0 || e.hasAttribute('data-honeypot-field')) &&
     shown(e);
   // Laid out and visible to the user; also what the settled retention check requires of a written field.
-  const drawnByPage = __DRAWN__;
+  const drawnByPage = e => (__DRAWN__)(e, exposedBy);
   const shown = e => {
     const r = e.getBoundingClientRect(), s = getComputedStyle(e), drawn = drawnByPage(e);
     // Mollie keeps a transparent, click-through focus-trap input beside each real field.
