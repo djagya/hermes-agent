@@ -76,7 +76,7 @@ RETURNED_LINES = {
 NEW_CHECKOUT_LINE = "This is a new checkout; Hermes did not see the page Sera pressed Pay on."
 # D-0984 a: the new checkout of a task that met another task's orphaned payment lock (Hermes lost its connection)
 OTHER_TASK_LINE = ("An earlier payment on this browser, by another of Sera's tasks, may have pressed Pay or placed an "
-                   "order (Hermes lost its connection to it): did that order go through?")
+                   "order, or you had its tab (Hermes lost its connection to it): did that order go through?")
 RETURNED_CONFIRMS = "Approve confirms you have not already paid this purchase."
 RETURNED_NO_GO = (", and after a return your go in chat covers no press on this checkout (where the page shows no "
                   "total, Sera opens a new checkout, whose card you answer again)")  # D-2156 b, D-2320 c
@@ -219,8 +219,8 @@ class PaymentPromptFacts:
     new_checkout: bool = False
     # D-0984 a: that new checkout carries another task's orphaned lock, not a payment of this one that came back
     other_task: bool = False
-    # the claim files that card names (``browser_payment_return.observe``): his tap answers exactly those. In-process
-    # only: not part of the card's wire form.
+    # the earlier locks that card names (their ``claimed_at`` in browser control's record,
+    # ``browser_payment_return.observe``): his tap answers exactly those. In-process only: not part of the wire form.
     named: tuple = field(default=(), repr=False, compare=False)
 
     def __post_init__(self):
@@ -263,9 +263,9 @@ class PaymentPromptFacts:
             raise FactsInvalid("a new checkout's card is for a returned payment")
         if type(self.other_task) is not bool or self.other_task and not self.new_checkout:
             raise FactsInvalid("another task's earlier payment is named on a new checkout's card only")
-        if not isinstance(self.named, tuple) or not all(isinstance(n, str) for n in self.named) \
+        if not isinstance(self.named, tuple) or not all(type(n) in (int, float) for n in self.named) \
                 or self.named and not self.new_checkout:
-            raise FactsInvalid("named payments are file names on a new checkout's card only")
+            raise FactsInvalid("named payments are lock keys on a new checkout's card only")
 
     def to_dict(self) -> dict:
         return {
@@ -446,8 +446,8 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
                      " This check only advises: Hermes cannot tell whether you already paid."), ""]
         n = facts.pay_presses
         if n != 0:  # Sera's own presses before: the owner's "not already paid" does not cover them
-            who = ("Hermes does not know whether Sera already pressed Pay" if n is None else
-                   f"Sera already pressed Pay {n} time{'s' if n != 1 else ''}")
+            who = ("Hermes does not know whether Sera already pressed Pay or another checkout button" if n is None
+                   else f"Sera already pressed Pay or another checkout button {n} time{'s' if n != 1 else ''}")
             lines += [bold(who + (" in that earlier payment" if facts.other_task else " in this payment")
                            + "; check your e-mail or bank before you approve."), ""]
     if not facts.press_only:

@@ -198,9 +198,6 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisi
         self.cdp_url = cdp_url
         self.dialog_policy = dialog_policy
         self.dialog_timeout_s = float(dialog_timeout_s)
-        # dlz: the profile home of the tool call that made it (its own thread binds none): the payment return's
-        # carry store (``browser_payment_return``)
-        self.home = hermes_home_key()
 
         # State protected by ``_state_lock`` for cross-thread reads.
         self._state_lock = threading.Lock()
@@ -265,14 +262,13 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisi
         self._set_active(False)
         self._park_payment()  # the socket is closed by now, even when the thread outlived the join
 
-    def _park_payment(self, taken: bool = False) -> None:
+    def _park_payment(self) -> None:
         """dlz (D-0878): this supervisor's payment lock record waits for the task's next one. Called once it can
-        send nothing more and before it leaves the registry, so a replacement always finds the record. ``taken``: its
-        lease ended (the owner took the tab)."""
+        send nothing more and before it leaves the registry, so a replacement always finds the record."""
         with contextlib.suppress(Exception):
             from tools.browser_payment_return import park
 
-            park(self, taken)
+            park(self)
 
     def _set_active(self, value: bool) -> None:
         with self._state_lock:
@@ -545,7 +541,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisi
                     # dlz: B14: the lease ended; one line, leave the registry, no 5-try redial loop.
                     logger.info("CDP supervisor %s: lease ended (gate refused the redial with 403); stopping",
                                 self.task_id)
-                    self._park_payment(taken=True)
+                    self._park_payment()
                     if SUPERVISOR_REGISTRY.get(self.task_id) is self:
                         SUPERVISOR_REGISTRY._pop(self.task_id)
                     return

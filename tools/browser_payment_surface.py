@@ -139,12 +139,15 @@ def _control_refused(exc: BaseException) -> bool:
 
 
 def parse_claim_result(result: Any, tabs: list) -> bool:
-    """Control confirmed the claim: exactly ``{claimed: true, locked: true, tabs}`` with every claimed
-    tab among the slot's owning tabs. Anything else is unconfirmed."""
-    return (isinstance(result, dict) and set(result) == {"claimed", "locked", "tabs"}
+    """Control confirmed the claim: exactly ``{claimed: true, locked: true, tabs, claimed_at}`` with every claimed
+    tab among the slot's owning tabs and the lock's key (``claimed_at``, a positive number: the claim sent ``notes``).
+    Anything else is unconfirmed."""
+    from tools.browser_payment_orphan import stamp
+
+    return (isinstance(result, dict) and set(result) == {"claimed", "locked", "tabs", "claimed_at"}
             and result["claimed"] is True and result["locked"] is True and isinstance(result["tabs"], list)
             and 0 < len(result["tabs"]) <= _MAX_STATUS_TABS and all(_valid_id(t) for t in result["tabs"])
-            and set(tabs) <= set(result["tabs"]))
+            and set(tabs) <= set(result["tabs"]) and stamp(result["claimed_at"]))
 
 
 def parse_lock_status(result: Any) -> tuple[str, frozenset]:
@@ -259,7 +262,8 @@ def _claim_serialized(supervisor: Any, inspected: Any, loop: Any, tab: str) -> O
     _note_claim(supervisor)
     ws = getattr(supervisor, "_ws", None)
     try:
-        reply = _wait(supervisor._cdp(CLAIM_METHOD, {"tabs": [tab]}, timeout=_CLAIM_TIMEOUT_S), loop,
+        # notes: Hermes notes every press in control's record of the lock (``browser_payment_orphan``)
+        reply = _wait(supervisor._cdp(CLAIM_METHOD, {"tabs": [tab], "notes": True}, timeout=_CLAIM_TIMEOUT_S), loop,
                       timeout=_CLAIM_TIMEOUT_S + 5)
         result = reply.get("result") if isinstance(reply, dict) else None
         if not parse_claim_result(result, [tab]) or getattr(supervisor, "_ws", None) is not ws:
@@ -288,7 +292,7 @@ def _claim_serialized(supervisor: Any, inspected: Any, loop: Any, tab: str) -> O
         holders = _claim_holders(supervisor, loop, tab, owned, ws)
         others = others - holders if holders is not None else others
     _start_record(supervisor, gen, old, held_before, pressing_at_start, owned, bool(others), ws,
-                  _merchant_identity(inspected))
+                  _merchant_identity(inspected), result["claimed_at"])
     from tools.browser_payment_return import keep_ticket
 
     keep_ticket(supervisor, loop, ws)  # D-0878: what a later connection of this process adopts the lock with
@@ -314,7 +318,8 @@ def _claim_holders(supervisor: Any, loop: Any, tab: str, owned: frozenset, ws: A
 
 
 def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressing_at_start: bool,
-                  owned: frozenset, others: bool, ws: Any, merchant: Optional[tuple] = None) -> None:
+                  owned: frozenset, others: bool, ws: Any, merchant: Optional[tuple] = None,
+                  claimed_at: float = 0.0) -> None:
     """After a confirmed claim: the lock record this fill presses in. A claim while this process held no lock keeps
     the record it started before the claim was sent (``gen``). Build C2: a claim while it held one (a new fill after
     an unproven release, or a re-fill) starts a fresh record, so presses of an earlier record never carry over; that
@@ -322,7 +327,8 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
     old record never had a confirmed claim) or a click was running when the claim began; build C r2 (P7): when the old
     lock still holds and its record was known, the new record carries its presses instead. Either is unknown when
     the owning set holds a page that is not this claim's tab or its holder (``others``). build C r4: ``merchant``
-    (``_merchant_identity``) is kept with the record. D-0878: while the old lock still holds, the new record also
+    (``_merchant_identity``) and the lock's key in control's record (``claimed_at``) are kept with the record.
+    D-0878: while the old lock still holds, the new record also
     keeps that the lock was returned (and whether only carried: D-2320 c) and that an order was detected in it."""
     global _RECORD_SEQ
     from tools.browser_payment_return import resume
@@ -350,9 +356,8 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
                 # returned (taken back, or carried: D-2320 c), and an order was detected in it (a re-fill or a way
                 # back to the checkout never forgets it)
                 rec.returned, rec.carried, rec.paid, rec.paid_by = old.returned, old.carried, old.paid, old.paid_by
-                rec.claim = old.claim  # the same lock: its claim's file (``browser_payment_claims``) goes on
             replaced = old.serial if old is not None else 0
-        rec.owned, rec.ws, rec.merchant = owned, ws, merchant
+        rec.owned, rec.ws, rec.merchant, rec.claimed_at = owned, ws, merchant, claimed_at
         resume(supervisor, rec)  # D-0878: that the task's payment was returned outlasts its lock
         _RECORD_SEQ += 1
         if rec.serial == 0:
@@ -1237,7 +1242,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         node = await pay_node(sup, sid, element, clicked) if pay_like else None
         tabs = await detect.page_tabs(sup) if pay_like else None
         before = await _baseline(sup, page_sid, element, sid)
-        if pay_like and (refused := ret.before_press(sup, gate.gen)):  # a returned payment's Pay count outlasts a restart
+        if refused := await ret.before_press(sup, gate.gen):  # control records every press before it goes out
             return refused
         refused = await _press_now(sup, deadline,
                                    (page_sid, sid, fid, loader, element, tree, child_sessions,
@@ -1411,7 +1416,7 @@ def _book_press(sup: Any, gate: _Gate, checked: bool, pay_press: bool, progress:
             if checked:  # r4 C7: a press checked against this approval (not owner_go)
                 gen.admitted = True
             if pay_press:
-                gen.pay_presses, gen.pay_reserved = gen.pay_presses + 1, 0
+                gen.pay_presses += 1
                 gen.pay_at, gen.pay_base = (top, time.monotonic()), base
                 if (node and node[0] == top) or gen.pay_node is None:
                     gen.pay_node, gen.pay_caption = node, caption
@@ -1779,14 +1784,12 @@ class _LockGen:
     press may have landed in it), when control already reported the slot locked, or when control's lock already
     held other tabs. Read and written under ``_LOCK``."""
 
-    __slots__ = ("admitted", "approved", "carried", "claim", "known", "merchant", "native_lost", "ordered", "owned",
-                 "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node", "pay_presses",
-                 "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
+    __slots__ = ("admitted", "approved", "carried", "claimed_at", "known", "merchant", "native_lost", "ordered",
+                 "owned", "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node", "pay_presses",
+                 "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
-        # a Pay press the carry store already counts (``browser_payment_return.before_press``) but not yet booked
-        self.pay_reserved = 0
         # build C2: control's owning set at this record's confirmed claim (None: no confirmed claim yet), and a
         # process-local serial for the log (ids only)
         self.owned: Optional[frozenset] = None
@@ -1837,7 +1840,7 @@ class _LockGen:
         self.carried = False
         self.pay_presses = self.pay_before = 0
         self.ordered = False
-        self.claim = ""  # the file of this lock's claim (``browser_payment_claims``), set by a confirmed claim
+        self.claimed_at = 0.0  # the lock's key in browser control's record (the claim's or adoption's reply)
 
 
 # supervisor -> its current lock (set by a claim that starts one, dropped when an unlock is proven)

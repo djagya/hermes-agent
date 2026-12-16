@@ -1,46 +1,43 @@
-"""dlz: a card-payment lock whose Hermes connection is gone (an orphaned lock) is closed through Sera's own payment
-calls, never left for a person to look at.
+"""dlz: browser control's record of each card-payment lock is the one record of what happened in it. Hermes reports
+to it and decides by it; it keeps no copy of its own (control-v1 ``cdp_methods``, monolith ``services/browser``).
 
-A gateway restart ends the lock's native socket and its adoption ticket with it (memory only), so no
-connection becomes native again, and control keeps the lock while the payment tab is open. The runtime tells such a
-lock apart with ``Hermes.paymentSurfaceOwner`` (``native_connected`` false) and decides by the file of its claim
-(``browser_payment_claims``: the slot's file whose owning tabs overlap the lock's, ``Hermes.paymentSurfaceStatus``),
-never by an adoption without a ticket.
-
-- **No Pay press, no order, presses known, the owner never had the tab** (exactly one file holds the lock's tabs;
-  when control says this connection runs the claiming task, it is this task's): Hermes closes the lock's owning tabs
-  with ``Hermes.closePaymentSurface`` and waits, bounded, for control's watcher to release the slot; Sera then opens
-  the checkout again and fills.
-- **Settled** (payment_done read its order confirmation, but the payment tab stayed open, and Hermes restarted): the
-  purchase is done. The lock's tabs are closed the same way and the answer says so (``payment_lock_settled``): never
-  "nothing was pressed, fill again". The same task never buys again; another session (the same purchase may be asked
-  again in a new session) buys only a purchase that is surely a different one, else it tells the owner and asks.
-- **Otherwise** (a Pay press, a detected order, unknown presses, the owner had the tab, no file or more than one):
-  nothing is closed. Sera asks the owner whether the order went through and, after either answer, calls
-  payment_close (which closes an orphaned lock the same way); she buys again only if he said it did not. The file
-  stays: the slot's next card names that payment until his tap on it (``browser_payment_return.observe``).
-- **Ended** (control reports the slot unlocked: its watcher, control's own clear after the payment hold, an
-  operator, the board): every lock of the slot ended, so its files that ask nothing go
-  (``browser_payment_claims.sweep``) and the call goes on; one that asks never blocks the slot.
-- **Control does not answer**: nothing is closed or pressed; Sera retries the call (no owner step).
-
-An older control that does not know these methods answers ``cdp_method_blocked``: everything stays as before."""
+- **Report.** The claim says ``notes: true``. Before every press (Pay-like or not) Hermes notes it on the lock's
+  native connection (:func:`note` ``press``, ``browser_payment_return.before_press``): no acknowledgement, no press.
+  A detected order notes ``ordered``, payment_done's confirmation ``settled``.
+- **Decide** (:func:`verdict`, the one rule): a lock (or an ended lock's row) whose order confirmation was read is
+  ``settled``; one with no press, presses known, no order and no human take of the slot asks nothing (``clean``);
+  anything else asks the owner whether the order went through (D-0984 a).
+- **An orphaned lock** (locked, no native connection: a restart ended Hermes' socket and its adoption ticket with it;
+  never adopted without a ticket): clean or settled, Hermes closes its owning tabs (``Hermes.closePaymentSurface``),
+  waits, bounded, for control's watcher to release the slot and answers the ended row (``Hermes.answerPaymentLock``):
+  clean, Sera fills again; settled, the answer says that purchase is done (``payment_lock_settled``: the same task
+  never buys it again; another session's may be the owner's same request, so she asks him before any new purchase).
+  Otherwise nothing is closed: Sera asks the owner and, after either answer, calls payment_close (:func:`close`),
+  which closes it the same way whatever was pressed.
+- **Ended rows** (control's watcher, its own clear after the payment hold, an operator, the board): the slot's next
+  payment call answers those that ask nothing and goes on (a settled one: once, with the purchase-done text). One
+  that asks never blocks: the slot's next card names it (``browser_payment_return.observe``) and the owner's tap
+  answers exactly the rows that card named (``browser_payment_return.answered``).
+- **Fail closed.** Control does not answer: nothing is closed or pressed, Sera retries (no owner step). An older
+  control (the method refused) or a record Hermes cannot read: the owner is asked, never "go on as before"."""
 
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Any, Optional
 
-from tools import browser_payment_claims as claims
-from tools import browser_payment_return as ret
 from tools import browser_payment_surface as surface
 
 logger = logging.getLogger("tools.browser_payment_surface")
 
 OWNER_METHOD = "Hermes.paymentSurfaceOwner"
 CLOSE_METHOD = "Hermes.closePaymentSurface"
+NOTE_METHOD = "Hermes.notePayment"
+ANSWER_METHOD = "Hermes.answerPaymentLock"
 _CALL_TIMEOUT_S = 5.0
+_NOTE_TIMEOUT_S = 4.0  # inside payment_click's budget: a note that does not come back refuses the press
 _RELEASE_WAIT_S = 10.0  # control's watcher proves the tabs destroyed within about a second
 _RELEASE_POLL_S = 0.5
 _monotonic = time.monotonic  # tests stub the clock and the wait
@@ -51,11 +48,11 @@ ORPHANED = "payment_lock_orphaned"
 UNANSWERED = "payment_lock_unanswered"
 SETTLED = "payment_lock_settled"
 _CLOSED_TEXT = (
-    "This browser held a card-payment lock whose Hermes connection was gone (Hermes restarted), and Hermes' record of "
-    "it shows no Pay press and no order, so Hermes closed that payment tab and browser control released the browser. "
-    "Nothing was pressed. Open the checkout again, go on to the step where the card form shows and fill.")
+    "This browser held a card-payment lock whose Hermes connection was gone (Hermes restarted), and browser control's "
+    "record of it shows no press and no order, so Hermes closed that payment tab and browser control released the "
+    "browser. Nothing was pressed. Open the checkout again, go on to the step where the card form shows and fill.")
 _CLOSING_TEXT = (
-    "This browser held a card-payment lock whose Hermes connection was gone, with no Pay press and no order in it, so "
+    "This browser held a card-payment lock whose Hermes connection was gone, with no press and no order in it, so "
     "Hermes closed that payment tab; browser control has not confirmed the release yet. Nothing was pressed. Retry "
     "this call in a moment.")
 _SETTLED = (
@@ -70,10 +67,6 @@ _SETTLED_OTHER = (  # another session's settled lock: it may be the same purchas
     "ask him before any new purchase. Only a different purchase goes on.")
 _RETRY_NOW = " Browser control released the browser: retry the call you wanted."
 _RETRY_SOON = " Browser control has not confirmed the release yet: retry the call you wanted in a moment."
-_SETTLED_TEXT = _SETTLED + _RETRY_NOW
-_SETTLED_CLOSING_TEXT = _SETTLED + _RETRY_SOON
-_SETTLED_OTHER_TEXT = _SETTLED_OTHER + _RETRY_NOW
-_SETTLED_OTHER_CLOSING_TEXT = _SETTLED_OTHER + _RETRY_SOON
 _SETTLED_NOTE = ("The payment tab of a lock of yours whose Hermes connection was gone was closed: its order "
                  "confirmation was already read, so that purchase is done. Do not buy it again; tell the owner it is "
                  "done if you have not.")
@@ -83,10 +76,16 @@ _ON_ANSWER = (  # D-0984 a: either answer ends the earlier payment; only "it did
     "again, go on to the step where the card form shows and fill.")
 _ASK_TEXT = (
     "This browser holds a card-payment lock left by an earlier payment whose Hermes connection is gone (Hermes "
-    "restarted), and Pay may have been pressed or an order detected in it (or Hermes cannot tell). Press nothing, do "
+    "restarted), and something was pressed or an order detected in it, or the owner had its tab (or Hermes cannot "
+    "tell). Press nothing, do "
     "not fill the card again and do not buy again: ask the owner in chat whether that order went through. After his "
     "answer, whichever it is, call browser_vault payment_close (it closes that payment tab and browser control then "
     "releases the browser). " + _ON_ANSWER)
+_OLD_TEXT = (  # an older browser control or a record Hermes cannot read: nothing says an earlier payment is answered
+    "Browser control did not give Hermes a record it can read of the card payments on this browser (it may be an "
+    "older browser control), so Hermes cannot tell whether an earlier payment here was pressed or went through. Press "
+    "nothing, do not fill a card and do not buy: ask the owner in chat whether an earlier order on this browser went "
+    "through, and tell him card payments here wait until browser control is updated.")
 _ANSWERED_NOTE = (
     "The earlier payment's lock is closed. If you have not asked the owner yet whether that order went through, ask "
     "him now and wait for his answer. " + _ON_ANSWER)
@@ -96,37 +95,105 @@ _UNANSWERED_TEXT = (
     "Browser control did not answer about this browser's card-payment lock, so nothing was read, closed or pressed. "
     "Retry this call in a moment.")
 
+# Hermes.paymentSurfaceOwner: the facts of the current lock and of each unanswered ended row (counts and flags only)
+_FACTS = {"own": bool, "presses": int, "known": bool, "ordered": bool, "settled": bool, "human_had": bool,
+          "asks": bool, "closes": int}
+_LOCK_KEYS = {"locked", "native_connected", "claimed_at", "answered", "ended", *_FACTS}
+_ROW_KEYS = {"claimed_at", "ended_by", "ended_at", *_FACTS}
 
-def _call(sup: Any, method: str) -> Any:
-    """``method`` on ``sup``'s socket: its result, ``"old"`` when control answered with an error (an older control's
-    ``cdp_method_blocked``, a refusal), or None when nothing came back (a timeout, the socket gone)."""
+
+def stamp(value: Any) -> bool:
+    """A lock's key as control sends it: a positive finite number of seconds (``claimed_at``)."""
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def _facts_ok(rec: dict) -> bool:
+    return all(type(rec[k]) is t and (t is bool or rec[k] >= 0) for k, t in _FACTS.items())
+
+
+def _row_ok(row: Any) -> bool:
+    return (isinstance(row, dict) and set(row) == _ROW_KEYS and _facts_ok(row) and stamp(row["claimed_at"])
+            and isinstance(row["ended_by"], str) and type(row["ended_at"]) in (int, float))
+
+
+def parse(result: Any) -> Optional[dict]:
+    """``Hermes.paymentSurfaceOwner``'s record, or None for any other shape: exactly the contract's keys and types; a
+    locked slot names its lock's ``claimed_at``, an unlocked one 0."""
+    if not (isinstance(result, dict) and set(result) == _LOCK_KEYS and _facts_ok(result)
+            and all(type(result[k]) is bool for k in ("locked", "native_connected", "answered"))
+            and isinstance(result["ended"], list) and all(_row_ok(row) for row in result["ended"])):
+        return None
+    if not (stamp(result["claimed_at"]) if result["locked"] else result["claimed_at"] == 0):
+        return None
+    return result
+
+
+def verdict(rec: dict) -> str:
+    """The one rule over a lock's facts (the current lock's or an ended row's): ``"settled"`` (its confirmation was
+    read), ``"clean"`` (no press, presses known, no order, no human take: it asks nothing) or ``"ask"`` (D-0984 a).
+    Control's own ``asks`` counts too: either one asking asks."""
+    if rec["settled"]:
+        return "settled"
+    asks = rec["asks"] or rec["presses"] > 0 or not rec["known"] or rec["ordered"] or rec["human_had"]
+    return "ask" if asks else "clean"
+
+
+def _call(sup: Any, method: str, params: Optional[dict] = None) -> Any:
+    """``method`` on ``sup``'s socket (tool thread): its result, ``"old"`` when control answered with an error (an
+    older control's ``cdp_method_blocked``, a refusal), or None when nothing came back (a timeout, the socket gone)."""
     try:
-        reply = surface._wait(sup._cdp(method, {}, timeout=_CALL_TIMEOUT_S), sup._loop, timeout=_CALL_TIMEOUT_S + 2)
+        reply = surface._wait(sup._cdp(method, params or {}, timeout=_CALL_TIMEOUT_S), sup._loop,
+                              timeout=_CALL_TIMEOUT_S + 2)
     except Exception as exc:  # health: allow BLE001 -- fixed type only; an error reply is control's answer
         return "old" if str(exc).startswith("CDP error on id=") else None
     return reply.get("result") if isinstance(reply, dict) else "old"
 
 
-def _owner(sup: Any) -> Any:
-    """``Hermes.paymentSurfaceOwner`` as ``(locked, native_connected, task_match)``, ``"old"`` (an error reply or
-    another shape: an older control) or None (no answer)."""
+def read(sup: Any) -> Any:
+    """Control's record for ``sup``'s slot (:func:`parse`), ``"old"`` (an error reply or another shape: an older
+    control, a record Hermes cannot read) or None (no answer)."""
     result = _call(sup, OWNER_METHOD)
     if result is None or result == "old":
         return result
-    if not (isinstance(result, dict) and set(result) == {"locked", "native_connected", "task_match"}
-            and all(type(v) is bool for v in result.values())):
-        return "old"
-    return result["locked"], result["native_connected"], result["task_match"]
+    return parse(result) or "old"
+
+
+def answer(sup: Any, claimed_at: Any) -> bool:
+    """``Hermes.answerPaymentLock`` for the lock ``claimed_at`` on ``sup``'s socket (tool thread): True once control
+    confirmed it (its question is answered: an ended row is deleted). A refusal or no answer leaves the row, so a
+    later call or card meets it again (more, never fewer)."""
+    result = _call(sup, ANSWER_METHOD, {"claimed_at": claimed_at})
+    done = result == {"answered": True, "claimed_at": claimed_at}
+    if not done:
+        logger.info("payment lock record not answered (control refused or did not answer)")
+    return done
+
+
+async def note(sup: Any, claimed_at: Any, kind: str) -> bool:
+    """``Hermes.notePayment {kind, claimed_at}`` on ``sup``'s socket (loop side): True once control confirmed it
+    stored the note on that lock (only the lock's native connection may note). Anything else is False (logged)."""
+    if not stamp(claimed_at):
+        return False
+    try:
+        reply = await sup._cdp(NOTE_METHOD, {"kind": kind, "claimed_at": claimed_at}, timeout=_NOTE_TIMEOUT_S)
+    except Exception as exc:  # health: allow BLE001 -- not recorded: the caller refuses (a press) or asks later
+        logger.warning("payment lock %s note not recorded (%s)", kind, type(exc).__name__)
+        return False
+    result = reply.get("result") if isinstance(reply, dict) else None
+    if isinstance(result, dict) and result.get("noted") == kind and result.get("claimed_at") == claimed_at:
+        return True
+    logger.warning("payment lock %s note not confirmed by control", kind)
+    return False
 
 
 def needed(sup: Any) -> bool:
-    """Whether a payment call on ``sup`` asks control first. Not while this process holds a live lock record on
-    ``sup``'s socket; yes when control reported the slot locked by another connection, when this process's record
-    lost its socket, or when ``sup``'s slot has a claim's file (any task's of the profile). Never while a record of the
-    task waits to be taken back with its ticket, or another supervisor of the task holds one that may still be
-    parked (the task's next supervisor adopts it)."""
-    from tools.browser_payment_card_values import slot_of
+    """Whether a payment call on ``sup`` reads control's record first: on a managed browser, unless this process holds
+    a live lock record on ``sup``'s socket, a record of the task waits to be taken back with its ticket, or another
+    supervisor of the task holds one that may still be parked (the task's next supervisor adopts it)."""
+    from tools import browser_payment_return as ret
 
+    if not surface._managed():
+        return False
     task = getattr(sup, "task_id", None)
     with surface._LOCK:
         if task in ret._PARKED or any(
@@ -136,72 +203,62 @@ def needed(sup: Any) -> bool:
         gen = surface._GENS.get(sup) if sup in surface._HELD else None
         if gen is not None and gen.owned is not None:
             return gen.native_lost or gen.ws is not getattr(sup, "_ws", None)
-        if gen is None and sup in surface._NOT_NATIVE:
-            return True
-    return task is not None and getattr(sup, "home", None) is not None and bool(claims.read(sup.home, slot_of(sup)))
+    return True
 
 
 def meet(sup: Any) -> Optional[dict]:
-    """The answer a payment call gives instead of going on, or None to go on as before (also when :func:`needed` says
-    control need not be asked). See the module docstring."""
+    """The answer a payment call gives instead of going on, or None to go on (also when :func:`needed` says control
+    need not be read, and for a lock with a live native connection: whose it is is told as before). See the module
+    docstring."""
     if not needed(sup):
         return None
-    owner = _owner(sup)
-    if owner == "old":
+    rec = read(sup)
+    if rec is None:
+        return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
+    if rec == "old":
+        return surface._refusal(ORPHANED, _OLD_TEXT)
+    if not rec["locked"]:
+        return _ended(sup, rec)
+    if rec["native_connected"]:
         return None
-    if owner is None:
-        return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
-    locked, native_connected, task_match = owner
-    if not locked:
-        _ended(sup)
-    elif not native_connected:
-        return _orphan(sup, task_match)
-    return None
-
-
-def _owning(sup: Any) -> Optional[frozenset]:
-    """The lock's owning tabs from ``Hermes.paymentSurfaceStatus`` on ``sup``'s socket; None when unread."""
-    result = _call(sup, surface.STATUS_METHOD)
-    state, tabs = surface.parse_lock_status(None if result in (None, "old") else result)
-    return tabs if state == "locked" else None
-
-
-def _verdict(sup: Any, tabs: frozenset, task_match: bool) -> str:
-    """What the orphaned lock owning ``tabs`` is: ``"ask"`` (the owner is asked) unless exactly one file of the slot
-    holds them (and, when control says this connection runs the claiming task, it is this task's); then ``"settled"``
-    (its order confirmation was read; ``"settled_other"`` when the file is another task's), ``"ask"`` again when it
-    asks, else ``"clean"``."""
-    from tools.browser_payment_card_values import slot_of
-
-    found = [rec for _name, rec in claims.read(sup.home, slot_of(sup)) if set(rec["tabs"]) & tabs]
-    if len(found) != 1 or (task_match and found[0]["task"] != sup.task_id):
-        return "ask"
-    if found[0]["settled"]:
-        return "settled" if found[0]["task"] == sup.task_id else "settled_other"
-    return "ask" if claims.asks(found[0]) else "clean"
-
-
-def _orphan(sup: Any, task_match: bool) -> dict:
-    tabs = _owning(sup)
-    if tabs is None:
-        return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
-    verdict = _verdict(sup, tabs, task_match)
-    if verdict == "ask":
-        logger.warning("payment lock orphaned with a possible Pay press or order (or unknown): the owner is asked")
+    found = verdict(rec)
+    if found == "ask":
+        logger.warning("payment lock orphaned with a press, an order or a human take (or unknown): the owner is asked")
         return surface._refusal(ORPHANED, _ASK_TEXT)
     closed, released = _close(sup)
     if not closed:
         return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
-    if verdict == "settled":
-        return surface._refusal(SETTLED, _SETTLED_TEXT if released else _SETTLED_CLOSING_TEXT)
-    if verdict == "settled_other":
-        return surface._refusal(SETTLED, _SETTLED_OTHER_TEXT if released else _SETTLED_OTHER_CLOSING_TEXT)
+    if released:
+        _ended(sup, read(sup))  # its row (and any other that asks nothing) is answered; the text below says it
+    if found == "settled":
+        text = _SETTLED if rec["own"] else _SETTLED_OTHER
+        return surface._refusal(SETTLED, text + (_RETRY_NOW if released else _RETRY_SOON))
     return surface._refusal(CLOSED, _CLOSED_TEXT if released else _CLOSING_TEXT)
+
+
+def _ended(sup: Any, rec: Any) -> Optional[dict]:
+    """``sup``'s slot is unlocked (``rec``: control's record, or not one when unread): its ended rows that ask nothing
+    are answered, and the call goes on (None), unless one was settled: then once ``payment_lock_settled`` (the row is
+    answered only after it was read here, so a call that never returned leaves it for the next). Rows that ask stay
+    for the slot's next card."""
+    if not isinstance(rec, dict):
+        return None
+    settled = []
+    for row in rec["ended"]:
+        found = verdict(row)
+        if found != "ask":
+            answer(sup, row["claimed_at"])
+        if found == "settled":
+            settled.append(row)
+    if not settled:
+        return None
+    own = any(row["own"] for row in settled)
+    return surface._refusal(SETTLED, (_SETTLED if own else _SETTLED_OTHER) + _RETRY_NOW)
 
 
 def _close(sup: Any) -> tuple:
     """``Hermes.closePaymentSurface`` on ``sup``'s socket, then a bounded wait for control's release (its watcher's
-    proof): ``(tabs Chrome closed, released)``. The claim's file stays until a payment call sees the slot unlocked."""
+    proof): ``(tabs Chrome closed, released)``."""
     result = _call(sup, CLOSE_METHOD)
     closed = len(result["closed"]) if isinstance(result, dict) and isinstance(result.get("closed"), list) else 0
     if not closed:
@@ -217,35 +274,24 @@ def _close(sup: Any) -> tuple:
     return closed, True
 
 
-def _ended(sup: Any) -> None:
-    """Control reports ``sup``'s slot unlocked: every lock of it ended, so its files that ask nothing go."""
-    from tools.browser_payment_card_values import slot_of
-
-    claims.sweep(sup.home, slot_of(sup))
-
-
 def close(sup: Any) -> Optional[dict]:
     """payment_close on an orphaned lock (after the owner's answer when he was asked): the lock's owning tabs closed
-    with ``Hermes.closePaymentSurface``, whatever was pressed in it, and the release awaited as above; its file stays
-    (one that asks is named on the slot's next card). None when there is no orphaned lock (an unlocked slot, whose
-    files that ask nothing go first; a live lock; an older control): payment_close closes as before."""
+    with ``Hermes.closePaymentSurface``, whatever was pressed in it, and the release awaited as above; a row that asks
+    nothing is answered, one that asks is named on the slot's next card. None when there is no orphaned lock (an
+    unlocked slot, a live lock, an older control): payment_close closes as before."""
     if not needed(sup):
         return None
-    owner = _owner(sup)
-    if owner is None:
-        return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
-    if owner == "old" or owner[1]:
-        return None
-    if not owner[0]:
-        _ended(sup)
-        return None
-    tabs = _owning(sup)
-    if tabs is None:
+    rec = read(sup)
+    if rec is None:
         return {**surface._refusal(UNANSWERED, _UNANSWERED_TEXT), "closed_tabs": 0, "lock_released": False}
-    verdict = _verdict(sup, tabs, owner[2])
+    if rec == "old" or not rec["locked"] or rec["native_connected"]:
+        return None
+    found = verdict(rec)
     closed, released = _close(sup)
     if not closed:
         return {**surface._refusal(UNANSWERED, _UNANSWERED_TEXT), "closed_tabs": 0, "lock_released": False}
-    return {"success": True, "closed_tabs": closed, "lock_released": released,
-            "note": {"ask": _ANSWERED_NOTE, "settled": _SETTLED_NOTE,
-                     "settled_other": _SETTLED_OTHER_NOTE}.get(verdict, _CLEAN_CLOSE_NOTE)}
+    if released and found != "ask":
+        _ended(sup, read(sup))
+    text = (_ANSWERED_NOTE if found == "ask" else _CLEAN_CLOSE_NOTE if found == "clean"
+            else _SETTLED_NOTE if rec["own"] else _SETTLED_OTHER_NOTE)
+    return {"success": True, "closed_tabs": closed, "lock_released": released, "note": text}
