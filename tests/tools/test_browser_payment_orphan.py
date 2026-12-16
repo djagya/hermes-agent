@@ -78,6 +78,48 @@ def _answers(ctl):
     return [c[2]["claimed_at"] for c in ctl.calls if c[1] == orphan.ANSWER_METHOD]
 
 
+CLEAN = {"own": True, "presses": 0, "known": True, "ordered": False, "settled": False, "human_had": False,
+         "asks": False, "closes": 0}
+
+
+@pytest.mark.parametrize("change, found", [
+    ({}, "clean"),
+    ({"presses": 1}, "ask"),  # control's own ``asks`` false: the runtime still asks (either one asking asks)
+    ({"known": False}, "ask"),
+    ({"ordered": True}, "ask"),
+    ({"human_had": True}, "ask"),
+    ({"asks": True}, "ask"),
+    ({"closes": 3, "own": False}, "clean"),  # who closed it and whose it was ask nothing
+    ({"settled": True, "presses": 2, "ordered": True, "asks": True}, "settled"),
+])
+def test_the_verdict_over_a_locks_facts(change, found):
+    assert orphan.verdict({**CLEAN, **change}) == found
+
+
+LOCKED = {**CLEAN, "locked": True, "native_connected": False, "claimed_at": 1.8e9, "answered": False, "ended": []}
+ROW = {**CLEAN, "claimed_at": 1.7e9, "ended_by": "human", "ended_at": 1.9e9}
+
+
+@pytest.mark.parametrize("change, read", [
+    ({}, True),
+    ({"ended": [ROW]}, True),
+    ({"locked": False, "claimed_at": 0}, True),
+    ({"locked": False}, False),  # an unlocked slot names no lock
+    ({"claimed_at": 0}, False),  # a lock without its key
+    ({"claimed_at": float("inf")}, False),
+    ({"presses": True}, False),  # a flag where a count belongs
+    ({"presses": -1}, False),
+    ({"known": 1}, False),
+    ({"task": "t"}, False),  # a key the contract does not have
+    ({"ended": [{**ROW, "ended_at": "late"}]}, False),
+    ({"ended": [{k: v for k, v in ROW.items() if k != "asks"}]}, False),
+    ({"ended": None}, False),
+])
+def test_control_s_record_is_read_only_in_the_contracts_exact_shape(change, read):
+    record = {**LOCKED, **change}
+    assert (orphan.parse(record) == record) is read
+
+
 @pytest.mark.parametrize("same_task", [True, False])
 def test_a_clean_orphaned_lock_is_closed_with_no_owner_step_and_the_fill_goes_on(env, same_task):
     """Control's record shows no press and no order: the next payment call (the same task after the restart, or
