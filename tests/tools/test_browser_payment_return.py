@@ -115,37 +115,11 @@ class Control:
         if self.native is not None and self.native.closed:  # the lock's native connection ended; the lock stays
             self.native = None
         locked = bool(self.lock)
-        if method == surface.CLAIM_METHOD:
-            if locked and ws is not self.native or set(params) - {"tabs", "notes"} or params.get("notes", True) is not True:
-                raise RuntimeError("payment_surface_unavailable")
-            if not locked:
-                self.claimed_at = 1.8e9 + next(self.stamps)
-                self.facts = dict(presses=0, known=True, ordered=False, settled=False, human_had=False, answered=False)
-            self.facts["known"] = self.facts["known"] and params.get("notes") is True
-            self.lock, self.native = self.lock | set(params["tabs"]), ws
-            return {"claimed": True, "locked": True, "tabs": sorted(self.lock),
-                    **({"claimed_at": self.claimed_at} if params.get("notes") else {})}
-        if method == record.OWNER_METHOD:
-            return self.owner()
-        if method == record.NOTE_METHOD:
-            if not (locked and ws is self.native and set(params) == {"kind", "claimed_at"}
-                    and params["kind"] in ("press", "ordered", "settled") and params["claimed_at"] == self.claimed_at):
-                raise RuntimeError("payment_surface_unavailable: the note")
-            kind = params["kind"]
-            if kind == "press":
-                self.facts["presses"] += 1
-            else:
-                self.facts[kind] = True
-            if kind != "settled":
-                self.facts["settled"] = self.facts["answered"] = False
-            return {"noted": kind, "claimed_at": self.claimed_at,
-                    **{k: self.facts[k] for k in ("presses", "known", "ordered", "settled", "human_had")}}
-        if method == record.ANSWER_METHOD:
-            return self.answer_lock(ws, params)
-        if method == record.CLOSE_METHOD:
-            if not self.lock or self.native is not None:
-                raise RuntimeError("payment_surface_unavailable: a native connection is open")
-            return {"slot_id": "s1", "closed": self.close_owning()}
+        record_method = {surface.CLAIM_METHOD: self.claim, record.NOTE_METHOD: self.note,
+                         record.ANSWER_METHOD: self.answer_lock, record.CLOSE_METHOD: self.close,
+                         record.OWNER_METHOD: lambda _ws, _params: self.owner()}.get(method)
+        if record_method is not None:
+            return record_method(ws, params)
         if method == surface.STATUS_METHOD:
             return {"locked": locked, "native": locked and ws is self.native, "tabs": sorted(self.lock),
                     "unverified": False}
@@ -180,6 +154,37 @@ class Control:
                 nodes.extend(node["childFrames"])
         return out
 
+
+    def claim(self, ws, params):
+        locked = bool(self.lock)
+        if locked and ws is not self.native or set(params) - {"tabs", "notes"} or params.get("notes", True) is not True:
+            raise RuntimeError("payment_surface_unavailable")
+        if not locked:
+            self.claimed_at = 1.8e9 + next(self.stamps)
+            self.facts = dict(presses=0, known=True, ordered=False, settled=False, human_had=False, answered=False)
+        self.facts["known"] = self.facts["known"] and params.get("notes") is True
+        self.lock, self.native = self.lock | set(params["tabs"]), ws
+        return {"claimed": True, "locked": True, "tabs": sorted(self.lock),
+                **({"claimed_at": self.claimed_at} if params.get("notes") else {})}
+
+    def note(self, ws, params):
+        if not (self.lock and ws is self.native and set(params) == {"kind", "claimed_at"}
+                and params["kind"] in ("press", "ordered", "settled") and params["claimed_at"] == self.claimed_at):
+            raise RuntimeError("payment_surface_unavailable: the note")
+        kind = params["kind"]
+        if kind == "press":
+            self.facts["presses"] += 1
+        else:
+            self.facts[kind] = True
+        if kind != "settled":
+            self.facts["settled"] = self.facts["answered"] = False
+        return {"noted": kind, "claimed_at": self.claimed_at,
+                **{k: self.facts[k] for k in ("presses", "known", "ordered", "settled", "human_had")}}
+
+    def close(self, ws, params):
+        if not self.lock or self.native is not None:
+            raise RuntimeError("payment_surface_unavailable: a native connection is open")
+        return {"slot_id": "s1", "closed": self.close_owning()}
 
     @staticmethod
     def asks(facts):

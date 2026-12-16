@@ -108,6 +108,10 @@ class FakeSup:
             return {"targetId": "NEWTAB"}
         if method == "Target.closeTarget":
             self.closing.append(getattr(self, "_payment_handover_closing", None))
+        return self.control(method, params)
+
+    def control(self, method, params):
+        """browser control's own methods (control-v1 ``cdp_methods``); anything else answers ``{}``."""
         if method == "Hermes.paymentSurfaceStatus":
             return self.status
         if method == surface.CLAIM_METHOD:

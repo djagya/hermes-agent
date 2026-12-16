@@ -13,7 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.tools.test_browser_vault_payment_destination import UNLOCKED
 from tools import browser_control_route as route
+from tools import browser_payment_orphan as orphan
 from tools import browser_use_cli
 from tools import browser_vault_payment as bvp
 
@@ -54,6 +56,7 @@ def fill(monkeypatch):
     monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor",
                         lambda task_id, admit=False: events.append("admit") or supervisor)
     monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
+    monkeypatch.setattr(orphan, "read", lambda s: orphan.parse(dict(UNLOCKED)))  # no earlier payment on the slot
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
     monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
     monkeypatch.setattr(browser_use_cli, "vault_route", lambda task_id: {
