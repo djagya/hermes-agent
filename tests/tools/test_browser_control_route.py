@@ -258,17 +258,23 @@ def test_release_lease_posts_id_and_token(monkeypatch):
 
 
 def test_session_cleanup_releases_held_managed_leases(monkeypatch):
-    """The browser session layer's exit cleanup hands every held lease back to control (v0.23
-    browser_session_lifecycle; the old per-session hook went with the deleted built-in session module)."""
+    """The browser session layer's cleanup (gateway stop and exit both run it) hands every held lease back to control
+    (v0.23 browser_session_lifecycle; the old per-session hook went with the deleted built-in session module): a lease
+    left held would keep an orphaned payment lock from control's own clear."""
+    import tools.browser_launcher as launcher
+    import tools.browser_session as bs
     import tools.browser_session_lifecycle as lifecycle
 
+    for name in ("_active_sessions", "_session_last_activity", "_session_owner_homes", "_cleanup_failures"):
+        monkeypatch.setattr(bs, name, {})
+    monkeypatch.setattr(launcher, "_browsers", {})
     state = _State()
     httpd, port = _start(state)
     try:
         _managed_env(monkeypatch, port)
         assert _resolve(port, monkeypatch, task_id="task-1")[0] is None
-        lifecycle._release_managed_leases()
-        lifecycle._release_managed_leases()  # idempotent
+        lifecycle.cleanup_all_browsers()
+        lifecycle.cleanup_all_browsers()  # idempotent
     finally:
         httpd.shutdown()
     assert state.releases == [{"lease_id": "lease-1", "token": "tok-1"}]

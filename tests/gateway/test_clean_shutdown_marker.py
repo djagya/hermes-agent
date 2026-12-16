@@ -67,17 +67,13 @@ class TestCleanShutdownMarker:
              patch("gateway.status.remove_pid_file"), \
              patch("tools.process_registry.process_registry") as mock_proc_reg, \
              patch("tools.terminal_tool.cleanup_all_environments"), \
-             patch("tools.browser_session_lifecycle.cleanup_all_browsers"), \
-             patch("tools.browser_control_route.release_all_held_leases") as released:
+             patch("tools.browser_session_lifecycle.cleanup_all_browsers"):
             mock_proc_reg.kill_all = MagicMock()
 
             import asyncio
             asyncio.get_event_loop().run_until_complete(runner.stop())
 
         assert marker.exists(), ".clean_shutdown marker should exist after graceful stop"
-        # dlz: the gateway's stop hands its browser leases back to control (a lease left held would keep an
-        # orphaned payment lock from control's own clear until its idle sweep)
-        assert released.call_count == 1
 
 
 # ---------------------------------------------------------------------------
