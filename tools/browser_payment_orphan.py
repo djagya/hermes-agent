@@ -1,8 +1,7 @@
-"""dlz (J-3936, owner 2026-12-15: "we need to make sure the problem with stale locked session won't happen"): a
-card-payment lock whose Hermes connection is gone (an orphaned lock) is closed through Sera's own payment calls, never
-left for a person to look at.
+"""dlz: a card-payment lock whose Hermes connection is gone (an orphaned lock) is closed through Sera's own payment
+calls, never left for a person to look at.
 
-A gateway restart ends the lock's native socket and its adoption ticket with it (memory only, D-0878 a), so no
+A gateway restart ends the lock's native socket and its adoption ticket with it (memory only), so no
 connection becomes native again, and control keeps the lock while the payment tab is open. The runtime tells such a
 lock apart with ``Hermes.paymentSurfaceOwner`` (``native_connected`` false) and decides by what this profile's store
 knows of it: ``browser_payment_return``'s stored locks, each task's latest confirmed claim with its owning tabs, its
@@ -13,7 +12,7 @@ Pay presses (written before every press) and a detected order. A lock is matched
   connection runs the claiming task, it is this task's): Hermes closes the lock's owning tabs with
   ``Hermes.closePaymentSurface`` (control records a ``payment-tabs-closed`` row with the claiming task) and waits,
   bounded, for control's watcher to release the slot; Sera then opens the checkout again and fills.
-- **Otherwise** (a Pay press, a detected order, unknown presses, no stored lock or more than one; D-0984 a): nothing is
+- **Otherwise** (a Pay press, a detected order, unknown presses, no stored lock or more than one): nothing is
   closed. Sera asks the owner whether the order went through; only after he says it did not does she call
   payment_close (which closes an orphaned lock the same way). The asking task carries the facts as a returned payment
   (``carry_asked``), so its next checkout's card names them and only his tap answers them.
@@ -63,7 +62,7 @@ _CONTROL_CLOSED_TEXT = (
 _ASK_TEXT = (
     "This browser holds a card-payment lock left by an earlier payment whose Hermes connection is gone (Hermes "
     "restarted), and Pay may have been pressed or an order detected in it (or Hermes cannot tell). Press nothing, do "
-    "not fill the card again and do not buy again: ask the owner (Danil) in chat whether that order went through. Only "
+    "not fill the card again and do not buy again: ask the owner in chat whether that order went through. Only "
     "if he says it did not, call browser_vault payment_close (it closes that payment tab and browser control then "
     "releases the browser), open the checkout again, go on to the card form and fill: its card names the earlier Pay "
     "presses and his Approve on it decides.")
@@ -101,7 +100,7 @@ def needed(sup: Any) -> bool:
     lock record on ``sup``'s socket; yes when control reported the slot locked by another connection, when this
     process's record lost its socket, or when ``sup``'s task has a stored lock no live record holds. Never while a
     record of the task waits to be taken back with its ticket, or another supervisor of the task holds one that may
-    still be parked (D-0878 a: the task's next supervisor adopts it)."""
+    still be parked (the task's next supervisor adopts it)."""
     task = getattr(sup, "task_id", None)
     with surface._LOCK:
         if task in ret._PARKED or any(

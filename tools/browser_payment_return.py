@@ -96,7 +96,7 @@ _RETURNED: dict = {}
 # profile home whose store could not be read -> the tasks whose carry ended since: every other task of that home
 # gets a next lock that carries a return with unknown presses. Under ``surface._LOCK``.
 _UNREAD: dict = {}
-# J-3936: profile home -> {task id -> the record of the task's latest confirmed claim}, stored as ``locks`` (its owning
+# Profile home -> {task id -> the record of the task's latest confirmed claim}, stored as ``locks`` (its owning
 # tabs, Pay presses with a reserved one, a detected order) so a lock a restart left without its native connection is
 # still known by its tabs (``browser_payment_orphan``). Read with ``_RETURNED``; an entry leaves when this process ends
 # the lock itself (payment_done, payment_close, an orphan close). Under ``surface._LOCK``.
@@ -325,7 +325,7 @@ def pending_pay(gen: Any) -> int:
 
 
 def asks(gen: Any) -> bool:
-    """J-3936, D-0984 a: the owner is asked whether the order went through before ``gen``'s lock is closed by Hermes
+    """The owner is asked whether the order went through before ``gen``'s lock is closed by Hermes
     or bought again: presses unknown, an order detected, or a Pay press he has not answered."""
     return not gen.known or bool(gen.ordered or gen.paid) or pending_pay(gen) > 0
 
@@ -434,14 +434,14 @@ def _end(sup: Any) -> None:
 
 def _stored(sup: Any, gen: Any) -> bool:
     """Must hold ``surface._LOCK``: ``gen`` is in ``sup``'s home's store, as the return its task carries or as the
-    task's latest lock (J-3936)."""
+    task's latest lock."""
     if gen is None or getattr(sup, "task_id", None) is None:
         return False
     return (gen.returned and _tasks(sup.home).get(sup.task_id) is gen) or _locks(sup.home).get(sup.task_id) is gen
 
 
 def track(sup: Any, rec: Any) -> None:
-    """Must hold ``surface._LOCK``. J-3936: ``rec``, the record ``sup``'s confirmed claim just started (its owning tabs
+    """Must hold ``surface._LOCK``. ``rec``, the record ``sup``'s confirmed claim just started (its owning tabs
     set), is the task's stored lock from now on, written now (a failed write leaves the lock unknown to a later
     process: an orphan of it asks the owner)."""
     if getattr(sup, "task_id", None) is None or not rec.owned:
@@ -490,7 +490,7 @@ def before_press(sup: Any, gen: Any) -> Optional[dict]:
 
 
 def carry_asked(sup: Any, gen: Any) -> None:
-    """Must hold ``surface._LOCK``. J-3936, D-0984 a: the owner is asked about an orphaned lock (``gen``: its stored
+    """Must hold ``surface._LOCK``. The owner is asked about an orphaned lock (``gen``: its stored
     record; None: unknown). ``sup``'s task carries its facts as a returned payment (presses unknown when ``gen`` is
     None), merged into a carry it already has (more, never fewer), so its next checkout's card names them and only
     his tap on that card answers them."""
@@ -510,7 +510,7 @@ def resume(sup: Any, rec: Any) -> None:
     returned payment has not reached payment_done, ``rec`` is returned too and counts its Pay presses on (unknown stays
     unknown), also after that lock ended (payment_close, the checkout again) and after a restart (:func:`_carry`):
     ``carried`` (D-2320 c) until the owner's tap on a new checkout's card (:func:`answered`). A detected order's
-    refusal of Pay ends with its lock; that one was detected (``ordered``) does not. J-3936: ``rec`` is the task's
+    refusal of Pay ends with its lock; that one was detected (``ordered``) does not. ``rec`` is the task's
     stored lock from now on (:func:`track`, which writes the store)."""
     old = _carry(sup)
     if old is not None:

@@ -544,7 +544,7 @@ def native_lost_refusal(supervisor: Any) -> Optional[dict]:
     - build C r2 (P6): this process holds no claim on this supervisor (a replaced supervisor, a restarted gateway)
       and control reports the slot locked with this socket not native: ``payment_lock_foreign`` instead (to retry
       when a record of this task waits to be taken back: ``browser_payment_return.stranded``).
-    J-3936: first, when control says the lock has no native connection at all (orphaned) or the task's stored lock
+    First, when control says the lock has no native connection at all (orphaned) or the task's stored lock
     ended without this process, ``browser_payment_orphan.meet`` answers (it closes, asks the owner or says retry).
     An unlocked slot is never "lost": the action then answers as it does without a payment."""
     with _LOCK:
@@ -582,7 +582,7 @@ def native_lost_refusal(supervisor: Any) -> Optional[dict]:
 
 
 LOCK_FOREIGN = "payment_lock_foreign"
-LOCK_FOREIGN_TEXT = (  # J-3936: a lock with no live connection is closed or asked about (browser_payment_orphan)
+LOCK_FOREIGN_TEXT = (  # a lock with no live connection is closed or asked about (browser_payment_orphan)
     "Another live Hermes connection holds a card-payment lock on this browser (a payment still running), so nothing "
     "was read or pressed. Do not press or close anything there: retry this call in a few minutes; the browser is free "
     "once that payment ends.")

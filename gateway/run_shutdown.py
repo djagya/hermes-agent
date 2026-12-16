@@ -1797,7 +1797,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
             from tools.browser_control_route import release_all_held_leases
             from tools.browser_session_lifecycle import cleanup_all_browsers
             cleanup_all_browsers()
-            # dlz (J-3936): a lease left held keeps an orphaned payment lock from control's own clear
+            # dlz: a lease left held keeps an orphaned payment lock from control's own clear
             release_all_held_leases()
 
         _step("cleanup_all_environments", _cleanup_environments)

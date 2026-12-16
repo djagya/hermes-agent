@@ -75,7 +75,7 @@ class TestCleanShutdownMarker:
             asyncio.get_event_loop().run_until_complete(runner.stop())
 
         assert marker.exists(), ".clean_shutdown marker should exist after graceful stop"
-        # dlz (J-3936): the gateway's stop hands its browser leases back to control (a lease left held would keep an
+        # dlz: the gateway's stop hands its browser leases back to control (a lease left held would keep an
         # orphaned payment lock from control's own clear until its idle sweep)
         assert released.call_count == 1
 

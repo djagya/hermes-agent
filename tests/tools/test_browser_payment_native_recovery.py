@@ -80,7 +80,7 @@ class FakeControl:
                 locked = bool(self.lock)
                 out = {"locked": locked, "native": locked and ws is self.native, "tabs": sorted(self.lock),
                        "unverified": False}
-        elif method == "Hermes.paymentSurfaceOwner":  # J-3936: whether the lock still has a native connection
+        elif method == "Hermes.paymentSurfaceOwner":  # whether the lock still has a native connection
             out = {"locked": bool(self.lock), "native_connected": self.native is not None, "task_match": False}
         return {"id": msg["id"], "result": out}
 

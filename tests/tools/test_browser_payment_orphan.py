@@ -1,11 +1,10 @@
-"""J-3936 (owner 2026-12-15: "we need to make sure the problem with stale locked session won't happen"; "i need it to
-do automatically"): a card-payment lock whose Hermes connection is gone after a restart is closed by Sera's own
+"""A card-payment lock whose Hermes connection is gone after a restart is closed by Sera's own
 payment calls when Hermes' stored record of it shows no Pay press and no order, else the owner is asked whether the
-order went through (D-0984 a); never an adoption without a ticket (D-0878 a), never "ask a person to look".
+order went through; never an adoption without a ticket, never "ask a person to look".
 
 The integration tests run at the controller/native boundary: the real CDPSupervisor, the vault tool's entries and
 the real ``fill_payment`` (its inspection and commit faked, as in test_browser_payment_return) on a fake browser
-control that keeps control-v1's contract (monolith services/browser/contract/control-v1.json): the claim's socket is
+control that keeps browser control's control-v1 contract: the claim's socket is
 native; ``Hermes.paymentSurfaceOwner`` answers booleans on every connection; ``Hermes.closePaymentSurface`` is refused
 while the native connection is open and otherwise closes exactly the owning tabs, records a ``payment-tabs-closed``
 row and its watcher releases the lock on that proof. A restart is the process's memory gone (lock records, payments,
@@ -150,7 +149,7 @@ def test_another_task_closes_an_orphaned_lock_whose_stored_record_shows_no_pay_p
 
 @pytest.mark.parametrize("same_task", [True, False])
 def test_an_orphaned_lock_with_a_pay_press_asks_the_owner_and_is_closed_only_by_payment_close(env, home, same_task):
-    """D-0984 a: Sera pressed Pay before the restart. Nothing is closed and no card is filled until she has asked the
+    """Sera pressed Pay before the restart. Nothing is closed and no card is filled until she has asked the
     owner; payment_close (after his answer) closes it the same way, and the next checkout's card names the press."""
     first = _flow(env)
     first.fill()
@@ -191,7 +190,7 @@ def test_a_pay_press_on_the_wire_when_hermes_died_still_asks_the_owner(env, home
 @pytest.mark.parametrize("store", ["two", "none", "unreadable"])
 def test_an_orphaned_lock_the_store_cannot_tie_to_one_clean_record_is_asked_about_never_closed(env, home, store):
     """Two stored locks holding its tabs (ambiguous), none (another profile's, a lost write) or a store that cannot be
-    read: unknown presses, so the owner is asked (D-0984 a) and nothing is closed."""
+    read: unknown presses, so the owner is asked and nothing is closed."""
     first = _flow(env)
     first.fill()
     _restart(env, first)
@@ -271,7 +270,7 @@ def test_a_lock_this_process_ended_itself_leaves_no_stored_lock(env, home):
 @pytest.mark.parametrize("race", [rt.test_concurrent_get_or_start_loser_park_is_adopted_on_next_payment_action,
                                   rt.test_park_after_registry_stop_is_adopted_on_next_payment_action])
 def test_a_record_on_its_way_to_the_tasks_next_supervisor_is_adopted_never_closed(env, home, monkeypatch, race):
-    """D-0878 a: while the owner's Return hands the lock to the task's next supervisor (its native socket already
+    """While the owner's Return hands the lock to the task's next supervisor (its native socket already
     gone, the record not yet parked or parked and not yet taken back), the lock looks orphaned to control; the record
     is adopted with its ticket, never closed."""
     monkeypatch.setattr(rt, "Control", Control)

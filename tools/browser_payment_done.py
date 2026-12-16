@@ -1201,12 +1201,12 @@ def payment_close(supervisor: Any) -> dict:
         if not admitted:  # dlz (Opus r2): never close the tab under a payment_click still on the wire
             return _refusal("payment_close_busy", _CLOSE_BUSY, closed_tabs=0, lock_released=False)
         try:
-            out = orphan.close(supervisor)  # J-3936: a lock whose Hermes connection is gone: control closes it
+            out = orphan.close(supervisor)  # a lock whose Hermes connection is gone: control closes it
             if out is not None:
                 return {**out, "pressed_in_lock": None}
             closed = close_note(supervisor)  # D-0961, D-0984 a, D-2320 c: read before the close ends the record
             out = {**_close_admitted(supervisor, loop, release, pressed), "pressed_in_lock": pressed}
-            if out.get("lock_released"):
+            if out.get("lock_released") and out.get("closed_tabs"):  # this process ended it: no orphan check left
                 forget(supervisor)
             return {**out, "note": closed} if closed and out.get("note") == _CLOSE_DONE[pressed] else out
         finally:

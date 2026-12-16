@@ -1010,7 +1010,7 @@ def release_lease_outcome(
     until a minted handoff link is used or expires: ``handoff_pending``) or
     ``deferred_revocable`` (the same, but nobody opened the link: a second release with
     ``revoke_unused_handoff=True`` withdraws it and frees the slot). ``error`` is set only on
-    a real failure. J-3936: control's ``busy`` (``slot_transient``: the slot is changing hands)
+    a real failure. Control's ``busy`` (``slot_transient``: the slot is changing hands)
     is retried once after its ``retry_after_s`` (bounded; a /stop ends the wait); still busy, the
     held lease entry is put back so a later cleanup or release names it again. Nothing else is
     retried.

@@ -371,7 +371,7 @@ def test_a_supervisor_without_a_claim_on_a_foreign_lock_is_lock_foreign_not_none
     sup.status = {"locked": True, "native": False, "tabs": ["PAGE"], "unverified": False}
     out = surface.payment_controls(sup)
     assert out["error_type"] == surface.LOCK_FOREIGN and "Do not press or close anything there" in out["error"]
-    assert "retry this call" in out["error"] and "Danil" not in out["error"], "J-3936: never a person's step"
+    assert "retry this call" in out["error"] and "owner" not in out["error"], "never a person's step"
     assert surface.payment_click(sup, "c0-0123456789")["error_type"] == "payment_control_unknown"  # no listing
     sup.status = dict(UNLOCKED)
     assert surface.payment_controls(sup)["error_type"] == "payment_surface_none"

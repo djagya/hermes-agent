@@ -960,7 +960,7 @@ def test_registry_handler_passes_managed_kwargs(monkeypatch):
 
 
 def _release_control(monkeypatch, replies):
-    """J-3936: control's ``/v1/release`` answers ``replies`` in turn (no HTTP); the pause before a retry is recorded
+    """Control's ``/v1/release`` answers ``replies`` in turn (no HTTP); the pause before a retry is recorded
     and returns at once (stubbed clock)."""
     import tools.browser_control_route as route
 
