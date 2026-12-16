@@ -199,18 +199,22 @@ async def _scan_new_tabs(sup: Any, gate: Any, before: frozenset, only: Optional[
     return None
 
 
-def _spend(sup: Any, gate: Any, found: dict, caption: str) -> bool:
-    """Book the detection on this approval's lock record (still the current one): the approval is spent."""
+async def _spend(sup: Any, gate: Any, found: dict, caption: str) -> bool:
+    """Book the detection on this approval's lock record (still the current one): the approval is spent. The first
+    one is also noted in browser control's record of the lock (``ordered``: it outlasts a restart; its press was noted
+    before it went out, so an unrecorded order still asks the owner)."""
+    from tools import browser_payment_orphan as record
     from tools import browser_payment_surface as surface
-    from tools.browser_payment_return import booked
 
     with surface._LOCK:
         gen = gate.gen
         if gen is None or surface._GENS.get(sup) is not gen:
             return False
-        if not gen.paid:
+        first = not gen.paid
+        if first:
             gen.paid, gen.paid_by = True, {**found, "caption": caption}
-            booked(sup, gen)  # a returned payment's detected order outlasts a restart
+    if first:
+        await record.note(sup, gen.claimed_at, "ordered")
     logger.info("payment_click: payment detected (%s, %s); the approval is spent", found["where"], found["evidence"])
     return True
 
@@ -238,7 +242,7 @@ async def after_press(sup: Any, gate: Any, page_sid: str, before: Optional[froze
     except Exception as exc:  # health: allow BLE001 -- unread: payment_detected false; payment_done reads again
         logger.info("payment_click: payment detection not read (%s)", type(exc).__name__)
         return False
-    return bool(found) and _spend(sup, gate, found, caption)
+    return bool(found) and await _spend(sup, gate, found, caption)
 
 
 async def before_press(sup: Any, gate: Any, page_sid: str, deadline: float) -> tuple:
@@ -266,7 +270,7 @@ async def before_press(sup: Any, gate: Any, page_sid: str, deadline: float) -> t
                                            timeout=budget())
         except Exception as exc:  # health: allow BLE001 -- unread tabs: no evidence; the top document's look stays
             logger.info("payment_click: new tabs before the press not read (%s)", type(exc).__name__)
-    if found and _spend(sup, gate, found, gen.pay_caption):
+    if found and await _spend(sup, gate, found, gen.pay_caption):
         return spent_refusal(gen), None
     return None, mine
 

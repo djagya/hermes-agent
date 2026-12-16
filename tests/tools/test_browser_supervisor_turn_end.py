@@ -57,7 +57,7 @@ class _Control:
                     msg = json.loads(raw)
                     method, params = msg.get("method"), msg.get("params") or {}
                     self.methods.append(method)
-                    result = ({"claimed": True, "locked": True, "tabs": params.get("tabs")}
+                    result = ({"claimed": True, "locked": True, "tabs": params.get("tabs"), "claimed_at": 1.8e9}
                               if method == pay_surface.CLAIM_METHOD else
                               UNLOCKED if method == pay_surface.STATUS_METHOD else {})
                     await ws.send(json.dumps({"id": msg.get("id"), "result": result}))

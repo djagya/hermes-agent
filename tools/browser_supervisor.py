@@ -198,9 +198,6 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisi
         self.cdp_url = cdp_url
         self.dialog_policy = dialog_policy
         self.dialog_timeout_s = float(dialog_timeout_s)
-        # dlz: the profile home of the tool call that made it (its own thread binds none): the payment return's
-        # carry store (``browser_payment_return``)
-        self.home = hermes_home_key()
 
         # State protected by ``_state_lock`` for cross-thread reads.
         self._state_lock = threading.Lock()

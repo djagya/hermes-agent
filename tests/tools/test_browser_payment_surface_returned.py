@@ -103,7 +103,7 @@ def test_a_fill_that_was_not_written_leaves_the_returned_lock_waiting_for_a_card
     with surface._LOCK:
         surface._GENS[sup].returned = True
     facts = SimpleNamespace(cart=None, page_match=SimpleNamespace(state="not_checked"), pay_once_on=True,
-                            new_checkout=False)
+                            new_checkout=False, named=())
     assert bvp._bind_approved_total(sup, SimpleNamespace(), None, facts, {"success": filled}) is False
     assert ret.report(sup) == {"returned": True, "next": ret.RETURNED_FILL_ONLY if filled else ret.RETURNED_NEXT}
     out = surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"], owner_go=True)

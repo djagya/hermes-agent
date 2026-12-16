@@ -1142,7 +1142,7 @@ def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> 
         else:
             surface.mark_unbound(supervisor)
             return False
-        answered(supervisor, facts.new_checkout)
+        answered(supervisor, facts.new_checkout, facts.named)
         return bound
     except Exception as exc:  # health: allow BLE001 -- r4 C8: unbound, so every press of this lock is refused
         logger.info("approved total not bound to the payment lock (%s)", type(exc).__name__)
@@ -1211,7 +1211,13 @@ def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple
     (discovery's, or D-0961's press-only card when there is no card form at all and the payment came back after a
     return: the reviewed pass found none and the discovery is off, found no unreviewed form, or found no card control
     at all). Raises the inspection's refusal otherwise; a coverage refusal in a lock that came back with the way on
-    as its text (``way_out``)."""
+    as its text (``way_out``). First, on a managed browser, a lock whose Hermes connection is gone is closed or asked
+    about (``browser_payment_orphan.meet``: its result dict)."""
+    from tools import browser_payment_orphan as orphan
+
+    met = orphan.meet(supervisor) if vault._is_managed() else None
+    if met is not None:
+        return met
     try:
         return supervisor.inspect_payment(merchant_origin, bound_origins=bound, frame_origins=frame_origins,
                                           **witness), None
@@ -1279,7 +1285,7 @@ def _press_only(supervisor, meta, stated) -> dict | None:
         return refusal
     if not pays_once(facts) or not bind_press(supervisor, gen, *_cents(stated), top, merchant):
         return _browser_changed(supervisor.task_id)
-    answered(supervisor, facts.new_checkout)  # D-2320 c
+    answered(supervisor, facts.new_checkout, facts.named)  # D-2320 c
     return {"success": True, "press_only": True, "message": PRESS_APPROVED}
 
 

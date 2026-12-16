@@ -71,7 +71,7 @@ class FakeControl:
         method, out = msg.get("method"), {}
         if method == surface.CLAIM_METHOD:
             self.lock, self.native = set(msg["params"]["tabs"]), ws
-            out = {"claimed": True, "locked": True, "tabs": sorted(self.lock)}
+            out = {"claimed": True, "locked": True, "tabs": sorted(self.lock), "claimed_at": 1.8e9}
         elif method == surface.STATUS_METHOD:
             self.status_calls.append(ws)
             if self.mode == "malformed":
@@ -80,6 +80,11 @@ class FakeControl:
                 locked = bool(self.lock)
                 out = {"locked": locked, "native": locked and ws is self.native, "tabs": sorted(self.lock),
                        "unverified": False}
+        elif method == "Hermes.paymentSurfaceOwner":  # control's lock record: here a lock with no press in it
+            locked = bool(self.lock)
+            out = {"locked": locked, "native_connected": self.native is not None, "claimed_at": 1.8e9 if locked else 0.0,
+                   "own": False, "presses": 0, "known": True, "ordered": False, "settled": False, "human_had": False,
+                   "asks": False, "closes": 0, "ended": []}
         return {"id": msg["id"], "result": out}
 
 
@@ -145,7 +150,7 @@ def test_a_fresh_supervisor_on_a_foreign_lock_starts_without_attaching(control):
     sup = vault_tool._managed_supervisor("t-foreign")  # start() returns: not attached, not active
     assert ctl.attaches == [] and sup.snapshot().active is False
     out = _action("t-foreign")
-    assert out["error_type"] == surface.LOCK_FOREIGN and "unless Danil says so" in out["error"]
+    assert out["error_type"] == surface.LOCK_FOREIGN and "retry this call" in out["error"], out  # a live native one
     ctl.lock = set()
     wait_until(lambda: ctl.attaches, what="attach once the foreign lock ended")
     assert ctl.attaches == [ctl.sockets[1]] and sup.snapshot().active is True

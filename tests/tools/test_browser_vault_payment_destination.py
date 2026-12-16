@@ -20,6 +20,7 @@ import pytest
 
 from agent.vault_login_classifier import LoginControl, classify_checkout_control
 from agent.vault_payment_policy import PaymentDestinationError, PaymentPolicyError
+from tools import browser_payment_orphan as orphan
 from tools import browser_supervisor_payment as sp
 from tools import browser_use_cli
 from tools import browser_vault_payment as bvp
@@ -33,6 +34,10 @@ STRIPE = "https://js.stripe.com"
 CARD = {"card_number": "4242424242424242", "exp_month": "07", "exp_year": "2035", "cvc": "837",
         "cardholder_name": "Ada Lovelace"}
 MARKERS = ("4242424242424242", "4242 4242 4242 4242", "837")
+# browser control's lock record of a slot with no lock and no ended row (control-v1 Hermes.paymentSurfaceOwner)
+UNLOCKED = {"locked": False, "native_connected": False, "claimed_at": 0, "ended": [], "own": False,
+            "presses": 0, "known": True, "ordered": False, "settled": False, "human_had": False, "asks": False,
+            "closes": 0}
 CART = {"items": [{"description": "Adult ticket, row 6", "quantity": 2}], "total": "22.66", "currency": "EUR"}
 
 
@@ -576,6 +581,7 @@ def flow(monkeypatch):
     monkeypatch.setattr("tools.browser_vault_tool._ensure_supervisor", lambda task_id: sup)
     monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
     monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
+    monkeypatch.setattr(orphan, "read", lambda s: orphan.parse(dict(UNLOCKED)))  # no earlier payment on the slot
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
     monkeypatch.setattr(browser_use_cli, "vault_route", lambda task_id: {"lease": "l1", "token": "t1"})
     monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda l, t: state["guard"])

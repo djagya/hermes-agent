@@ -47,7 +47,7 @@ class HolderSup(FakeSup):
             self.claimed = list(params["tabs"])
             self.lock |= set(params["tabs"]) | {_holder(t) for t in params["tabs"]}
             self.status = {"locked": True, "native": True, "tabs": sorted(self.lock), "unverified": False}
-            return {"claimed": True, "locked": True, "tabs": sorted(self.lock)}
+            return {"claimed": True, "locked": True, "tabs": sorted(self.lock), "claimed_at": 1.8e9}
         if method == "Hermes.paymentSurfaceHolders":
             answer = (self.holders if self.holders is not None
                       else {"tabs": self.claimed, "holders": [_holder(t) for t in self.claimed]})
@@ -68,7 +68,7 @@ def test_the_claims_own_tab_holder_keeps_the_press_count_known():
     sup = HolderSup()
     assert surface.claim_payment_surface(sup, _inspected()) is None
     assert surface.presses_in_lock(sup) == 0, "a fresh claim: no press yet, and this process saw the whole lock"
-    assert [c[1] for c in sup.sent("Hermes.claimPaymentSurface")] == [{"tabs": ["PAGE"]}], "the claim is unchanged"
+    assert [c[1] for c in sup.sent("Hermes.claimPaymentSurface")] == [{"tabs": ["PAGE"], "notes": True}], "the claim is unchanged"
 
 
 @pytest.mark.parametrize("holders", [
@@ -370,7 +370,8 @@ def test_a_supervisor_without_a_claim_on_a_foreign_lock_is_lock_foreign_not_none
     sup = EffectSup()  # a replaced supervisor or a restarted gateway: no claim of this process
     sup.status = {"locked": True, "native": False, "tabs": ["PAGE"], "unverified": False}
     out = surface.payment_controls(sup)
-    assert out["error_type"] == surface.LOCK_FOREIGN and "do not close it unless Danil says so" in out["error"]
+    assert out["error_type"] == surface.LOCK_FOREIGN and "Do not press or close anything there" in out["error"]
+    assert "retry this call" in out["error"] and "owner" not in out["error"], "never a person's step"
     assert surface.payment_click(sup, "c0-0123456789")["error_type"] == "payment_control_unknown"  # no listing
     sup.status = dict(UNLOCKED)
     assert surface.payment_controls(sup)["error_type"] == "payment_surface_none"

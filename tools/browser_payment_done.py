@@ -988,13 +988,15 @@ def payment_dialog(supervisor: Any, dialog_id: Any, accept: Any) -> dict:
         return _refusal("payment_dialog_not_payment_tab", _DIALOG_NOT_PAYMENT_TAB)
     if accept and not on_shop:
         return _refusal("payment_dialog_not_shop_page", _DIALOG_NOT_SHOP)
-    from tools.browser_payment_return import report
+    from tools.browser_payment_return import before_accept, report
 
     # D-0878, D-2156 b: a shop's confirm may place the order: after a return, first a fresh approval that covers Pay
     # (``next``: none yet, or a fill-only one)
     if accept and (nxt := report(supervisor).get("next")):
         return _refusal("payment_dialog_returned", "Nothing was done (it may place the order); dismiss it (accept "
                                                    "false). " + nxt)
+    if accept and (refused := before_accept(supervisor)):  # control records the accept like a press, first
+        return refused
     try:
         out = supervisor.respond_to_dialog("accept" if accept else "dismiss", dialog_id=dialog.id)
     except Exception as exc:  # health: allow BLE001 -- CDP text can quote the page; fixed type only
@@ -1033,6 +1035,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     lost = native_lost_refusal(supervisor)  # build C4: the confirmation cannot be read on this socket
     if lost:
         return lost
+    from tools.browser_payment_orphan import answer
     from tools.browser_payment_return import settle, way_on
 
     payment, refused = _payment_for(supervisor)
@@ -1084,7 +1087,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
                         _NOT_REACHED + (way_on(supervisor) or _NOT_REACHED_ASK),
                         url=_shown_origin(seen.get("url", "")), title="", reason=reason, lock_released=False, **told,
                         **_dialog_report(supervisor))
-    settle(supervisor)  # D-0878: the purchase is finished; the task's next lock is no returned one
+    settled_at = settle(supervisor)  # D-0878: the purchase is finished; the task's next lock is no returned one
     context = page.pop("browser_context", None)
     raw_url = page["url"]  # the tab must open exactly this; only what is returned to the model is scrubbed
     page = _redacted_page(page)  # dlz: while the payment window is still open, before the release below
@@ -1104,6 +1107,8 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
         logger.info("payment_done: closing the payment tab failed (%s)", type(exc).__name__)
         _drop_closed_tabs(supervisor)  # the close may have happened with its answer lost
     result["lock_released"] = _released(supervisor)
+    if result["lock_released"] and settled_at:  # this result says the purchase is done: its row need not say it again
+        answer(supervisor, settled_at)
     if on_tab and result["lock_released"]:  # attaching installs the dialog bridge: never on a locked slot
         try:
             _wait(_follow(supervisor, result["new_tab"]), loop, timeout=10)
@@ -1178,6 +1183,7 @@ def payment_close(supervisor: Any) -> dict:
     tab is opened first only when the browser would otherwise be left without one. ``pressed_in_lock``: whether a
     payment_click of this Hermes process started a press during this lock (not whether that press was Pay); null
     when this process did not hold the lock since it started, so it cannot know (see ``admit_close``)."""
+    from tools import browser_payment_orphan as orphan
     from tools.browser_payment_return import close_note
     from tools.browser_payment_surface import _FENCE_WAIT_S, _claim_lock, admit_close, end_close
 
@@ -1200,6 +1206,9 @@ def payment_close(supervisor: Any) -> dict:
         if not admitted:  # dlz (Opus r2): never close the tab under a payment_click still on the wire
             return _refusal("payment_close_busy", _CLOSE_BUSY, closed_tabs=0, lock_released=False)
         try:
+            out = orphan.close(supervisor)  # a lock whose Hermes connection is gone: control closes it
+            if out is not None:
+                return {**out, "pressed_in_lock": None}
             closed = close_note(supervisor)  # D-0961, D-0984 a, D-2320 c: read before the close ends the record
             out = {**_close_admitted(supervisor, loop, release, pressed), "pressed_in_lock": pressed}
             return {**out, "note": closed} if closed and out.get("note") == _CLOSE_DONE[pressed] else out
