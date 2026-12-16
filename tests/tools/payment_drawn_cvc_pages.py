@@ -37,7 +37,8 @@ def _drawn_cvc(variant):
             '<span class="g">', '<span class="g" style="opacity:0">')
     extra += {"visibility": ' style="visibility:hidden"', "zero": ' style="width:0;height:0"'}.get(variant, "")
     label_css = {"hidden_label": "visibility:hidden", "label_clipped": "clip-path:inset(100%)",
-                 "label_offpage": "left:-9999px"}.get(variant, "")
+                 "label_offpage": "left:-9999px",
+                 "label_text_hidden": "display:block;width:60px;height:21px"}.get(variant, "")
     text = {"unlabelled": None, "empty_label": "", "label_text_hidden": '<span style="display:none">CVV/CVC</span>'
             }.get(variant, text)
     if variant == "covered":

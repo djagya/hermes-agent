@@ -186,6 +186,7 @@ def test_a_drawn_cvc_covered_after_the_approval_writes_nothing(payment_browser, 
 
     out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, on_consent=cover_cvc)
     assert out["success"] is False and not out.get("filled_fields"), out
+    assert out["error_type"] == "payment_page_changed", out
     assert len(asked) == 1 and not any(v for _id, v in _drawn_values(sup)), (out, _drawn_values(sup))
 
 
