@@ -96,10 +96,11 @@ _RETURNED: dict = {}
 # profile home whose store could not be read -> the tasks whose carry ended since: every other task of that home
 # gets a next lock that carries a return with unknown presses. Under ``surface._LOCK``.
 _UNREAD: dict = {}
-# Profile home -> {task id -> the record of the task's latest confirmed claim}, stored as ``locks`` (its owning
+# Profile home -> {task id -> the record of the task's latest confirmed claim}, stored as ``locks`` (its slot, owning
 # tabs, Pay presses with a reserved one, a detected order) so a lock a restart left without its native connection is
-# still known by its tabs (``browser_payment_orphan``). Read with ``_RETURNED``; an entry leaves when this process ends
-# the lock itself (payment_done, payment_close, an orphan close). Under ``surface._LOCK``.
+# still known by its tabs, and one control closed by its slot (``browser_payment_orphan``). Read with ``_RETURNED``; an
+# entry leaves when this process ends the lock itself (payment_done or payment_close seeing the tab closed, an orphan
+# close), when it asks nothing once found ended, or by payment_close after the owner's answer. Under ``surface._LOCK``.
 _LOCKS: dict = {}
 
 _OBSERVE_TIMEOUT_S = 6.0  # the one read of the page before a fresh approval card (unread: the card says so)
@@ -311,13 +312,13 @@ def _facts(known: Any, pay_presses: Any, ordered: Any, other_task: Any = False) 
     return gen
 
 
-def _held(tabs: Any, known: Any, pay_presses: Any, ordered: Any) -> Any:
-    """A stored lock (``locks``) as a record: its owning tabs and the facts :func:`asks` reads."""
+def _held(tabs: Any, known: Any, pay_presses: Any, ordered: Any, slot: Any) -> Any:
+    """A stored lock (``locks``) as a record: its slot, its owning tabs and the facts :func:`asks` reads."""
     if not (isinstance(tabs, list) and 0 < len(tabs) <= surface._MAX_STATUS_TABS
-            and all(surface._valid_id(t) for t in tabs)):
+            and all(surface._valid_id(t) for t in tabs) and type(slot) is str):
         raise ValueError("not a stored lock")
     gen = _facts(known, pay_presses, ordered)
-    gen.returned, gen.owned = False, frozenset(tabs)
+    gen.returned, gen.owned, gen.slot = False, frozenset(tabs), slot
     return gen
 
 
@@ -393,7 +394,8 @@ def _save(home: str) -> bool:
                                                                            else {})}
                         for task, gen in carries.items()},
               "locks": {task: {"tabs": sorted(gen.owned), "known": gen.known, "pay_presses": pending_pay(gen),
-                               "ordered": bool(gen.ordered or gen.paid)} for task, gen in locks.items()}}
+                               "ordered": bool(gen.ordered or gen.paid), "slot": gen.slot}
+                        for task, gen in locks.items()}}
     if home in _UNREAD:
         _trim(_UNREAD[home])
         stored.update(unread=True, ended=list(_UNREAD[home]))
@@ -519,6 +521,9 @@ def resume(sup: Any, rec: Any) -> None:
         _tasks(sup.home)[sup.task_id] = rec
     tracked = getattr(sup, "task_id", None) is not None and bool(rec.owned)
     if tracked:
+        from tools.browser_payment_card_values import slot_of
+
+        rec.slot = slot_of(sup)
         locks = _locks(sup.home)
         locks.pop(sup.task_id, None)  # newest last: ``_trim`` drops the oldest
         locks[sup.task_id] = rec
@@ -527,10 +532,10 @@ def resume(sup: Any, rec: Any) -> None:
 
 
 def settle(sup: Any) -> None:
-    """payment_done read the order confirmation: the task's next lock starts as any other, and its stored lock ended."""
+    """payment_done read the order confirmation: the task's next lock starts as any other. Its stored lock stays
+    until payment_done saw the payment tab closed (:func:`forget`): a restart before that finds it."""
     with surface._LOCK:
         _end(sup)
-    forget(sup)
 
 
 def forget(sup: Any) -> None:

@@ -4,23 +4,25 @@ calls, never left for a person to look at.
 A gateway restart ends the lock's native socket and its adoption ticket with it (memory only), so no
 connection becomes native again, and control keeps the lock while the payment tab is open. The runtime tells such a
 lock apart with ``Hermes.paymentSurfaceOwner`` (``native_connected`` false) and decides by what this profile's store
-knows of it: ``browser_payment_return``'s stored locks, each task's latest confirmed claim with its owning tabs, its
-Pay presses (written before every press) and a detected order. A lock is matched to a stored one by its owning tabs
-(``Hermes.paymentSurfaceStatus``), never adopted without a ticket.
+knows of it: ``browser_payment_return``'s stored locks, each task's latest confirmed claim with its slot and owning
+tabs, its Pay presses (written before every press) and a detected order. A lock is matched to a stored one by its
+owning tabs (``Hermes.paymentSurfaceStatus``), never adopted without a ticket.
 
 - **No Pay press, no order, presses known** (exactly one stored lock holds the lock's tabs; when control says this
   connection runs the claiming task, it is this task's): Hermes closes the lock's owning tabs with
   ``Hermes.closePaymentSurface`` (control records a ``payment-tabs-closed`` row with the claiming task) and waits,
   bounded, for control's watcher to release the slot; Sera then opens the checkout again and fills.
 - **Otherwise** (a Pay press, a detected order, unknown presses, no stored lock or more than one): nothing is
-  closed. Sera asks the owner whether the order went through; only after he says it did not does she call
-  payment_close (which closes an orphaned lock the same way). The asking task carries the facts as a returned payment
-  (``carry_asked``), so its next checkout's card names them (another task's: as an earlier payment on this browser
-  that may have pressed Pay, not as one that came back) and only his tap answers them.
-- **Closed by control** (the watcher after the payment hold, a Chrome restart, an operator, another task): the task's
-  next fill or payment_done finds a ``payment-tabs-closed`` row in ``GET /v1/capture-guard`` that names its stored lock
-  (one of its tabs among ``targets``, whatever ``closed`` says; several rows are one event): with an unanswered Pay
-  press, an order or unknown presses the owner is asked as above, else the fill goes on as a fresh one.
+  closed. Sera asks the owner whether the order went through and, after either answer, calls payment_close (which
+  closes an orphaned lock the same way); she buys again only if he said it did not. The asking task carries the
+  facts as a returned payment (``carry_asked``), so its next checkout's card names them (another task's: as an
+  earlier payment on this browser that may have pressed Pay, not as one that came back) and only his tap answers
+  them.
+- **Ended without this process** (control closed it: its watcher after the payment hold, a Chrome restart, an
+  operator, the board): the slot is unlocked and the profile's store still holds a lock of it. The stored lock is
+  the evidence (control's close rows are not read): every payment call of that slot, by any task of the profile,
+  meets it. One that asks stays and the owner is asked as above (the calling task carries it) until payment_close
+  after his answer ends it; one that does not ask is forgotten and the call goes on.
 - **Control does not answer**: nothing is closed or pressed; Sera retries the call (no owner step).
 
 An older control that does not know these methods answers ``cdp_method_blocked``: everything stays as before."""
@@ -38,7 +40,6 @@ logger = logging.getLogger("tools.browser_payment_surface")
 
 OWNER_METHOD = "Hermes.paymentSurfaceOwner"
 CLOSE_METHOD = "Hermes.closePaymentSurface"
-CLOSE_EVENT = "payment-tabs-closed"
 _CALL_TIMEOUT_S = 5.0
 _RELEASE_WAIT_S = 10.0  # control's watcher proves the tabs destroyed within about a second
 _RELEASE_POLL_S = 0.5
@@ -60,13 +61,25 @@ _CONTROL_CLOSED_TEXT = (
     "The payment tab of this task's earlier payment was closed by browser control (its Hermes connection was gone), "
     "with no Pay press and no order in it. Nothing was pressed. Open the checkout again, go on to the step where the "
     "card form shows and fill.")
+_ON_ANSWER = (  # D-0984 a: either answer ends the earlier payment; only "it did not" leads to a new purchase
+    "If he says it went through, do not buy it again: tell him it is done. If he says it did not, open the checkout "
+    "again, go on to the step where the card form shows and fill: its card names the earlier Pay presses and his "
+    "Approve on it decides.")
 _ASK_TEXT = (
     "This browser holds a card-payment lock left by an earlier payment whose Hermes connection is gone (Hermes "
     "restarted), and Pay may have been pressed or an order detected in it (or Hermes cannot tell). Press nothing, do "
-    "not fill the card again and do not buy again: ask the owner in chat whether that order went through. Only "
-    "if he says it did not, call browser_vault payment_close (it closes that payment tab and browser control then "
-    "releases the browser), open the checkout again, go on to the card form and fill: its card names the earlier Pay "
-    "presses and his Approve on it decides.")
+    "not fill the card again and do not buy again: ask the owner in chat whether that order went through. After his "
+    "answer, whichever it is, call browser_vault payment_close (it closes that payment tab and browser control then "
+    "releases the browser). " + _ON_ANSWER)
+_ENDED_ASK_TEXT = (
+    "An earlier payment on this browser (this task's, or another of Sera's tasks') lost its Hermes connection and "
+    "browser control closed its payment tab without a confirmation, and Pay may have been pressed or an order "
+    "detected in it (or Hermes cannot tell). Press nothing, do not fill the card and do not buy again: ask the owner "
+    "in chat whether that order went through. After his answer, whichever it is, call browser_vault payment_close (it "
+    "ends Hermes' record of that payment). " + _ON_ANSWER)
+_ANSWERED_NOTE = (
+    "The earlier payment's lock is closed and Hermes' record of it ended. If you have not asked the owner yet whether "
+    "that order went through, ask him now and wait for his answer. " + _ON_ANSWER)
 _CLEAN_CLOSE_NOTE = ("The payment tab of a lock whose Hermes connection was gone was closed without a confirmation; "
                      "nothing was pressed in it. Open the checkout again and fill.")
 _UNANSWERED_TEXT = (
@@ -99,10 +112,12 @@ def _owner(sup: Any) -> Any:
 def needed(sup: Any) -> bool:
     """Local state only: whether a payment call on ``sup`` asks control first. Not while this process holds a live
     lock record on ``sup``'s socket; yes when control reported the slot locked by another connection, when this
-    process's record lost its socket, or when ``sup``'s task has a stored lock no live record holds. Never while a
-    record of the task waits to be taken back with its ticket, or another supervisor of the task holds one that may
-    still be parked (the task's next supervisor adopts it)."""
-    task = getattr(sup, "task_id", None)
+    process's record lost its socket, or when the profile's store holds a lock of ``sup``'s slot (any task's). Never
+    while a record of the task waits to be taken back with its ticket, or another supervisor of the task holds one
+    that may still be parked (the task's next supervisor adopts it)."""
+    from tools.browser_payment_card_values import slot_of
+
+    task, slot = getattr(sup, "task_id", None), slot_of(sup)
     with surface._LOCK:
         if task in ret._PARKED or any(
                 s is not sup and getattr(s, "task_id", None) == task and g.ticket and not g.native_lost
@@ -113,9 +128,9 @@ def needed(sup: Any) -> bool:
             return gen.native_lost or gen.ws is not getattr(sup, "_ws", None)
         if gen is None and sup in surface._NOT_NATIVE:
             return True
-        if getattr(sup, "task_id", None) is None or getattr(sup, "home", None) is None:
+        if task is None or getattr(sup, "home", None) is None:
             return False
-        return ret.stored_locks(sup).get(sup.task_id) is not None
+        return bool(slot) and any(gen.slot == slot for gen in ret.stored_locks(sup).values())
 
 
 def meet(sup: Any, *, fill: bool = False) -> Optional[dict]:
@@ -132,7 +147,7 @@ def meet(sup: Any, *, fill: bool = False) -> Optional[dict]:
     if locked and not native_connected:
         return _orphan(sup, task_match)
     if not locked:
-        return _closed_by_control(sup, fill)
+        return _ended(sup, fill)
     return None
 
 
@@ -193,48 +208,58 @@ def _close(sup: Any, task: Optional[str], gen: Any) -> tuple:
     return closed, True
 
 
-def _closed_by_control(sup: Any, fill: bool) -> Optional[dict]:
-    """The slot is not locked: when ``sup``'s task has a stored lock that ended without this process ending it, a
-    ``payment-tabs-closed`` row naming it means control closed it."""
-    from tools.browser_control_route import capture_guard_view
+def _ended_locks(sup: Any, forget_asked: bool) -> tuple:
+    """``(asked, own)`` over the stored locks of ``sup``'s slot, which control reports unlocked: each one that asks is
+    carried by ``sup``'s task (another task's named as such) and forgotten only with ``forget_asked`` (payment_close,
+    after the owner's answer); every other one is forgotten. ``own``: one of them was ``sup``'s task's."""
     from tools.browser_payment_card_values import slot_of
 
+    slot, task = slot_of(sup), getattr(sup, "task_id", None)
+    asked = own = False
+    if not slot or task is None:
+        return asked, own
     with surface._LOCK:
-        gen = ret.stored_locks(sup).get(getattr(sup, "task_id", None))
-    slot = slot_of(sup) if gen is not None else ""
-    if not slot:
-        return None
-    try:
-        view = capture_guard_view(slot)
-    except Exception:  # health: allow BLE001 -- unread: the retry text below
-        view = None
-    rows = view.get("history") if isinstance(view, dict) and not view.get("error") else None
-    if not isinstance(rows, list):
-        return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
-    named = any(isinstance(row, dict) and row.get("event") == CLOSE_EVENT and isinstance(row.get("targets"), list)
-                and gen.owned & set(t for t in row["targets"] if isinstance(t, str)) for row in rows)
-    with surface._LOCK:
-        ret.untrack(sup, sup.task_id, gen)
-        if named and ret.asks(gen):
-            ret.carry_asked(sup, gen, False)
-    if not named:
-        return None  # it ended another way: as before
-    logger.warning("payment lock of this task was closed by browser control (owner asked %s)", ret.asks(gen))
-    if ret.asks(gen):
-        return surface._refusal(ORPHANED, ret.RETURNED_CLOSED_ASKED)
-    return None if fill else surface._refusal(CLOSED, _CONTROL_CLOSED_TEXT)
+        for owner, gen in ret.stored_locks(sup).items():
+            if gen.slot != slot:
+                continue
+            own = own or owner == task
+            if ret.asks(gen):
+                asked = True
+                ret.carry_asked(sup, gen, owner != task)
+                if not forget_asked:
+                    continue
+            ret.untrack(sup, owner, gen)
+    return asked, own
+
+
+def _ended(sup: Any, fill: bool) -> Optional[dict]:
+    """The slot is not locked, and the profile's store holds a lock of it: that lock ended without this process
+    (control closed it). One that asks keeps asking the owner on every payment call of the slot until payment_close;
+    else the call goes on (a call other than a fill of the task whose lock it was says what happened)."""
+    asked, own = _ended_locks(sup, forget_asked=False)
+    if asked:
+        logger.warning("payment lock of this slot was closed by browser control with a possible Pay press or order "
+                       "(or unknown): the owner is asked")
+        return surface._refusal(ORPHANED, _ENDED_ASK_TEXT)
+    return surface._refusal(CLOSED, _CONTROL_CLOSED_TEXT) if own and not fill else None
 
 
 def close(sup: Any) -> Optional[dict]:
     """payment_close on an orphaned lock (after the owner's answer when he was asked): the lock's owning tabs closed
-    with ``Hermes.closePaymentSurface``, whatever was pressed in it, and the release awaited as above. None when the
-    lock is not orphaned (or control is older): payment_close closes as before."""
+    with ``Hermes.closePaymentSurface``, whatever was pressed in it, and the release awaited as above. On an
+    unlocked slot it ends the stored locks of the slot that control closed (the one way an asking one ends). None
+    when there is nothing of that kind (also a live lock, or an older control): payment_close closes as before."""
     if not needed(sup):
         return None
     owner = _owner(sup)
     if owner is None:
         return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
-    if owner == "old" or not (owner[0] and not owner[1]):
+    if owner == "old":
+        return None
+    if not owner[0]:
+        asked = _ended_locks(sup, forget_asked=True)[0]
+        return {"success": True, "closed_tabs": 0, "lock_released": True, "note": _ANSWERED_NOTE} if asked else None
+    if owner[1]:
         return None
     tabs = _owning(sup)
     if tabs is None:
@@ -248,4 +273,4 @@ def close(sup: Any) -> Optional[dict]:
     if not closed:
         return {**surface._refusal(UNANSWERED, _UNANSWERED_TEXT), "closed_tabs": 0, "lock_released": False}
     return {"success": True, "closed_tabs": closed, "lock_released": released,
-            "note": ret.RETURNED_CLOSED_ASKED if asked else _CLEAN_CLOSE_NOTE}
+            "note": _ANSWERED_NOTE if asked else _CLEAN_CLOSE_NOTE}

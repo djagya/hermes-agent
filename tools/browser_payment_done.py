@@ -1033,7 +1033,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     lost = native_lost_refusal(supervisor)  # build C4: the confirmation cannot be read on this socket
     if lost:
         return lost
-    from tools.browser_payment_return import settle, way_on
+    from tools.browser_payment_return import forget, settle, way_on
 
     payment, refused = _payment_for(supervisor)
     if refused:
@@ -1104,6 +1104,8 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
         logger.info("payment_done: closing the payment tab failed (%s)", type(exc).__name__)
         _drop_closed_tabs(supervisor)  # the close may have happened with its answer lost
     result["lock_released"] = _released(supervisor)
+    if result["payment_tab_closed"] or result["lock_released"]:  # only then: no orphan of it is left to check
+        forget(supervisor)
     if on_tab and result["lock_released"]:  # attaching installs the dialog bridge: never on a locked slot
         try:
             _wait(_follow(supervisor, result["new_tab"]), loop, timeout=10)

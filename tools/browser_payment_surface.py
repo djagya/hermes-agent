@@ -1780,7 +1780,8 @@ class _LockGen:
 
     __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "other_task",
                  "owned", "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node",
-                 "pay_presses", "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
+                 "pay_presses", "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "slot", "ticket",
+                 "ws")
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
@@ -1838,6 +1839,7 @@ class _LockGen:
         self.other_task = False
         self.pay_presses = self.pay_before = 0
         self.ordered = False
+        self.slot = ""  # the managed slot of the claim, kept with the task's stored lock (browser_payment_orphan)
 
 
 # supervisor -> its current lock (set by a claim that starts one, dropped when an unlock is proven)

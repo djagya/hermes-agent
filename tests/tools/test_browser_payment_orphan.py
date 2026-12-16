@@ -6,8 +6,8 @@ The integration tests run at the controller/native boundary: the real CDPSupervi
 the real ``fill_payment`` (its inspection and commit faked, as in test_browser_payment_return) on a fake browser
 control that keeps browser control's control-v1 contract: the claim's socket is
 native; ``Hermes.paymentSurfaceOwner`` answers booleans on every connection; ``Hermes.closePaymentSurface`` is refused
-while the native connection is open and otherwise closes exactly the owning tabs, records a ``payment-tabs-closed``
-row and its watcher releases the lock on that proof. A restart is the process's memory gone (lock records, payments,
+while the native connection is open and otherwise closes exactly the owning tabs, and its watcher releases the lock on
+that proof (control's close rows are not read: the store is the evidence). A restart is the process's memory gone (lock records, payments,
 carries, the adoption ticket) with the store under HERMES_HOME left. No real Chrome, no card, no merchant."""
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ class Control(rt.Control):
 
     def __init__(self):
         super().__init__()
-        self.task_match, self.history, self.silent = False, [], set()
+        self.task_match, self.silent = False, set()
 
     def handle(self, ws, msg):
         if msg.get("method") in self.silent:  # control does not answer (unreachable): nothing changes
@@ -52,15 +52,13 @@ class Control(rt.Control):
         if method == orphan.CLOSE_METHOD:
             if not self.lock or self.native is not None:
                 raise RuntimeError("payment_surface_unavailable: a native connection is open")
-            return {"slot_id": "s1", "closed": self.close_owning("task")}
+            return {"slot_id": "s1", "closed": self.close_owning()}
         return super().answer(ws, method, params, sid)
 
-    def close_owning(self, by):
-        """control's close: the row first (``closed`` 0 for the watcher's own, as after a timeout), then the tabs;
-        its watcher sees them destroyed and releases the lock."""
+    def close_owning(self):
+        """control's close (its auto-clear after the payment hold, an operator, the board, a task): the owning tabs
+        closed, its watcher sees them destroyed and releases the lock."""
         targets = sorted(self.lock)
-        self.history.append({"slot_id": "s1", "event": orphan.CLOSE_EVENT, "at": 2.0, "by": by, "claimed_at": 1.0,
-                             "task": "t", "targets": targets, "closed": 0 if by.startswith("auto:") else len(targets)})
         self.lock, self.native, self.ticket = set(), None, None
         return targets
 
@@ -82,8 +80,6 @@ def home(env, tmp_path):
     env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _forget(env)
     env.monkeypatch.setattr("tools.browser_payment_card_values.slot_of", lambda sup, route=None: "s1")
-    env.monkeypatch.setattr("tools.browser_control_route.capture_guard_view",
-                            lambda slot: {"slot_id": slot, "history": [dict(r) for r in env.ctl.history]})
     return tmp_path / "browser" / "payment-returned.json"
 
 
@@ -124,7 +120,8 @@ def test_the_same_task_after_a_restart_closes_its_own_orphaned_lock_and_fills_ag
     a fresh one."""
     flow = _flow(env)
     flow.fill()
-    assert _stored(home)["locks"][flow.task] == {"tabs": ["TAB"], "known": True, "pay_presses": 0, "ordered": False}
+    assert _stored(home)["locks"][flow.task] == {"tabs": ["TAB"], "known": True, "pay_presses": 0, "ordered": False,
+                                                 "slot": "s1"}
     _restart(env, flow)
     flow.ctl.task_match = True
     out = flow.act()
@@ -165,7 +162,7 @@ def test_an_orphaned_lock_with_a_pay_press_asks_the_owner_and_is_closed_only_by_
     assert flow.ctl.closes() == [] and flow.ctl.lock == {"TAB"}
     closed = flow.close()
     assert closed["success"] is True and closed["lock_released"] is True, closed
-    assert closed["note"] == ret.RETURNED_CLOSED_ASKED and len(flow.ctl.closes()) == 1
+    assert closed["note"] == orphan._ANSWERED_NOTE and len(flow.ctl.closes()) == 1
     rt._reopen(flow)
     out, card = flow.card_fill()
     pressed = rt.PRESSED % "1 time" if same_task else rt.PRESSED.replace("this", "that earlier") % "1 time"
@@ -250,34 +247,73 @@ def test_a_live_native_connection_is_never_closed(env, home):
     assert out["error_type"] == surface.LOCK_FOREIGN and other.ctl.closes() == [] and other.ctl.lock == {"TAB"}, out
 
 
-@pytest.mark.parametrize("by", ["auto:orphan-timeout", "auto:chrome-restarted", "operator", "task"])
-def test_after_control_closed_the_lock_a_pay_press_asks_the_owner_and_none_fills_again(env, home, by):
-    """Control closed the orphaned lock itself (after the payment hold, a Chrome restart, an operator or another task;
-    ``closed`` 0 on its own rows, several rows for one lock are one event). The task's next fill reads the rows: with
-    a Pay press the owner is asked, once, and his tap on the next card answers it; without one the fill goes on."""
-    pressed = _flow(env)
-    pressed.fill()
-    assert pressed.press("JETZT KAUFEN")["pay_pressed"] is True
-    _restart(env, pressed)
-    pressed.ctl.close_owning(by)
-    pressed.ctl.history.append(dict(pressed.ctl.history[-1], at=3.0))  # a second try of the same close
-    out, card = pressed.card_fill()
-    assert out["error_type"] == orphan.ORPHANED and out["error"] == ret.RETURNED_CLOSED_ASKED and card is None, out
-    out, card = pressed.card_fill()
-    assert out["success"] is True and rt.PRESSED % "1 time" in card, (out, card)
-    clean = _flow(env)
-    clean.fill()
-    _restart(env, clean)
-    clean.ctl.close_owning(by)
-    out, card = clean.card_fill()
-    assert out["success"] is True and "came back" not in card, (out, card)
+def _pressed_then_closed_by_control(env):
+    """Sera pressed Pay (no confirmation), Hermes restarted, and control closed the orphaned lock itself (its
+    auto-clear after the payment hold, an operator, the board): the slot is free and only the store remembers it."""
+    first = _flow(env)
+    first.fill()
+    assert first.press("JETZT KAUFEN")["pay_pressed"] is True
+    _restart(env, first)
+    first.ctl.close_owning()
+    return first
+
+
+@pytest.mark.parametrize("same_task", [True, False])
+def test_after_control_closed_a_lock_with_a_pay_press_every_task_asks_until_payment_close(env, home, same_task):
+    """The reviewer probes: control closed the lock and no close row is read. The same task and another one (a new
+    session after the restart) alike: no fill until the owner is asked; the stored lock keeps asking, any task of the
+    profile, until payment_close after his answer ends it; the next checkout's card names the press."""
+    first = _pressed_then_closed_by_control(env)
+    flow = first if same_task else _flow(env, first.ctl)
+    for caller in (flow, flow, _flow(env, first.ctl)):
+        out, card = caller.card_fill()
+        assert out["error_type"] == orphan.ORPHANED and out["error"] == orphan._ENDED_ASK_TEXT and card is None, out
+    assert first.task in _stored(home)["locks"], "the stored lock is the evidence until his answer"
+    closed = flow.close()
+    assert closed == {"success": True, "closed_tabs": 0, "lock_released": True, "note": orphan._ANSWERED_NOTE,
+                      "pressed_in_lock": None}, closed
+    assert _stored(home)["locks"] == {}
+    out, card = flow.card_fill()
+    pressed = rt.PRESSED % "1 time" if same_task else rt.PRESSED.replace("this", "that earlier") % "1 time"
+    assert out["success"] is True and pressed in card, (out, card)
+
+
+def test_another_tasks_stored_lock_with_no_pay_press_that_control_closed_is_forgotten_and_the_fill_goes_on(env, home):
+    first = _flow(env)
+    first.fill()
+    _restart(env, first)
+    first.ctl.close_owning()
+    other = _flow(env, first.ctl)
+    out, card = other.card_fill()
+    assert out["success"] is True and "came back" not in card and "earlier payment" not in card, (out, card)
+    assert first.task not in _stored(home)["locks"] and other.task not in _stored(home)["tasks"]
+
+
+def test_when_the_owner_says_the_order_went_through_payment_close_ends_it_and_nothing_is_bought_again(env, home):
+    """D-0984 a, either answer: every text tells Sera to call payment_close after his answer and, when it went through,
+    not to buy it again; that close ends the orphaned lock and its stored record."""
+    first = _flow(env)
+    first.fill()
+    assert first.press("JETZT KAUFEN")["pay_pressed"] is True
+    _restart(env, first)
+    other = _flow(env, first.ctl)
+    out = other.act()
+    assert out["error_type"] == orphan.ORPHANED and out["error"] == orphan._ASK_TEXT, out
+    went_through = "If he says it went through, do not buy it again: tell him it is done."
+    for text in (orphan._ASK_TEXT, orphan._ENDED_ASK_TEXT, orphan._ANSWERED_NOTE):
+        assert went_through in text and "Only if he says it did not" not in text, text
+    assert "after either answer payment_close; if it went through do not buy it again" in " ".join(
+        vault_tool.BROWSER_VAULT_SCHEMA["description"].split())
+    closed = other.close()
+    assert closed["success"] is True and closed["closed_tabs"] == 1 and closed["note"] == orphan._ANSWERED_NOTE
+    assert other.ctl.lock == set() and first.task not in _stored(home)["locks"]
 
 
 def test_payment_done_after_control_closed_a_lock_with_no_pay_press_says_fill_again(env, home):
     flow = _flow(env)
     flow.fill()
     _restart(env, flow)
-    flow.ctl.close_owning("auto:orphan-timeout")
+    flow.ctl.close_owning()
     out = json.loads(vault_tool._payment_done_action(flow.task, ""))
     assert out["error_type"] == orphan.CLOSED and "closed by browser control" in out["error"], out
 
@@ -288,6 +324,27 @@ def test_a_lock_this_process_ended_itself_leaves_no_stored_lock(env, home):
     flow.fill()
     assert flow.close()["lock_released"] is True
     assert flow.task not in _stored(home)["locks"]
+
+
+def test_payment_done_keeps_the_stored_lock_until_it_saw_the_payment_tab_closed(env, home, monkeypatch):
+    """The confirmation read, but no new tab could be opened: the payment tab stays open and locked, so its stored
+    lock stays (a restart then finds it, never an unknown lock). Once the tab is closed it is gone."""
+    flow = _flow(env)
+    flow.fill()
+    flow.ctl.page.after = dict(rt.PAID)
+    assert flow.press("JETZT KAUFEN")["payment_detected"] is True
+
+    async def no_tab(*_a, **_k):
+        raise ConnectionError("the new tab could not be opened")
+
+    real = done._open_tab
+    monkeypatch.setattr(done, "_open_tab", no_tab)
+    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    assert out["success"] is True and out["note"] == done._NO_NEW_TAB and flow.ctl.lock == {"TAB"}, out
+    assert flow.task in _stored(home)["locks"]
+    monkeypatch.setattr(done, "_open_tab", real)
+    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    assert out["payment_tab_closed"] is True and flow.task not in _stored(home)["locks"], out
 
 
 @pytest.mark.parametrize("race", [rt.test_concurrent_get_or_start_loser_park_is_adopted_on_next_payment_action,
