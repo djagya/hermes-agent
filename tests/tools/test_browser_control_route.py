@@ -957,3 +957,51 @@ def test_registry_handler_passes_managed_kwargs(monkeypatch):
     assert {k: seen[k] for k in ("mode", "identity", "qa_targets", "on_dialog", "bridge", "action", "task_id")} == {
         "mode": "qa", "identity": "work:acme", "qa_targets": ["app.example"], "on_dialog": "dismiss",
         "bridge": "b1", "action": "verify", "task_id": "t1"}
+
+
+def _release_control(monkeypatch, replies):
+    """J-3936: control's ``/v1/release`` answers ``replies`` in turn (no HTTP); the pause before a retry is recorded
+    and returns at once (stubbed clock)."""
+    import tools.browser_control_route as route
+
+    posts, pauses = [], []
+    monkeypatch.setattr(route, "control_url", lambda: "http://control.invalid")
+    monkeypatch.setattr(route, "control_key", lambda: "secret-key")
+    monkeypatch.setattr(route, "_retire_daemon", lambda name: None)
+    monkeypatch.setattr(route, "_post", lambda control, path, body: posts.append(dict(body)) or replies.pop(0))
+    monkeypatch.setattr(route, "_pause", lambda seconds: pauses.append(seconds) or True)
+    clear_held_leases()
+    entry = {MANAGED_LEASE_ENV: "lease-1", MANAGED_TOKEN_ENV: "tok-1", "BU_NAME": "bu-1"}
+    route._held_leases["t1|default|isolated"] = dict(entry)
+    return route, entry, posts, pauses
+
+
+BUSY = {"error": "busy", "detail": "slot_transient", "retry_after_s": 3}
+
+
+def test_a_release_control_answers_busy_is_retried_once_after_its_retry_after(monkeypatch):
+    route, entry, posts, pauses = _release_control(monkeypatch, [dict(BUSY), {"released": True}])
+    assert route.release_lease_outcome(dict(entry)) == ("released", None)
+    assert len(posts) == 2 and pauses == [3.0] and route._held_leases == {}
+
+
+def test_a_release_still_busy_after_its_retry_keeps_the_lease_for_the_next_cleanup(monkeypatch):
+    """The tool's release and the cleanup paths (task close, exit) alike: never a lease forgotten while control
+    still holds it; nothing is retried a second time."""
+    route, entry, posts, pauses = _release_control(monkeypatch, [dict(BUSY), dict(BUSY)])
+    outcome, error = route.release_lease_outcome(dict(entry))
+    assert outcome == "" and str(error).startswith("busy") and len(posts) == 2 and pauses == [3.0]
+    assert route.held_leases_for_task("t1")[0][MANAGED_LEASE_ENV] == "lease-1"
+    for cleanup in (lambda: release_task_leases({"t1"}), route.release_all_held_leases):
+        route._post = lambda control, path, body: posts.append(dict(body)) or dict(BUSY)
+        cleanup()
+        assert route.held_leases_for_task("t1")[0][MANAGED_LEASE_ENV] == "lease-1", "put back for a later release"
+    route._post = lambda control, path, body: posts.append(dict(body)) or {"released": True}
+    assert release_task_leases({"t1"}) == 1 and route.held_leases_for_task("t1") == []
+
+
+def test_a_release_refused_for_another_reason_is_not_retried(monkeypatch):
+    route, entry, posts, pauses = _release_control(monkeypatch, [{"error": "token_not_current"}])
+    outcome, error = route.release_lease_outcome(dict(entry))
+    assert (outcome, error) == ("", "token_not_current") and len(posts) == 1 and pauses == []
+    assert route._held_leases == {}

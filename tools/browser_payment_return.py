@@ -370,7 +370,7 @@ def _tasks(home: str) -> dict:
 def _locks(home: str) -> dict:
     """Must hold ``surface._LOCK``: ``home``'s stored locks (read with its carries)."""
     _tasks(home)
-    return _LOCKS[home]
+    return _LOCKS.setdefault(home, {})
 
 
 def _trim(items: dict) -> None:
@@ -382,7 +382,7 @@ def _save(home: str) -> bool:
     """Must hold ``surface._LOCK``: ``home``'s facts (its newest ``_MAX_PARKED`` tasks, each with the Pay press it has
     reserved and not yet booked counted), and while its store was not read the tasks whose carry ended since,
     replace its store. A failed write is logged, the carry stays in memory, and False is returned."""
-    carries, locks = _tasks(home), _LOCKS[home]
+    carries, locks = _tasks(home), _locks(home)
     _trim(carries)
     _trim(locks)
     stored = {"tasks": {task: {"known": gen.known, "pay_presses": gen.pay_presses + gen.pay_reserved,

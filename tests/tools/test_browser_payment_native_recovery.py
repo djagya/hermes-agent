@@ -80,6 +80,8 @@ class FakeControl:
                 locked = bool(self.lock)
                 out = {"locked": locked, "native": locked and ws is self.native, "tabs": sorted(self.lock),
                        "unverified": False}
+        elif method == "Hermes.paymentSurfaceOwner":  # J-3936: whether the lock still has a native connection
+            out = {"locked": bool(self.lock), "native_connected": self.native is not None, "task_match": False}
         return {"id": msg["id"], "result": out}
 
 
@@ -145,7 +147,7 @@ def test_a_fresh_supervisor_on_a_foreign_lock_starts_without_attaching(control):
     sup = vault_tool._managed_supervisor("t-foreign")  # start() returns: not attached, not active
     assert ctl.attaches == [] and sup.snapshot().active is False
     out = _action("t-foreign")
-    assert out["error_type"] == surface.LOCK_FOREIGN and "unless Danil says so" in out["error"]
+    assert out["error_type"] == surface.LOCK_FOREIGN and "retry this call" in out["error"], out  # a live native one
     ctl.lock = set()
     wait_until(lambda: ctl.attaches, what="attach once the foreign lock ended")
     assert ctl.attaches == [ctl.sockets[1]] and sup.snapshot().active is True

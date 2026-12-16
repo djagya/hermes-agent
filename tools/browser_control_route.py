@@ -1010,7 +1010,10 @@ def release_lease_outcome(
     until a minted handoff link is used or expires: ``handoff_pending``) or
     ``deferred_revocable`` (the same, but nobody opened the link: a second release with
     ``revoke_unused_handoff=True`` withdraws it and frees the slot). ``error`` is set only on
-    a real failure. Never retries.
+    a real failure. J-3936: control's ``busy`` (``slot_transient``: the slot is changing hands)
+    is retried once after its ``retry_after_s`` (bounded; a /stop ends the wait); still busy, the
+    held lease entry is put back so a later cleanup or release names it again. Nothing else is
+    retried.
 
     The harness daemon is always retired before the POST, in every case (a held lease whose
     release is deferred must not keep a daemon: nothing would ever retire it). Only with
@@ -1053,10 +1056,16 @@ def release_lease_outcome(
         body["revoke_unused_handoff"] = True
     try:
         result = _post(control, "/v1/release", body)
+        if result.get("error") == "busy" and _pause(_retry_after(result) or RETRY_AFTER_MIN_S):
+            result = _post(control, "/v1/release", body)
     except http.client.HTTPException as exc:  # e.g. IncompleteRead on a truncated body: the lease may still be live
         _restore()
         logger.warning("browser control: release of lease=%s failed: %s", lease_id[:12], exc)
         return "", f"unavailable: release reply unreadable: {type(exc).__name__}"
+    if result.get("error") == "busy":  # the lease is still live: a later cleanup releases it
+        _restore()
+        logger.info("browser control: release of lease=%s refused busy; kept for a later release", lease_id[:12])
+        return "", _format_error(result)
     if not result.get("error"):
         if revoke_unused_handoff:
             # D10-B: the withdrawn link's claim must not outlive the lease it pointed at.
@@ -1103,29 +1112,35 @@ def release_task_leases(owners: Any) -> int:
         # dlz: D10-B — a lease Danil may be about to take through an open handoff link stays held
         # (control keeps it too); the handback claim still finds it after /new, /reset or cron end.
         keys = [key for key in keys if not _handoff_open(_held_leases[key])]
-        snapshots = [_held_leases.pop(key) for key in keys]
-    for snapshot in snapshots:
-        try:
-            release_lease(snapshot)
-        except Exception:
-            pass
-    return len(snapshots)
+        held = [(key, _held_leases.pop(key)) for key in keys]
+    for key, snapshot in held:
+        _release_held(key, snapshot)
+    return len(held)
+
+
+def _release_held(key: str, snapshot: dict[str, str]) -> None:
+    """A cleanup's release of one lease it took out of the held set; control still busy after the one retry
+    (:func:`release_lease_outcome`): the entry goes back, so the next cleanup releases it."""
+    try:
+        error = release_lease(snapshot)
+    except Exception:
+        return
+    if error and str(error).startswith("busy"):
+        with _held_lock:
+            _held_leases.setdefault(key, snapshot)
 
 
 def release_all_held_leases() -> None:
     with _held_lock:
-        held = list(_held_leases.values())
+        held = list(_held_leases.items())
         _held_leases.clear()
-    for snapshot in held:
+    for key, snapshot in held:
         if _handoff_open(snapshot):
             # dlz: D10-B — exit (atexit) must not release the lease an open handoff link points at.
             logger.warning("browser control: exit keeps lease slot=%s: a handoff link is open",
                            snapshot.get(MANAGED_SLOT_ENV, ""))
             continue
-        try:
-            release_lease(snapshot)
-        except Exception:
-            pass
+        _release_held(key, snapshot)
 
 
 atexit.register(release_all_held_leases)
