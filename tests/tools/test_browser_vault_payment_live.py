@@ -2110,21 +2110,74 @@ def test_a_second_cvc_beside_the_drawn_one_is_ambiguous(payment_browser, unrevie
         assert refused.value.summary["tokens_duplicated"] == 1, refused.value.summary
 
 
-def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_consent=None, approve=()):
-    page = "/drawn-cvc" + ("" if variant == "drawn" else "?v=" + variant)
-    first, raw, asked, _state, sup = _kps_fill(payment_browser, tmp_path, monkeypatch, page=page,
-                                               frames="/no-frame-read", approve=approve, on_consent=on_consent)
-    return first, json.loads(raw), asked, sup
+def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_consent=None):
+    """One fill call that states the cart (``_kps_fill``'s managed seams): (result, consent kwargs, supervisor)."""
+    from agent.vault_store import VaultStore
+    from tools.browser_vault_tool import browser_vault_fill
+
+    sup, origins = payment_browser
+    store = VaultStore(base_dir=tmp_path / "vault")
+    card = store.add_item("payment", "Synthetic card", {**CARD, "cardholder_name": "Ada Lovelace"},
+                          origin=origins["merchant"])
+    monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
+    monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
+    monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
+    monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
+    monkeypatch.setattr("tools.browser_use_cli.vault_route", lambda task_id: {"lease": "live", "token": "t"})
+    monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
+    monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: None)
+    monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", False))
+    asked = []
+
+    def consent(message, description, **kwargs):
+        asked.append(kwargs)
+        if on_consent:
+            on_consent(sup, origins)
+        return "accept"
+
+    navigate(sup, origins["merchant"] + "/drawn-cvc" + ("" if variant == "drawn" else "?v=" + variant))
+    with patch("tools.approval_prompt.request_elicitation_consent", side_effect=consent):
+        raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"],
+                                 cart={"items": [{"description": "Adult ticket", "quantity": 2}],
+                                       "total": "22.66", "currency": "EUR"})
+    return json.loads(raw), asked, sup
 
 
 def test_a_drawn_cvc_in_another_origin_than_the_merchant_is_never_filled_unapproved(payment_browser, tmp_path,
                                                                                    monkeypatch):
     """The drawn CVC in a frame of another origin: the fill names that origin and writes nothing until the owner
     approves it."""
-    first, out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "other_origin")
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "other_origin")
     _sup, origins = payment_browser
-    assert first["error_type"] == "payment_destination_approval_required", first
-    assert first["approval_origins"] == [origins["merchant"], origins["psp"]], first
-    assert first["receiving"][-1] == {"origin": origins["psp"], "reviewed": False, "fields": ["cc-csc"]}, first
     assert out["success"] is False and out["error_type"] == "payment_destination_approval_required", out
+    assert out["approval_origins"] == [origins["merchant"], origins["psp"]], out
+    assert out["receiving"][-1] == {"origin": origins["psp"], "reviewed": False, "fields": ["cc-csc"]}, out
     assert not asked and not any(v for _id, v in _drawn_values(sup)), _drawn_values(sup)
+
+
+def test_the_drawn_cvc_cashier_fills_all_four_fields_once_after_the_owner_approves_the_exact_total(
+        payment_browser, tmp_path, monkeypatch, caplog):
+    """The supported flow up to the Pay press: one owner card with the stated total, then the number, holder, expiry
+    and the drawn CVC are written and kept; nothing is submitted and no card value reaches the result or the log."""
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch)
+    assert out["success"] and out["retention_verified"] is True and out["submitted"] is False, out
+    assert sorted(out["fields"]) == ["cc-csc", "cc-exp", "cc-name", "cc-number"], out
+    assert len(asked) == 1 and asked[0]["payment"]["page_match"]["state"] == "matched", asked
+    values = dict(_drawn_values(sup))
+    assert values["cardNum"].replace(" ", "") == CARD["card_number"] and values["verify_no"] == CARD["cvc"], values
+    assert values["card_holder"] == "Ada Lovelace" and values["validity"].replace(" ", "") in ("07/35", "0735"), values
+    assert sup.evaluate_runtime("document.querySelector('.cvv .dots').textContent")["result"] == "***"
+    assert sup.evaluate_runtime("!!window.submitted")["result"] is False
+    for secret in (CARD["card_number"], CARD["cvc"]):
+        assert secret not in json.dumps(out) and secret not in caplog.text
+
+
+def test_a_drawn_cvc_cashier_whose_total_changed_after_the_approval_writes_nothing(payment_browser, tmp_path,
+                                                                                    monkeypatch):
+    def raise_total(sup, _origins):
+        sup.evaluate_runtime("document.querySelectorAll('p')[1].textContent = 'Gesamtbetrag 32,66 €'")
+
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, on_consent=raise_total)
+    assert out["success"] is False and not out.get("filled_fields"), out
+    assert out["error_type"] == "payment_cart_changed", out
+    assert len(asked) == 1 and not any(v for _id, v in _drawn_values(sup)), _drawn_values(sup)
