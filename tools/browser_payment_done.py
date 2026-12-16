@@ -1033,6 +1033,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     lost = native_lost_refusal(supervisor)  # build C4: the confirmation cannot be read on this socket
     if lost:
         return lost
+    from tools.browser_payment_orphan import answer
     from tools.browser_payment_return import settle, way_on
 
     payment, refused = _payment_for(supervisor)
@@ -1084,7 +1085,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
                         _NOT_REACHED + (way_on(supervisor) or _NOT_REACHED_ASK),
                         url=_shown_origin(seen.get("url", "")), title="", reason=reason, lock_released=False, **told,
                         **_dialog_report(supervisor))
-    settle(supervisor)  # D-0878: the purchase is finished; the task's next lock is no returned one
+    settled_at = settle(supervisor)  # D-0878: the purchase is finished; the task's next lock is no returned one
     context = page.pop("browser_context", None)
     raw_url = page["url"]  # the tab must open exactly this; only what is returned to the model is scrubbed
     page = _redacted_page(page)  # dlz: while the payment window is still open, before the release below
@@ -1104,6 +1105,8 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
         logger.info("payment_done: closing the payment tab failed (%s)", type(exc).__name__)
         _drop_closed_tabs(supervisor)  # the close may have happened with its answer lost
     result["lock_released"] = _released(supervisor)
+    if result["lock_released"] and settled_at:  # this result says the purchase is done: its row need not say it again
+        answer(supervisor, settled_at)
     if on_tab and result["lock_released"]:  # attaching installs the dialog bridge: never on a locked slot
         try:
             _wait(_follow(supervisor, result["new_tab"]), loop, timeout=10)

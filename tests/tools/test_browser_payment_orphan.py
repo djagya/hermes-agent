@@ -154,7 +154,7 @@ def test_the_owners_take_recorded_by_control_while_hermes_was_down_asks(env):
     assert flow.close()["note"] == orphan._ANSWERED_NOTE
     rt._reopen(flow)
     out, card = flow.card_fill()
-    assert out["success"] is True and "came back to Sera" in card and prompt.RETURNED_CONFIRMS in card, card
+    assert out["success"] is True and prompt.EARLIER_LINE in card and prompt.RETURNED_CONFIRMS in card, card
 
 
 def test_a_lease_control_recycled_is_no_take_a_clean_lock_closes_with_no_owner_step(env):
@@ -246,6 +246,7 @@ def test_his_tap_answers_only_the_rows_its_card_named(env):
     (named,) = first.ctl.ended
     late = {**named, "claimed_at": named["claimed_at"] + 5, "presses": 2}
     other = _flow(env, first.ctl)
+    other.ctl.own = False  # control: the asking lease runs another task
     _freed(other)
     out, card = other.card_fill(during=lambda _i: first.ctl.ended.append(late))
     assert out["success"] is True and OTHERS_PRESS in card and "2 times" not in card, (out, card)
@@ -270,6 +271,7 @@ def test_when_the_owner_says_it_went_through_nothing_is_bought_and_the_next_unre
     first = _pressed(env)
     _restart(env, first)
     other = _flow(env, first.ctl)
+    other.ctl.own = False  # control: the asking leases run other tasks
     out = other.act()
     assert out["error_type"] == orphan.ORPHANED and out["error"] == orphan._ASK_TEXT, out
     went_through = "If he says it went through, do not buy it again: tell him it is done."

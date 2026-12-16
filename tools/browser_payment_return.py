@@ -176,11 +176,13 @@ def park(supervisor: Any) -> None:
         gen = surface._GENS.get(supervisor) if supervisor in surface._HELD else None
         if gen is None or gen.owned is None:
             return
-        surface._GENS.pop(supervisor, None)
-        surface._HELD.discard(supervisor)
     with done._LOCK:
         payments = done._PAYMENTS.pop(supervisor, None) or {}
-    with surface._LOCK:
+    with surface._LOCK:  # held or parked at every moment: a payment call never reads the record as nobody's
+        if supervisor not in surface._HELD or surface._GENS.get(supervisor) is not gen:
+            return  # the lock ended meanwhile (control proved the slot unlocked)
+        surface._GENS.pop(supervisor, None)
+        surface._HELD.discard(supervisor)
         _PARKED.pop(supervisor.task_id, None)
         _PARKED[supervisor.task_id] = (gen, payments)
         while len(_PARKED) > _MAX_PARKED:
@@ -324,18 +326,25 @@ def resume(sup: Any, rec: Any) -> None:
         _carry_on(sup.task_id, rec)
 
 
-def settle(sup: Any) -> None:
+def settle(sup: Any) -> Optional[float]:
     """payment_done read the order confirmation (tool thread): the task's next lock starts as any other, and browser
     control records the lock settled (``Hermes.notePayment {settled}``: it asks nothing more, until a later press or
-    order in it). Unrecorded, the lock keeps asking the owner (fail closed)."""
+    order in it). Unrecorded, the lock keeps asking the owner (fail closed). Returns the lock's ``claimed_at`` once
+    recorded: payment_done answers its row after the release it proved (its result tells Sera the purchase is done;
+    until then, a restart leaves the row that says so)."""
     with surface._LOCK:
         gen = surface._GENS.get(sup) if sup in surface._HELD else None
         _RETURNED.pop(getattr(sup, "task_id", None), None)
     if gen is not None:
         try:
-            surface._wait(record.note(sup, gen.claimed_at, "settled"), sup._loop, timeout=record._NOTE_TIMEOUT_S + 2)
+            noted = surface._wait(record.note(sup, gen.claimed_at, "settled"), sup._loop,
+                                  timeout=record._NOTE_TIMEOUT_S + 2)
         except Exception as exc:  # health: allow BLE001 -- unrecorded: the lock still asks the owner
             logger.warning("payment lock settled note not sent (%s)", type(exc).__name__)
+            noted = False
+        if noted:
+            return gen.claimed_at
+    return None
 
 
 def answered(sup: Any, new_checkout: bool, named: tuple = ()) -> None:
