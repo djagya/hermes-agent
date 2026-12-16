@@ -65,7 +65,7 @@ def _load(path: Path) -> Optional[dict]:
     (it asks and matches no lock)."""
     slot = path.name.split(".", 1)[0]
     try:
-        rec = json.loads(path.read_text(encoding="utf-8"))
+        rec = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):

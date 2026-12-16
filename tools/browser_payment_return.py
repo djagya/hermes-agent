@@ -598,8 +598,8 @@ def observe(sup: Any) -> dict:
         gen = gen or _carry(sup)
         held = surface._GENS.get(sup) if sup in surface._HELD else None
         own = held.claim if held is not None else ""
-    earlier = [rec for name, rec in (claims.read(sup.home, slot_of(sup)) if fresh else ())
-               if name != own and claims.asks(rec) and (gen is None or rec["task"] != task)]
+    files = claims.read(sup.home, slot_of(sup)) if fresh and task is not None else ()
+    earlier = [rec for name, rec in files if name != own and claims.asks(rec) and (gen is None or rec["task"] != task)]
     if gen is None and not earlier:
         return {}
     known = (gen is None or gen.known) and all(rec["known"] for rec in earlier)
