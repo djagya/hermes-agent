@@ -1147,7 +1147,7 @@ def test_a_fill_binds_the_total_only_when_its_card_covered_pay(state, bound):
     stated = bvp._stated_cart({"items": [{"description": "Ticket", "quantity": 1}], "total": "100.00",
                                "currency": "EUR"}) if state else None
     facts = SimpleNamespace(cart=stated, page_match=SimpleNamespace(state=state or "not_checked"), pay_once_on=True,
-                            new_checkout=False)
+                            new_checkout=False, named=())
     bvp._bind_approved_total(sup, _inspected(), stated, facts, {"success": False})  # a failed fill binds nothing
     assert surface.approved_total(sup) is None
     bvp._bind_approved_total(sup, _inspected(), stated, facts, {"success": True})
