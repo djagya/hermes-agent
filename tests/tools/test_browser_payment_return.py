@@ -1676,8 +1676,8 @@ def test_the_lock_taken_back_never_hands_the_checkout_to_the_owner():
         assert not _HAND_OVER.search(text), text
     for text in (ret.RETURNED_FILL_ONLY, ret.RETURNED_ASKED):
         assert "payment_close" in text and "open the checkout again" in text and "ordinary purchase" in text, text
-    assert "ask the owner (Danil) in chat whether the order went through. Only if he says it did not, call" \
-        in ret.RETURNED_ASKED
+    assert "ask the owner (Danil) in chat whether the order went through." in ret.RETURNED_ASKED
+    assert "Only if he says it did not, call" in ret.RETURNED_ASKED
 
 
 class _Sup:
@@ -1824,3 +1824,11 @@ def test_his_go_for_pay_counts_only_when_given_after_the_new_checkouts_card():
     assert "your go in chat, given after this card and for this checkout (a go for the earlier checkout does not count)" in card
     assert "given after this checkout's card (a go for an earlier checkout does not count)" in surface._GO_REQUIRED_TEXT
     assert "given after that card" in ret.RETURNED_NEW
+
+
+def test_the_returned_ask_closes_the_lock_after_either_answer():
+    """D-0984 a: whatever the owner answers, the returned lock is closed; only "it did not" leads to a new purchase."""
+    went, did_not = ret.RETURNED_ASKED.split("Only if he says it did not")
+    assert "If he says it went through, call browser_vault payment_close" in went, went
+    assert "do not buy it again" in went and "tell him it is done" in went, went
+    assert did_not.lstrip(", ").startswith("call browser_vault payment_close"), did_not

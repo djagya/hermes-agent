@@ -135,8 +135,9 @@ RETURNED_FILL_ONLY = (  # D-2156 b: after a fresh card that covered only the fil
 RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
     "An order may already have gone through in this payment (one was detected, or you pressed Pay on this checkout, "
     "before or after it came back). Press nothing on this checkout (owner_go too), do not fill the card again here and do not buy again: ask "
-    "the owner (Danil) in chat whether the order went through. Only if he says it did not, "
-    + _NEW_CHECKOUT)
+    "the owner (Danil) in chat whether the order went through. If he says it went through, call browser_vault "
+    "payment_close (it closes the payment tab and ends the lock) and do not buy it again: tell him it is done. "
+    "Only if he says it did not, " + _NEW_CHECKOUT)
 RETURNED_REFILL = (  # the one way out of a returned lock on a page that takes no fill and shows no order
     "call browser_vault payment_close (it closes the payment tab and ends the lock), open the checkout again, go on "
     "to the step where the card form shows (no lock is held then: take the steps with the browser tools as usual) "
