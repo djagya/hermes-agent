@@ -74,12 +74,10 @@ RETURNED_LINES = {
 }
 # D-2320 c: the card of a new checkout (whatever the page read saw): the page Sera pressed Pay on was not read
 NEW_CHECKOUT_LINE = "This is a new checkout; Hermes did not see the page Sera pressed Pay on."
-# a new checkout's card names an earlier checkout of this task that ended without a read confirmation (a return, a
-# restart, or a payment_close after a press: browser control's record of that lock asks, D-0984 a)
-EARLIER_LINE = "An earlier checkout of this purchase on this browser ended without an order confirmation Hermes read."
-# D-0984 a: the new checkout of a task that met another task's orphaned payment lock (Hermes lost its connection)
-OTHER_TASK_LINE = ("An earlier payment on this browser, by another of Sera's tasks, may have pressed Pay or placed an "
-                   "order, or you had its tab (Hermes lost its connection to it): did that order go through?")
+# a new checkout's card names every earlier checkout on the browser that ended without a read confirmation, this task's
+# or another's, whatever ended it (a return, a restart, a close after his chat answer, control's own clear, an operator:
+# browser control's record of that lock asks, D-0984 a); its facts follow on the card
+EARLIER_LINE = "An earlier checkout on this browser ended without an order confirmation Hermes read."
 RETURNED_CONFIRMS = "Approve confirms you have not already paid this purchase."
 RETURNED_NO_GO = (", and after a return your go in chat covers no press on this checkout (where the page shows no "
                   "total, Sera opens a new checkout, whose card you answer again)")  # D-2156 b, D-2320 c
@@ -441,7 +439,7 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
                   "fields go. Check every origin below.", ""]
     lines += [bold(esc(scope_line(facts))), ""]
     if facts.returned:
-        lines += [(bold(OTHER_TASK_LINE) if facts.other_task else EARLIER_LINE if facts.new_checkout
+        lines += [(EARLIER_LINE if facts.new_checkout
                    else "This payment came back to Sera (you returned its tab, or her browser connection was "
                    "replaced).") + " "
                   + (bold(NEW_CHECKOUT_LINE) + " " if facts.new_checkout else "")

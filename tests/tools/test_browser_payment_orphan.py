@@ -32,7 +32,6 @@ from tools import payment_consent_prompt as prompt
 
 env = rt.env  # the fixture: the fake route, lease and fill steps
 OTHERS_PRESS = rt.PRESSED.replace("this", "that earlier") % "1 time"
-OTHER_TASK = f"<b>{prompt.OTHER_TASK_LINE}</b>"
 
 
 def _flow(env, ctl=None):
@@ -361,8 +360,11 @@ def test_when_the_owner_says_it_went_through_nothing_is_bought_and_the_next_unre
     rt._reopen(other)
     later = _flow(env, first.ctl)  # another purchase on this browser, days later
     out, card = later.card_fill()
-    assert out["success"] is True and OTHER_TASK in card and OTHERS_PRESS in card, (out, card)
+    assert out["success"] is True and prompt.EARLIER_LINE in card and OTHERS_PRESS in card, (out, card)
     assert prompt.RETURNED_CONFIRMS in card and "came back" not in card, card
+    # final review 3 (Opus, Opus-b): an ended row after his chat answer and an ordinary close is no lost connection
+    # and no "did that order go through?": the neutral wording, with the row's own facts
+    assert "lost its connection" not in card and "did that order go through" not in card, card
     assert later.ctl.ended == [], "his tap answered the earlier payment"
 
 
