@@ -1351,6 +1351,12 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
         frame_origins = effective_frame_origins(meta.payment_frame_origins)
         stated = _stated_cart(cart) if cart is not None else None
         witness = {"cart": _cents(stated)} if stated is not None else {}
+        if vault._is_managed():  # J-3936: a lock whose Hermes connection is gone is closed or asked about first
+            from tools import browser_payment_orphan as orphan
+
+            met = orphan.meet(supervisor, fill=True) if orphan.needed(supervisor) else None
+            if met is not None:
+                return json.dumps(met)
         at["step"] = "inspect"
         # policy: (enabled, generation, strict) captured for the discovery inspection (B6)
         found = _inspect(supervisor, vault, meta, stated, merchant_origin, bound, frame_origins, witness)
