@@ -123,34 +123,28 @@ def update(home: str, name: str, task: str, tabs: Any, known: bool, presses: int
         rec["known"] = rec["known"] and known
         rec["pay_presses"] += presses
         rec.update({k: True for k, v in flags.items() if v and k in _FLAGS})
-        return _store(home, name, rec)
-
-
-def _store(home: str, name: str, rec: dict) -> bool:
-    try:
-        write_json(_dir(home) / name, rec)
-    except OSError as exc:
-        logger.warning("payment lock record not written (%s)", type(exc).__name__)
-        return False
+        try:
+            write_json(_dir(home) / name, rec)
+        except OSError as exc:
+            logger.warning("payment lock record not written (%s)", type(exc).__name__)
+            return False
     return True
+
+
+def _remove(home: str, slot: str, keep) -> None:
+    if valid_slot(slot):
+        with _lock(home):
+            for name, rec in read(home, slot):
+                if not keep(name, rec):
+                    (_dir(home) / name).unlink(missing_ok=True)
 
 
 def sweep(home: str, slot: str) -> None:
     """Control reported ``slot`` unlocked, so every lock of it ended: its files that ask nothing go."""
-    if not valid_slot(slot):
-        return
-    with _lock(home):
-        for name, rec in read(home, slot):
-            if not asks(rec):
-                (_dir(home) / name).unlink(missing_ok=True)
+    _remove(home, slot, lambda _name, rec: asks(rec))
 
 
 def drop(home: str, slot: str, keep: str) -> None:
     """The owner tapped a card that named the slot's earlier payments: every file of ``slot`` but ``keep`` (the
     current lock's) goes."""
-    if not valid_slot(slot):
-        return
-    with _lock(home):
-        for name, _rec in read(home, slot):
-            if name != keep:
-                (_dir(home) / name).unlink(missing_ok=True)
+    _remove(home, slot, lambda name, _rec: name == keep)
