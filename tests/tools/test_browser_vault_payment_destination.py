@@ -35,7 +35,7 @@ CARD = {"card_number": "4242424242424242", "exp_month": "07", "exp_year": "2035"
         "cardholder_name": "Ada Lovelace"}
 MARKERS = ("4242424242424242", "4242 4242 4242 4242", "837")
 # browser control's lock record of a slot with no lock and no ended row (control-v1 Hermes.paymentSurfaceOwner)
-UNLOCKED = {"locked": False, "native_connected": False, "claimed_at": 0, "answered": False, "ended": [], "own": False,
+UNLOCKED = {"locked": False, "native_connected": False, "claimed_at": 0, "ended": [], "own": False,
             "presses": 0, "known": True, "ordered": False, "settled": False, "human_had": False, "asks": False,
             "closes": 0}
 CART = {"items": [{"description": "Adult ticket, row 6", "quantity": 2}], "total": "22.66", "currency": "EUR"}
