@@ -47,7 +47,7 @@ class HolderSup(FakeSup):
             self.claimed = list(params["tabs"])
             self.lock |= set(params["tabs"]) | {_holder(t) for t in params["tabs"]}
             self.status = {"locked": True, "native": True, "tabs": sorted(self.lock), "unverified": False}
-            return {"claimed": True, "locked": True, "tabs": sorted(self.lock)}
+            return {"claimed": True, "locked": True, "tabs": sorted(self.lock), "claimed_at": 1.8e9}
         if method == "Hermes.paymentSurfaceHolders":
             answer = (self.holders if self.holders is not None
                       else {"tabs": self.claimed, "holders": [_holder(t) for t in self.claimed]})
@@ -68,7 +68,7 @@ def test_the_claims_own_tab_holder_keeps_the_press_count_known():
     sup = HolderSup()
     assert surface.claim_payment_surface(sup, _inspected()) is None
     assert surface.presses_in_lock(sup) == 0, "a fresh claim: no press yet, and this process saw the whole lock"
-    assert [c[1] for c in sup.sent("Hermes.claimPaymentSurface")] == [{"tabs": ["PAGE"]}], "the claim is unchanged"
+    assert [c[1] for c in sup.sent("Hermes.claimPaymentSurface")] == [{"tabs": ["PAGE"], "notes": True}], "the claim is unchanged"
 
 
 @pytest.mark.parametrize("holders", [

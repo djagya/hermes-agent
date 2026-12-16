@@ -111,7 +111,10 @@ class FakeSup:
         if method == "Hermes.paymentSurfaceStatus":
             return self.status
         if method == surface.CLAIM_METHOD:
-            return {"claimed": True, "locked": True, "tabs": list(self.lock_tabs or params["tabs"])}
+            return {"claimed": True, "locked": True, "tabs": list(self.lock_tabs or params["tabs"]), "claimed_at": 1.8e9}
+        if method == "Hermes.notePayment":  # control records the press before it goes out
+            return {"noted": params["kind"], "claimed_at": params["claimed_at"], "presses": 1, "known": True,
+                    "ordered": False, "settled": False, "human_had": False}
         return {}
 
     async def _payment_tree(self, sid, child_sessions):

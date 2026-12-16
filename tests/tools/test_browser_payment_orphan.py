@@ -1,24 +1,25 @@
-"""A card-payment lock whose Hermes connection is gone (a restart, the owner's take) is closed by Sera's own payment
-calls when the file of its claim shows no Pay press, no order and that the owner never had the tab, else the owner
-is asked whether the order went through; never an adoption without a ticket, never "ask a person to look". Once
-such a lock ended, the slot's next card names it until his tap on that card.
+"""A card-payment lock whose Hermes connection is gone (a restart) is decided by browser control's record of it, the
+one record (approach review 2): Hermes notes every press there before it goes out, a detected order and the
+confirmation. A lock whose record shows no press, no order and no human take is closed by Sera's own payment calls
+with no owner step; a settled one is closed and said to be done; anything else asks the owner whether the order went
+through (D-0984 a). Never an adoption without a ticket, never "ask a person to look". Ended rows that ask are named on
+the slot's next card until his tap on it.
 
 The integration tests run at the controller/native boundary: the real CDPSupervisor, the vault tool's entries and
 the real ``fill_payment`` (its inspection and commit faked, as in test_browser_payment_return) on a fake browser
-control that keeps browser control's control-v1 contract: the claim's socket is native;
-``Hermes.paymentSurfaceOwner`` answers booleans on every connection; ``Hermes.closePaymentSurface`` is refused while
-the native connection is open and otherwise closes exactly the owning tabs, and its watcher releases the lock on
-that proof. A restart is the process's memory gone (lock records, payments, carries, the adoption ticket) with the
-files under HERMES_HOME left. No real Chrome, no card, no merchant."""
+control that keeps control-v1's contract (``test_browser_payment_return.Control``): the claim's socket is native;
+``Hermes.notePayment`` only from it; ``Hermes.paymentSurfaceOwner`` answers the record on every connection;
+``Hermes.closePaymentSurface`` is refused while the native connection is open and otherwise closes exactly the owning
+tabs, and its watcher's release moves the lock into an ended row unless it was answered. A restart is the process's
+memory gone (lock records, payments, carries, the adoption ticket); control's record stays. No real Chrome, no card,
+no merchant."""
 
 from __future__ import annotations
 
-import errno
 import json
 
 import pytest
 
-from hermes_constants import hermes_home_key
 from tests.tools import test_browser_payment_return as rt
 from tests.waiting import wait_until
 from tools import browser_payment_done as done
@@ -34,76 +35,15 @@ OTHERS_PRESS = rt.PRESSED.replace("this", "that earlier") % "1 time"
 OTHER_TASK = f"<b>{prompt.OTHER_TASK_LINE}</b>"
 
 
-class Control(rt.Control):
-    """test_browser_payment_return's control plus the orphaned-lock contract. ``task_match``: whether the asking
-    lease runs the claiming task (control computes it from its leases; the runtime only reads the boolean).
-    ``slow``: its watcher has not yet seen the closed tabs destroyed (the lock stays until :meth:`release`)."""
-
-    def __init__(self):
-        super().__init__()
-        self.task_match, self.silent, self.slow, self.gone = False, set(), False, set()
-
-    def handle(self, ws, msg):
-        if msg.get("method") in self.silent:  # control does not answer (unreachable): nothing changes
-            self.calls.append((ws, msg.get("method"), msg.get("params") or {}))
-            return None
-        return super().handle(ws, msg)
-
-    def answer(self, ws, method, params, sid):
-        if self.native is not None and self.native.closed:
-            self.native = None
-        if method == orphan.OWNER_METHOD:
-            locked = bool(self.lock)
-            return {"locked": locked, "native_connected": self.native is not None,
-                    "task_match": locked and self.task_match}
-        if method == orphan.CLOSE_METHOD:
-            if not self.lock or self.native is not None:
-                raise RuntimeError("payment_surface_unavailable: a native connection is open")
-            return {"slot_id": "s1", "closed": self.close_owning()}
-        return super().answer(ws, method, params, sid)
-
-    def close_owning(self):
-        """control's close (its auto-clear after the payment hold, an operator, the board, a task): the owning tabs
-        that are still open closed; its watcher sees them destroyed and releases the lock (later when ``slow``)."""
-        targets = sorted(self.lock - self.gone)
-        self.gone |= set(targets)
-        if not self.slow:
-            self.release()
-        return targets
-
-    def release(self):
-        self.lock, self.native, self.ticket, self.gone = set(), None, None, set()
-
-    def closes(self):
-        return [c for c in self.calls if c[1] == orphan.CLOSE_METHOD]
-
-    def adoptions(self):
-        return [c for c in self.calls if c[1] == rt.ADOPT]
-
-
 def _flow(env, ctl=None):
     flow = rt.Flow(env)
-    flow.ctl = env.ctl = ctl or Control()
+    flow.ctl = env.ctl = ctl or rt.Control()
     return flow
 
 
-@pytest.fixture
-def home(env, tmp_path):
-    env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _forget(env)
-    env.slot = "s1"
-    env.monkeypatch.setattr("tools.browser_payment_card_values.slot_of", lambda sup, route=None: env.slot)
-    return tmp_path
-
-
-def _forget(env):
-    for name in ("_RETURNED", "_UNREAD", "_PARKED"):
-        env.monkeypatch.setattr(ret, name, {})
-
-
 def _restart(env, *flows):
-    """The gateway restarts: its sockets end with it (control keeps the lock and its owning tabs, the native
-    connection is gone) and so does its memory; the files stay."""
+    """The gateway restarts: its sockets end with it (control keeps the lock, its record and its owning tabs; the
+    native connection is gone) and so does its memory."""
     for flow in flows:
         sup = bs.SUPERVISOR_REGISTRY.get(flow.task)
         if sup is None:
@@ -114,7 +54,8 @@ def _restart(env, *flows):
         with done._LOCK:
             done._PAYMENTS.pop(sup, None)
         bs.SUPERVISOR_REGISTRY.stop(flow.task)
-    _forget(env)
+    for name in ("_RETURNED", "_PARKED"):
+        env.monkeypatch.setattr(ret, name, {})
     assert env.ctl.lock and (env.ctl.native is None or env.ctl.native.closed), "the lock outlives the process"
 
 
@@ -123,76 +64,69 @@ def _freed(flow):
     wait_until(lambda: flow.sup().snapshot().active, what="attached after the release")
 
 
-def _files(slot="s1"):
-    """The slot's claim files (``browser_payment_claims``) of this profile, oldest first."""
-    from tools import browser_payment_claims as claims
-
-    return [rec for _name, rec in claims.read(hermes_home_key(), slot)]
-
-
-def _pressed(env, ctl=None):
+def _pressed(env, ctl=None, caption="JETZT KAUFEN"):
+    """A fill, then one press: Pay, or (``caption`` "Weiter") a step button that is not Pay-like."""
     flow = _flow(env, ctl)
     flow.fill()
-    assert flow.press("JETZT KAUFEN")["pay_pressed"] is True
+    if caption != "JETZT KAUFEN":
+        flow.ctl.page.rows = [rt._row(caption)]
+    assert flow.press(caption).get("success") is True
     return flow
 
 
-def test_the_same_task_after_a_restart_closes_its_own_orphaned_lock_and_fills_again(env, home):
-    """Its claim's file shows no Pay press and no order: its next payment call closes the lock's tabs through control
-    (no adoption: the ticket died with the process), control releases on its watcher's proof, and the fill goes on as
-    a fresh one; the clean file goes once a call sees the slot unlocked."""
-    flow = _flow(env)
-    flow.fill()
-    assert _files() == [{"slot": "s1", "task": flow.task, "tabs": ["TAB"], "known": True, "pay_presses": 0,
-                         "ordered": False, "owner_had": False, "settled": False}]
-    _restart(env, flow)
-    flow.ctl.task_match = True
-    out = flow.act()
-    assert out["error_type"] == orphan.CLOSED and "Open the checkout again" in out["error"], out
-    assert len(flow.ctl.closes()) == 1 and flow.ctl.lock == set() and flow.ctl.adoptions() == []
-    _freed(flow)
-    out, card = flow.card_fill()
-    assert out["success"] is True and "came back" not in card and "earlier payment" not in card, (out, card)
-    assert [f["pay_presses"] for f in _files()] == [0], "only the new claim's file"
-
-
-def test_another_task_closes_an_orphaned_lock_whose_file_shows_no_pay_press(env, home):
-    first = _flow(env)
-    first.fill()
-    _restart(env, first)
-    other = _flow(env, first.ctl)
-    out = other.act()
-    assert out["error_type"] == orphan.CLOSED and len(other.ctl.closes()) == 1, out
-    _freed(other)
-    assert other.card_fill()[0]["success"] is True
+def _answers(ctl):
+    return [c[2]["claimed_at"] for c in ctl.calls if c[1] == orphan.ANSWER_METHOD]
 
 
 @pytest.mark.parametrize("same_task", [True, False])
-def test_an_orphaned_lock_with_a_pay_press_asks_the_owner_and_is_closed_only_by_payment_close(env, home, same_task):
-    """Sera pressed Pay before the restart. Nothing is closed and no card is filled until she has asked the owner;
-    payment_close (after his answer) closes it the same way, and the next checkout's card names the press until his
-    tap on it."""
-    first = _pressed(env)
+def test_a_clean_orphaned_lock_is_closed_with_no_owner_step_and_the_fill_goes_on(env, same_task):
+    """Control's record shows no press and no order: the next payment call (the same task after the restart, or
+    another task) closes the lock's tabs through control (no adoption: the ticket died with the process), control
+    releases on its watcher's proof, the ended row is answered, and the fill goes on as a fresh one."""
+    first = _flow(env)
+    first.fill()
     _restart(env, first)
     flow = first if same_task else _flow(env, first.ctl)
-    flow.ctl.task_match = same_task
+    flow.ctl.own = same_task
+    out = flow.act()
+    assert out["error_type"] == orphan.CLOSED and "Open the checkout again" in out["error"], out
+    assert len(flow.ctl.closes()) == 1 and flow.ctl.lock == set() and flow.ctl.adoptions() == []
+    assert flow.ctl.ended == [], "its row (it asks nothing) was answered"
+    _freed(flow)
+    out, card = flow.card_fill()
+    assert out["success"] is True and "came back" not in card and "earlier payment" not in card, (out, card)
+
+
+@pytest.mark.parametrize("caption", ["JETZT KAUFEN", "Weiter"])
+@pytest.mark.parametrize("same_task", [True, False])
+def test_any_press_before_a_restart_asks_the_owner_never_nothing_was_pressed(env, caption, same_task):
+    """Approach review 2: a press of any button (Pay, or a "Continue" step that may place the order) is in control's
+    record before it goes out. After the restart nothing is closed and no card is filled until she asked the owner;
+    payment_close (after his answer) closes it the same way, and the next checkout's card names the press until his
+    tap on it."""
+    first = _pressed(env, caption=caption)
+    _restart(env, first)
+    flow = first if same_task else _flow(env, first.ctl)
+    flow.ctl.own = same_task
     out = flow.act()
     assert out["error_type"] == orphan.ORPHANED and "ask the owner" in out["error"], out
+    assert "Nothing was pressed" not in out["error"] and "nothing was pressed" not in out["error"]
     out, card = flow.card_fill()
     assert out["error_type"] == orphan.ORPHANED and card is None, "no fill, no card before his answer"
     assert flow.ctl.closes() == [] and flow.ctl.lock == {"TAB"}
     closed = flow.close()
     assert closed["success"] is True and closed["lock_released"] is True, closed
     assert closed["note"] == orphan._ANSWERED_NOTE and len(flow.ctl.closes()) == 1
+    (row,) = flow.ctl.ended
     rt._reopen(flow)
     out, card = flow.card_fill()
     pressed = rt.PRESSED % "1 time" if same_task else OTHERS_PRESS
     assert out["success"] is True and pressed in card and prompt.RETURNED_CONFIRMS in card, card
-    assert [f["task"] for f in _files()] == [flow.task] and _files()[0]["pay_presses"] == 0, "his tap answered it"
+    assert flow.ctl.ended == [] and _answers(flow.ctl) == [row["claimed_at"]], "his tap answered it"
 
 
-def test_a_pay_press_on_the_wire_when_hermes_died_still_asks_the_owner(env, home, monkeypatch):
-    """The press was written to the claim's file before it went out; the process ended before it was booked."""
+def test_a_press_on_the_wire_when_hermes_died_still_asks_the_owner(env, monkeypatch):
+    """Control recorded the press before it went out; the process ended before it was booked."""
     flow = _flow(env)
     flow.fill()
 
@@ -201,45 +135,79 @@ def test_a_pay_press_on_the_wire_when_hermes_died_still_asks_the_owner(env, home
 
     monkeypatch.setattr(surface, "_press_now", died)
     flow.press("JETZT KAUFEN")
-    assert _files()[0]["pay_presses"] == 1
+    assert flow.ctl.facts["presses"] == 1
     _restart(env, flow)
-    flow.ctl.task_match = True
+    flow.ctl.own = True
     assert flow.act()["error_type"] == orphan.ORPHANED and flow.ctl.closes() == []
 
 
-@pytest.mark.parametrize("files", ["two", "none", "unreadable"])
-def test_an_orphaned_lock_no_single_clean_file_holds_is_asked_about_never_closed(env, home, files):
-    """Two files holding its tabs (ambiguous), none (another profile's, an older runtime's) or one that cannot be
-    read: unknown presses, so the owner is asked and nothing is closed."""
-    first = _flow(env)
-    first.fill()
-    _restart(env, first)
-    (path,) = (home / "browser" / "payment-locks").glob("s1.*.json")
-    if files == "two":
-        path.with_name("s1.1.1.json").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-    elif files == "none":
-        path.unlink()
-    else:
-        path.write_text("{", encoding="utf-8")
-    other = _flow(env, first.ctl)
-    assert other.act()["error_type"] == orphan.ORPHANED and other.ctl.closes() == []
-    assert other.ctl.lock == {"TAB"}
+def test_the_owners_take_recorded_by_control_while_hermes_was_down_asks(env):
+    """The owner took the slot (control mints his lease and records it in the lock's record) after Hermes went down:
+    Hermes never saw it, control's record says it, so the orphaned lock asks him and is never closed silently."""
+    flow = _flow(env)
+    flow.fill()
+    _restart(env, flow)
+    flow.ctl.human_take()
+    flow.ctl.own = True
+    out = flow.act()
+    assert out["error_type"] == orphan.ORPHANED and flow.ctl.closes() == [], out
+    assert flow.close()["note"] == orphan._ANSWERED_NOTE
+    rt._reopen(flow)
+    out, card = flow.card_fill()
+    assert out["success"] is True and "came back to Sera" in card and prompt.RETURNED_CONFIRMS in card, card
 
 
-def test_an_unanswered_control_keeps_the_orphaned_lock_and_says_retry_with_no_owner_step(env, home, monkeypatch):
+def test_a_lease_control_recycled_is_no_take_a_clean_lock_closes_with_no_owner_step(env):
+    """A control restart or a lease recycle ends the lease with a 403 on the redial, and no human lease was minted:
+    nothing records a take, so after a restart the clean lock closes with no owner step (the runtime no longer
+    guesses a take from the 403)."""
+    flow = _flow(env)
+    flow.fill()
+    first = bs.SUPERVISOR_REGISTRY.get(flow.task)
+    flow.ctl.lease, flow.ctl.native = 0, None  # the lease is recycled; no human_take
+    for ws in flow.ctl.sockets:
+        if not ws.closed:
+            ws.drop()
+    wait_until(lambda: not first._thread.is_alive(), what="the fenced supervisor ended")
+    flow.give_back()  # a new agent lease of the task
+    _restart(env)
+    flow.ctl.own = True
+    out = flow.act()
+    assert out["error_type"] == orphan.CLOSED and flow.ctl.facts["human_had"] is False, out
+
+
+@pytest.mark.parametrize("reply", ["silent", "refused"])
+def test_an_unanswered_control_keeps_the_orphaned_lock_and_says_retry_with_no_owner_step(env, monkeypatch, reply):
     monkeypatch.setattr(orphan, "_CALL_TIMEOUT_S", 0.05)
     flow = _flow(env)
     flow.fill()
     _restart(env, flow)
-    flow.ctl.task_match, flow.ctl.silent = True, {orphan.OWNER_METHOD}
-    out = flow.act()
-    assert out["error_type"] == orphan.UNANSWERED and "Retry" in out["error"] and "owner" not in out["error"], out
-    assert flow.ctl.closes() == [] and flow.ctl.lock == {"TAB"} and len(_files()) == 1
-    flow.ctl.silent = set()
+    flow.ctl.own = True
+    if reply == "silent":
+        flow.ctl.silent = {orphan.OWNER_METHOD}
+        out = flow.act()
+        assert out["error_type"] == orphan.UNANSWERED and "Retry" in out["error"] and "owner" not in out["error"], out
+    else:  # an older control: the record cannot be read, so the owner is asked (fail closed), nothing is closed
+        flow.ctl.refuse = {orphan.OWNER_METHOD}
+        out = flow.act()
+        assert out["error_type"] == orphan.ORPHANED and out["error"] == orphan._OLD_TEXT, out
+    assert flow.ctl.closes() == [] and flow.ctl.lock == {"TAB"}
+    flow.ctl.silent = flow.ctl.refuse = set()
     assert flow.act()["error_type"] == orphan.CLOSED
 
 
-def test_a_live_native_connection_is_never_closed(env, home):
+def test_an_older_control_or_an_unreadable_record_asks_on_a_card_fill_too(env):
+    """No record (an older control refuses the method, or a reply Hermes cannot read): the card fill does not go on
+    as before, it asks the owner; and an older control's refusal of the claim's notes refuses the fill."""
+    flow = _flow(env)
+    flow.ctl.refuse = {orphan.OWNER_METHOD}
+    out, card = flow.card_fill()
+    assert out["error_type"] == orphan.ORPHANED and card is None, out
+    for record in ({"locked": False}, {**flow.ctl.owner(), "task_match": False}, {**flow.ctl.owner(), "presses": -1}):
+        assert orphan.parse(record) is None, record
+
+
+def test_a_live_native_connection_is_never_closed(env):
     """Another task's payment still running (its native socket open): its lock is not orphaned."""
     first = _flow(env)
     first.fill()
@@ -249,44 +217,42 @@ def test_a_live_native_connection_is_never_closed(env, home):
 
 
 @pytest.mark.parametrize("same_task", [True, False])
-def test_after_control_closed_a_lock_with_a_pay_press_every_tasks_card_names_it_until_his_tap(env, home, same_task):
-    """The reviewer probes: Sera pressed Pay, Hermes restarted and control closed the orphaned lock itself (its clear
-    after the payment hold, an operator, the board). The file never blocks the slot: every task's next card, the same
-    task's and another's alike, names the press and asks him to confirm he has not already paid; a card he declines
-    leaves it for the next one; only his tap on such a card ends it."""
+def test_after_control_closed_a_lock_with_a_press_every_tasks_card_names_it_until_his_tap(env, same_task):
+    """Sera pressed Pay, Hermes restarted and control closed the orphaned lock itself (its clear after the payment
+    hold, an operator, the board). The row never blocks the slot: every task's next card names the press and asks him
+    to confirm he has not already paid; a card he declines leaves it for the next one; only his tap on such a card
+    answers it."""
     first = _pressed(env)
     _restart(env, first)
     first.ctl.close_owning()
-    flow = first if same_task else _flow(env, first.ctl)
-    for caller, answer in ((flow, "decline"), (_flow(env, first.ctl), "decline"), (flow, "accept")):
+    for caller, answer in ((first if same_task else _flow(env, first.ctl), "decline"), (_flow(env, first.ctl),
+                                                                                         "decline"),
+                           (first if same_task else _flow(env, first.ctl), "accept")):
+        caller.ctl.own = caller.task == first.task
         out, card = caller.card_fill(answer=answer)
         pressed = rt.PRESSED % "1 time" if caller.task == first.task else OTHERS_PRESS
         assert pressed in card and prompt.RETURNED_CONFIRMS in card, card
         assert out["success"] is (answer == "accept"), out
-        if answer == "decline":
-            assert [(f["task"], f["pay_presses"]) for f in _files()] == [(first.task, 1)], "it stays until his tap"
-    assert [(f["task"], f["pay_presses"]) for f in _files()] == [(flow.task, 0)], "his tap answered it"
+        assert len(caller.ctl.ended) == (answer == "decline"), "it stays until his tap"
 
 
-def test_his_tap_answers_only_the_files_its_card_named(env, home):
-    """A claim written after the card was built (another process's payment on the slot, here one with a Pay press) is
-    not on the card he tapped: his tap leaves it (still asking, so the slot's next
-    card names it); the file the card named is gone."""
-    from tools import browser_payment_claims as claims
-
+def test_his_tap_answers_only_the_rows_its_card_named(env):
+    """A lock that ended after the card was built (another payment on the slot, with a press) is not on the card he
+    tapped: his tap leaves its row (still asking, so the slot's next card names it); the row the card named is
+    answered."""
     first = _pressed(env)
     _restart(env, first)
     first.ctl.close_owning()
+    (named,) = first.ctl.ended
+    late = {**named, "claimed_at": named["claimed_at"] + 5, "presses": 2}
     other = _flow(env, first.ctl)
     _freed(other)
-    late = "s1.1.1.json"
-    out, card = other.card_fill(during=lambda _i: claims.update(hermes_home_key(), late, "t-late", ["TAB-late"], True,
-                                                                presses=2))
+    out, card = other.card_fill(during=lambda _i: first.ctl.ended.append(late))
     assert out["success"] is True and OTHERS_PRESS in card and "2 times" not in card, (out, card)
-    assert sorted((f["task"], f["pay_presses"]) for f in _files()) == [("t-late", 2), (other.task, 0)]
+    assert first.ctl.ended == [late] and _answers(first.ctl) == [named["claimed_at"]]
 
 
-def test_a_clean_lock_control_closed_goes_and_the_fill_goes_on(env, home):
+def test_a_clean_lock_control_closed_is_answered_and_the_fill_goes_on(env):
     first = _flow(env)
     first.fill()
     _restart(env, first)
@@ -294,13 +260,13 @@ def test_a_clean_lock_control_closed_goes_and_the_fill_goes_on(env, home):
     other = _flow(env, first.ctl)
     out, card = other.card_fill()
     assert out["success"] is True and "came back" not in card and "earlier payment" not in card, (out, card)
-    assert [f["task"] for f in _files()] == [other.task]
+    assert first.ctl.ended == []
 
 
-def test_when_the_owner_says_it_went_through_nothing_is_bought_and_the_next_unrelated_card_names_it(env, home):
-    """D-0984 a: after either answer Sera calls payment_close; when it went through she buys nothing again. The file
+def test_when_the_owner_says_it_went_through_nothing_is_bought_and_the_next_unrelated_card_names_it(env):
+    """D-0984 a: after either answer Sera calls payment_close; when it went through she buys nothing again. The row
     stays, so the slot's next unrelated purchase goes on and its card names the earlier payment (another task's) and
-    asks him to confirm he has not already paid; his tap on it removes the file."""
+    asks him to confirm he has not already paid; his tap on it answers the row."""
     first = _pressed(env)
     _restart(env, first)
     other = _flow(env, first.ctl)
@@ -313,42 +279,23 @@ def test_when_the_owner_says_it_went_through_nothing_is_bought_and_the_next_unre
         vault_tool.BROWSER_VAULT_SCHEMA["description"].split())
     closed = other.close()
     assert closed["success"] is True and closed["closed_tabs"] == 1 and closed["note"] == orphan._ANSWERED_NOTE
-    assert other.ctl.lock == set()
+    assert other.ctl.lock == set() and len(other.ctl.ended) == 1
     rt._reopen(other)
     later = _flow(env, first.ctl)  # another purchase on this browser, days later
     out, card = later.card_fill()
     assert out["success"] is True and OTHER_TASK in card and OTHERS_PRESS in card, (out, card)
     assert prompt.RETURNED_CONFIRMS in card and "came back" not in card, card
-    assert [f["task"] for f in _files()] == [later.task], "his tap answered the earlier payment"
+    assert later.ctl.ended == [], "his tap answered the earlier payment"
 
 
-def test_after_the_owners_take_and_a_restart_the_lock_asks_and_the_next_card_says_he_had_it(env, home):
-    """Finding 3: the owner took the tab (the lease ended while the lock held) and Hermes restarted before the
-    take back. The claim's file says the owner had the tab: the orphaned lock asks him, and after payment_close the
-    next card says the payment came back and that his Approve confirms he has not already paid."""
-    flow = _flow(env)
-    flow.fill()
-    flow.take()
-    _forget(env)  # the restart: the parked record and its ticket are gone
-    flow.give_back()
-    flow.ctl.task_match = True
-    out = flow.act()
-    assert out["error_type"] == orphan.ORPHANED and flow.ctl.closes() == [], out
-    assert flow.close()["note"] == orphan._ANSWERED_NOTE
-    rt._reopen(flow)
-    out, card = flow.card_fill()
-    assert out["success"] is True and "came back to Sera" in card and prompt.RETURNED_CONFIRMS in card, card
-    assert [f["owner_had"] for f in _files()] == [False]
-
-
-def test_a_close_whose_release_comes_after_the_wait_keeps_the_file_and_never_asks(env, home, monkeypatch):
-    """Finding 4: control's watcher releases later than the bounded wait. The clean file stays, so a call in between
-    is never an owner question (it says retry), and once released the fill goes on with an ordinary card."""
+def test_a_close_whose_release_comes_after_the_wait_never_asks(env, monkeypatch):
+    """Control's watcher releases later than the bounded wait: a call in between is never an owner question (it says
+    retry), and once released the row (it asks nothing) is answered and the fill goes on with an ordinary card."""
     monkeypatch.setattr(orphan, "_RELEASE_WAIT_S", 0.0)
     flow = _flow(env)
     flow.fill()
     _restart(env, flow)
-    flow.ctl.task_match, flow.ctl.slow = True, True
+    flow.ctl.own, flow.ctl.slow = True, True
     assert flow.act()["error_type"] == orphan.CLOSED and flow.ctl.lock == {"TAB"}
     out = flow.act()
     assert out["error_type"] == orphan.UNANSWERED and "owner" not in out["error"], out
@@ -356,44 +303,40 @@ def test_a_close_whose_release_comes_after_the_wait_keeps_the_file_and_never_ask
     _freed(flow)
     out, card = flow.card_fill()
     assert out["success"] is True and "came back" not in card and "earlier payment" not in card, (out, card)
-    assert [f["pay_presses"] for f in _files()] == [0]
+    assert flow.ctl.ended == []
 
 
-def test_one_task_on_two_slots_keeps_a_file_for_each(env, home):
-    """Finding 2: the same task's lock on a second browser never replaces the first one's record: the first slot's
-    later card (another task's) still names the press."""
+def test_one_task_on_two_slots_and_a_restart_mid_claim_lose_no_press(env, monkeypatch):
+    """The same task pressed Pay on one browser, Hermes restarted, and the task (the session's id stays) went on on a
+    second browser, where Hermes restarted again mid-claim (control recorded the claim, its reply never came back).
+    Each browser's record is its own, keyed by its lock: the first still asks (its press is not lost), the second's
+    lock (nothing pressed in it) closes with no owner step."""
     first = _pressed(env)
     _restart(env, first)
-    first.ctl.close_owning()
-    env.slot = "s2"
-    second = _flow(env)
-    second.task = first.task  # the same task, on another browser
-    second.fill()
-    env.slot = "s1"
-    other = _flow(env, first.ctl)
-    out, card = other.card_fill()
-    assert out["success"] is True and OTHERS_PRESS in card, (out, card)
-    assert [f["task"] for f in _files("s2")] == [first.task]
+    second = _flow(env)  # another browser: its own control
+    second.task = first.task
+    monkeypatch.setattr(surface, "_CLAIM_TIMEOUT_S", 0.1)
+    second.ctl.silent = {surface.CLAIM_METHOD}
+    real = second.ctl.handle
+
+    def claimed_then_silent(ws, msg):  # control records the claim; its reply is lost with the process
+        if msg.get("method") == surface.CLAIM_METHOD:
+            second.ctl.answer(ws, msg["method"], msg.get("params") or {}, None)
+        return real(ws, msg)
+
+    second.ctl.handle = claimed_then_silent
+    assert surface.claim_payment_surface(second.sup(), rt.INSPECTED)["error_type"] == surface.UNAVAILABLE
+    _restart(env, second)
+    second.ctl.silent, second.ctl.own = set(), True
+    assert second.act()["error_type"] == orphan.CLOSED and second.ctl.ended == []
+    bs.SUPERVISOR_REGISTRY.stop(first.task)
+    env.ctl, first.ctl.own = first.ctl, True  # the task is back on the first browser
+    assert first.act()["error_type"] == orphan.ORPHANED and first.ctl.facts["presses"] == 1
 
 
-def test_another_slots_file_never_reaches_this_slot(env, home):
-    first = _pressed(env)
-    _restart(env, first)
-    env.slot = "s2"
-    flow = _flow(env)
-    out, card = flow.card_fill()
-    assert out["success"] is True and "earlier payment" not in card and "came back" not in card, (out, card)
-    assert [c for c in flow.ctl.calls if c[1] == orphan.OWNER_METHOD] == []
-
-
-@pytest.mark.parametrize("same_task", [True, False])
-@pytest.mark.parametrize("via", ["call", "payment_close"])
-def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_fill_again(env, home, monkeypatch,
-                                                                                         same_task, via):
-    """The confirmation was read (the file says settled) but no new tab could be opened, so the payment tab stayed
-    open and locked, and Hermes restarted before payment_close. The lock closes with no owner step, and the answer says
-    the purchase is done: never "nothing was pressed, fill again" (a second purchase), for the same task or another,
-    on a payment call or on payment_close."""
+def _settled(env, monkeypatch):
+    """The confirmation was read (control's record says settled) but no new tab could be opened, so the payment tab
+    stayed open and locked, and Hermes restarted before payment_close."""
     flow = _flow(env)
     flow.fill()
     flow.ctl.page.after = dict(rt.PAID)
@@ -405,13 +348,24 @@ def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_f
     monkeypatch.setattr(done, "_open_tab", no_tab)
     out = json.loads(vault_tool._payment_done_action(flow.task, ""))
     assert out["success"] is True and out["note"] == done._NO_NEW_TAB and flow.ctl.lock == {"TAB"}, out
+    assert flow.ctl.facts["settled"] is True and flow.ctl.facts["ordered"] is True
     _restart(env, flow)
+    return flow
+
+
+@pytest.mark.parametrize("same_task", [True, False])
+@pytest.mark.parametrize("via", ["call", "payment_close"])
+def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_fill_again(env, monkeypatch,
+                                                                                         same_task, via):
+    """The lock closes with no owner step, and the answer says the purchase is done: never "nothing was pressed, fill
+    again" (a second purchase), for the same task or another, on a payment call or on payment_close."""
+    flow = _settled(env, monkeypatch)
     caller = flow if same_task else _flow(env, flow.ctl)
-    caller.ctl.task_match = same_task
+    caller.ctl.own = same_task
     if via == "call":
         out = caller.act()
-        want = orphan._SETTLED_TEXT if same_task else orphan._SETTLED_OTHER_TEXT
-        assert out["error_type"] == orphan.SETTLED and out["error"] == want, out
+        want = orphan._SETTLED if same_task else orphan._SETTLED_OTHER
+        assert out["error_type"] == orphan.SETTLED and out["error"] == want + orphan._RETRY_NOW, out
         text = out["error"]
     else:
         out = caller.close()
@@ -424,66 +378,50 @@ def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_f
         assert "another of Sera's sessions" in text and "that purchase is done" in text, text
         assert "If the owner's request may be that same purchase" in text and "do not buy it again" in text, text
         assert "ask him before any new purchase" in text and "retry the call you wanted" in text, text
-        assert "not the purchase you are working on" not in text and "nothing of yours was bought" not in text, text
     assert "Nothing was pressed" not in text and "nothing was pressed" not in text and "fill" not in text, text
     assert len(caller.ctl.closes()) == 1 and caller.ctl.lock == set() and caller.ctl.adoptions() == []
-    assert _files()[0]["settled"] is True and _files()[0]["ordered"] is True
+    assert caller.ctl.ended == [], "answered once it was said"
 
 
-def test_a_settled_orphaned_lock_whose_release_comes_later_still_says_it_is_done(env, home, monkeypatch):
-    """The close went out but control's watcher has not released yet: the answer keeps the settled outcome and adds
-    the retry, never the clean-lock text."""
-    monkeypatch.setattr(orphan, "_RELEASE_WAIT_S", 0.0)
-    flow = _flow(env)
-    flow.fill()
-    flow.ctl.page.after = dict(rt.PAID)
-    assert flow.press("JETZT KAUFEN")["payment_detected"] is True
+def test_a_lost_close_reply_on_a_settled_lock_still_says_the_purchase_is_done_on_the_retry(env, monkeypatch):
+    """Control closed the tabs but its reply never came back (nothing answered, the row survives in control): the
+    call says retry, and the retry, on the slot control released meanwhile, still says that purchase is done."""
+    monkeypatch.setattr(orphan, "_CALL_TIMEOUT_S", 0.05)
+    flow = _settled(env, monkeypatch)
+    flow.ctl.own = True
+    real = flow.ctl.handle
 
-    async def no_tab(*_a, **_k):
-        raise ConnectionError("the new tab could not be opened")
+    def closed_reply_lost(ws, msg):
+        out = real(ws, msg)
+        return None if msg.get("method") == orphan.CLOSE_METHOD else out
 
-    monkeypatch.setattr(done, "_open_tab", no_tab)
-    json.loads(vault_tool._payment_done_action(flow.task, ""))
-    _restart(env, flow)
-    flow.ctl.task_match, flow.ctl.slow = True, True
+    flow.ctl.handle = closed_reply_lost
     out = flow.act()
-    assert out["error_type"] == orphan.SETTLED and out["error"] == orphan._SETTLED_CLOSING_TEXT, out
+    assert out["error_type"] == orphan.UNANSWERED and flow.ctl.lock == set() and len(flow.ctl.ended) == 1, out
+    flow.ctl.handle = real
+    monkeypatch.setattr(orphan, "_CALL_TIMEOUT_S", 5.0)
+    _freed(flow)  # "retry in a moment": the browser is attached again
+    out = flow.act()
+    assert out["error_type"] == orphan.SETTLED and out["error"] == orphan._SETTLED + orphan._RETRY_NOW, out
+    assert flow.ctl.ended == []
+
+
+def test_a_settled_orphaned_lock_whose_release_comes_later_still_says_it_is_done(env, monkeypatch):
+    """The close went out but control's watcher has not released yet: the answer keeps the settled outcome and adds
+    the retry, never the clean-lock text; the row stays for the retry."""
+    monkeypatch.setattr(orphan, "_RELEASE_WAIT_S", 0.0)
+    flow = _settled(env, monkeypatch)
+    flow.ctl.own, flow.ctl.slow = True, True
+    out = flow.act()
+    assert out["error_type"] == orphan.SETTLED and out["error"] == orphan._SETTLED + orphan._RETRY_SOON, out
     assert "retry" in out["error"] and "fill" not in out["error"]
-
-
-def test_a_lock_this_process_closed_goes_once_a_call_sees_the_slot_unlocked(env, home):
-    flow = _flow(env)
-    flow.fill()
-    assert flow.close()["lock_released"] is True
-    flow.act()
-    assert _files() == []
-
-
-def test_a_file_that_cannot_be_written_refuses_pay_on_an_ordinary_lock_and_says_to_tell_the_owner(env, home):
-    """Every lock's Pay press is in its claim's file before it goes out (after a restart an orphan of the lock is
-    decided by it), so a disk that cannot take the write refuses Pay (fail closed): nothing is pressed, and Sera is
-    told to tell the owner Hermes cannot record Pay presses and to press nothing."""
-    from tools import browser_payment_claims as claims
-
-    flow = _flow(env)
-    flow.fill()
-    before = len(flow.presses())
-
-    def full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    env.monkeypatch.setattr(claims.tempfile, "mkstemp", full)
-    out = flow.press("JETZT KAUFEN")
-    assert len(flow.presses()) == before and out["error_type"] == ret.PRESS_UNRECORDED, out
-    assert "tell the owner Hermes cannot record Pay presses (its disk may be full) and press nothing" in out["error"]
 
 
 @pytest.mark.parametrize("race", [rt.test_concurrent_get_or_start_loser_park_is_adopted_on_next_payment_action,
                                   rt.test_park_after_registry_stop_is_adopted_on_next_payment_action])
-def test_a_record_on_its_way_to_the_tasks_next_supervisor_is_adopted_never_closed(env, home, monkeypatch, race):
+def test_a_record_on_its_way_to_the_tasks_next_supervisor_is_adopted_never_closed(env, monkeypatch, race):
     """While the owner's Return hands the lock to the task's next supervisor (its native socket already
     gone, the record not yet parked or parked and not yet taken back), the lock looks orphaned to control; the record
     is adopted with its ticket, never closed."""
-    monkeypatch.setattr(rt, "Control", Control)
     race(env, monkeypatch)
     assert env.ctl.closes() == []

@@ -1020,7 +1020,7 @@
     "methods": {
       "Hermes.claimPaymentSurface": {
         "params": "tabs [targetId, 1..8]: the top-level page targets holding the card documents (each must be a live page target); notes (optional, only the value true: this runtime sends Hermes.notePayment {kind: press} before every press; without it the lock's presses are unknown for the rest of the lock); no other key",
-        "result": "claimed=true, locked=true, tabs (the slot's whole owning set: each claimed page target and, when Chrome lists tab-type targets, the tab target holding it), claimed_at (the lock's key: the same float on every claim of one lock)",
+        "result": "claimed=true, locked=true, tabs (the slot's whole owning set: each claimed page target and, when Chrome lists tab-type targets, the tab target holding it), claimed_at (the lock's key: the same float on every claim of one lock; only to a claim that sent notes true, so a runtime without notes gets exactly claimed, locked, tabs)",
         "errors": [
           "payment_surface_unavailable"
         ],
@@ -1054,8 +1054,8 @@
         "rules": "answered only to the slot's native connection while the slot is locked; the ticket lives in control's memory only (never stored, logged or shown on any route) and ends with the lock (release, temporary-profile wipe, human clear) and with a control restart; additive: a runtime that does not ask it keeps today's behaviour"
       },
       "Hermes.adoptPaymentSurface": {
-        "params": "ticket (the string Hermes.paymentSurfaceTicket returned); no other key",
-        "result": "adopted=true, locked=true, tabs (the slot's whole owning set, as in the claim reply), claimed_at (the lock's key, unchanged)",
+        "params": "ticket (the string Hermes.paymentSurfaceTicket returned), notes (optional, only true: the runtime notes its presses and reads claimed_at); no other key",
+        "result": "adopted=true, locked=true, tabs (the slot's whole owning set, as in the claim reply), claimed_at (the lock's key, unchanged; only to an adoption that sent notes true)",
         "errors": [
           "payment_surface_unavailable"
         ],
