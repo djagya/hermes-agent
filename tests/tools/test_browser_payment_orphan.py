@@ -271,6 +271,22 @@ def test_an_unanswered_control_keeps_the_orphaned_lock_and_says_retry_with_no_ow
     assert flow.act()["error_type"] == orphan.CLOSED
 
 
+def test_an_unreadable_owner_record_on_an_unlocked_slot_stops_the_card_fill_and_no_other_action(env, monkeypatch):
+    """Final review 3 (Opus-b): control proves the slot unlocked and this process holds no lock record. A payment
+    call that is no fill goes on as it would without a payment (here: no payment is open) even when the owner record
+    cannot be read; the card fill stays fail closed (no card without a readable record: retry, no owner step)."""
+    monkeypatch.setattr(orphan, "_CALL_TIMEOUT_S", 0.05)
+    flow = _flow(env)
+    flow.ctl.silent = {orphan.OWNER_METHOD}
+    out = flow.act()
+    assert out["error_type"] == "payment_surface_none", out
+    out, card = flow.card_fill()
+    assert out["error_type"] == orphan.UNANSWERED and card is None, out
+    assert flow.ctl.closes() == [] and _answers(flow.ctl) == []
+    flow.ctl.silent = set()
+    assert flow.act()["error_type"] == "payment_surface_none"
+
+
 def test_an_older_control_or_an_unreadable_record_asks_on_a_card_fill_too(env):
     """No record (an older control refuses the method, or a reply Hermes cannot read): the card fill does not go on
     as before, it asks the owner; and an older control's refusal of the claim's notes refuses the fill."""

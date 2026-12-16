@@ -568,8 +568,8 @@ def native_lost_refusal(supervisor: Any) -> Optional[dict]:
     from tools import browser_payment_orphan as orphan
 
     met = orphan.meet(supervisor)
-    if met is not None:
-        return met
+    if met is not None and not (state == "unlocked" and met["error_type"] == orphan.UNANSWERED):
+        return met  # a proven-unlocked slot whose record is unread goes on as without a payment (a fill reads it itself)
     if state == "unlocked":
         return None
     with _LOCK:
