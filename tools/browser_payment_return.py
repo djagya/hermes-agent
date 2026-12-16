@@ -46,7 +46,8 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   order went through, and she buys again only on a new checkout after he says it did not). That the payment came
   back, Sera's Pay presses and a detected order belong to the task (``_RETURNED``): that card says them.
 - **Restart**. ``_RETURNED`` is memory only. What outlasts a restart is browser control's record of every lock
-  (``browser_payment_orphan``): each press is noted there before it goes out (:func:`before_press`), a detected
+  (``browser_payment_orphan``): each press, and the accept of a shop's own confirm dialog, is noted there before it goes out
+  (:func:`before_press`, :func:`before_accept`), a detected
   order and the confirmation (:func:`settle`) too, and control itself records that the owner had the slot. A lock
   whose Hermes connection is gone is decided by that record, and once such a lock ended and asks, the slot's next
   card names it (:func:`observe`) until his tap on that card (:func:`answered`).
@@ -308,6 +309,21 @@ async def before_press(sup: Any, gen: Any) -> Optional[dict]:
     if not await record.note(sup, gen.claimed_at, "press"):
         return surface._refusal(PRESS_UNRECORDED, _PRESS_UNRECORDED_TEXT)
     return None
+
+
+def before_accept(sup: Any) -> Optional[dict]:
+    """Accepting a shop's own confirm dialog on the payment tab (tool thread) may place the order, so it is noted in
+    control's record like a press (:func:`before_press`) and goes out only on control's confirmation: a crash after
+    the accept never reads as "nothing was pressed". None when noted, or when this process holds no lock record."""
+    with surface._LOCK:
+        gen = surface._GENS.get(sup) if sup in surface._HELD else None
+    if gen is None:
+        return None
+    try:
+        return surface._wait(before_press(sup, gen), sup._loop, timeout=record._NOTE_TIMEOUT_S + 2)
+    except Exception as exc:  # health: allow BLE001 -- not recorded: the dialog stays unanswered
+        logger.warning("payment lock dialog accept not noted (%s)", type(exc).__name__)
+        return surface._refusal(PRESS_UNRECORDED, _PRESS_UNRECORDED_TEXT)
 
 
 def resume(sup: Any, rec: Any) -> None:

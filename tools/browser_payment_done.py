@@ -988,13 +988,15 @@ def payment_dialog(supervisor: Any, dialog_id: Any, accept: Any) -> dict:
         return _refusal("payment_dialog_not_payment_tab", _DIALOG_NOT_PAYMENT_TAB)
     if accept and not on_shop:
         return _refusal("payment_dialog_not_shop_page", _DIALOG_NOT_SHOP)
-    from tools.browser_payment_return import report
+    from tools.browser_payment_return import before_accept, report
 
     # D-0878, D-2156 b: a shop's confirm may place the order: after a return, first a fresh approval that covers Pay
     # (``next``: none yet, or a fill-only one)
     if accept and (nxt := report(supervisor).get("next")):
         return _refusal("payment_dialog_returned", "Nothing was done (it may place the order); dismiss it (accept "
                                                    "false). " + nxt)
+    if accept and (refused := before_accept(supervisor)):  # control records the accept like a press, first
+        return refused
     try:
         out = supervisor.respond_to_dialog("accept" if accept else "dismiss", dialog_id=dialog.id)
     except Exception as exc:  # health: allow BLE001 -- CDP text can quote the page; fixed type only

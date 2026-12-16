@@ -168,6 +168,39 @@ def test_any_press_before_a_restart_asks_the_owner_never_nothing_was_pressed(env
     assert flow.ctl.ended == [] and _answers(flow.ctl) == [row["claimed_at"]], "his tap answered it"
 
 
+def test_accepting_a_shops_confirm_is_noted_first_so_a_restart_after_it_asks_the_owner(env):
+    """Final review 3 (Codex): the shop's own "Place order?" confirm may place the order. Its accept is noted in
+    control's record like a press before it goes out, so Hermes restarting right after it never leaves "no press":
+    the next call asks the owner and closes nothing. Dismissing places nothing and notes nothing."""
+    flow = _flow(env)
+    flow.fill()
+    assert rt._answer(flow, rt._confirm(flow), False)["answered"] == "dismiss" and flow.ctl.facts["presses"] == 0
+    assert rt._answer(flow, rt._confirm(flow), True)["answered"] == "accept"
+    assert rt._answered(flow) == [{"accept": False}, {"accept": True}] and flow.ctl.facts["presses"] == 1
+    notes = [c[2] for c in flow.ctl.calls if c[1] == orphan.NOTE_METHOD]
+    assert notes == [{"kind": "press", "claimed_at": flow.ctl.claimed_at}], notes
+    _restart(env, flow)
+    flow.ctl.own = True
+    out = flow.act()
+    assert out["error_type"] == orphan.ORPHANED and "ask the owner" in out["error"], out
+    assert "othing was pressed" not in out["error"] and flow.ctl.closes() == [] and flow.ctl.lock == {"TAB"}
+
+
+@pytest.mark.parametrize("control", ["refuse", "silent"])  # control's fake: an older control / no answer
+def test_a_confirm_is_not_accepted_when_control_does_not_confirm_its_note(env, monkeypatch, control):
+    """No acknowledgement, no accept: refused like an unrecorded press, the dialog stays pending (it can still be
+    dismissed), and control's record shows no press."""
+    monkeypatch.setattr(orphan, "_NOTE_TIMEOUT_S", 0.2)
+    flow = _flow(env)
+    flow.fill()
+    dialog_id = rt._confirm(flow)
+    setattr(flow.ctl, control, {orphan.NOTE_METHOD})
+    out = rt._answer(flow, dialog_id, True)
+    assert out.get("error_type") == ret.PRESS_UNRECORDED, out
+    assert rt._answered(flow) == [] and flow.ctl.facts["presses"] == 0
+    assert rt._answer(flow, dialog_id, False)["answered"] == "dismiss"
+
+
 def test_a_press_on_the_wire_when_hermes_died_still_asks_the_owner(env, monkeypatch):
     """Control recorded the press before it went out; the process ended before it was booked."""
     flow = _flow(env)
