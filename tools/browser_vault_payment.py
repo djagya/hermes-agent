@@ -1211,7 +1211,13 @@ def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple
     (discovery's, or D-0961's press-only card when there is no card form at all and the payment came back after a
     return: the reviewed pass found none and the discovery is off, found no unreviewed form, or found no card control
     at all). Raises the inspection's refusal otherwise; a coverage refusal in a lock that came back with the way on
-    as its text (``way_out``)."""
+    as its text (``way_out``). First, on a managed browser, a lock whose Hermes connection is gone is closed or asked
+    about (``browser_payment_orphan.meet``: its result dict)."""
+    from tools import browser_payment_orphan as orphan
+
+    met = orphan.meet(supervisor, fill=True) if vault._is_managed() else None
+    if met is not None:
+        return met
     try:
         return supervisor.inspect_payment(merchant_origin, bound_origins=bound, frame_origins=frame_origins,
                                           **witness), None
@@ -1351,12 +1357,6 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
         frame_origins = effective_frame_origins(meta.payment_frame_origins)
         stated = _stated_cart(cart) if cart is not None else None
         witness = {"cart": _cents(stated)} if stated is not None else {}
-        if vault._is_managed():  # a lock whose Hermes connection is gone is closed or asked about first
-            from tools import browser_payment_orphan as orphan
-
-            met = orphan.meet(supervisor, fill=True) if orphan.needed(supervisor) else None
-            if met is not None:
-                return json.dumps(met)
         at["step"] = "inspect"
         # policy: (enabled, generation, strict) captured for the discovery inspection (B6)
         found = _inspect(supervisor, vault, meta, stated, merchant_origin, bound, frame_origins, witness)

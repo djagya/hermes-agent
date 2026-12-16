@@ -74,6 +74,9 @@ RETURNED_LINES = {
 }
 # D-2320 c: the card of a new checkout (whatever the page read saw): the page Sera pressed Pay on was not read
 NEW_CHECKOUT_LINE = "This is a new checkout; Hermes did not see the page Sera pressed Pay on."
+# D-0984 a: the new checkout of a task that met another task's orphaned payment lock (Hermes lost its connection)
+OTHER_TASK_LINE = ("An earlier payment on this browser, by another of Sera's tasks, may have pressed Pay or placed an "
+                   "order (Hermes lost its connection to it): did that order go through?")
 RETURNED_CONFIRMS = "Approve confirms you have not already paid this purchase."
 RETURNED_NO_GO = (", and after a return your go in chat covers no press on this checkout (where the page shows no "
                   "total, Sera opens a new checkout, whose card you answer again)")  # D-2156 b, D-2320 c
@@ -214,6 +217,8 @@ class PaymentPromptFacts:
     # D-2320 c: a returned payment's new checkout (not the one taken back): the tap makes it an ordinary purchase, so
     # Pay on a fill-only card needs the owner's go in chat, as on any other.
     new_checkout: bool = False
+    # D-0984 a: that new checkout carries another task's orphaned lock, not a payment of this one that came back
+    other_task: bool = False
 
     def __post_init__(self):
         if not isinstance(self.ref, str) or not _REF_RE.fullmatch(self.ref):
@@ -253,6 +258,8 @@ class PaymentPromptFacts:
             raise FactsInvalid("a press-only card is for a returned payment whose page shows the stated total")
         if type(self.new_checkout) is not bool or self.new_checkout and not self.returned:
             raise FactsInvalid("a new checkout's card is for a returned payment")
+        if type(self.other_task) is not bool or self.other_task and not self.new_checkout:
+            raise FactsInvalid("another task's earlier payment is named on a new checkout's card only")
 
     def to_dict(self) -> dict:
         return {
@@ -270,6 +277,7 @@ class PaymentPromptFacts:
             "pay_presses": self.pay_presses,
             "press_only": self.press_only,
             "new_checkout": self.new_checkout,
+            "other_task": self.other_task,
         }
 
     @classmethod
@@ -278,7 +286,8 @@ class PaymentPromptFacts:
             raise FactsInvalid("payment facts must be a mapping")
         expected = {"ref", "card_label", "merchant_origin", "receiving", "expires_in_s", "cart", "page_match",
                     "unreviewed", "pay_once_on"}
-        if set(data) - {"supplied_fields", "returned", "pay_presses", "press_only", "new_checkout"} != expected:
+        if set(data) - {"supplied_fields", "returned", "pay_presses", "press_only", "new_checkout",
+                        "other_task"} != expected:
             raise FactsInvalid("payment facts have missing or unknown keys")
         return cls(**{**data, "receiving": tuple(data["receiving"] or ()),
                       "supplied_fields": tuple(data.get("supplied_fields") or ())})
@@ -423,7 +432,8 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
                   "fields go. Check every origin below.", ""]
     lines += [bold(esc(scope_line(facts))), ""]
     if facts.returned:
-        lines += ["This payment came back to Sera (you returned its tab, or her browser connection was replaced). "
+        lines += [(bold(OTHER_TASK_LINE) if facts.other_task else "This payment came back to Sera (you returned its "
+                   "tab, or her browser connection was replaced).") + " "
                   + (bold(NEW_CHECKOUT_LINE) + " " if facts.new_checkout else "")
                   + bold(RETURNED_LINES[facts.returned])
                   + ("" if facts.returned == "ordered" else
@@ -432,7 +442,8 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
         if n != 0:  # Sera's own presses before: the owner's "not already paid" does not cover them
             who = ("Hermes does not know whether Sera already pressed Pay" if n is None else
                    f"Sera already pressed Pay {n} time{'s' if n != 1 else ''}")
-            lines += [bold(who + " in this payment; check your e-mail or bank before you approve."), ""]
+            lines += [bold(who + (" in that earlier payment" if facts.other_task else " in this payment")
+                           + "; check your e-mail or bank before you approve."), ""]
     if not facts.press_only:
         lines += [f"Card: {bold(esc(facts.card_label))}"]
     lines += [f"Merchant (top-level page): {code(facts.merchant_origin)}"]
@@ -573,10 +584,10 @@ def _page_check(inspected) -> PageMatch:
 
 def facts_for_inspection(inspected, *, card_label: str, cart: Optional[StatedCart] = None,
                          supplied: tuple = (), returned: str = "", pay_presses: Optional[int] = 0,
-                         new_checkout: bool = False) -> PaymentPromptFacts:
+                         new_checkout: bool = False, other_task: bool = False) -> PaymentPromptFacts:
     """Facts for a fill: the inspected documents' origins and fields. dlz (Track B): with ``cart`` (Sera's stated
     cart), the page check the inspection pinned (``inspected.page_match``: state and where it looked) goes with it;
-    without one the card says no cart was stated. ``returned``, ``pay_presses``, ``new_checkout``:
+    without one the card says no cart was stated. ``returned``, ``pay_presses``, ``new_checkout``, ``other_task``:
     ``PaymentPromptFacts``'."""
     from agent.vault_payment_policy import provider_for_origin
 
@@ -595,4 +606,4 @@ def facts_for_inspection(inspected, *, card_label: str, cart: Optional[StatedCar
         cart=cart,
         page_match=_page_check(inspected) if cart is not None else PageMatch(),
         unreviewed=any(r.status == "UNREVIEWED" for r in receiving), supplied_fields=tuple(supplied),
-        returned=returned, pay_presses=pay_presses, new_checkout=new_checkout)
+        returned=returned, pay_presses=pay_presses, new_checkout=new_checkout, other_task=other_task)

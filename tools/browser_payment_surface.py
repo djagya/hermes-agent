@@ -561,7 +561,7 @@ def native_lost_refusal(supervisor: Any) -> Optional[dict]:
     state = lock_status(supervisor)
     from tools import browser_payment_orphan as orphan
 
-    met = orphan.meet(supervisor) if orphan.needed(supervisor) else None
+    met = orphan.meet(supervisor)
     if met is not None:
         return met
     if state == "unlocked":
@@ -1778,9 +1778,9 @@ class _LockGen:
     press may have landed in it), when control already reported the slot locked, or when control's lock already
     held other tabs. Read and written under ``_LOCK``."""
 
-    __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "owned",
-                 "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node", "pay_presses",
-                 "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
+    __slots__ = ("admitted", "approved", "carried", "known", "merchant", "native_lost", "ordered", "other_task",
+                 "owned", "paid", "paid_by", "pay_at", "pay_base", "pay_before", "pay_caption", "pay_node",
+                 "pay_presses", "pay_reserved", "pay_tabs", "pressed", "presses", "returned", "serial", "ticket", "ws")
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
@@ -1834,6 +1834,8 @@ class _LockGen:
         self.ticket: Optional[str] = None
         self.returned = False
         self.carried = False
+        # ``carried`` from another task's orphaned lock Sera asked the owner about (its card says so, not "came back")
+        self.other_task = False
         self.pay_presses = self.pay_before = 0
         self.ordered = False
 

@@ -112,7 +112,8 @@ RETURNED_NEXT = (
     "total it covers only the fill: payment_controls' next then says how to go on). If the page shows an order "
     "confirmation, call payment_done instead; a fill this page cannot take says how to go on.")
 RETURNED_NEW = (  # D-2320 c: a new checkout whose lock carries the earlier payment's return until his tap on its card
-    "This is a new checkout after an earlier payment of this task came back to Hermes. Until the owner approves this "
+    "This is a new checkout after an earlier payment came back to Hermes or lost its Hermes connection (this "
+    "task's, or another task's on this browser that the owner was asked about). Until the owner approves this "
     "checkout's own card no press goes out (owner_go does not count): fill the card with the current cart (on a page "
     "past the card step the same call asks him only to approve the Pay press). Its card says what the page shows and "
     "asks him to confirm he has not already paid; his Approve makes this an ordinary purchase (steps and Pay as on any "
@@ -299,12 +300,14 @@ def _store(home: str) -> Path:
     return Path(home) / "browser" / "payment-returned.json"
 
 
-def _facts(known: Any, pay_presses: Any, ordered: Any) -> Any:
-    """A stored carry as a record :func:`resume` and :func:`observe` read (its presses, an order detected)."""
-    if not (type(known) is bool and type(pay_presses) is int and pay_presses >= 0 and type(ordered) is bool):
+def _facts(known: Any, pay_presses: Any, ordered: Any, other_task: Any = False) -> Any:
+    """A stored carry as a record :func:`resume` and :func:`observe` read (its presses, an order detected, and
+    whether it came from another task's orphaned lock)."""
+    if not (type(known) is bool and type(pay_presses) is int and pay_presses >= 0 and type(ordered) is bool
+            and type(other_task) is bool):
         raise ValueError("not a stored carry")
     gen = surface._LockGen(known=known)
-    gen.returned, gen.pay_presses, gen.ordered = True, pay_presses, ordered
+    gen.returned, gen.pay_presses, gen.ordered, gen.other_task = True, pay_presses, ordered, other_task
     return gen
 
 
@@ -386,7 +389,9 @@ def _save(home: str) -> bool:
     _trim(carries)
     _trim(locks)
     stored = {"tasks": {task: {"known": gen.known, "pay_presses": gen.pay_presses + gen.pay_reserved,
-                               "ordered": bool(gen.ordered or gen.paid)} for task, gen in carries.items()},
+                               "ordered": bool(gen.ordered or gen.paid), **({"other_task": True} if gen.other_task
+                                                                           else {})}
+                        for task, gen in carries.items()},
               "locks": {task: {"tabs": sorted(gen.owned), "known": gen.known, "pay_presses": pending_pay(gen),
                                "ordered": bool(gen.ordered or gen.paid)} for task, gen in locks.items()}}
     if home in _UNREAD:
@@ -477,11 +482,12 @@ def before_press(sup: Any, gen: Any) -> Optional[dict]:
     return None
 
 
-def carry_asked(sup: Any, gen: Any) -> None:
+def carry_asked(sup: Any, gen: Any, other_task: bool) -> None:
     """Must hold ``surface._LOCK``. The owner is asked about an orphaned lock (``gen``: its stored
-    record; None: unknown). ``sup``'s task carries its facts as a returned payment (presses unknown when ``gen`` is
-    None), merged into a carry it already has (more, never fewer), so its next checkout's card names them and only
-    his tap on that card answers them."""
+    record; None: unknown; ``other_task``: control says another task claimed it). ``sup``'s task carries its facts as
+    a returned payment (presses unknown when ``gen`` is None), merged into a carry it already has (more, never fewer),
+    so its next checkout's card names them (as another task's earlier payment when all of them were) and only his
+    tap on that card answers them."""
     if getattr(sup, "task_id", None) is None:
         return
     known, presses, ordered = (False, 0, False) if gen is None else (gen.known, pending_pay(gen),
@@ -489,7 +495,8 @@ def carry_asked(sup: Any, gen: Any) -> None:
     old = _carry(sup)
     if old is not None:
         known, presses, ordered = known and old.known, max(presses, old.pay_presses), ordered or old.ordered
-    _tasks(sup.home)[sup.task_id] = _facts(known, presses, ordered)
+        other_task = other_task and old.other_task
+    _tasks(sup.home)[sup.task_id] = _facts(known, presses, ordered, other_task)
     _save(sup.home)
 
 
@@ -508,6 +515,7 @@ def resume(sup: Any, rec: Any) -> None:
             rec.known, rec.pay_presses = rec.known and old.known, rec.pay_presses + old.pay_presses
             rec.pay_before = old.pay_presses
         rec.ordered = rec.ordered or old.ordered or old.paid
+        rec.other_task = rec.carried and old.other_task
         _tasks(sup.home)[sup.task_id] = rec
     tracked = getattr(sup, "task_id", None) is not None and bool(rec.owned)
     if tracked:
@@ -546,7 +554,7 @@ def answered(sup: Any, new_checkout: bool) -> None:
         gen = _record(sup)
         if not (new_checkout and gen is not None and gen.carried):
             return
-        gen.returned = gen.carried = gen.ordered = False
+        gen.returned = gen.carried = gen.ordered = gen.other_task = False
         if _tasks(sup.home).get(sup.task_id) is gen:
             _end(sup)
     logger.info("payment lock record %d: the owner's tap on a new checkout's card answered the return", gen.serial)
@@ -648,7 +656,8 @@ def observe(sup: Any) -> dict:
     unread, once an order was detected in this payment (a fresh checkout would read as none).
     ``pay_presses``: Sera's Pay-like presses in this lock (None: unknown). ``new_checkout`` (D-2320 c): the fill is not
     on the lock taken back (none is held, or the held one only carries the return), so his tap on its card makes the
-    lock an ordinary one (:func:`answered`). For the card only."""
+    lock an ordinary one (:func:`answered`). ``other_task``: that new checkout carries another task's orphaned lock
+    (:func:`carry_asked`), not a payment of this task that came back. For the card only."""
     with surface._LOCK:
         gen = _record(sup)
         # a new checkout after payment_close (its page is not the one Sera pressed Pay on): the card says so
@@ -657,15 +666,16 @@ def observe(sup: Any) -> dict:
         if gen is None:
             return {}
         presses = gen.pay_presses if gen.known else None
+        other = fresh and gen.other_task
         if gen.paid or gen.ordered:
-            return {"returned": "ordered", "pay_presses": presses, "new_checkout": fresh}
+            return {"returned": "ordered", "pay_presses": presses, "new_checkout": fresh, "other_task": other}
     try:
         scan = surface._wait(_wording(sup), sup._loop, timeout=_OBSERVE_TIMEOUT_S)
     except Exception as exc:  # health: allow BLE001 -- unread: the card says it could not check (the type only)
         logger.info("payment return: page not read for the approval card (%s)", type(exc).__name__)
         scan = None
     state = "unread" if scan is None else "seen" if scan["order"] else "not_seen"
-    return {"returned": state, "pay_presses": presses, "new_checkout": fresh}
+    return {"returned": state, "pay_presses": presses, "new_checkout": fresh, "other_task": other}
 
 
 async def _press_page(sup: Any, cents: int, currency: str, merchant: str) -> Optional[tuple]:

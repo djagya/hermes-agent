@@ -15,7 +15,8 @@ Pay presses (written before every press) and a detected order. A lock is matched
 - **Otherwise** (a Pay press, a detected order, unknown presses, no stored lock or more than one): nothing is
   closed. Sera asks the owner whether the order went through; only after he says it did not does she call
   payment_close (which closes an orphaned lock the same way). The asking task carries the facts as a returned payment
-  (``carry_asked``), so its next checkout's card names them and only his tap answers them.
+  (``carry_asked``), so its next checkout's card names them (another task's: as an earlier payment on this browser
+  that may have pressed Pay, not as one that came back) and only his tap answers them.
 - **Closed by control** (the watcher after the payment hold, a Chrome restart, an operator, another task): the task's
   next fill or payment_done finds a ``payment-tabs-closed`` row in ``GET /v1/capture-guard`` that names its stored lock
   (one of its tabs among ``targets``, whatever ``closed`` says; several rows are one event): with an unanswered Pay
@@ -118,8 +119,10 @@ def needed(sup: Any) -> bool:
 
 
 def meet(sup: Any, *, fill: bool = False) -> Optional[dict]:
-    """The answer a payment call (``fill``: a card fill) gives instead of going on, or None to go on as before. See
-    the module docstring."""
+    """The answer a payment call (``fill``: a card fill) gives instead of going on, or None to go on as before
+    (also when :func:`needed` says control need not be asked). See the module docstring."""
+    if not needed(sup):
+        return None
     owner = _owner(sup)
     if owner == "old":
         return None
@@ -157,7 +160,7 @@ def _orphan(sup: Any, task_match: bool) -> dict:
     with surface._LOCK:
         found = _match(sup, tabs, task_match)
         if found is None or ret.asks(found[1]):
-            ret.carry_asked(sup, found[1] if found else None)
+            ret.carry_asked(sup, found[1] if found else None, not task_match)
             asked = True
         else:
             asked = False
@@ -213,7 +216,7 @@ def _closed_by_control(sup: Any, fill: bool) -> Optional[dict]:
     with surface._LOCK:
         ret.untrack(sup, sup.task_id, gen)
         if named and ret.asks(gen):
-            ret.carry_asked(sup, gen)
+            ret.carry_asked(sup, gen, False)
     if not named:
         return None  # it ended another way: as before
     logger.warning("payment lock of this task was closed by browser control (owner asked %s)", ret.asks(gen))
@@ -240,7 +243,7 @@ def close(sup: Any) -> Optional[dict]:
         found = _match(sup, tabs, owner[2])
         asked = found is None or ret.asks(found[1])
         if asked:
-            ret.carry_asked(sup, found[1] if found else None)
+            ret.carry_asked(sup, found[1] if found else None, not owner[2])
     closed, released = _close(sup, *(found or (None, None)))
     if not closed:
         return {**surface._refusal(UNANSWERED, _UNANSWERED_TEXT), "closed_tabs": 0, "lock_released": False}

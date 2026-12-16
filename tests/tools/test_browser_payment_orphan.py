@@ -168,7 +168,30 @@ def test_an_orphaned_lock_with_a_pay_press_asks_the_owner_and_is_closed_only_by_
     assert closed["note"] == ret.RETURNED_CLOSED_ASKED and len(flow.ctl.closes()) == 1
     rt._reopen(flow)
     out, card = flow.card_fill()
-    assert out["success"] is True and rt.PRESSED % "1 time" in card, card
+    pressed = rt.PRESSED % "1 time" if same_task else rt.PRESSED.replace("this", "that earlier") % "1 time"
+    assert out["success"] is True and pressed in card, card
+
+
+def test_another_tasks_next_card_names_an_earlier_payment_by_another_task_not_one_that_came_back(env, home):
+    """D-0984 a: the asking task carries another task's orphaned lock with its Pay press. After the owner's answer and
+    payment_close, its new checkout's card says an earlier payment on this browser by another task may have pressed
+    Pay or placed an order and asks whether that order went through; it never says this payment came back. The fact
+    survives a restart (the store keeps it)."""
+    first = _flow(env)
+    first.fill()
+    assert first.press("JETZT KAUFEN")["pay_pressed"] is True
+    _restart(env, first)
+    other = _flow(env, first.ctl)
+    assert other.act()["error_type"] == orphan.ORPHANED
+    assert _stored(home)["tasks"][other.task]["other_task"] is True
+    assert other.close()["success"] is True
+    _forget(env)  # this process's memory of the carry gone: the store keeps it
+    rt._reopen(other)
+    out, card = other.card_fill()
+    assert out["success"] is True, out
+    assert ("<b>An earlier payment on this browser, by another of Sera's tasks, may have pressed Pay or placed an "
+            "order (Hermes lost its connection to it): did that order go through?</b>") in card, card
+    assert "<b>Sera already pressed Pay 1 time in that earlier payment;" in card and "came back" not in card, card
 
 
 def test_a_pay_press_on_the_wire_when_hermes_died_still_asks_the_owner(env, home, monkeypatch):

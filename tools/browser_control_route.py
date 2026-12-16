@@ -1123,7 +1123,8 @@ def _release_held(key: str, snapshot: dict[str, str]) -> None:
     (:func:`release_lease_outcome`): the entry goes back, so the next cleanup releases it."""
     try:
         error = release_lease(snapshot)
-    except Exception:
+    except (OSError, ValueError, RuntimeError) as exc:  # a reply or a daemon retire that failed: control's sweep ends it
+        logger.warning("browser control: cleanup release of %s failed: %s", key.split("|", 1)[0], type(exc).__name__)
         return
     if error and str(error).startswith("busy"):
         with _held_lock:

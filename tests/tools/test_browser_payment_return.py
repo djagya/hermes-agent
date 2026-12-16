@@ -1455,6 +1455,25 @@ def test_the_carry_is_written_before_the_last_check_so_a_slow_or_failed_write_ne
     assert json.loads(store.read_text(encoding="utf-8"))["tasks"][flow.task]["pay_presses"] == store_presses
 
 
+def test_a_store_that_cannot_be_written_refuses_pay_on_an_ordinary_lock_and_says_to_tell_the_owner(env, tmp_path):
+    """Every lock's Pay press is in the store before it goes out (after a restart an orphan of the lock is decided by
+    it), so a store that cannot be written (disk full) refuses Pay on a lock that never came back too (fail closed):
+    nothing is pressed, and Sera is told to tell the owner Hermes cannot record Pay presses and to press nothing."""
+    env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _restart(env.monkeypatch)
+    flow = Flow(env)
+    flow.fill()
+    before = len(flow.presses())
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    env.monkeypatch.setattr(ret.tempfile, "mkstemp", full)
+    out = flow.press("JETZT KAUFEN")
+    assert len(flow.presses()) == before and out["error_type"] == ret.PRESS_UNRECORDED, out
+    assert "tell the owner Hermes cannot record Pay presses (its disk may be full) and press nothing" in out["error"]
+
+
 def test_another_tasks_write_between_the_reserved_and_the_booked_pay_press_keeps_the_press_in_the_store(env, tmp_path):
     """Fix check r5 (A): every write of a home writes every task in it. A write by another task of the same home that
     lands after the returned payment's Pay press was reserved in the store and before it was booked must keep that
@@ -1722,7 +1741,7 @@ def test_observe_names_a_new_checkout_for_a_carried_lock_and_not_for_the_lock_ta
     sup, old = _Sup("t-observe"), surface._LockGen(known=True)
     old.returned, old.ordered = True, True
     _carries(sup)["t-observe"] = old
-    assert ret.observe(sup) == {"returned": "ordered", "pay_presses": 0, "new_checkout": True}
+    assert ret.observe(sup) == {"returned": "ordered", "pay_presses": 0, "new_checkout": True, "other_task": False}
     _held(sup, old)
     assert ret.observe(sup)["new_checkout"] is False, "the lock taken back"
     old.carried = True
