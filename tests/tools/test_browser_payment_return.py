@@ -1583,7 +1583,7 @@ def test_an_unreadable_carry_store_fails_closed_until_each_tasks_carry_ends(reco
     assert ret.report(sup) == {} and _claimed(sup).returned is False, "his tap ended this task's carry"
     assert _claimed(other).carried is True
     assert json.loads(store.read_text(encoding="utf-8")) == {
-        "tasks": {"t-unread-2": {"known": False, "pay_presses": 0, "ordered": False}},
+        "tasks": {"t-unread-2": {"known": False, "pay_presses": 0, "ordered": False}}, "locks": {},
         "unread": True, "ended": ["t-unread"]}
     (aside,) = [f for f in store.parent.iterdir() if f != store]
     assert aside.read_text(encoding="utf-8") == stored and aside.stat().st_mode & 0o777 == 0o600

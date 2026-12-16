@@ -440,18 +440,6 @@ def _stored(sup: Any, gen: Any) -> bool:
     return (gen.returned and _tasks(sup.home).get(sup.task_id) is gen) or _locks(sup.home).get(sup.task_id) is gen
 
 
-def track(sup: Any, rec: Any) -> None:
-    """Must hold ``surface._LOCK``. ``rec``, the record ``sup``'s confirmed claim just started (its owning tabs
-    set), is the task's stored lock from now on, written now (a failed write leaves the lock unknown to a later
-    process: an orphan of it asks the owner)."""
-    if getattr(sup, "task_id", None) is None or not rec.owned:
-        return
-    locks = _locks(sup.home)
-    locks.pop(sup.task_id, None)
-    locks[sup.task_id] = rec
-    _save(sup.home)
-
-
 def stored_locks(sup: Any) -> dict:
     """Must hold ``surface._LOCK``: ``sup``'s home's stored locks (task id -> record); a copy."""
     return dict(_locks(sup.home))
@@ -511,7 +499,8 @@ def resume(sup: Any, rec: Any) -> None:
     unknown), also after that lock ended (payment_close, the checkout again) and after a restart (:func:`_carry`):
     ``carried`` (D-2320 c) until the owner's tap on a new checkout's card (:func:`answered`). A detected order's
     refusal of Pay ends with its lock; that one was detected (``ordered``) does not. ``rec`` is the task's
-    stored lock from now on (:func:`track`, which writes the store)."""
+    stored lock from now on when it owns tabs; the store is written when either changed (a failed write leaves the
+    lock unknown to a later process: an orphan of it asks the owner)."""
     old = _carry(sup)
     if old is not None:
         if not rec.returned:  # not that lock's own re-fill, which ``_start_record`` carried
@@ -520,7 +509,13 @@ def resume(sup: Any, rec: Any) -> None:
             rec.pay_before = old.pay_presses
         rec.ordered = rec.ordered or old.ordered or old.paid
         _tasks(sup.home)[sup.task_id] = rec
-    track(sup, rec)
+    tracked = getattr(sup, "task_id", None) is not None and bool(rec.owned)
+    if tracked:
+        locks = _locks(sup.home)
+        locks.pop(sup.task_id, None)  # newest last: ``_trim`` drops the oldest
+        locks[sup.task_id] = rec
+    if tracked or old is not None:
+        _save(sup.home)
 
 
 def settle(sup: Any) -> None:
