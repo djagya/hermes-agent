@@ -57,12 +57,13 @@ def test_a_cashier_cvc_the_page_draws_is_found_with_the_other_card_fields(paymen
 @pytest.mark.parametrize("variant", ["missing", "display_none", "visibility", "zero", "offscreen", "covered",
                                      "unlabelled", "empty_label", "hidden_label", "transparent_parent",
                                      "transparent_box", "label_clipped", "label_in_clipped_box", "label_offpage",
-                                     "label_covered", "label_text_hidden"])
+                                     "label_covered", "label_text_hidden", "prefilled_label_clipped"])
 @pytest.mark.parametrize("unreviewed", [False, True], ids=["reviewed", "discovery"])
 def test_a_cashier_cvc_that_is_missing_hidden_or_covered_refuses(payment_browser, variant, unreviewed):
     """Missing, display:none, visibility:hidden, zero-size, off the page, covered at its centre by another element,
     transparent without a shown label with text (a label clipped, in a clipping box, off the page, covered, or with its
-    text only in a hidden child is not shown), or inside a transparent box (with its label, or without it): no
+    text only in a hidden child is not shown; a value the page put in the field changes nothing), or inside a
+    transparent box (with its label, or without it): no
     complete card form, on both passes;
     the summary lists the three other fields only."""
     sup, origins = payment_browser
@@ -159,6 +160,10 @@ def test_the_drawn_cvc_cashier_fills_all_four_fields_once_after_the_owner_approv
     assert values["cardNum"].replace(" ", "") == CARD["card_number"] and values["verify_no"] == CARD["cvc"], values
     assert values["card_holder"] == "Ada Lovelace" and values["validity"].replace(" ", "") in ("07/35", "0735"), values
     assert sup.evaluate_runtime("document.querySelector('.cvv .dots').textContent")["result"] == "***"
+    # the written CVC's floated label is painted over by the digit layer at its centre, and the fill still held
+    assert sup.evaluate_runtime("(r => document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)"
+                                ".className)(document.querySelector('.cvv label').getBoundingClientRect())")[
+        "result"] == "dots"
     assert sup.evaluate_runtime("!!window.submitted")["result"] is False
     for secret in (CARD["card_number"], CARD["cvc"]):
         assert secret not in json.dumps(out) and secret not in caplog.text

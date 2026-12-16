@@ -259,7 +259,7 @@ const within = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bo
 // The label is drawn over the field (it is later and positioned): its own rectangle is hit first.
 document.elementFromPoint = (x, y) => lab && within(lab.getBoundingClientRect(), x, y) ?
   (spec.label.covered ? body : spec.label.hitChild ? child : lab) : spec.covered ? body : el;
-process.stdout.write(JSON.stringify({exposed: EXPOSED(el), drawn: (__DRAWN__)(el, EXPOSED)}));
+process.stdout.write(JSON.stringify({exposed: EXPOSED(el), drawn: (__DRAWN__)(el, EXPOSED, spec.ours)}));
 """
 
 
@@ -338,10 +338,20 @@ def _exposure(case):
     ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "covered": True}}, False),
     ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "inner": ""}}, False),
     ({**_DRAWN_CASE, "css": {}}, False),  # an opaque field is no drawn field
+    # dlz (12-16): written by the commit and still holding that value (``ours``): the page's digit layer may paint
+    # over the floated label; the label needs its text, the field every check of its own.
+    ({**_DRAWN_CASE, "ours": True, "label": {**_DRAWN_LABEL, "covered": True}}, True),
+    ({**_DRAWN_CASE, "ours": 1, "label": {**_DRAWN_LABEL, "covered": True}}, False),  # the literal true only
+    ({**_DRAWN_CASE, "ours": True, "label": {**_DRAWN_LABEL, "inner": ""}}, False),
+    ({**_DRAWN_CASE, "ours": True, "label": None}, False),
+    ({**_DRAWN_CASE, "ours": True, "covered": True}, False),
+    ({**_DRAWN_CASE, "ours": True, "wrapCss": {"opacity": "0"}}, False),
+    ({**_DRAWN_CASE, "ours": True, "rect": [-9999, 100, 200, 30]}, False),
 ])
 def test_the_drawn_predicate_alone_checks_the_hit_at_the_centre_and_the_label(case, drawn):
     """``_DRAWN`` on its own, as the reviewed pass calls it (``__EXPOSED__`` is null there): its own hit test and its
-    label's exposure decide, not ``_EXPOSED``'s test of the field."""
+    label's exposure decide, not ``_EXPOSED``'s test of the field. A field the commit wrote keeps its own checks and a
+    label with text, without the label's hit test."""
     assert _exposure(case)["drawn"] is drawn
 
 
@@ -364,7 +374,7 @@ spec.inputs.forEach(([token, alternate, extra], n) => {
   if (lab) { lab.covered = L.covered; labs.push(lab); }
   const labels = lab ? [lab] : null;
   const el = node(rect, x.css, alternate ? transparent : shown, {tagName: 'INPUT', autocomplete: token, name: 'f' + n,
-    id: 'f' + n, labels, placeholder: '', type: 'text', form: null, maxLength: 0, disabled: false,
+    id: 'f' + n, labels, value: x.value || '', placeholder: '', type: 'text', form: null, maxLength: 0, disabled: false,
     readOnly: false, tabIndex: 0, shadowRoot: null, getAttribute: () => null, hasAttribute: () => false,
     style: {setProperty() {}}});
   Object.setPrototypeOf(el, HTMLInputElement.prototype);
@@ -426,6 +436,8 @@ def test_a_cvc_the_page_draws_under_its_shown_label_is_described_on_both_passes(
     ({**_DRAWN_CVC, "label": {**_DRAWN_CVC["label"], "covered": True}}, False),
     ({**_DRAWN_CVC, "label": {**_DRAWN_CVC["label"], "inner": ""}}, False),  # text only in a display:none child
     ({**_DRAWN_CVC, "covered": True}, False),  # another element at its centre
+    # a value already in the field at inspection is the page's, never the commit's: the label is checked
+    ({**_DRAWN_CVC, "value": "123", "label": {**_DRAWN_CVC["label"], "css": {"clipPath": "inset(100%)"}}}, False),
     (_DRAWN_CVC, True),  # inside a transparent box
     ({**_DRAWN_CVC, "hittable": True}, True),  # in a transparent box its shown label is outside of
 ])
