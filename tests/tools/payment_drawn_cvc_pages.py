@@ -1,0 +1,68 @@
+"""The synthetic cashier page with a CVC input the page draws itself (dlz, 12-16), served by the real-Chromium payment
+fixture (``test_browser_vault_payment_live.payment_browser``) at ``/drawn-cvc``. Synthetic markup only."""
+
+from __future__ import annotations
+
+# dlz (12-16): a cashier with a plain same-document CVC input the page draws itself (seen live on a travel cashier;
+# its public stylesheet sets the CVC input to opacity:0 and an absolutely placed layer shows the typed digits
+# masked). Four inputs in the top document, each in a bordered box with a floating <label>; sibling iframes that
+# hold no field (the cashier's German UI text). ``?v=`` names one variant of the CVC; the fail-closed ones must refuse.
+_DRAWN_CSS = ("<style>.w{margin:12px 0}.box{height:56px;position:relative}.g{border:1px solid #dadfe6;display:flex;"
+              "height:56px;padding:0 12px;box-sizing:border-box}.g input{background:transparent;border:0;height:100%;"
+              "width:100%;font-size:16px;outline:none;padding:0}.g input::placeholder{color:transparent}"
+              ".ph{background:#fff;position:absolute;left:8px;top:18px;padding:0 4px;line-height:21px;font-size:16px}"
+              ".cvv .g input{opacity:0!important}.dots{position:absolute;left:12px;bottom:0;line-height:56px}</style>")
+_DRAWN_BOX = ('<div class="w{cls}" style="width:{w}px{css}"><div class="box"><span class="g"><input id="{id}" type="{type}"'
+              ' autocomplete="{ac}"{extra}></span>{label}{after}</div></div>')
+_DRAWN_MASK = ("<script>for(const el of document.querySelectorAll('.cvv input'))el.addEventListener('input',()=>{"
+               "el.closest('.box').querySelector('.dots').textContent='*'.repeat(el.value.length)})</script>")
+
+
+def _drawn_box(id_, type_, ac, text, w, cls="", css="", extra="", label_css="", after=""):
+    label = f'<label class="ph" for="{id_}" style="{label_css}">{text}</label>' if text is not None else ""
+    return _DRAWN_BOX.format(cls=cls, w=w, css=css, id=id_, type=type_, ac=ac, extra=extra, label=label, after=after)
+
+
+def _drawn_cvc(variant):
+    """The CVC box of ``variant`` (or "" when the variant has no CVC in the top document)."""
+    css, extra, label_css, text, after = "", ' maxlength="3"', "", "CVV/CVC", '<div class="dots"></div>'
+    if variant in ("missing", "other_origin"):
+        return ""
+    css = {"display_none": ";display:none", "offscreen": ";position:absolute;left:-9999px",
+           "transparent_parent": ";opacity:0"}.get(variant, "")
+    if variant == "transparent_box":  # only the input's own box, not its label
+        return _drawn_box("verify_no", "tel", "cc-csc", text, 231, " cvv", extra=extra, after=after).replace(
+            '<span class="g">', '<span class="g" style="opacity:0">')
+    extra += {"visibility": ' style="visibility:hidden"', "zero": ' style="width:0;height:0"'}.get(variant, "")
+    label_css = {"hidden_label": "visibility:hidden"}.get(variant, "")
+    text = {"unlabelled": None, "empty_label": ""}.get(variant, text)
+    if variant == "covered":
+        after += '<div style="position:absolute;left:60px;top:6px;width:120px;height:44px;background:#fff"></div>'
+    return _drawn_box("verify_no", "tel", "cc-csc", text, 231, " cvv", css, extra, label_css, after)
+
+
+def _drawn_page(path, origins):
+    page, _, query = path.partition("?")
+    variant = query.removeprefix("v=") or "drawn"
+    if page == "/drawn-cvc-frame":
+        return _DRAWN_CSS + _drawn_cvc("drawn") + _DRAWN_MASK
+    if page == "/drawn-beacon":
+        return "<p></p>"
+    if page != "/drawn-cvc":
+        return None
+    frame = (f'<iframe src="{origins["psp"]}/drawn-cvc-frame" style="width:260px;height:90px;border:0"></iframe>'
+             if variant == "other_origin" else "")
+    return ('<meta charset="utf-8">' + _DRAWN_CSS + "<p>2 × Erwachsene, Reihe 6</p><p>Gesamtbetrag 22,66 €</p>"
+            '<div style="width:526px">'
+            + _drawn_box("cardNum", "tel", "cc-number", "Kartennummer", 526)
+            + _drawn_box("card_holder", "text", "off", "Karteninhaber", 526,
+                         extra=' placeholder="Name (wie bei der Kontoerstellung angegeben)"')
+            + '<div style="display:flex;gap:16px">'
+            + _drawn_box("validity", "tel", "cc-exp", "Gültig bis", 257, extra=' placeholder="MM/JJ"')
+            + _drawn_cvc(variant) + frame + "</div>"
+            + (_drawn_box("cvc2", "tel", "cc-csc", "Prüfnummer", 231) if variant == "two" else "")
+            + '<button type="button" id="pay">Pay 22,66 €</button></div>'
+            + '<iframe src="about:blank" style="display:none"></iframe>'
+            + "".join(f'<iframe src="{origins["psp"]}/drawn-beacon?{n}" width="0" height="0" style="border:0">'
+                      "</iframe>" for n in range(2))
+            + _DRAWN_MASK)
