@@ -1514,6 +1514,33 @@ def test_a_restart_before_the_next_checkout_names_the_earlier_payment_on_its_car
     assert "returned" not in flow.act()
 
 
+@pytest.mark.parametrize("how", ["decline", "cancel", "unshown", "expired"])
+def test_after_a_restart_an_asking_row_lets_nothing_fill_or_press_before_his_tap_on_the_card_naming_it(env, how):
+    """Coordinator 2026-12-16 (the strict next checkout of D-2320 c is gone after a restart, accepted only because
+    the fill needs his tap on a card naming the earlier payment): with browser control's asking row of the task's
+    earlier lock on the slot, a card he declines, does not answer, that is not shown or that he answers too late fills
+    nothing, and no press goes out after it (owner_go included); the row stays. His tap on the next card fills and
+    answers exactly the row that card named."""
+    flow = _first_attempt(env)
+    _restart(env.monkeypatch)
+    (row,) = flow.ctl.ended
+    fills, presses = [], len(flow.presses())
+    env.monkeypatch.setattr(bvp, "_document_fills",
+                            lambda i, s: fills.append(i) or [{"index": 0, "token": "cc-number", "document": 0}])
+    out, card = flow.card_fill(answer=how if how in ("decline", "cancel") else "accept", shows="not_found",
+                               during={"unshown": _unshown, "expired": _late}.get(how))
+    assert out["success"] is False and card is not None and EARLIER in card and PRESSED % "1 time" in card, out
+    assert fills == [] and flow.ctl.ended == [row], "nothing filled, the row stays"
+    for caption in ("Weiter", "JETZT KAUFEN"):
+        for owner_go in (False, True):
+            assert not flow.press(caption, owner_go=owner_go).get("success"), (caption, owner_go)
+    assert len(flow.presses()) == presses and [c for c in flow.ctl.calls if c[1] == record.ANSWER_METHOD] == []
+    out, card = flow.card_fill(shows="not_found")
+    assert out["success"] is True and EARLIER in card and len(fills) == 1, out
+    assert flow.ctl.ended == [] and [c[2] for c in flow.ctl.calls if c[1] == record.ANSWER_METHOD] == [
+        {"claimed_at": row["claimed_at"]}], "his tap answered exactly the row his card named"
+
+
 @pytest.mark.parametrize("control", ["records", "refuses", "silent"])
 def test_every_press_is_noted_in_controls_record_before_it_goes_out_and_an_unconfirmed_note_presses_nothing(
         env, monkeypatch, control):
