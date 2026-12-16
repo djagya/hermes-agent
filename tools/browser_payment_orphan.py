@@ -99,8 +99,15 @@ def _owner(sup: Any) -> Any:
 def needed(sup: Any) -> bool:
     """Local state only: whether a payment call on ``sup`` asks control first. Not while this process holds a live
     lock record on ``sup``'s socket; yes when control reported the slot locked by another connection, when this
-    process's record lost its socket, or when ``sup``'s task has a stored lock no live record holds."""
+    process's record lost its socket, or when ``sup``'s task has a stored lock no live record holds. Never while a
+    record of the task waits to be taken back with its ticket, or another supervisor of the task holds one that may
+    still be parked (D-0878 a: the task's next supervisor adopts it)."""
+    task = getattr(sup, "task_id", None)
     with surface._LOCK:
+        if task in ret._PARKED or any(
+                s is not sup and getattr(s, "task_id", None) == task and g.ticket and not g.native_lost
+                for s, g in list(surface._GENS.items()) if s in surface._HELD):
+            return False
         gen = surface._GENS.get(sup) if sup in surface._HELD else None
         if gen is not None and gen.owned is not None:
             return gen.native_lost or gen.ws is not getattr(sup, "_ws", None)

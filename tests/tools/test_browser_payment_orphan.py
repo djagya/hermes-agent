@@ -266,3 +266,14 @@ def test_a_lock_this_process_ended_itself_leaves_no_stored_lock(env, home):
     flow.fill()
     assert flow.close()["lock_released"] is True
     assert flow.task not in _stored(home)["locks"]
+
+
+@pytest.mark.parametrize("race", [rt.test_concurrent_get_or_start_loser_park_is_adopted_on_next_payment_action,
+                                  rt.test_park_after_registry_stop_is_adopted_on_next_payment_action])
+def test_a_record_on_its_way_to_the_tasks_next_supervisor_is_adopted_never_closed(env, home, monkeypatch, race):
+    """D-0878 a: while the owner's Return hands the lock to the task's next supervisor (its native socket already
+    gone, the record not yet parked or parked and not yet taken back), the lock looks orphaned to control; the record
+    is adopted with its ticket, never closed."""
+    monkeypatch.setattr(rt, "Control", Control)
+    race(env, monkeypatch)
+    assert env.ctl.closes() == []
