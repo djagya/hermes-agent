@@ -3,6 +3,8 @@ fixture (``test_browser_vault_payment_live.payment_browser``) at ``/drawn-cvc``.
 
 from __future__ import annotations
 
+PAYS: list = []  # one entry per Pay press that reached the page (the press fetches ``/drawn-pay``); a test clears it
+
 # dlz (12-16): a cashier with a plain same-document CVC input the page draws itself (seen live on a travel cashier;
 # its public stylesheet sets the CVC input to opacity:0 and an absolutely placed layer shows the typed digits
 # masked). Four inputs in the top document, each in a bordered box with a floating <label>; sibling iframes that
@@ -48,6 +50,9 @@ def _drawn_page(path, origins):
         return _DRAWN_CSS + _drawn_cvc("drawn") + _DRAWN_MASK
     if page == "/drawn-beacon":
         return "<p></p>"
+    if page == "/drawn-pay":
+        PAYS.append(page)
+        return "<p></p>"
     if page != "/drawn-cvc":
         return None
     frame = (f'<iframe src="{origins["psp"]}/drawn-cvc-frame" style="width:260px;height:90px;border:0"></iframe>'
@@ -61,7 +66,8 @@ def _drawn_page(path, origins):
             + _drawn_box("validity", "tel", "cc-exp", "Gültig bis", 257, extra=' placeholder="MM/JJ"')
             + _drawn_cvc(variant) + frame + "</div>"
             + (_drawn_box("cvc2", "tel", "cc-csc", "Prüfnummer", 231) if variant == "two" else "")
-            + '<button type="button" id="pay">Pay 22,66 €</button></div>'
+            + '<button type="button" id="pay" onclick="fetch(\'/drawn-pay\').then(()=>{location.href=\'/shop-thanks\'})">'
+            'Pay 22,66 €</button></div>'
             + '<iframe src="about:blank" style="display:none"></iframe>'
             + "".join(f'<iframe src="{origins["psp"]}/drawn-beacon?{n}" width="0" height="0" style="border:0">'
                       "</iframe>" for n in range(2))

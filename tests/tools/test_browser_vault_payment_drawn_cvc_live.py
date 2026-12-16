@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.vault_payment_policy import PaymentPolicyError
+from tests.tools import payment_drawn_cvc_pages as pages
 from tests.tools import test_browser_vault_payment_live as live
 from tests.tools.test_browser_vault_payment_live import CARD, navigate
 
@@ -86,8 +87,9 @@ def test_a_second_cvc_beside_the_drawn_one_is_ambiguous(payment_browser, unrevie
         assert refused.value.summary["tokens_duplicated"] == 1, refused.value.summary
 
 
-def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_consent=None):
-    """One fill call that states the cart (``_kps_fill``'s managed seams): (result, consent kwargs, supervisor)."""
+def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_consent=None, claim=False):
+    """One fill call that states the cart (``_kps_fill``'s managed seams): (result, consent kwargs, supervisor).
+    ``claim``: the real claim runs; plain Chrome lacks control's claim method, so only that one call is answered."""
     from agent.vault_store import VaultStore
     from tools.browser_vault_tool import browser_vault_fill
 
@@ -101,7 +103,19 @@ def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_cons
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
     monkeypatch.setattr("tools.browser_use_cli.vault_route", lambda task_id: {"lease": "live", "token": "t"})
     monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
-    monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: None)
+    if claim:
+        from tools import browser_payment_surface as surface
+
+        cdp = sup._cdp
+
+        async def claim_only(method, params=None, *args, **kwargs):
+            if method == surface.CLAIM_METHOD:
+                return {"result": {"claimed": True, "locked": True, "tabs": params["tabs"]}}
+            return await cdp(method, params, *args, **kwargs)
+
+        monkeypatch.setattr(sup, "_cdp", claim_only)
+    else:
+        monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: None)
     monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", False))
     asked = []
 
@@ -157,3 +171,49 @@ def test_a_drawn_cvc_cashier_whose_total_changed_after_the_approval_writes_nothi
     assert out["success"] is False and not out.get("filled_fields"), out
     assert out["error_type"] == "payment_cart_changed", out
     assert len(asked) == 1 and not any(v for _id, v in _drawn_values(sup)), _drawn_values(sup)
+
+
+def _press_pay(sup, origins):
+    """payment_controls, then one payment_click on the Pay control: (the click's answer, the controls' answer)."""
+    from tools import browser_payment_surface as surface
+
+    listing = surface.payment_controls(sup)
+    pay = [c for c in listing["controls"] if c["text"].startswith("Pay")]
+    assert len(pay) == 1, listing
+    return surface.payment_click(sup, pay[0]["ref"]), listing
+
+
+def test_the_drawn_cvc_cashier_is_paid_with_one_press_and_its_confirmation_is_read(payment_browser, tmp_path,
+                                                                                 monkeypatch, caplog):
+    """The whole supported flow with synthetic card data: one approval of the exact total, all four fields written,
+    one Pay press through payment_controls and payment_click, and payment_done reads the order confirmation. The
+    page records exactly one press; no card value reaches a result or the log."""
+    from tools.browser_payment_done import payment_done
+
+    pages.PAYS.clear()
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, claim=True)
+    _sup, origins = payment_browser
+    assert out["success"] and out["submitted"] is False and len(asked) == 1, out
+    pressed, listing = _press_pay(sup, origins)
+    assert pressed["success"] is True and pressed["pay_pressed"] is True and pressed["payment_detected"], pressed
+    done = payment_done(sup, "")
+    assert done["success"] is True and done["order_evidence"] == "new_document", done
+    assert done["url"] == origins["merchant"] + "/shop-thanks" and "Bestellnummer" in done["text"], done
+    assert pages.PAYS == ["/drawn-pay"], pages.PAYS
+    for secret in (CARD["card_number"], CARD["cvc"]):
+        for seen in (out, listing, pressed, done):
+            assert secret not in json.dumps(seen)
+        assert secret not in caplog.text
+
+
+def test_a_total_that_changes_after_the_fill_refuses_the_pay_press(payment_browser, tmp_path, monkeypatch):
+    """The fill went through at 22.66; before the press the page says 32.66: the press is refused as the changed
+    total and the page records no press."""
+    pages.PAYS.clear()
+    out, _asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, claim=True)
+    _sup, origins = payment_browser
+    assert out["success"], out
+    sup.evaluate_runtime("document.querySelectorAll('p')[1].textContent = 'Gesamtbetrag 32,66 €'")
+    pressed, _listing = _press_pay(sup, origins)
+    assert pressed["success"] is False and pressed["error_type"] == "payment_total_changed", pressed
+    assert pages.PAYS == [], pages.PAYS
