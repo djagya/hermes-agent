@@ -28,7 +28,7 @@ CONTRACT_PATH = ROOT / "tests/fixtures/browser_control/control-v1.json"
 # revoke_unused_handoff, ...) plus Hermes.paymentSurfaceTicket and Hermes.adoptPaymentSurface; now byte for byte
 # monolith feat/payment-lock-record's @ fda1e2e606 (control's lock record, 2026-12-16; claimed_at only with
 # notes): the claim's and adoption's notes, claimed_at, Hermes.paymentSurfaceOwner, Hermes.closePaymentSurface, Hermes.notePayment and Hermes.answerPaymentLock
-CONTRACT_SHA256 = "079b39a5cfc02c87ae2bf0e18d814bf523a2da97a2ae8c990442cbb48e1bbb37"
+CONTRACT_SHA256 = "e3337ee00b6a2decee265b4e8cfcc6e945285363fadc1eb7a8bda477ded9b9e5"
 # The body the fork's handback route reads for B10, as declared by control-v1.
 HANDOFF_ENDED_BODY = ["event", "session_id", "slot_id", "lease_id", "reason_code", "event_id"]
 

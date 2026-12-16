@@ -84,7 +84,7 @@ class FakeControl:
             locked = bool(self.lock)
             out = {"locked": locked, "native_connected": self.native is not None, "claimed_at": 1.8e9 if locked else 0.0,
                    "own": False, "presses": 0, "known": True, "ordered": False, "settled": False, "human_had": False,
-                   "asks": False, "answered": False, "closes": 0, "ended": []}
+                   "asks": False, "closes": 0, "ended": []}
         return {"id": msg["id"], "result": out}
 
 

@@ -161,7 +161,7 @@ class Control:
             raise RuntimeError("payment_surface_unavailable")
         if not locked:
             self.claimed_at = 1.8e9 + next(self.stamps)
-            self.facts = dict(presses=0, known=True, ordered=False, settled=False, human_had=False, answered=False)
+            self.facts = dict(presses=0, known=True, ordered=False, settled=False, human_had=False)
         self.facts["known"] = self.facts["known"] and params.get("notes") is True
         self.lock, self.native = self.lock | set(params["tabs"]), ws
         return {"claimed": True, "locked": True, "tabs": sorted(self.lock),
@@ -177,7 +177,7 @@ class Control:
         else:
             self.facts[kind] = True
         if kind != "settled":
-            self.facts["settled"] = self.facts["answered"] = False
+            self.facts["settled"] = False
         return {"noted": kind, "claimed_at": self.claimed_at,
                 **{k: self.facts[k] for k in ("presses", "known", "ordered", "settled", "human_had")}}
 
@@ -197,31 +197,26 @@ class Control:
 
     def owner(self):
         locked = bool(self.lock)
-        facts = self.facts if locked else dict(presses=0, known=True, ordered=False, settled=False, human_had=False,
-                                               answered=False)
+        facts = self.facts if locked else dict(presses=0, known=True, ordered=False, settled=False, human_had=False)
         return {"locked": locked, "native_connected": self.native is not None,
-                "claimed_at": self.claimed_at if locked else 0.0, "answered": facts["answered"], **self._facts(facts),
+                "claimed_at": self.claimed_at if locked else 0.0, **self._facts(facts),
                 "ended": [{"claimed_at": row["claimed_at"], **self._facts(row), "ended_by": row["ended_by"],
                            "ended_at": 1.9e9} for row in self.ended]}
 
     def answer_lock(self, ws, params):
         at = params.get("claimed_at")
         rows = [row for row in self.ended if row["claimed_at"] == at]
-        current = bool(self.lock) and at == self.claimed_at and not self.facts["answered"]
-        if set(params) != {"claimed_at"} or not (rows or current):
-            raise RuntimeError("payment_lock_answer_refused: no unanswered record of that lock")
-        if self.asks(rows[0] if rows else self.facts) and not (self.lock and ws is self.native):
+        if set(params) != {"claimed_at"} or not rows:  # the current lock has no row to answer
+            raise RuntimeError("payment_lock_answer_refused: no unanswered ended record of that lock")
+        if self.asks(rows[0]) and not (self.lock and ws is self.native):
             raise RuntimeError("payment_lock_answer_refused: the record asks the owner; only a native connection answers it")
-        if rows:
-            self.ended.remove(rows[0])
-        else:
-            self.facts["answered"] = True
+        self.ended.remove(rows[0])
         return {"answered": True, "claimed_at": at}
 
     def human_take(self):
         """The owner takes the slot (a human lease): a lock that holds records it."""
         if self.lock:
-            self.facts.update(human_had=True, settled=False, answered=False)
+            self.facts.update(human_had=True, settled=False)
 
     def close_owning(self):
         """control's close (its auto-clear after the payment hold, an operator, the board, a task): the owning tabs
@@ -233,8 +228,8 @@ class Control:
         return targets
 
     def release(self, by="auto:tab-destroyed"):
-        """Every release moves the lock's record into an ended row, unless it was answered."""
-        if self.lock and not self.facts["answered"]:
+        """Every release moves the lock's record into an ended row."""
+        if self.lock:
             self.ended.append({"claimed_at": self.claimed_at, **self.facts, "ended_by": by})
         self.lock, self.native, self.ticket, self.gone = set(), None, None, set()
 

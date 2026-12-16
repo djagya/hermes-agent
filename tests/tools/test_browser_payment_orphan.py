@@ -10,7 +10,7 @@ the real ``fill_payment`` (its inspection and commit faked, as in test_browser_p
 control that keeps control-v1's contract (``test_browser_payment_return.Control``): the claim's socket is native;
 ``Hermes.notePayment`` only from it; ``Hermes.paymentSurfaceOwner`` answers the record on every connection;
 ``Hermes.closePaymentSurface`` is refused while the native connection is open and otherwise closes exactly the owning
-tabs, and its watcher's release moves the lock into an ended row unless it was answered. A restart is the process's
+tabs, and its watcher's release moves the lock into an ended row. A restart is the process's
 memory gone (lock records, payments, carries, the adoption ticket); control's record stays. No real Chrome, no card,
 no merchant."""
 
@@ -96,7 +96,7 @@ def test_the_verdict_over_a_locks_facts(change, found):
     assert orphan.verdict({**CLEAN, **change}) == found
 
 
-LOCKED = {**CLEAN, "locked": True, "native_connected": False, "claimed_at": 1.8e9, "answered": False, "ended": []}
+LOCKED = {**CLEAN, "locked": True, "native_connected": False, "claimed_at": 1.8e9, "ended": []}
 ROW = {**CLEAN, "claimed_at": 1.7e9, "ended_by": "human", "ended_at": 1.9e9}
 
 
@@ -111,6 +111,7 @@ ROW = {**CLEAN, "claimed_at": 1.7e9, "ended_by": "human", "ended_at": 1.9e9}
     ({"presses": -1}, False),
     ({"known": 1}, False),
     ({"task": "t"}, False),  # a key the contract does not have
+    ({"answered": False}, False),  # the current lock carries no answered key any more
     ({"ended": [{**ROW, "ended_at": "late"}]}, False),
     ({"ended": [{k: v for k, v in ROW.items() if k != "asks"}]}, False),
     ({"ended": None}, False),
@@ -425,6 +426,15 @@ def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_f
     assert "Nothing was pressed" not in text and "nothing was pressed" not in text and "fill" not in text, text
     assert len(caller.ctl.closes()) == 1 and caller.ctl.lock == set() and caller.ctl.adoptions() == []
     assert caller.ctl.ended == [], "answered once it was said"
+
+
+@pytest.mark.parametrize("text", [orphan._SETTLED, orphan._SETTLED_OTHER, orphan._SETTLED_NOTE,
+                                  orphan._SETTLED_OTHER_NOTE])
+def test_a_settled_texts_say_the_confirmation_was_read_and_never_claim_a_restart(text):
+    """A settled row also stays when payment_done's release proof timed out (no restart at all): the texts name what
+    the record shows (the order confirmation was read, that purchase is done), not why the row is still there."""
+    assert "restart" not in text.lower() and "confirmation was already read" in text, text
+    assert "purchase is done" in text and ("buy it again" in text), text
 
 
 def test_a_lost_close_reply_on_a_settled_lock_still_says_the_purchase_is_done_on_the_retry(env, monkeypatch):

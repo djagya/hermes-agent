@@ -56,15 +56,13 @@ _CLOSING_TEXT = (
     "Hermes closed that payment tab; browser control has not confirmed the release yet. Nothing was pressed. Retry "
     "this call in a moment.")
 _SETTLED = (
-    "This browser held a card-payment lock of yours whose Hermes connection was gone (Hermes restarted), and its "
-    "order confirmation was already read: that purchase is done. Hermes closed that payment tab. Do not buy it again; "
-    "tell the owner it is done if you have not.")
+    "This browser held a card-payment lock of yours whose order confirmation was already read: that purchase is done. "
+    "Hermes closed that payment tab. Do not buy it again; tell the owner it is done if you have not.")
 _SETTLED_OTHER = (  # another session's settled lock: it may be the same purchase asked again in a new session
-    "This browser held the card-payment lock of an earlier purchase by another of Sera's sessions, whose Hermes "
-    "connection was gone (Hermes restarted); its order confirmation was already read, so that purchase is done. "
-    "Hermes closed that payment tab. If the owner's request may be that same "
-    "purchase (he asked for it before, or its result never reached him), do not buy it again: tell him it is done and "
-    "ask him before any new purchase. Only a different purchase goes on.")
+    "This browser held the card-payment lock of an earlier purchase by another of Sera's sessions, whose order "
+    "confirmation was already read, so that purchase is done. Hermes closed that payment tab. If the owner's request "
+    "may be that same purchase (he asked for it before, or its result never reached him), do not buy it again: tell "
+    "him it is done and ask him before any new purchase. Only a different purchase goes on.")
 _RETRY_NOW = " Browser control released the browser: retry the call you wanted."
 _RETRY_SOON = " Browser control has not confirmed the release yet: retry the call you wanted in a moment."
 _SETTLED_NOTE = ("The payment tab of a lock of yours whose Hermes connection was gone was closed: its order "
@@ -98,7 +96,7 @@ _UNANSWERED_TEXT = (
 # Hermes.paymentSurfaceOwner: the facts of the current lock and of each unanswered ended row (counts and flags only)
 _FACTS = {"own": bool, "presses": int, "known": bool, "ordered": bool, "settled": bool, "human_had": bool,
           "asks": bool, "closes": int}
-_LOCK_KEYS = {"locked", "native_connected", "claimed_at", "answered", "ended", *_FACTS}
+_LOCK_KEYS = {"locked", "native_connected", "claimed_at", "ended", *_FACTS}
 _ROW_KEYS = {"claimed_at", "ended_by", "ended_at", *_FACTS}
 
 
@@ -120,7 +118,7 @@ def parse(result: Any) -> Optional[dict]:
     """``Hermes.paymentSurfaceOwner``'s record, or None for any other shape: exactly the contract's keys and types; a
     locked slot names its lock's ``claimed_at``, an unlocked one 0."""
     if not (isinstance(result, dict) and set(result) == _LOCK_KEYS and _facts_ok(result)
-            and all(type(result[k]) is bool for k in ("locked", "native_connected", "answered"))
+            and all(type(result[k]) is bool for k in ("locked", "native_connected"))
             and isinstance(result["ended"], list) and all(_row_ok(row) for row in result["ended"])):
         return None
     if not (stamp(result["claimed_at"]) if result["locked"] else result["claimed_at"] == 0):
