@@ -1004,10 +1004,14 @@ def _forget_minted_handoffs(slot: str, lease_id: str) -> None:
             _minted_handoffs.pop(key, None)
 
 
+def _handoff_deferral(result: dict) -> bool:
+    """Control keeps the lease until a minted handoff link is used or expires (sent as ``busy``)."""
+    return result.get("deferred") is True or result.get("reason") == "handoff_pending"
+
+
 def _slot_busy(result: dict) -> bool:
-    """Control's ``busy`` while the slot changes hands; not its handoff deferral (also ``busy``), which is an outcome."""
-    deferred = result.get("deferred") is True or result.get("reason") == "handoff_pending"
-    return result.get("error") == "busy" and not deferred
+    """Control's ``busy`` while the slot changes hands; not its handoff deferral, which is an outcome."""
+    return result.get("error") == "busy" and not _handoff_deferral(result)
 
 
 def release_lease_outcome(
@@ -1079,7 +1083,7 @@ def release_lease_outcome(
             # D10-B: the withdrawn link's claim must not outlive the lease it pointed at.
             _forget_minted_handoffs(str(env.get(MANAGED_SLOT_ENV) or ""), lease_id)
         return "released", None
-    if result.get("deferred") is True or result.get("reason") == "handoff_pending":
+    if _handoff_deferral(result):
         if result.get("revocable") is True and keep_if_revocable:
             _restore()
             logger.info("browser control: release deferred lease=%s reason=handoff_pending revocable",

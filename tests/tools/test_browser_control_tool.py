@@ -148,8 +148,11 @@ def release_posts(monkeypatch, held):
     route._minted_handoffs.clear()
 
 
-_PENDING_REVOCABLE = {"error": "handoff_pending", "reason": "handoff_pending", "deferred": True, "revocable": True}
-_PENDING_OPENED = {"error": "handoff_pending", "reason": "handoff_pending", "deferred": True, "revocable": False}
+# The shape control sends (services/browser control state.py): error busy, not an error code of its own.
+_PENDING_REVOCABLE = {"error": "busy", "reason": "handoff_pending", "deferred": True, "revocable": True,
+                      "retry_after_s": 1200}
+_PENDING_OPENED = {"error": "busy", "reason": "handoff_pending", "deferred": True, "revocable": False,
+                   "retry_after_s": 1200}
 
 
 def test_release_body_has_the_flag_only_when_set(release_posts):
