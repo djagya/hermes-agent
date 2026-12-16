@@ -604,7 +604,8 @@ def observe(sup: Any) -> dict:
         return {}
     known = (gen is None or gen.known) and all(rec["known"] for rec in earlier)
     presses = (gen.pay_presses if gen else 0) + sum(rec["pay_presses"] for rec in earlier) if known else None
-    facts = {"pay_presses": presses, "new_checkout": fresh, "named": tuple(named),
+    facts = {"pay_presses": presses, "new_checkout": fresh,
+             **({"named": tuple(named)} if named else {}),
              **({"other_task": True} if gen is None and all(rec["task"] != task for rec in earlier) else {})}
     if (gen is not None and (gen.paid or gen.ordered)) or any(rec["ordered"] for rec in earlier):
         return {"returned": "ordered", **facts}

@@ -368,9 +368,14 @@ def test_another_slots_file_never_reaches_this_slot(env, home):
     assert [c for c in flow.ctl.calls if c[1] == orphan.OWNER_METHOD] == []
 
 
-def test_payment_done_settles_the_file_so_a_restart_closes_the_lock_without_asking(env, home, monkeypatch):
-    """The confirmation was read but no new tab could be opened (the payment tab stays open and locked): the file says
-    settled, so after a restart the orphaned lock is closed with no owner step."""
+@pytest.mark.parametrize("same_task", [True, False])
+@pytest.mark.parametrize("via", ["call", "payment_close"])
+def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_fill_again(env, home, monkeypatch,
+                                                                                         same_task, via):
+    """The confirmation was read (the file says settled) but no new tab could be opened, so the payment tab stayed
+    open and locked, and Hermes restarted before payment_close. The lock closes with no owner step, and the answer says
+    the purchase is done: never "nothing was pressed, fill again" (a second purchase), for the same task or another,
+    on a payment call or on payment_close."""
     flow = _flow(env)
     flow.fill()
     flow.ctl.page.after = dict(rt.PAID)
@@ -383,9 +388,41 @@ def test_payment_done_settles_the_file_so_a_restart_closes_the_lock_without_aski
     out = json.loads(vault_tool._payment_done_action(flow.task, ""))
     assert out["success"] is True and out["note"] == done._NO_NEW_TAB and flow.ctl.lock == {"TAB"}, out
     _restart(env, flow)
-    other = _flow(env, flow.ctl)
-    assert other.act()["error_type"] == orphan.CLOSED
+    caller = flow if same_task else _flow(env, flow.ctl)
+    caller.ctl.task_match = same_task
+    if via == "call":
+        out = caller.act()
+        assert out["error_type"] == orphan.SETTLED and out["error"] == orphan._SETTLED_TEXT, out
+        text = out["error"]
+    else:
+        out = caller.close()
+        assert out["success"] is True and out["closed_tabs"] == 1 and out["note"] == orphan._SETTLED_NOTE, out
+        text = out["note"]
+    assert "purchase is done" in text and "Do not buy it again" in text, text
+    assert "Nothing was pressed" not in text and "nothing was pressed" not in text and "fill" not in text, text
+    assert len(caller.ctl.closes()) == 1 and caller.ctl.lock == set() and caller.ctl.adoptions() == []
     assert _files()[0]["settled"] is True and _files()[0]["ordered"] is True
+
+
+def test_a_settled_orphaned_lock_whose_release_comes_later_still_says_it_is_done(env, home, monkeypatch):
+    """The close went out but control's watcher has not released yet: the answer keeps the settled outcome and adds
+    the retry, never the clean-lock text."""
+    monkeypatch.setattr(orphan, "_RELEASE_WAIT_S", 0.0)
+    flow = _flow(env)
+    flow.fill()
+    flow.ctl.page.after = dict(rt.PAID)
+    assert flow.press("JETZT KAUFEN")["payment_detected"] is True
+
+    async def no_tab(*_a, **_k):
+        raise ConnectionError("the new tab could not be opened")
+
+    monkeypatch.setattr(done, "_open_tab", no_tab)
+    json.loads(vault_tool._payment_done_action(flow.task, ""))
+    _restart(env, flow)
+    flow.ctl.task_match, flow.ctl.slow = True, True
+    out = flow.act()
+    assert out["error_type"] == orphan.SETTLED and out["error"] == orphan._SETTLED_CLOSING_TEXT, out
+    assert "retry" in out["error"] and "fill" not in out["error"]
 
 
 def test_a_lock_this_process_closed_goes_once_a_call_sees_the_slot_unlocked(env, home):
