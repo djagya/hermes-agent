@@ -1011,3 +1011,22 @@ def test_a_release_refused_for_another_reason_is_not_retried(monkeypatch):
     outcome, error = route.release_lease_outcome(dict(entry))
     assert (outcome, error) == ("", "token_not_current") and len(posts) == 1 and pauses == []
     assert route._held_leases == {}
+
+
+@pytest.mark.parametrize("cleanup", ["task", "exit"])
+def test_a_cleanup_waits_once_for_all_busy_releases_at_most_ten_seconds(monkeypatch, cleanup):
+    """Gateway stop and exit never wait out each busy lease in turn: one pass, one pause of the largest
+    retry_after_s control named (25 s here) capped at 10 s, one retry of each, the still-busy one put back."""
+    replies = {"lease-1": [dict(BUSY), {"released": True}],
+               "lease-2": [dict(BUSY, retry_after_s=25), dict(BUSY, retry_after_s=25)]}
+    route, entry, posts, pauses = _release_control(monkeypatch, [])
+    monkeypatch.setattr(route, "_post", lambda control, path, body: posts.append(body["lease_id"])
+                        or replies[body["lease_id"]].pop(0))
+    route._held_leases["t1|work|isolated"] = {MANAGED_LEASE_ENV: "lease-2", MANAGED_TOKEN_ENV: "tok-2",
+                                              "BU_NAME": "bu-2"}
+    if cleanup == "task":
+        assert release_task_leases({"t1"}) == 2
+    else:
+        route.release_all_held_leases()
+    assert pauses == [10.0] and sorted(posts) == ["lease-1", "lease-1", "lease-2", "lease-2"]
+    assert [h[MANAGED_LEASE_ENV] for h in route.held_leases_for_task("t1")] == ["lease-2"]

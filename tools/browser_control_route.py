@@ -61,6 +61,7 @@ DEFAULT_BUSY_WAIT_S = 90.0
 RETRY_AFTER_MIN_S = 1.0
 RETRY_AFTER_MAX_S = 30.0
 DEFAULT_RETRY_AFTER_S = 5.0
+CLEANUP_BUSY_WAIT_S = 10.0  # a cleanup's one pause before it retries the releases control answered busy
 
 _held_lock = threading.Lock()
 _held_leases: dict[str, dict[str, str]] = {}
@@ -983,8 +984,9 @@ def managed_cdp_or_error(
 
 
 def release_lease(env: dict[str, str]) -> Optional[str]:
-    """Best-effort ``POST /v1/release`` with lease id + command token. None = released (now, already, or later)."""
-    return release_lease_outcome(env)[1]
+    """Best-effort ``POST /v1/release`` with lease id + command token, not retried (a cleanup retries the busy ones
+    together: :func:`_release_held`). None = released (now, already, or later)."""
+    return release_lease_outcome(env, retry=False)[1]
 
 
 # dlz: release outcomes besides "released" that are not errors (fault-hunt B22, G2-R7).
@@ -1003,7 +1005,7 @@ def _forget_minted_handoffs(slot: str, lease_id: str) -> None:
 
 
 def release_lease_outcome(
-    env: dict[str, str], *, revoke_unused_handoff: bool = False, keep_if_revocable: bool = False
+    env: dict[str, str], *, revoke_unused_handoff: bool = False, keep_if_revocable: bool = False, retry: bool = True
 ) -> tuple[str, Optional[str]]:
     """``(outcome, error)``. ``outcome`` is ``released``, ``already_ended`` (control had
     already recycled the lease: the slot is free), ``deferred`` (control keeps the lease
@@ -1011,9 +1013,9 @@ def release_lease_outcome(
     ``deferred_revocable`` (the same, but nobody opened the link: a second release with
     ``revoke_unused_handoff=True`` withdraws it and frees the slot). ``error`` is set only on
     a real failure. Control's ``busy`` (``slot_transient``: the slot is changing hands)
-    is retried once after its ``retry_after_s`` (bounded; a /stop ends the wait); still busy, the
-    held lease entry is put back so a later cleanup or release names it again. Nothing else is
-    retried.
+    is retried once after its ``retry_after_s`` (bounded; a /stop ends the wait; not with
+    ``retry`` false); still busy, the held lease entry is put back so a later cleanup or release
+    names it again. Nothing else is retried.
 
     The harness daemon is always retired before the POST, in every case (a held lease whose
     release is deferred must not keep a daemon: nothing would ever retire it). Only with
@@ -1056,7 +1058,7 @@ def release_lease_outcome(
         body["revoke_unused_handoff"] = True
     try:
         result = _post(control, "/v1/release", body)
-        if result.get("error") == "busy" and _pause(_retry_after(result) or RETRY_AFTER_MIN_S):
+        if retry and result.get("error") == "busy" and _pause(_retry_after(result) or RETRY_AFTER_MIN_S):
             result = _post(control, "/v1/release", body)
     except http.client.HTTPException as exc:  # e.g. IncompleteRead on a truncated body: the lease may still be live
         _restore()
@@ -1113,21 +1115,32 @@ def release_task_leases(owners: Any) -> int:
         # (control keeps it too); the handback claim still finds it after /new, /reset or cron end.
         keys = [key for key in keys if not _handoff_open(_held_leases[key])]
         held = [(key, _held_leases.pop(key)) for key in keys]
-    for key, snapshot in held:
-        _release_held(key, snapshot)
+    _release_held(held)
     return len(held)
 
 
-def _release_held(key: str, snapshot: dict[str, str]) -> None:
-    """A cleanup's release of one lease it took out of the held set; control still busy after the one retry
-    (:func:`release_lease_outcome`): the entry goes back, so the next cleanup releases it."""
+def _busy_release(key: str, snapshot: dict[str, str]) -> Optional[float]:
+    """One release of a lease a cleanup took out of the held set: control's ``retry_after_s`` when it answered
+    ``busy``, else None (released, or failed: control's sweep ends it)."""
     try:
         error = release_lease(snapshot)
     except (OSError, ValueError, RuntimeError) as exc:  # a reply or a daemon retire that failed: control's sweep ends it
         logger.warning("browser control: cleanup release of %s failed: %s", key.split("|", 1)[0], type(exc).__name__)
-        return
-    if error and str(error).startswith("busy"):
-        with _held_lock:
+        return None
+    if not (error and str(error).startswith("busy")):
+        return None
+    return getattr(error, "fields", {}).get("retry_after_s") or RETRY_AFTER_MIN_S
+
+
+def _release_held(held: list) -> None:
+    """A cleanup's release of the leases it took out of the held set (a task's end, gateway stop, exit): one pass,
+    then one pause (the largest ``retry_after_s`` control named, at most ``CLEANUP_BUSY_WAIT_S``; a /stop ends it)
+    and one retry of those it answered busy. Still busy: the entries go back, so the next cleanup releases them."""
+    busy = [(key, snapshot, wait) for key, snapshot in held if (wait := _busy_release(key, snapshot)) is not None]
+    if busy and _pause(min(CLEANUP_BUSY_WAIT_S, max(wait for _, _, wait in busy))):
+        busy = [(key, snapshot, 0) for key, snapshot, _ in busy if _busy_release(key, snapshot) is not None]
+    with _held_lock:
+        for key, snapshot, _ in busy:
             _held_leases.setdefault(key, snapshot)
 
 
@@ -1135,13 +1148,15 @@ def release_all_held_leases() -> None:
     with _held_lock:
         held = list(_held_leases.items())
         _held_leases.clear()
+    released = []
     for key, snapshot in held:
         if _handoff_open(snapshot):
             # dlz: D10-B — exit (atexit) must not release the lease an open handoff link points at.
             logger.warning("browser control: exit keeps lease slot=%s: a handoff link is open",
                            snapshot.get(MANAGED_SLOT_ENV, ""))
-            continue
-        _release_held(key, snapshot)
+        else:
+            released.append((key, snapshot))
+    _release_held(released)
 
 
 atexit.register(release_all_held_leases)
