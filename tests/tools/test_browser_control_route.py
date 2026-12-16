@@ -258,17 +258,23 @@ def test_release_lease_posts_id_and_token(monkeypatch):
 
 
 def test_session_cleanup_releases_held_managed_leases(monkeypatch):
-    """The browser session layer's exit cleanup hands every held lease back to control (v0.23
-    browser_session_lifecycle; the old per-session hook went with the deleted built-in session module)."""
+    """The browser session layer's cleanup (gateway stop and exit both run it) hands every held lease back to control
+    (v0.23 browser_session_lifecycle; the old per-session hook went with the deleted built-in session module): a lease
+    left held would keep an orphaned payment lock from control's own clear."""
+    import tools.browser_launcher as launcher
+    import tools.browser_session as bs
     import tools.browser_session_lifecycle as lifecycle
 
+    for name in ("_active_sessions", "_session_last_activity", "_session_owner_homes", "_cleanup_failures"):
+        monkeypatch.setattr(bs, name, {})
+    monkeypatch.setattr(launcher, "_browsers", {})
     state = _State()
     httpd, port = _start(state)
     try:
         _managed_env(monkeypatch, port)
         assert _resolve(port, monkeypatch, task_id="task-1")[0] is None
-        lifecycle._release_managed_leases()
-        lifecycle._release_managed_leases()  # idempotent
+        lifecycle.cleanup_all_browsers()
+        lifecycle.cleanup_all_browsers()  # idempotent
     finally:
         httpd.shutdown()
     assert state.releases == [{"lease_id": "lease-1", "token": "tok-1"}]
@@ -957,3 +963,70 @@ def test_registry_handler_passes_managed_kwargs(monkeypatch):
     assert {k: seen[k] for k in ("mode", "identity", "qa_targets", "on_dialog", "bridge", "action", "task_id")} == {
         "mode": "qa", "identity": "work:acme", "qa_targets": ["app.example"], "on_dialog": "dismiss",
         "bridge": "b1", "action": "verify", "task_id": "t1"}
+
+
+def _release_control(monkeypatch, replies):
+    """Control's ``/v1/release`` answers ``replies`` in turn (no HTTP); the pause before a retry is recorded
+    and returns at once (stubbed clock)."""
+    import tools.browser_control_route as route
+
+    posts, pauses = [], []
+    monkeypatch.setattr(route, "control_url", lambda: "http://control.invalid")
+    monkeypatch.setattr(route, "control_key", lambda: "secret-key")
+    monkeypatch.setattr(route, "_retire_daemon", lambda name: None)
+    monkeypatch.setattr(route, "_post", lambda control, path, body: posts.append(dict(body)) or replies.pop(0))
+    monkeypatch.setattr(route, "_pause", lambda seconds: pauses.append(seconds) or True)
+    clear_held_leases()
+    entry = {MANAGED_LEASE_ENV: "lease-1", MANAGED_TOKEN_ENV: "tok-1", "BU_NAME": "bu-1"}
+    route._held_leases["t1|default|isolated"] = dict(entry)
+    return route, entry, posts, pauses
+
+
+BUSY = {"error": "busy", "detail": "slot_transient", "retry_after_s": 3}
+
+
+def test_a_release_control_answers_busy_is_retried_once_after_its_retry_after(monkeypatch):
+    route, entry, posts, pauses = _release_control(monkeypatch, [dict(BUSY), {"released": True}])
+    assert route.release_lease_outcome(dict(entry)) == ("released", None)
+    assert len(posts) == 2 and pauses == [3.0] and route._held_leases == {}
+
+
+def test_a_release_still_busy_after_its_retry_keeps_the_lease_for_the_next_cleanup(monkeypatch):
+    """The tool's release and the cleanup paths (task close, exit) alike: never a lease forgotten while control
+    still holds it; nothing is retried a second time."""
+    route, entry, posts, pauses = _release_control(monkeypatch, [dict(BUSY), dict(BUSY)])
+    outcome, error = route.release_lease_outcome(dict(entry))
+    assert outcome == "" and str(error).startswith("busy") and len(posts) == 2 and pauses == [3.0]
+    assert route.held_leases_for_task("t1")[0][MANAGED_LEASE_ENV] == "lease-1"
+    for cleanup in (lambda: release_task_leases({"t1"}), route.release_all_held_leases):
+        route._post = lambda control, path, body: posts.append(dict(body)) or dict(BUSY)
+        cleanup()
+        assert route.held_leases_for_task("t1")[0][MANAGED_LEASE_ENV] == "lease-1", "put back for a later release"
+    route._post = lambda control, path, body: posts.append(dict(body)) or {"released": True}
+    assert release_task_leases({"t1"}) == 1 and route.held_leases_for_task("t1") == []
+
+
+def test_a_release_refused_for_another_reason_is_not_retried(monkeypatch):
+    route, entry, posts, pauses = _release_control(monkeypatch, [{"error": "token_not_current"}])
+    outcome, error = route.release_lease_outcome(dict(entry))
+    assert (outcome, error) == ("", "token_not_current") and len(posts) == 1 and pauses == []
+    assert route._held_leases == {}
+
+
+@pytest.mark.parametrize("cleanup", ["task", "exit"])
+def test_a_cleanup_waits_once_for_all_busy_releases_at_most_ten_seconds(monkeypatch, cleanup):
+    """Gateway stop and exit never wait out each busy lease in turn: one pass, one pause of the largest
+    retry_after_s control named (25 s here) capped at 10 s, one retry of each, the still-busy one put back."""
+    replies = {"lease-1": [dict(BUSY), {"released": True}],
+               "lease-2": [dict(BUSY, retry_after_s=25), dict(BUSY, retry_after_s=25)]}
+    route, _, posts, pauses = _release_control(monkeypatch, [])
+    monkeypatch.setattr(route, "_post", lambda control, path, body: posts.append(body["lease_id"])
+                        or replies[body["lease_id"]].pop(0))
+    route._held_leases["t1|work|isolated"] = {MANAGED_LEASE_ENV: "lease-2", MANAGED_TOKEN_ENV: "tok-2",
+                                              "BU_NAME": "bu-2"}
+    if cleanup == "task":
+        assert release_task_leases({"t1"}) == 2
+    else:
+        route.release_all_held_leases()
+    assert pauses == [10.0] and sorted(posts) == ["lease-1", "lease-1", "lease-2", "lease-2"]
+    assert [h[MANAGED_LEASE_ENV] for h in route.held_leases_for_task("t1")] == ["lease-2"]

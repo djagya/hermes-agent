@@ -25,8 +25,10 @@ CONTRACT_PATH = ROOT / "tests/fixtures/browser_control/control-v1.json"
 # info for locked clients), 2026-11-11; plus only the Hermes.paymentSurfaceHolders entry of monolith
 # fix/payment-claim-holders (build C1, 2026-11-18); now byte for byte monolith fix/d0878-control-adopt's
 # control-v1.json (D-0878 a, 2026-11-24): monolith main's handoff entries (handoff_link_revoked, /v1/handoff/open,
-# revoke_unused_handoff, ...) plus Hermes.paymentSurfaceTicket and Hermes.adoptPaymentSurface
-CONTRACT_SHA256 = "0d5802b46caf6176c3598a7773e63253724f509bb02b06d430831c87f9f8e027"
+# revoke_unused_handoff, ...) plus Hermes.paymentSurfaceTicket and Hermes.adoptPaymentSurface; now byte for byte
+# monolith feat/payment-lock-record's @ eb2a9fee43 (control's lock record, 2026-12-16; claimed_at only with
+# notes): the claim's and adoption's notes, claimed_at, Hermes.paymentSurfaceOwner, Hermes.closePaymentSurface, Hermes.notePayment and Hermes.answerPaymentLock
+CONTRACT_SHA256 = "d0c7958bbc0ac07b088e93f492939a343d41546e9247cfc8b6ec0bb7f5561f72"
 # The body the fork's handback route reads for B10, as declared by control-v1.
 HANDOFF_ENDED_BODY = ["event", "session_id", "slot_id", "lease_id", "reason_code", "event_id"]
 
@@ -121,13 +123,21 @@ def test_durable_handback_seams_match_control(contract):
 
 
 def test_a9_payment_surface_cdp_methods_match_the_fork(contract):
+    from tools import browser_payment_orphan as record
     from tools import browser_payment_return as taken_back
     from tools import browser_payment_surface as surface
 
     table = contract["cdp_methods"]
-    refusable = {surface.CLAIM_METHOD, surface.HOLDERS_METHOD, taken_back.TICKET_METHOD, taken_back.ADOPT_METHOD}
-    assert set(table["methods"]) == refusable | {surface.STATUS_METHOD}
+    refusable = {surface.CLAIM_METHOD, surface.HOLDERS_METHOD, taken_back.TICKET_METHOD, taken_back.ADOPT_METHOD,
+                 record.CLOSE_METHOD, record.NOTE_METHOD}
+    assert set(table["methods"]) == refusable | {surface.STATUS_METHOD, record.OWNER_METHOD, record.ANSWER_METHOD}
     assert all(table["methods"][method]["errors"] == [surface.UNAVAILABLE] for method in refusable)
+    assert table["methods"][record.OWNER_METHOD]["errors"] == []  # answered on every connection, never refused
+    assert table["methods"][record.ANSWER_METHOD]["errors"] == ["payment_lock_answer_refused", surface.UNAVAILABLE]
+    assert "notes (optional, only the value true" in table["methods"][surface.CLAIM_METHOD]["params"]
+    for method in (surface.CLAIM_METHOD, taken_back.ADOPT_METHOD):  # the runtime sends notes on both
+        assert "claimed_at" in table["methods"][method]["result"]
+        assert "notes (optional, only" in table["methods"][method]["params"]
     assert surface.LOCKED in table["errors"]
     # the fork's native-socket lock mirrors control's locked allowlist exactly
     assert frozenset(table["locked"]["commands"]) == surface.LOCKED_COMMANDS

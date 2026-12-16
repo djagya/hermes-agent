@@ -34,6 +34,7 @@ from tests.tools.test_browser_payment_surface_honesty import _row
 from tests.waiting import wait_until
 from tools import browser_payment_detect as detect
 from tools import browser_payment_done as done
+from tools import browser_payment_orphan as record
 from tools import browser_payment_return as ret
 from tools import browser_payment_surface as surface
 from tools import browser_supervisor as bs
@@ -52,7 +53,7 @@ CART = {"items": [{"description": "16 Pakete", "quantity": 1}], "total": "22.66"
 APPROVE = "Approve confirms you have not already paid this purchase. Sera fills the card and presses Pay for 22.66 EUR."
 PRESS_ONLY = ("Approve confirms you have not already paid this purchase. Sera presses Pay for 22.66 EUR (the card is "
               "already entered on the page).")
-PRESSED = "<b>Sera already pressed Pay %s in this payment; check your e-mail or bank before you approve.</b>"
+PRESSED = "<b>Sera already pressed Pay or another checkout button %s in this payment; check your e-mail or bank before you approve.</b>"
 META = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(shop.SHOP,), origin=None,
                        payment_scope="bound", payment_frame_origins=())
 BACKEND = SimpleNamespace(name="local", get_meta=lambda h: META, resolve_secret=lambda h: {"n": "synthetic"})
@@ -74,6 +75,12 @@ class Control:
         self.page.page.update(shop.CART)
         self.lease, self.sockets, self.calls = 1, [], []
         self.lock, self.native, self.ticket, self.adopts = set(), None, None, True
+        # control's lock record (control-v1 Hermes.paymentSurfaceOwner): the current lock's key and facts, the slot's
+        # unanswered ended rows; ``own``: whether the asking lease runs the claiming task (control computes it; a
+        # Flow's leases all run its task, so True unless a test lets another task ask)
+        self.claimed_at, self.facts, self.ended, self.own, self.stamps = 0.0, {}, [], True, itertools.count(1)
+        self.gone, self.slow = set(), False  # closed owning tabs not yet seen destroyed; its watcher is slow
+        self.silent, self.refuse = set(), set()  # methods control does not answer (unreachable) / refuses (older)
         self.fault, self.fired = None, False  # (index in ``calls``, "fail" | "slow" | "never"): that call's reply
         self.adopt_reply = None  # what a granted adoption answers instead
         self.tabs = {}  # target id -> (opener id or None, url): other tabs of the browser
@@ -87,6 +94,10 @@ class Control:
     def handle(self, ws, msg):
         at = len(self.calls)
         self.calls.append((ws, msg.get("method"), msg.get("params") or {}))
+        if msg.get("method") in self.silent:  # nothing changes, nothing comes back
+            return None
+        if msg.get("method") in self.refuse:  # an older control: the method is not forwarded
+            return {"id": msg["id"], "error": {"message": "cdp_method_blocked: not forwarded"}}
         try:
             reply = {"id": msg["id"], "result": self.answer(ws, *self.calls[-1][1:], msg.get("sessionId"))}
         except RuntimeError as exc:
@@ -104,11 +115,11 @@ class Control:
         if self.native is not None and self.native.closed:  # the lock's native connection ended; the lock stays
             self.native = None
         locked = bool(self.lock)
-        if method == surface.CLAIM_METHOD:
-            if locked and ws is not self.native:
-                raise RuntimeError("payment_surface_unavailable")
-            self.lock, self.native = self.lock | set(params["tabs"]), ws
-            return {"claimed": True, "locked": True, "tabs": sorted(self.lock)}
+        record_method = {surface.CLAIM_METHOD: self.claim, record.NOTE_METHOD: self.note,
+                         record.ANSWER_METHOD: self.answer_lock, record.CLOSE_METHOD: self.close,
+                         record.OWNER_METHOD: lambda _ws, _params: self.owner()}.get(method)
+        if record_method is not None:
+            return record_method(ws, params)
         if method == surface.STATUS_METHOD:
             return {"locked": locked, "native": locked and ws is self.native, "tabs": sorted(self.lock),
                     "unverified": False}
@@ -122,14 +133,15 @@ class Control:
                     and params.get("ticket") == self.ticket):
                 raise RuntimeError("cdp_method_blocked" if not self.adopts else "payment_surface_unavailable")
             self.native, self.ticket = ws, None
-            return self.adopt_reply or {"adopted": True, "locked": True, "tabs": sorted(self.lock)}
+            return self.adopt_reply or {"adopted": True, "locked": True, "tabs": sorted(self.lock),
+                                        **({"claimed_at": self.claimed_at} if params.get("notes") is True else {})}
         if locked and ws is not self.native and method != "Target.getTargets":
             raise RuntimeError("payment_surface_locked")  # the splice's filter on every connection but the native
         if method == "Target.attachToTarget":
             tab = params["targetId"]
             return {"sessionId": "S-page" if tab == "TAB" else "S-other"}
         if method == "Target.closeTarget" and params.get("targetId") == "TAB":
-            self.lock, self.native, self.ticket = set(), None, None
+            self.release("auto:tab-destroyed")
         out = self.page.answer(method, params, sid)
         if method == "Target.getTargets":
             out["targetInfos"] += [{"targetId": tab, "type": "page", "url": url, **({"openerId": opener} if opener else {})}
@@ -141,6 +153,91 @@ class Control:
                 node["frame"]["securityOrigin"] = origins[node["frame"]["id"]]
                 nodes.extend(node["childFrames"])
         return out
+
+
+    def claim(self, ws, params):
+        locked = bool(self.lock)
+        if locked and ws is not self.native or set(params) - {"tabs", "notes"} or params.get("notes", True) is not True:
+            raise RuntimeError("payment_surface_unavailable")
+        if not locked:
+            self.claimed_at = 1.8e9 + next(self.stamps)
+            self.facts = dict(presses=0, known=True, ordered=False, settled=False, human_had=False)
+        self.facts["known"] = self.facts["known"] and params.get("notes") is True
+        self.lock, self.native = self.lock | set(params["tabs"]), ws
+        return {"claimed": True, "locked": True, "tabs": sorted(self.lock),
+                **({"claimed_at": self.claimed_at} if params.get("notes") else {})}
+
+    def note(self, ws, params):
+        if not (self.lock and ws is self.native and set(params) == {"kind", "claimed_at"}
+                and params["kind"] in ("press", "ordered", "settled") and params["claimed_at"] == self.claimed_at):
+            raise RuntimeError("payment_surface_unavailable: the note")
+        kind = params["kind"]
+        if kind == "press":
+            self.facts["presses"] += 1
+        else:
+            self.facts[kind] = True
+        if kind != "settled":
+            self.facts["settled"] = False
+        return {"noted": kind, "claimed_at": self.claimed_at,
+                **{k: self.facts[k] for k in ("presses", "known", "ordered", "settled", "human_had")}}
+
+    def close(self, ws, params):
+        if not self.lock or self.native is not None:
+            raise RuntimeError("payment_surface_unavailable: a native connection is open")
+        return {"slot_id": "s1", "closed": self.close_owning()}
+
+    @staticmethod
+    def asks(facts):
+        return not facts["settled"] and (facts["presses"] > 0 or not facts["known"] or facts["ordered"]
+                                         or facts["human_had"])
+
+    def _facts(self, facts):
+        return {"own": self.own, **{k: facts[k] for k in ("presses", "known", "ordered", "settled", "human_had")},
+                "asks": self.asks(facts), "closes": 0}
+
+    def owner(self):
+        locked = bool(self.lock)
+        facts = self.facts if locked else dict(presses=0, known=True, ordered=False, settled=False, human_had=False)
+        return {"locked": locked, "native_connected": self.native is not None,
+                "claimed_at": self.claimed_at if locked else 0.0, **self._facts(facts),
+                "ended": [{"claimed_at": row["claimed_at"], **self._facts(row), "ended_by": row["ended_by"],
+                           "ended_at": 1.9e9} for row in self.ended]}
+
+    def answer_lock(self, ws, params):
+        at = params.get("claimed_at")
+        rows = [row for row in self.ended if row["claimed_at"] == at]
+        if set(params) != {"claimed_at"} or not rows:  # the current lock has no row to answer
+            raise RuntimeError("payment_lock_answer_refused: no unanswered ended record of that lock")
+        if self.asks(rows[0]) and not (self.lock and ws is self.native):
+            raise RuntimeError("payment_lock_answer_refused: the record asks the owner; only a native connection answers it")
+        self.ended.remove(rows[0])
+        return {"answered": True, "claimed_at": at}
+
+    def human_take(self):
+        """The owner takes the slot (a human lease): a lock that holds records it."""
+        if self.lock:
+            self.facts.update(human_had=True, settled=False)
+
+    def close_owning(self):
+        """control's close (its auto-clear after the payment hold, an operator, the board, a task): the owning tabs
+        that are still open closed; its watcher sees them destroyed and releases the lock (later when ``slow``)."""
+        targets = sorted(self.lock - self.gone)
+        self.gone |= set(targets)
+        if not self.slow:
+            self.release("auto:tab-destroyed")
+        return targets
+
+    def release(self, by="auto:tab-destroyed"):
+        """Every release moves the lock's record into an ended row."""
+        if self.lock:
+            self.ended.append({"claimed_at": self.claimed_at, **self.facts, "ended_by": by})
+        self.lock, self.native, self.ticket, self.gone = set(), None, None, set()
+
+    def closes(self):
+        return [c for c in self.calls if c[1] == record.CLOSE_METHOD]
+
+    def adoptions(self):
+        return [c for c in self.calls if c[1] == ADOPT]
 
 
 class Flow:
@@ -165,8 +262,9 @@ class Flow:
     def take(self):
         """The owner takes the tab: control fences Sera's lease and closes its sockets; her supervisor's redial is
         refused and it ends."""
-        first = bs.SUPERVISOR_REGISTRY.get(self.task)
+        first = self.ended = bs.SUPERVISOR_REGISTRY.get(self.task)
         self.ctl.lease, self.ctl.native = 0, None
+        self.ctl.human_take()
         for ws in self.ctl.sockets:
             if not ws.closed:
                 ws.drop()
@@ -511,7 +609,8 @@ def _walk(flow, out, card, past=False, order=False, pressed=False):
         if out.get("order_evidence"):
             return "payment_done"
         if card is not None:
-            assert "came back to Sera" in card and (APPROVE in card or PRESS_ONLY in card), card
+            assert (EARLIER if NEW_CHECKOUT in card else "came back to Sera") in card, card
+            assert APPROVE in card or PRESS_ONLY in card, card
             assert (PRESSED % "1 time" in card) is pressed and ("already pressed" in card) is pressed, card
             return "card"
         text = out.get("error") or out["next"]
@@ -574,13 +673,27 @@ def _second_return(flow, monkeypatch, reading=False):
     return out
 
 
+@contextlib.contextmanager
+def _unparked(flow):
+    """The window before the record is parked: the ended supervisor still holds it (``ret.park`` moves it in one
+    step, so a payment call meets it held or parked, never nobody's)."""
+    with surface._LOCK:
+        gen, payments = ret._PARKED.pop(flow.task)
+        surface._GENS[flow.ended] = gen
+        surface._HELD.add(flow.ended)
+    try:
+        yield
+    finally:
+        with surface._LOCK:
+            surface._GENS.pop(flow.ended, None)
+            surface._HELD.discard(flow.ended)
+            ret._PARKED[flow.task] = gen, payments
+
+
 def _late_adoption(flow, monkeypatch):
     """A supervisor that dialled before the record was parked meets the lock as another connection's."""
-    with surface._LOCK:
-        parked = ret._PARKED.pop(flow.task)
-    assert flow.act()["error_type"] == surface.LOCK_FOREIGN, "nothing parked yet: a foreign lock, as before"
-    with surface._LOCK:
-        ret._PARKED[flow.task] = parked
+    with _unparked(flow):
+        assert flow.act()["error_type"] == surface.LOCK_FOREIGN, "nothing parked yet: a foreign lock, as before"
     out = surface.native_lost_refusal(bs.SUPERVISOR_REGISTRY.get(flow.task))
     assert out["error_type"] == surface.LOCK_FOREIGN, out
     return out
@@ -618,7 +731,8 @@ def test_every_page_a_returned_payment_can_be_on_leads_to_a_fresh_card_or_paymen
     assert end == ("payment_done" if shows is THANKS else "user" if asked else "card")
     if shows is THANKS:
         _reopen(flow)  # the purchase is finished: the task's next one is no returned payment
-        assert "came back" not in flow.card_fill()[1]
+        out, card = flow.card_fill()
+        assert card is not None and "came back" not in card, out
 
 
 def test_detected_order_in_returned_lock_never_leads_to_close_and_refill(env):
@@ -687,7 +801,7 @@ def test_unconfirmed_press_after_return_asks_the_user_not_refill(env):
     assert closed["lock_released"] is True and closed["note"] == ret.RETURNED_CLOSED_ASKED, closed  # r2 fix 1
     _reopen(flow)
     out, card = flow.card_fill("decline")
-    assert out["error_type"] == "payment_declined" and "came back to Sera" in card and PRESSED % "1 time" in card, card
+    assert out["error_type"] == "payment_declined" and EARLIER in card and PRESSED % "1 time" in card, card
 
 
 def test_returned_total_changed_after_press_asks_the_owner(env):
@@ -706,6 +820,7 @@ def test_returned_total_changed_after_press_asks_the_owner(env):
 
 
 NEW_CHECKOUT = "<b>This is a new checkout; Hermes did not see the page Sera pressed Pay on.</b>"
+EARLIER = prompt.EARLIER_LINE  # a new checkout's card: an earlier checkout of the task ended unconfirmed
 
 
 def test_card_after_reopen_does_not_reassure_about_fresh_checkout(env):
@@ -719,7 +834,7 @@ def test_card_after_reopen_does_not_reassure_about_fresh_checkout(env):
     out, card = flow.card_fill()
     assert out["success"] is True and NEW_CHECKOUT in card, card  # r2 fix 4: said beside the page read, whatever it saw
     assert "<b>No order wording seen on the checked page.</b>" in card
-    assert "came back to Sera" in card and PRESSED % "1 time" in card
+    assert EARLIER in card and PRESSED % "1 time" in card
     out, card = _returned(env).card_fill()
     assert "<b>No order wording seen on the checked page.</b>" in card and "new checkout" not in card
     flow = _returned(env)
@@ -755,7 +870,7 @@ def test_close_then_refill_after_return_keeps_warning_lines_until_his_tap(env):
     assert out["error_type"] == "payment_declined" and PRESSED % "1 time" in card and NEW_CHECKOUT in card, card
     _reopen(flow)  # the checkout once more: the count goes on until his tap
     out, card = flow.card_fill(cart=None)  # a fill-only card: no total bound
-    assert out["success"] is True and "came back to Sera" in card and PRESSED % "1 time" in card, card
+    assert out["success"] is True and EARLIER in card and PRESSED % "1 time" in card, card
     assert "Pay needs your go in chat" in card and "covers no press" not in card
     listed = flow.act()
     assert "returned" not in listed and listed["presses_in_lock"] == 0, "an ordinary lock, its own presses"
@@ -765,15 +880,17 @@ def test_close_then_refill_after_return_keeps_warning_lines_until_his_tap(env):
     assert flow.close()["lock_released"] is True
     _reopen(flow)
     flow.ctl.page.after = dict(PAID)
-    out, card = flow.card_fill()
-    assert out["success"] is True and "came back" not in card and "already pressed" not in card, card
+    out, card = flow.card_fill()  # control's record of that ordinary lock asks too: her press, no confirmation
+    assert out["success"] is True and EARLIER in card and PRESSED % "1 time" in card, card
     assert flow.press("JETZT KAUFEN")["payment_detected"] is True
     assert json.loads(vault_tool._payment_done_action(flow.task, ""))["success"] is True
-    other = Flow(env)  # a payment that never came back: payment_close and a re-fill give the card as before
+    assert flow.ctl.ended == [], "his tap answered that lock; the settled one was answered by payment_done"
+    other = Flow(env)  # a payment that never came back: payment_close after a press, a re-fill names that press
     other.fill()
     assert other.press("JETZT KAUFEN")["pay_pressed"] is True and other.close()["lock_released"] is True
     _reopen(other)
-    assert "came back" not in other.card_fill()[1]
+    card = other.card_fill()[1]
+    assert "came back" not in card and EARLIER in card and PRESSED % "1 time" in card, card
 
 
 @pytest.mark.parametrize("shows, tabs, line", [
@@ -919,8 +1036,8 @@ def test_without_the_adoption_in_control_the_returned_payment_is_lost_not_foreig
     flow.fill()
     flow.take()
     flow.give_back()
-    out = flow.press("JETZT KAUFEN", owner_go=True)
-    assert out["error_type"] == surface.NATIVE_LOST and "check the order" in out["error"]
+    out = flow.press("JETZT KAUFEN", owner_go=True)  # control's record: the owner had its tab, so he is asked
+    assert out["error_type"] == record.ORPHANED and out["error"] == record._ASK_TEXT
     assert flow.presses() == [] and flow.sup().snapshot().active is False
     sent = [c[1] for c in flow.ctl.calls if c[0] is flow.ctl.sockets[1]]
     assert "Target.attachToTarget" not in sent and ADOPT not in sent, "no ticket: nothing to ask control for"
@@ -939,7 +1056,8 @@ def test_an_adoption_control_does_not_confirm_exactly_leaves_the_payment_lost_fo
     assert flow.act()["error_type"] == surface.NATIVE_LOST
     bs.SUPERVISOR_REGISTRY.stop(flow.task)  # her supervisor is replaced once more: the lost record stays lost
     flow.ctl.adopt_reply = None
-    assert flow.press("JETZT KAUFEN", owner_go=True)["error_type"] == surface.NATIVE_LOST
+    out = flow.press("JETZT KAUFEN", owner_go=True)  # its lock is orphaned now: control's record asks the owner
+    assert out["error_type"] == record.ORPHANED and out["error"] == record._ASK_TEXT, out
     assert [c[1] for c in flow.ctl.calls].count(ADOPT) == 1 and flow.presses() == []
 
 
@@ -962,11 +1080,8 @@ def _spans(monkeypatch, ctl_of):
 def _strand(flow):
     """The task's registered supervisor dialled before the record was parked (a lost start race, a late park): it
     found no record and serves the lock as another connection's."""
-    with surface._LOCK:
-        parked = ret._PARKED.pop(flow.task)
-    assert flow.act()["error_type"] == surface.LOCK_FOREIGN
-    with surface._LOCK:
-        ret._PARKED[flow.task] = parked
+    with _unparked(flow):
+        assert flow.act()["error_type"] == surface.LOCK_FOREIGN
 
 
 @pytest.mark.parametrize("stranded", [False, True])
@@ -1146,7 +1261,11 @@ def test_the_approval_card_after_a_return(monkeypatch):
         assert prompt.scope_line(facts) == APPROVE and APPROVE in prompt.render_plain(facts)
         assert "Sera presses through its steps" in card and "already pressed" not in card
     assert PRESSED % "3 times" in _card("seen", pay_presses=3)[0]
-    assert "<b>Hermes does not know whether Sera already pressed Pay in this payment" in _card("seen", pay_presses=None)[0]
+    assert ("<b>Hermes does not know whether Sera already pressed Pay or another checkout button in this payment"
+            in _card("seen", pay_presses=None)[0])
+    # r17 fix check (GLM): another session's detected order is named as that earlier payment's, not "this payment"
+    other = _card("ordered", new_checkout=True, other_task=True)[0]
+    assert f"<b>{prompt.ORDERED_EARLIER}</b>" in other and "order in this payment" not in other
     card, facts = _card("")  # no return: the card as it was
     assert "pays once for 22.66 EUR" in card and "already paid" not in card and "came back" not in card
     payload = facts.to_dict()
@@ -1221,22 +1340,20 @@ def test_a_new_checkout_after_a_take_back_buys_on_the_owners_go_once_he_tapped_i
     """D-2320 c, the sequence seen live on 2026-12-14 (a shop whose card page shows no total): one Buy press without a
     confirmation, the take back, payment_close, a new checkout. Its card names the return and the press and says his
     Approve confirms he has not already paid; after his tap the step and Buy go out on owner_go and a detected order
-    spends the approval, answer for answer as on a payment that never came back (``returned`` False)."""
+    spends the approval. A payment that never came back (``returned`` False) gets the same card: browser control's
+    record of its lock asks (the press, no confirmation), answer for answer."""
     flow = _first_attempt(env, returned)
     out, card = flow.card_fill(shows="not_found")
     assert out["success"] is True and out["one_tap"]["covered"] is False, out
-    if returned:
-        assert "<b>Approve confirms you have not already paid this purchase. Sera fills the card only" in card, card
-        assert "came back to Sera" in card and NEW_CHECKOUT in card and PRESSED % "1 time" in card
-        assert GO_IN_CHAT in card and "pressing Pay needs your go in chat" in card and "covers no press" not in card
-    else:
-        assert "came back" not in card and "already paid" not in card and GO_IN_CHAT in card
+    assert "<b>Approve confirms you have not already paid this purchase. Sera fills the card only" in card, card
+    assert EARLIER in card and NEW_CHECKOUT in card and PRESSED % "1 time" in card and "came back" not in card
+    assert GO_IN_CHAT in card and "pressing Pay needs your go in chat" in card and "covers no press" not in card
     listed = flow.act()
     assert "returned" not in listed and "next" not in listed and listed["presses_in_lock"] == 0, listed
     assert _rest_of_checkout(flow) == [surface._GO_REQUIRED_TEXT, True, True, detect.SPENT]
     assert len(flow.presses()) == 3, "the first checkout's Buy, the step and Buy"
     with surface._LOCK:
-        assert not any(flow.task in tasks for tasks in ret._RETURNED.values()), "its next checkout starts as any other"
+        assert flow.task not in ret._RETURNED, "its next checkout starts as any other"
 
 
 def _late(inspected):
@@ -1357,13 +1474,12 @@ def test_the_refill_order_works_on_a_checkout_that_shows_the_card_form_one_step_
     assert held["error_type"] == "payment_surface_none" and "use the browser tools as usual" in held["error"], held
     _page_is(flow, CARD_STEP)  # she took the step there: the card form shows
     out, card = flow.card_fill(shows="not_found")
-    assert card is not None and "came back to Sera" in card and out["success"] is True, (out, card)
+    assert card is not None and EARLIER in card and out["success"] is True, (out, card)
 
 
 def _restart(monkeypatch):
-    """A gateway restart: this process's carry is gone; what is left is the store under HERMES_HOME."""
+    """A gateway restart: this process's carry is gone; what is left is browser control's record."""
     monkeypatch.setattr(ret, "_RETURNED", {})
-    monkeypatch.setattr(ret, "_UNREAD", {})
 
 
 def _pressed_after_the_take_back(env):
@@ -1382,153 +1498,74 @@ def _detected_after_the_take_back(env):
 @pytest.mark.parametrize("first, line", [
     (_first_attempt, PRESSED % "1 time"), (_pressed_after_the_take_back, PRESSED % "1 time"),
     (_detected_after_the_take_back, DETECTED)])
-def test_a_restart_before_the_next_checkout_keeps_the_return_until_his_tap(env, tmp_path, first, line):
-    """(D-2320 c): Hermes restarts between payment_close and the task's next checkout (the session's task id
-    stays). The new checkout's lock still carries the return: its card says the payment came back and what was seen
-    (her Pay press before or after the take back, a detected order), every press is refused, owner_go too, until his
-    tap on that card; then the lock is an ordinary one, exactly as without the restart."""
-    env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _restart(env.monkeypatch)  # the first read is of this test's empty home
+def test_a_restart_before_the_next_checkout_names_the_earlier_payment_on_its_card_until_his_tap(env, first, line):
+    """(D-2320 c, approach review 2): Hermes restarts between payment_close and the task's next checkout (the
+    session's task id stays): the memory-only carry is gone, and browser control's ended row of the earlier lock
+    (her Pay press, the owner had the tab, a detected order) is what the new checkout's card names: it says the
+    payment came back and what was seen, and his tap answers exactly that row."""
     flow = first(env)
     if first is not _first_attempt:
         assert flow.close()["lock_released"] is True
         _reopen(flow)
         _page_is(flow, CARD_STEP)
     _restart(env.monkeypatch)
-    out, card = flow.card_fill(shows="not_found", commit=False)  # claimed, the fill failed: nothing bound
-    assert out["success"] is False and "came back to Sera" in card and NEW_CHECKOUT in card and line in card, card
-    listed = flow.act()
-    assert listed["returned"] is True and listed["next"] == ret.RETURNED_NEW, listed
-    for owner_go in (False, True):
-        refused = flow.press("Weiter", owner_go=owner_go)
-        assert refused["error_type"] == surface.GO_REQUIRED and ret.RETURNED_NEW in refused["error"], refused
-    pressed = len(flow.presses())
+    (row,) = flow.ctl.ended
     out, card = flow.card_fill(shows="not_found")
-    assert out["success"] is True and line in card and "returned" not in flow.act(), out
-    assert flow.press("Weiter", owner_go=True)["success"] is True and len(flow.presses()) == pressed + 1
-    assert flow.close()["lock_released"] is True
+    assert out["success"] is True and EARLIER in card and NEW_CHECKOUT in card and line in card, card
+    assert flow.ctl.ended == [] and [c[2] for c in flow.ctl.calls if c[1] == record.ANSWER_METHOD] == [
+        {"claimed_at": row["claimed_at"]}], "his tap answered the row his card named"
+    assert "returned" not in flow.act()
+
+
+@pytest.mark.parametrize("how", ["decline", "cancel", "unshown", "expired"])
+def test_after_a_restart_an_asking_row_lets_nothing_fill_or_press_before_his_tap_on_the_card_naming_it(env, how):
+    """Coordinator 2026-12-16 (the strict next checkout of D-2320 c is gone after a restart, accepted only because
+    the fill needs his tap on a card naming the earlier payment): with browser control's asking row of the task's
+    earlier lock on the slot, a card he declines, does not answer, that is not shown or that he answers too late fills
+    nothing, and no press goes out after it (owner_go included); the row stays. His tap on the next card fills and
+    answers exactly the row that card named."""
+    flow = _first_attempt(env)
     _restart(env.monkeypatch)
-    _reopen(flow)
-    assert "came back" not in flow.card_fill()[1], "his tap ended the carry in the store too"
+    (row,) = flow.ctl.ended
+    fills, presses = [], len(flow.presses())
+    env.monkeypatch.setattr(bvp, "_document_fills",
+                            lambda i, s: fills.append(i) or [{"index": 0, "token": "cc-number", "document": 0}])
+    out, card = flow.card_fill(answer=how if how in ("decline", "cancel") else "accept", shows="not_found",
+                               during={"unshown": _unshown, "expired": _late}.get(how))
+    assert out["success"] is False and card is not None and EARLIER in card and PRESSED % "1 time" in card, out
+    assert fills == [] and flow.ctl.ended == [row], "nothing filled, the row stays"
+    for caption in ("Weiter", "JETZT KAUFEN"):
+        for owner_go in (False, True):
+            assert not flow.press(caption, owner_go=owner_go).get("success"), (caption, owner_go)
+    assert len(flow.presses()) == presses and [c for c in flow.ctl.calls if c[1] == record.ANSWER_METHOD] == []
+    out, card = flow.card_fill(shows="not_found")
+    assert out["success"] is True and EARLIER in card and len(fills) == 1, out
+    assert flow.ctl.ended == [] and [c[2] for c in flow.ctl.calls if c[1] == record.ANSWER_METHOD] == [
+        {"claimed_at": row["claimed_at"]}], "his tap answered exactly the row his card named"
 
 
-class _Clock:
-    """``surface.time`` with a monotonic clock that a test moves (no real wait)."""
-
-    def __init__(self):
-        self.skew = 0.0
-
-    def monotonic(self):
-        return time.monotonic() + self.skew
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-
-@pytest.mark.parametrize("write, pressed, store_presses", [
-    ("fast", 1, 1), ("stalls", 0, 1), ("fails", 0, 0)])
-def test_the_carry_is_written_before_the_last_check_so_a_slow_or_failed_write_never_presses(
-        env, tmp_path, write, pressed, store_presses):
-    """The returned payment's Pay press is recorded before the last page and deadline check, not after it: a write that
-    stalls past the press's deadline (stubbed clock) refuses the press (nothing pressed, the count one too high:
-    fail closed), a write that fails refuses it too (never pressed unrecorded); a normal write presses once."""
-    env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _restart(env.monkeypatch)
-    flow = _returned(env)
-    assert flow.card_fill()[0]["success"] is True
-    before, clock, real = len(flow.presses()), _Clock(), ret.tempfile.mkstemp
-    store = tmp_path / "browser" / "payment-returned.json"
-
-    def mkstemp(*args, **kwargs):
-        if write == "fails":
-            raise OSError(errno.ENOSPC, "No space left on device")
-        clock.skew += 1000 if write == "stalls" else 0
-        return real(*args, **kwargs)
-
-    env.monkeypatch.setattr(surface, "time", clock)
-    env.monkeypatch.setattr(ret.tempfile, "mkstemp", mkstemp)
+@pytest.mark.parametrize("control", ["records", "refuses", "silent"])
+def test_every_press_is_noted_in_controls_record_before_it_goes_out_and_an_unconfirmed_note_presses_nothing(
+        env, monkeypatch, control):
+    """Approach review 2: browser control's record of the lock is the one record, so every press (a "Continue" step as
+    much as Pay) is noted there first (``Hermes.notePayment {press}`` with the lock's claimed_at) and goes out only on
+    control's confirmation: a refusal (an older control) or no answer presses nothing and says to tell the owner."""
+    monkeypatch.setattr(record, "_NOTE_TIMEOUT_S", 0.2)
+    flow = Flow(env)
+    flow.fill()
+    before = len(flow.presses())
+    if control == "refuses":
+        flow.ctl.refuse = {record.NOTE_METHOD}
+    elif control == "silent":
+        flow.ctl.silent = {record.NOTE_METHOD}
     out = flow.press("JETZT KAUFEN")
-    assert len(flow.presses()) - before == pressed, out
-    assert (out.get("pay_pressed") is True) == bool(pressed), out
-    if not pressed and write == "fails":
-        assert out["error_type"] == ret.PRESS_UNRECORDED, out
-    assert json.loads(store.read_text(encoding="utf-8"))["tasks"][flow.task]["pay_presses"] == store_presses
-
-
-def test_another_tasks_write_between_the_reserved_and_the_booked_pay_press_keeps_the_press_in_the_store(env, tmp_path):
-    """Fix check r5 (A): every write of a home writes every task in it. A write by another task of the same home that
-    lands after the returned payment's Pay press was reserved in the store and before it was booked must keep that
-    press: the store never shows fewer presses than were made (the card after a restart names them)."""
-    env.monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _restart(env.monkeypatch)
-    flow = _returned(env)
-    assert flow.card_fill()[0]["success"] is True
-    before, real = len(flow.presses()), ret.before_press
-
-    def before_press(sup, gen):
-        out = real(sup, gen)
-        with surface._LOCK:
-            ret._save(sup.home)  # another task of this home writes the store now
-        return out
-
-    env.monkeypatch.setattr(ret, "before_press", before_press)
-    out = flow.press("JETZT KAUFEN")
-    assert len(flow.presses()) - before == 1 and out.get("pay_pressed") is True, out
-    store = json.loads((tmp_path / "browser" / "payment-returned.json").read_text(encoding="utf-8"))
-    assert store["tasks"][flow.task]["pay_presses"] == 1, store
-
-
-@contextlib.contextmanager
-def _profile(home):
-    """A tool call of the profile whose home is ``home`` (one gateway process serves several profiles)."""
-    token = set_hermes_home_override(str(home))
-    try:
-        yield
-    finally:
-        reset_hermes_home_override(token)
-
-
-def _unbound(call):
-    """``call`` on a thread no profile is bound on (as the browser supervisor's own): HERMES_HOME is the home."""
-    out = []
-    thread = threading.Thread(target=contextvars.Context().run, args=(lambda: out.append(call()),))
-    thread.start()
-    thread.join(timeout=30)
-    return out[0]
-
-
-def test_each_profile_carries_its_own_return_across_a_restart(env, tmp_path):
-    """One gateway process serves two profiles. Profile a's payment came back after Sera's Pay press (the take back
-    runs on the supervisor's own thread, where no profile is bound); profile b's came back and her Pay press after his
-    tap is booked from a thread with no profile bound. Both checkouts close; Hermes restarts. Each profile's next
-    checkout carries exactly its own return (its card names it, presses refuse until his tap), each read from and
-    written to that profile's home only; nothing lands in the gateway's own home."""
-    launch, homes = tmp_path / "launch", {"a": tmp_path / "a", "b": tmp_path / "b"}
-    env.monkeypatch.setenv("HERMES_HOME", str(launch))
-    _restart(env.monkeypatch)
-    with _profile(homes["a"]):
-        a = _returned(env, pressed=True)
-        assert a.act()["next"] == ret.RETURNED_ASKED
-        assert a.close()["lock_released"] is True
-    with _profile(homes["b"]):
-        b = _returned(env)
-        assert b.card_fill()[0]["success"] is True
-    assert _unbound(lambda: b.press("JETZT KAUFEN"))["pay_pressed"] is True
-    with _profile(homes["b"]):
-        assert b.close()["lock_released"] is True
-    _restart(env.monkeypatch)
-    for flow, home in ((a, homes["a"]), (b, homes["b"])):
-        env.ctl = flow.ctl
-        with _profile(home):
-            _reopen(flow)
-            _page_is(flow, CARD_STEP)
-            out, card = flow.card_fill(shows="not_found", commit=False)
-            assert out["success"] is False and "came back to Sera" in card and NEW_CHECKOUT in card, card
-            assert PRESSED % "1 time" in card and flow.act()["next"] == ret.RETURNED_NEW, card
-            assert flow.press("Weiter", owner_go=True)["error_type"] == surface.GO_REQUIRED
-        stored = json.loads((home / "browser" / "payment-returned.json").read_text(encoding="utf-8"))
-        assert list(stored["tasks"]) == [flow.task], stored
-    assert not (launch / "browser").exists()
+    notes = [c[2] for c in flow.ctl.calls if c[1] == record.NOTE_METHOD]
+    assert notes[0] == {"kind": "press", "claimed_at": flow.ctl.claimed_at}, notes
+    if control == "records":
+        assert out["pay_pressed"] is True and len(flow.presses()) == before + 1 and flow.ctl.facts["presses"] == 1, out
+    else:
+        assert len(flow.presses()) == before and out["error_type"] == ret.PRESS_UNRECORDED, out
+        assert "tell the owner Hermes cannot record presses with browser control and press nothing" in out["error"]
 
 
 @pytest.mark.parametrize("pressed, nxt", [(False, ret.RETURNED_NEXT), (True, ret.RETURNED_ASKED)])
@@ -1556,98 +1593,6 @@ def _claimed(who):
     return rec
 
 
-def _store_in(tmp_path, monkeypatch, text):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _restart(monkeypatch)
-    store = tmp_path / "browser" / "payment-returned.json"
-    store.parent.mkdir()
-    store.write_text(text, encoding="utf-8")
-    return store
-
-
-@pytest.mark.parametrize("stored", [
-    "{", '{"tasks": []}', '{"tasks": {"t-other": {"known": true}}}', '{"tasks": {}, "unread": true, "ended": null}',
-    '{"tasks": {}, "unread": true, "ended": "t-a"}', '{"tasks": {}, "unread": true, "ended": [1]}',
-    '{"tasks": {}, "unread": "yes", "ended": []}'])
-def test_an_unreadable_carry_store_fails_closed_until_each_tasks_carry_ends(records, tmp_path, monkeypatch, stored):
-    """After a restart a store that cannot be read (not JSON, not its shape) says nothing about any task, so
-    every task's next lock carries a return with unknown presses (its card says a payment came back) until that
-    task's carry ends (his tap on its new checkout's card); another task still carries it. The unreadable original
-    is kept aside (mode 0600), and the replacement store keeps the fail-closed state and the tasks that ended."""
-    store = _store_in(tmp_path, monkeypatch, stored)
-    sup, other = _Sup("t-unread"), _Sup("t-unread-2")
-    rec = _claimed(sup)
-    assert (rec.returned, rec.carried, rec.known, rec.pay_presses) == (True, True, False, 0)
-    assert ret.report(sup) == {"returned": True, "next": ret.RETURNED_NEW}
-    ret.answered(sup, True)
-    assert ret.report(sup) == {} and _claimed(sup).returned is False, "his tap ended this task's carry"
-    assert _claimed(other).carried is True
-    assert json.loads(store.read_text(encoding="utf-8")) == {
-        "tasks": {"t-unread-2": {"known": False, "pay_presses": 0, "ordered": False}},
-        "unread": True, "ended": ["t-unread"]}
-    (aside,) = [f for f in store.parent.iterdir() if f != store]
-    assert aside.read_text(encoding="utf-8") == stored and aside.stat().st_mode & 0o777 == 0o600
-
-
-def test_a_failed_write_of_the_replacement_store_leaves_the_unreadable_original_failing_closed(
-        records, tmp_path, monkeypatch):
-    """The unreadable store is linked aside and its replacement cannot be written (disk full): the original must still
-    be in place, so the next restart reads nothing again and the task fails closed, not open."""
-    store = _store_in(tmp_path, monkeypatch, "{")
-
-    def full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    with monkeypatch.context() as disk:
-        disk.setattr(ret.tempfile, "mkstemp", full)
-        assert _claimed(_Sup("t-full")).carried is True
-    assert store.read_text(encoding="utf-8") == "{" and len(list(store.parent.iterdir())) == 2  # original + aside
-    _restart(monkeypatch)
-    assert _claimed(_Sup("t-full")).carried is True, "the restart reads the original again: still fails closed"
-
-
-def test_an_unread_store_keeps_failing_closed_for_every_task_after_a_transient_read_error_and_two_restarts(
-        records, tmp_path, monkeypatch):
-    """Task b's returned payment (a Pay press) is in the store when a transient I/O error fails its read: this
-    process fails closed. Task a resumes and his tap answers its card (the store is written). After the next
-    restart b's first checkout still carries a return (the store says it was not read), not an ordinary one."""
-    carried = {"known": True, "pay_presses": 1, "ordered": False}
-    store = _store_in(tmp_path, monkeypatch, json.dumps({"tasks": {"t-b": carried}}))
-    real = type(store).read_text
-    failing = [True]
-
-    def read_text(self, *args, **kwargs):
-        if failing[0] and self == store:
-            failing[0] = False
-            raise OSError(5, "input/output error")
-        return real(self, *args, **kwargs)
-
-    monkeypatch.setattr(type(store), "read_text", read_text)
-    a = _Sup("t-a")
-    assert _claimed(a).carried is True
-    ret.answered(a, True)
-    _restart(monkeypatch)
-    rec = _claimed(_Sup("t-b"))
-    assert (rec.returned, rec.carried, rec.known) == (True, True, False)
-
-
-def test_a_store_not_read_in_the_first_restart_still_fails_closed_for_a_task_that_opens_a_checkout_after_the_second(
-        records, tmp_path, monkeypatch):
-    """The store is malformed after restart one. Task a opens a checkout (a valid store is written); task b has not
-    opened one yet. After restart two b's first checkout still carries a return, not an ordinary one."""
-    _store_in(tmp_path, monkeypatch, "{")
-    assert _claimed(_Sup("t-a")).carried is True
-    _restart(monkeypatch)
-    assert _claimed(_Sup("t-a")).carried is True, "a's carry has not ended"
-    b = _Sup("t-b")
-    rec = _claimed(b)
-    assert (rec.returned, rec.carried, rec.known) == (True, True, False)
-    ret.answered(b, True)
-    _restart(monkeypatch)
-    assert _claimed(_Sup("t-b")).returned is False, "his tap ended b's carry, and the store says so"
-    assert _claimed(_Sup("t-c")).carried is True, "a task the store never named still fails closed"
-
-
 def test_the_lock_taken_back_never_hands_the_checkout_to_the_owner():
     """D-0961, D-2320 c: where the checkout that came back cannot go on, its texts never leave a step to the owner:
     they send Sera to payment_close and a new checkout (after asking him whether the order went through, when an
@@ -1657,20 +1602,20 @@ def test_the_lock_taken_back_never_hands_the_checkout_to_the_owner():
         assert not _HAND_OVER.search(text), text
     for text in (ret.RETURNED_FILL_ONLY, ret.RETURNED_ASKED):
         assert "payment_close" in text and "open the checkout again" in text and "ordinary purchase" in text, text
-    assert "ask the owner (Danil) in chat whether the order went through. Only if he says it did not, call" \
-        in ret.RETURNED_ASKED
+    assert "ask the owner (Danil) in chat whether the order went through." in ret.RETURNED_ASKED
+    assert "Only if he says it did not, call" in ret.RETURNED_ASKED
 
 
 class _Sup:
-    """A supervisor as the lock records see it (weak-keyed): its task and (as made by a tool call) its profile home."""
+    """A supervisor as the lock records see it (weak-keyed): its task."""
 
     def __init__(self, task_id):
-        self.task_id, self.home = task_id, hermes_home_key()
+        self.task_id = task_id
 
 
-def _carries(sup):
-    """``sup``'s home's carries, its store unread."""
-    return ret._RETURNED.setdefault(sup.home, {})
+def _carries(_sup):
+    """The task carries of this process."""
+    return ret._RETURNED
 
 
 def _held(sup, rec):
@@ -1681,7 +1626,7 @@ def _held(sup, rec):
 @pytest.fixture
 def records(monkeypatch):
     monkeypatch.setattr(ret, "_RETURNED", {})
-    monkeypatch.setattr(ret, "_UNREAD", {})
+    monkeypatch.setattr(surface, "_managed", lambda: False)  # no browser control: no record to read
     monkeypatch.setattr(surface, "_HELD", set())
     monkeypatch.setattr(surface, "_GENS", __import__("weakref").WeakKeyDictionary())
 
@@ -1805,3 +1750,11 @@ def test_his_go_for_pay_counts_only_when_given_after_the_new_checkouts_card():
     assert "your go in chat, given after this card and for this checkout (a go for the earlier checkout does not count)" in card
     assert "given after this checkout's card (a go for an earlier checkout does not count)" in surface._GO_REQUIRED_TEXT
     assert "given after that card" in ret.RETURNED_NEW
+
+
+def test_the_returned_ask_closes_the_lock_after_either_answer():
+    """D-0984 a: whatever the owner answers, the returned lock is closed; only "it did not" leads to a new purchase."""
+    went, did_not = ret.RETURNED_ASKED.split("Only if he says it did not")
+    assert "If he says it went through, call browser_vault payment_close" in went, went
+    assert "do not buy it again" in went and "tell him it is done" in went, went
+    assert did_not.lstrip(", ").startswith("call browser_vault payment_close"), did_not

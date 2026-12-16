@@ -208,7 +208,8 @@ def _cleanup_in_owner_scope(cache_key: str) -> None:
 
 
 def cleanup_all_browsers() -> None:
-    """Close every session (gateway shutdown), stop every browser this process launched, reset caches. Each
+    """Close every session (gateway shutdown), stop every browser this process launched, hand its
+    browser-control leases back, reset caches. Each
     session is closed under its owning profile, as the janitor does: a cloud session belongs to that profile's
     provider and credentials."""
     bs = _bs()
@@ -236,6 +237,7 @@ def cleanup_all_browsers() -> None:
         from tools.browser_lightpanda import stop_all_lightpanda
         stop_all_lightpanda()
     _best_effort("Lightpanda stop", _stop_lightpanda)
+    _best_effort("Managed lease release", _release_managed_leases)
     from tools.browser_session_cloud import reset_caches
     reset_caches()
 
@@ -255,13 +257,13 @@ def emergency_cleanup_all_sessions() -> None:
         bs._session_last_activity.clear()
         bs._session_owner_homes.clear()
         bs._cleanup_failures.clear()
-    _best_effort("Managed lease release on exit", _release_managed_leases)
     _best_effort("Orphan reap on exit", reap_orphaned_browser_sessions)
 
 
 def _release_managed_leases() -> None:
     """dlz: give every monolith browser-control lease this process holds back to control (idempotent; the
-    route module's own atexit does the same, this covers an exit path that runs only this cleanup)."""
+    route module's own atexit does the same). Gateway stop and exit cleanup both run it: a lease left held keeps an
+    orphaned payment lock from control's own clear."""
     from tools.browser_control_route import release_all_held_leases
     release_all_held_leases()
 

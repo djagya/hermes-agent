@@ -70,6 +70,9 @@ def frame_tree(rows):
     return {"frameTree": node(rows[0])}
 
 
+CLAIMED_AT = 1.8e9  # the lock's key in control's record
+
+
 class FakeSup:
     """The supervisor surface the module touches, on a real loop thread; CDP answered by ``on``."""
 
@@ -91,7 +94,10 @@ class FakeSup:
     def default(self, method, params, session):
         if method == "Hermes.claimPaymentSurface":
             self.status = {"locked": True, "native": True, "tabs": list(params["tabs"]), "unverified": False}
-            return {"claimed": True, "locked": True, "tabs": list(params["tabs"])}
+            return {"claimed": True, "locked": True, "tabs": list(params["tabs"]), "claimed_at": CLAIMED_AT}
+        if method == "Hermes.notePayment":  # control records the press before it goes out
+            return {"noted": params["kind"], "claimed_at": params["claimed_at"], "presses": 1, "known": True,
+                    "ordered": False, "settled": False, "human_had": False}
         if method == "Hermes.paymentSurfaceStatus":
             if isinstance(self.status, Exception):
                 raise self.status
@@ -187,7 +193,7 @@ def _claimed(sup=None, approved=APPROVED):
 def test_claim_names_the_payment_tab_only():
     sup = _claimed()
     (_, params, session), = sup.sent("Hermes.claimPaymentSurface")
-    assert params == {"tabs": ["PAGE"]} and session is None
+    assert params == {"tabs": ["PAGE"], "notes": True} and session is None
     assert surface.slot_locked(sup) is True
 
 
@@ -195,11 +201,12 @@ def test_a_claim_reply_with_tab_type_targets_confirms_and_is_never_sent_back():
     # control 8fe2e9fe69: the owning set also holds the tab-type target of each claimed page
     sup = FakeSup()
     base = sup.on
-    sup.on = lambda m, p, s: ({"claimed": True, "locked": True, "tabs": sorted(["PAGE", "TABTARGET-PAGE"])}
+    sup.on = lambda m, p, s: ({"claimed": True, "locked": True, "tabs": sorted(["PAGE", "TABTARGET-PAGE"]),
+                               "claimed_at": CLAIMED_AT}
                               if m == "Hermes.claimPaymentSurface" else base(m, p, s))
     assert surface.claim_payment_surface(sup, _inspected()) is None
     assert surface.claim_payment_surface(sup, _inspected()) is None  # an extension
-    assert [c[1] for c in sup.sent("Hermes.claimPaymentSurface")] == [{"tabs": ["PAGE"]}, {"tabs": ["PAGE"]}]
+    assert [c[1] for c in sup.sent("Hermes.claimPaymentSurface")] == [{"tabs": ["PAGE"], "notes": True}] * 2
 
 
 @pytest.mark.parametrize("answer, kept", [
@@ -210,6 +217,8 @@ def test_a_claim_reply_with_tab_type_targets_confirms_and_is_never_sent_back():
     ({"claimed": True, "locked": True, "tabs": ["OTHER"]}, True),  # does not cover the payment tab
     ({"claimed": True, "tabs": ["PAGE"]}, True),
     ({"claimed": True, "locked": True, "tabs": ["PAGE"], "frames": []}, True),
+    ({"claimed": True, "locked": True, "tabs": ["PAGE"]}, True),  # no claimed_at: an older control's reply
+    ({"claimed": True, "locked": True, "tabs": ["PAGE"], "claimed_at": 0.0}, True),
     ({"claimed": False}, True),
     (RuntimeError("boom"), True),
 ])
@@ -1147,7 +1156,7 @@ def test_a_fill_binds_the_total_only_when_its_card_covered_pay(state, bound):
     stated = bvp._stated_cart({"items": [{"description": "Ticket", "quantity": 1}], "total": "100.00",
                                "currency": "EUR"}) if state else None
     facts = SimpleNamespace(cart=stated, page_match=SimpleNamespace(state=state or "not_checked"), pay_once_on=True,
-                            new_checkout=False)
+                            new_checkout=False, named=())
     bvp._bind_approved_total(sup, _inspected(), stated, facts, {"success": False})  # a failed fill binds nothing
     assert surface.approved_total(sup) is None
     bvp._bind_approved_total(sup, _inspected(), stated, facts, {"success": True})
