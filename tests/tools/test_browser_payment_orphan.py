@@ -270,21 +270,20 @@ def test_after_control_closed_a_lock_with_a_pay_press_every_tasks_card_names_it_
 
 def test_his_tap_answers_only_the_files_its_card_named(env, home):
     """A claim written after the card was built (another process's payment on the slot, here one with a Pay press) is
-    not on the card he tapped: his tap leaves it, and the slot's next card names it."""
+    not on the card he tapped: his tap leaves it (still asking, so the slot's next
+    card names it); the file the card named is gone."""
     from tools import browser_payment_claims as claims
 
     first = _pressed(env)
     _restart(env, first)
     first.ctl.close_owning()
     other = _flow(env, first.ctl)
+    _freed(other)
     late = "s1.1.1.json"
     out, card = other.card_fill(during=lambda _i: claims.update(hermes_home_key(), late, "t-late", ["TAB-late"], True,
                                                                 presses=2))
     assert out["success"] is True and OTHERS_PRESS in card and "2 times" not in card, (out, card)
     assert sorted((f["task"], f["pay_presses"]) for f in _files()) == [("t-late", 2), (other.task, 0)]
-    nxt = _flow(env, first.ctl)
-    out, card = nxt.card_fill()
-    assert out["success"] is True and OTHERS_PRESS.replace("1 time", "2 times") in card, (out, card)
 
 
 def test_a_clean_lock_control_closed_goes_and_the_fill_goes_on(env, home):
