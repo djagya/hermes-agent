@@ -224,7 +224,8 @@ def _files(part, nested: bool = False) -> list[str]:
 
 
 class _HtmlText(HTMLParser):
-    """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out."""
+    """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out.
+    A link shows as `text (href)` (once when its text is the href; `text (link)` unless the href is http(s) or mailto)."""
 
     HIDDEN = {"script", "style", "title"}
     BREAKS = {"br", "p", "div", "li", "tr", "table", "ul", "ol", "blockquote", "pre", "hr",
@@ -234,14 +235,32 @@ class _HtmlText(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self._hidden = 0
+        self._link: tuple[str, int] | None = None  # the open link's href and where its text starts in `parts`
 
     def handle_starttag(self, tag, attrs):
         self._hidden += tag in self.HIDDEN
         self.parts += ["\n"] if tag in self.BREAKS else []
+        if tag == "a":
+            self._close_link()
+            href = dict(attrs).get("href")
+            self._link = None if href is None else (href.strip(), len(self.parts))
 
     def handle_endtag(self, tag):
         self._hidden -= tag in self.HIDDEN and self._hidden > 0
         self.parts += ["\n"] if tag in self.BREAKS else []
+        if tag == "a":
+            self._close_link()
+
+    def _close_link(self) -> None:
+        if self._link is None:
+            return
+        (href, start), self._link = self._link, None
+        text = re.sub(r"\s+", " ", "".join(self.parts[start:]))
+        if text.strip() == href:
+            return
+        target = href if re.match(r"(?i)(https?|mailto):", href) else "link"
+        shown = f"{text.strip()} ({target})" if text.strip() else f"({target})"
+        self.parts[start:] = [" " * text.startswith(" ") + shown + " " * text.endswith(" ")]
 
     def handle_data(self, data):
         self.parts += [] if self._hidden else [re.sub(r"\s+", " ", data)]
@@ -251,17 +270,27 @@ class _HtmlText(HTMLParser):
         parser = cls()
         parser.feed(html)
         parser.close()
+        parser._close_link()
         lines = [line.strip() for line in "".join(parser.parts).split("\n")]
         return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
-def _texts(part) -> list[tuple[str, str]]:
-    """(type, text) of every body text part in order; of a multipart/alternative only its first variant with
-    text/plain (else its first with any text). Each part decoded by its charset, bad bytes replaced."""
+def _flat(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _texts(part) -> list[tuple[str, str, bool]]:
+    """(type, text, differs) of every body text part in order; of a multipart/alternative only its first variant with
+    text/plain (else its first with any text), `differs` when the other variants' HTML text reads differently.
+    Each part decoded by its charset, bad bytes replaced."""
     kind = part.get_content_type()
     if kind == "multipart/alternative":
         variants = [found for sub in part.iter_parts() if (found := _texts(sub))]
-        return next((v for v in variants if any(k == "text/plain" for k, _ in v)), variants[0] if variants else [])
+        shown = next((v for v in variants if any(k == "text/plain" for k, *_ in v)), variants[0] if variants else [])
+        html = [text for v in variants if v is not shown for k, text, _ in v if k == "text/html"]
+        differs = (any(k == "text/plain" for k, *_ in shown) and bool(html)
+                   and _flat(" ".join(html)) != _flat(" ".join(text for _, text, _ in shown)))
+        return [(k, text, was or differs) for k, text, was in shown]
     if kind.startswith("multipart/"):
         return [found for sub in part.iter_parts() for found in _texts(sub)]
     if not _is_body(part, False):
@@ -272,26 +301,45 @@ def _texts(part) -> list[tuple[str, str]]:
     except LookupError:  # a charset Python does not know: read as UTF-8 rather than show nothing
         text = data.decode("utf-8", "replace")
     text = text.replace("\r\n", "\n")
-    return [(kind, _HtmlText.text(text) if kind == "text/html" else text)]
+    return [(kind, _HtmlText.text(text) if kind == "text/html" else text, False)]
 
 
 OUTCOME_ROOM = 100  # the outcome line added when the card closes ("Approved, but the send failed (exit N).")
 BODY_ROOM = 120  # the body block's first line, its last (the cut line is the longest) and the blank line before it
 
 
-def _body_block(texts: list[tuple[str, str]], room: int) -> list[str]:
+def _fit(line: str, room: int) -> str:
+    """The most of `line` (as `│ ` + text + line break) that fits in `room` UTF-16 units, cut at a word boundary;
+    a single word longer than the room is cut at the room."""
+    used, fit = 2 + 1, 0
+    for char in line:
+        used += _units(char)
+        if used > room:
+            break
+        fit += 1
+    head = line[:fit]
+    if fit < len(line) and line[fit] != " " and " " in head.strip():  # the cut falls inside a word: drop its start
+        head = head[:head.rfind(" ")]
+    return head.rstrip()
+
+
+def _body_block(texts: list[tuple[str, str, bool]], room: int) -> list[str]:
     """The body as card lines, every one prefixed `│` so no body line can pass for a card line; whole lines while they
-    fit in `room` UTF-16 units (their line breaks included), then a line counting the characters not shown."""
+    fit in `room` UTF-16 units (their line breaks included), the first that does not fit cut at a word boundary, then
+    a line counting the characters not shown."""
     if not texts:
         return ["Body: (no text body)"]
-    html = all(kind == "text/html" for kind, _ in texts)
+    html = all(kind == "text/html" for kind, _, _ in texts)
     lines = ["Body (HTML shown as text):" if html else "Body:"]
-    body = "\n\n".join(text.rstrip("\n") for _, text in texts)
+    body = "\n\n".join(text.rstrip("\n") for _, text, _ in texts)
     shown = 0
     for line in body.split("\n"):
-        card_line = f"│ {_one_line(line)}" if line else "│"
+        line = _one_line(line)  # one character each, so the counts below stay those of the decoded body
+        card_line = f"│ {line}" if line else "│"
         if _units(card_line) + 1 > room:
-            return lines + [f"Cut: {len(body) - shown} more characters of the body are not shown."]
+            head = _fit(line, room)
+            lines += [f"│ {head}"] if head else []
+            return lines + [f"Cut: {len(body) - shown - len(head)} more characters of the body are not shown."]
         lines.append(card_line)
         room -= _units(card_line) + 1
         shown += len(line) + 1
@@ -323,6 +371,8 @@ def card_text(key: Key, raw: bytes) -> str:
              f"Account: {account}"]
     lines += [f"{name}: {value}" for name, value in headers.items() if value or name in {"To", "Subject"}]
     lines += [f"Attachments: {', '.join(attachments) or 'none'}", f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
+    if any(differs for *_, differs in texts):  # most mail apps show the HTML version, not the text shown below
+        lines.append("The HTML version (what most mail apps show) differs from this text.")
     room = CARD_LIMIT - OUTCOME_ROOM - BODY_ROOM - _units("\n".join(lines))
     if room < 0:  # the body is cut to fit; the headers and attachment names never are
         raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "

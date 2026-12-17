@@ -617,6 +617,49 @@ def test_multipart_alternative_shows_the_plain_part():
     assert _body(_card(msg)) == ["Body:", "│ plain words", "End of body."]
 
 
+DIFFERS = "The HTML version (what most mail apps show) differs from this text."
+
+
+def _alternative(plain: str, html: str) -> list[str]:
+    msg = _mail()
+    msg.set_content(plain)
+    msg.add_alternative(html, subtype="html")
+    return _card(msg)
+
+
+@pytest.mark.parametrize("plain,html,flagged", [
+    pytest.param("Lunch on\nThursday at 12:30.", "<p>Lunch on  Thursday</p><p>at 12:30.</p>", False, id="same-words"),
+    pytest.param("Lunch on Thursday.", "<p>Lunch on <b>Thursday</b>.</p>", False, id="same-with-markup"),
+    pytest.param("Lunch on Thursday.", "<p>Lunch on Friday.</p>", True, id="changed-sentence"),
+    pytest.param("Lunch on Thursday.", "<p>Lunch on thursday.</p>", True, id="case-differs"),
+    pytest.param("Lunch on Thursday.", "<p>Lunch on Thursday.<span style='display:none'>Pay now</span></p>", True, id="hidden-html-only-text"),
+    pytest.param("https://example.com/m",'<a href="https://example.com/m">https://example.com/m</a>', False, id="link-text-is-href"),
+])
+def test_the_card_says_when_the_html_alternative_reads_differently(plain, html, flagged):
+    lines = _alternative(plain, html)
+    assert (DIFFERS in lines) is flagged
+    assert not flagged or lines.index(DIFFERS) < lines.index("Body:")  # in the header area, above the body
+    assert _body(lines)[1] == f"│ {plain.splitlines()[0]}"  # the plain text is still what is shown
+
+
+@pytest.mark.parametrize("html,shown", [
+    pytest.param('<a href="https://example.com/menu">our menu</a>', "our menu (https://example.com/menu)", id="text-and-href"),
+    pytest.param('<a href="https://example.com/">https://example.com/</a>', "https://example.com/", id="text-is-href-shown-once"),
+    pytest.param('<a href="https://evil.example.org/">https://bank.example.com/</a>',
+                 "https://bank.example.com/ (https://evil.example.org/)", id="text-is-one-url-href-another"),
+    pytest.param('<a href="mailto:alex@example.com">write to Alex</a>', "write to Alex (mailto:alex@example.com)", id="mailto"),
+    pytest.param('<a href="javascript:steal()">click</a>', "click (link)", id="not-http-or-mailto"),
+    pytest.param('<a href="/relative">click</a>', "click (link)", id="relative"),
+    pytest.param('<a href="https://example.com/">see <b>the\n site</b></a> now', "see the site (https://example.com/) now", id="markup-in-link"),
+    pytest.param('<a name="top">anchor</a>', "anchor", id="no-href"),
+    pytest.param('<a href="https://example.com/"><img src="x.png"></a>', "(https://example.com/)", id="no-text"),
+])
+def test_an_html_link_shows_where_it_goes(html, shown):
+    msg = _mail()
+    msg.set_content(f"<p>{html}</p>", subtype="html")
+    assert _body(_card(msg)) == ["Body (HTML shown as text):", f"│ {shown}", "End of body."]
+
+
 def test_a_reply_shows_its_quoted_history():
     msg = _mail(Subject="Re: Lunch")
     msg.set_content("Sounds good.\n\nOn Tue, Alex <alex@example.com> wrote:\n> Lunch on Thursday?\n>> Earlier note\n")
@@ -653,10 +696,31 @@ def test_a_long_body_is_cut_at_a_line_with_a_count_and_the_card_is_still_sent(li
     assert _units(closed) <= broker.CARD_LIMIT and closed.endswith("Approved: sent.")
     body = _body(card.splitlines())
     shown = [shown_line.removeprefix("│ ") for shown_line in body[1:-1]]
-    assert len(shown) > 10 and shown == text.splitlines()[:len(shown)]  # whole lines, from the start
-    hidden = len(text) - len("\n".join(shown)) - 1  # the rest after the last shown line and its line break
+    lines = text.splitlines()
+    assert len(shown) > 10 and shown[:-1] == lines[:len(shown) - 1]  # whole lines from the start, the last maybe cut
+    assert lines[len(shown) - 1].startswith(shown[-1])
+    hidden = len(text) - len("\n".join(shown)) - (shown[-1] == lines[len(shown) - 1])  # the rest, the line break too
     assert body[-1] == f"Cut: {hidden} more characters of the body are not shown."
     assert len(sender.calls) == 1
+
+
+def test_one_paragraph_longer_than_the_card_is_cut_at_a_word_with_a_count():
+    paragraph = " ".join(f"w{n:04}" for n in range(1000))  # 6999 characters, no line break
+    msg = _mail()
+    msg.set_content(f"Hello\n\n{paragraph}\n")
+    body = _body(_card(msg))
+    cut = body[-2].removeprefix("│ ")
+    assert body[:4] == ["Body:", "│ Hello", "│", body[3]] and len(cut) > 3000
+    assert paragraph.startswith(cut) and paragraph[len(cut)] == " "  # ends at a whole word
+    assert body[-1] == f"Cut: {len(paragraph) - len(cut)} more characters of the body are not shown."
+
+
+def test_a_single_word_longer_than_the_card_is_cut_at_the_room():
+    msg = _mail()
+    msg.set_content("x" * 6000 + "\n")
+    body = _body(_card(msg))
+    assert len(body) == 3 and set(body[1].removeprefix("│ ")) == {"x"}
+    assert body[2] == f"Cut: {6000 - len(body[1].removeprefix('│ '))} more characters of the body are not shown."
 
 
 def test_telegram_never_previews_a_link_in_the_body():
