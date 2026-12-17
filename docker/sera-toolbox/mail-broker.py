@@ -539,9 +539,8 @@ def _texts(part) -> list[tuple[str, str, bool]]:
     return [(leaf.kind, leaf.text, leaf.differs) for leaf in _leaves(part)]
 
 
-OUTCOME_ROOM = 100  # the outcome line added when one email's card closes ("Approved, but the send failed (exit N).")
+OUTCOME_ROOM = len("\n\nApproved, but the send failed (exit -128).")  # the longest line a single email's card gets when it closes
 NO_BODY = "Body: (no text body)"
-NOT_SHOWN = "Body not shown: card limit"
 BAR = "│\u200e "  # the left-to-right mark keeps a line that starts with Hebrew or Arabic letters from being drawn right to left
 Text = tuple[str, str, bool]  # (type, text, differs) of a body text part, as `_texts` reads it
 
@@ -579,7 +578,7 @@ def _body_block(texts: list[Text], room: int) -> list[str]:
     """The body as card lines, every one prefixed `│` so no body line can pass for a card line, in `room` UTF-16 units
     (`_block_units`): the whole body and `End of body.`, or whole lines while they fit, the first that does not cut at a
     word boundary, and a line counting the characters not shown. With less room than its first line and its Cut line,
-    the one-line notice `NOT_SHOWN` (a card without room for that is refused)."""
+    those two with all the body counted as cut (a card holding them over its limit is refused)."""
     if not texts:
         return [NO_BODY]
     html = all(kind == "text/html" for kind, _, _ in texts)
@@ -589,9 +588,7 @@ def _body_block(texts: list[Text], room: int) -> list[str]:
         whole = [first, *map(_row, body.split("\n")), "End of body."]
         if _block_units(whole) <= room:
             return whole
-    room -= _block_units([first, _cut(len(body))])  # the Cut line at its longest
-    if room < 0:
-        return [NOT_SHOWN]
+    room = max(room - _block_units([first, _cut(len(body))]), 0)  # the Cut line at its longest
     lines, shown, head = [first], 0, ""
     for line in body.split("\n", room):  # a row takes two units at least: no more than `room` of them are read
         line = line[:room]  # a character takes a unit at least: the rest of a longer line never fits

@@ -379,8 +379,8 @@ def test_a_single_word_longer_than_the_card_is_cut_at_the_room():
     assert body[2] == f"Cut: {6000 - len(shown)} more characters of the body are not shown."
 
 
-def _crowded(recipients: int, body: str) -> bytes:
-    msg = _mail(Subject="Meeting")
+def _crowded(recipients: int, body: str, subject: str = "Meeting") -> bytes:
+    msg = _mail(Subject=subject)
     del msg["To"]
     msg["To"] = ", ".join(f"person{n:03}@department.example.com" for n in range(recipients))
     msg.set_content(body)
@@ -401,20 +401,44 @@ def test_a_long_body_fills_the_room_the_headers_leave():
     assert broker.CARD_LIMIT - broker.OUTCOME_ROOM - 50 < _units("\n".join(lines)) <= broker.CARD_LIMIT - broker.OUTCOME_ROOM
 
 
-@pytest.mark.parametrize("body", ["Hello", "Hello\n" * 500])
-def test_headers_that_leave_no_room_for_the_body_block_say_the_body_is_not_shown(body):
-    # 111 recipients: the headers fit, the first body line and the Cut line do not; a card #237 showed with its body
-    lines = _card(_crowded(111, body))
-    assert lines[-1] == "Body not shown: card limit" and lines[-2] == ""
-    assert not any(line.startswith(("Body:", "End of body", "Cut:", "\u2502")) for line in lines)
+def _agenda(recipients: int) -> bytes:
+    msg = _mail(Subject="Re: Agenda")
+    del msg["To"]
+    msg["To"] = ", ".join(f"person{n:03}@department.example.com" for n in range(recipients))
+    msg.set_content("OK")
+    return msg.as_bytes()
+
+
+def test_a_card_whole_below_the_limit_is_shown_whole_though_the_outcome_line_is_not_yet_there():
+    # 111 recipients, subject "Re: Agenda", body "OK", counted by hand (UTF-16 units, line breaks included):
+    # intro 82 +2 | Account 17 +1 | From 23 +1 | To 4+111*32+110*2 = 3776 +1 | Subject 19 +1 | Attachments 17 +1 | Draft 9 +1
+    # | sha256 20 +2 | Body: 5 +1 | bar, mark, space, OK = 5 +1 | End of body. 12  =  3997; "\n\nApproved: sent." adds 17: 4014
+    lines = _card(_agenda(111))
+    assert _body(lines) == ["Body:", "\u2502\u200e OK", "End of body."]
+    assert _units("\n".join(lines)) == 3997 and 3997 + len("\n\nApproved: sent.") == 4014 <= broker.CARD_LIMIT
+
+
+def test_headers_that_leave_room_for_less_than_the_body_cut_it_and_say_so():
+    # 111 recipients (headers 3,997 - 18 = 3,979 with "Body:" and its line break, the Cut line at its longest takes
+    # 1 + 6 + 50 + 2 more); thirty lines of "Hello" cannot be whole
+    lines = _card(_crowded(111, "Hello\n" * 30))
+    body = _body(lines)
+    # 30 * 5 + 29 = 179 characters; two whole lines and the start of a third fit: 5 + 1 + 5 + 1 + 3 = 15 are shown
+    assert body == ["Body:", "\u2502\u200e Hello", "\u2502\u200e Hello", "\u2502\u200e Hel",
+                    "Cut: 164 more characters of the body are not shown."]
     assert _units("\n".join(lines)) + broker.OUTCOME_ROOM <= broker.CARD_LIMIT
 
 
-def test_headers_that_leave_no_room_even_for_that_notice_are_refused():
+def test_headers_with_no_room_for_a_body_line_show_the_cut_line_alone():
+    # a 27-character subject (the 7 of "Meeting" and 20 more): "Body:" and the Cut line fit, no body line does
+    lines = _card(_crowded(111, "Hello\n" * 500, "Meeting" + "x" * 20))
+    assert _body(lines) == ["Body:", "Cut: 2999 more characters of the body are not shown."]  # 500 * 5 + 499
+    assert _units("\n".join(lines)) + broker.OUTCOME_ROOM <= broker.CARD_LIMIT
+
+
+def test_headers_that_leave_no_room_for_the_body_are_refused():
     with pytest.raises(ValueError, match="do not fit one card"):
-        _card(_crowded(112, "Hello"))
-    with pytest.raises(ValueError, match="do not fit one card"):
-        _card(_crowded(300, "Hello"))
+        _card(_crowded(111, "Hello\n" * 500, "Meeting" + "x" * 28))
 
 
 def test_telegram_never_previews_a_link_in_the_body():
