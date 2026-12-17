@@ -766,9 +766,10 @@ _LISTER_SRC = r"""(() => {
 _LISTER = _LISTER_SRC.replace("%d", str(_MAX_CONTROLS))
 _TOP_LISTER = _LISTER_SRC.replace("%d", str(_MAX_TOP_CONTROLS))
 
-# A checkbox or radio without a caption of its own takes its associated label's text (el.labels, a wrapping label,
-# aria-labelledby; else its nearest ancestor's text up to 300 characters, 3 levels up; never a label or row that holds
-# an editable field) and reports its checked and required state (a label listed for a hidden box: its input's).
+# A checkbox or radio's caption is all its naming text joined, each once (its own aria-label or text, every
+# aria-labelledby element, every el.labels label, a wrapping label; none that holds an editable field), so a word of any
+# source reaches terms_box; with none: its nearest ancestor's text up to 300 characters, 3 levels up (no field in it).
+# It reports its checked and required state (a label listed for a hidden box: its input's).
 _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
   const named = n => (n && !n.matches(EDIT) && !n.querySelector(EDIT) && n.innerText) || '';
   return this.map((label, i) => {
@@ -780,11 +781,10 @@ _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
   let raw = String(el.getAttribute('aria-label') || (input ? el.value : el.innerText) || el.title || '');
   const row = {i, role: kind, disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true')};
   if (kind === 'checkbox' || kind === 'radio') {
-    if (!raw.trim()) {
-      const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
-      const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-      raw = [...(el.labels || []), el.closest('label'), ...ids.map(byId)].map(named).find(s => s.trim()) || '';
-    }
+    const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
+    const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    const src = [raw, ...ids.map(byId), ...(el.labels || []), el.closest('label')];  // every naming source, once each
+    raw = [...new Set(src.map(n => (typeof n === 'string' ? n : named(n)).replace(/\s+/g, ' ').trim()))].join(' ');
     for (let n = el.parentElement, k = 0; !raw.trim() && n && k < 3; n = n.parentElement, k++) {
       if (named(n).length <= 300) raw = named(n);  // no label: the text of its row (no field in it)
     }

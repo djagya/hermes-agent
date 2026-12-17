@@ -57,6 +57,17 @@ REVIEW_LINK = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen<
 <button type="submit">JETZT KAUFEN</button></form>"""
 
 
+# Naming text from several sources (final review): the caption is all of it, so a consent word in a second fragment or in
+# the visible label next to an aria-label keeps the box from reading as the shop's terms.
+REVIEW_SPLIT = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
+<form onsubmit="event.preventDefault()">
+<p><input type="checkbox" id="c1" aria-labelledby="legal marketing">
+  <span id="legal">I agree to the Terms and Conditions</span> <span id="marketing">and to receive promotional emails</span></p>
+<p><input type="checkbox" id="c2" aria-label="AGB akzeptieren"><label for="c2">AGB akzeptieren und Newsletter erhalten</label></p>
+<p><input type="checkbox" id="c3" aria-label="AGB akzeptieren"><label for="c3">AGB akzeptieren</label></p>
+<button type="submit">JETZT KAUFEN</button></form>"""
+
+
 class _Page:
     """``sup._cdp`` of the production click path, answered by the live page (one page session)."""
 
@@ -187,3 +198,11 @@ def test_a_label_whose_centre_is_the_agb_link_is_ticked_at_a_point_off_the_link_
     assert [r.get("checked") for r in _rows(page, arr) if r["role"] == "checkbox"] == [True]
     assert page("Runtime.evaluate", expression="location.hash")["result"]["value"] == ""
     assert _pages(page) == tabs  # no new tab: the link was not followed
+
+
+def test_a_box_named_by_several_sources_reads_all_of_them_and_a_consent_word_in_any_is_no_terms_box(page):
+    _arr, rows = _listed(page, REVIEW_SPLIT)
+    texts = [r["text"] for r in rows if r["role"] == "checkbox"]
+    assert texts == ["I agree to the Terms and Conditions and to receive promotional emails",
+                     "AGB akzeptieren AGB akzeptieren und Newsletter erhalten", "AGB akzeptieren"]
+    assert [boxes.terms_box(t) for t in texts] == [False, False, True]

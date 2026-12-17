@@ -285,6 +285,14 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     ("I agree to the Terms and Conditions and to the service", False),
     ("I agree to the Terms of Service and to the sale", False),
     ("Ich bestätige, dass Sie mich zu den AGB kontaktieren dürfen.", False),
+    # shop-template wordings (final review): words that only point at the shop or join phrases
+    ("I have read and agree to the website terms and conditions", True),
+    ("Ich habe die AGB Ihres Shops gelesen und bin mit deren Geltung einverstanden.", True),
+    ("Ich habe die Datenschutzerklärung sowie die AGB gelesen und akzeptiere diese.", True),
+    ("Ich habe die AGB und die Widerrufsbestimmungen gelesen.", True),
+    ("I have read and agree to our terms and conditions", True),
+    ("I agree to the website terms and conditions and to receive our newsletter", False),
+    ("Ich akzeptiere die AGB und möchte unseren Newsletter", False),
 ])
 def test_which_captions_are_the_shops_terms_box(caption, terms):
     assert boxes.terms_box(caption) is terms
@@ -294,7 +302,8 @@ _HARNESS = r"""
 const EDIT_FIELD = {};
 const node = (innerText, parentElement = null, holdsEdit = false) => ({innerText, parentElement,
   matches: () => false, querySelector: () => (holdsEdit ? EDIT_FIELD : null)});
-const document = {getElementById: () => null};
+const byName = {legal: node('I agree to the Terms and Conditions'), promo: node('and to receive promotional emails')};
+const document = {getElementById: id => byName[id] ?? null};
 const E = o => Object.assign({tagName: 'INPUT', type: 'checkbox', checked: false, required: false, disabled: false,
   value: 'on', innerText: '', title: '', attrs: {}, labels: [], closest: () => null, getRootNode: () => document,
   parentElement: null, getAttribute(n) { return this.attrs[n] ?? null; }}, o);
@@ -309,6 +318,9 @@ const els = [
   E({parentElement: node('Gutschein SECRET-CODE', null, true)}),  // the row holds an editable field: none
   E({parentElement: node('', node('', node('', node('four levels up'))))}),  // more than 3 levels up: none
   forLabel,  // a hidden box listed by its label: the label's text, the input's state
+  E({attrs: {'aria-labelledby': 'legal promo'}}),  // two naming fragments: both are the caption
+  E({attrs: {'aria-label': 'AGB akzeptieren'}, labels: [node('AGB akzeptieren und Newsletter erhalten')]}),  // both
+  E({attrs: {'aria-label': 'AGB akzeptieren'}, labels: [node('AGB akzeptieren')], closest: () => node('AGB akzeptieren')}),
 ];
 process.stdout.write(JSON.stringify((DESCRIBE).call(els)));
 """
@@ -325,5 +337,8 @@ def test_a_label_less_box_reads_its_rows_text_and_a_hidden_box_reads_through_its
     assert [(r["role"], r["text"], r["checked"], r["required"]) for r in rows] == [
         ("checkbox", "Ich habe die AGB und die Widerrufsbelehrung gelesen.", False, False),
         ("checkbox", "", False, False), ("checkbox", "", False, False), ("checkbox", "", False, False),
-        ("checkbox", "Ich akzeptiere die AGB.", False, True)]
+        ("checkbox", "Ich akzeptiere die AGB.", False, True),
+        ("checkbox", "I agree to the Terms and Conditions and to receive promotional emails", False, False),
+        ("checkbox", "AGB akzeptieren AGB akzeptieren und Newsletter erhalten", False, False),
+        ("checkbox", "AGB akzeptieren", False, False)]  # the same text from three sources: once
     assert "SECRET-CODE" not in run.stdout

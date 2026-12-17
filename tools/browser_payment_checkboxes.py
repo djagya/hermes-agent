@@ -35,6 +35,8 @@ _TERMS_WORDS = frozenset("""
     gelesen akzeptiere akzeptieren akzeptiert stimme einverstanden erkläre bestätige kenntnis genommen
     read agree accept accepted acknowledge
     ich habe die den der und sie diese ihnen mich damit hiermit dass mit bin zu zur i have to the and of with
+    website shop shops store our unsere unseren unserer ihres deren geltung sowie diesen widerrufsbestimmungen
+    kundeninformationen
 """.split())
 _TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*conditions\b"
                     r"|\bterms\s+of\s+(?:sale|service)\b|\bconditions\s+of\s+sale\b", re.IGNORECASE)
