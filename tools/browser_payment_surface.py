@@ -1089,7 +1089,7 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
                    state: bool = False) -> tuple:
     """(array object id, [control dicts]) for one listed document. The isolated world is checked to belong
     to the document that was judged (its loader read again after the listing). A checkbox or radio carries its
-    ``checked`` and ``required`` state only with ``state`` (:func:`_state_readable`), else null for both."""
+    ``checked`` and ``required`` state only with ``state`` (``browser_payment_checkboxes``), else null for both."""
     ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-controls"},
                           session_id=sid))["result"]["executionContextId"]
     arr = (await sup._cdp("Runtime.evaluate", {"expression": _TOP_LISTER if top else _LISTER, "contextId": ctx,
@@ -1118,25 +1118,16 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
     return arr, controls
 
 
-def _state_readable(sup: Any, tree: tuple, fid: str) -> bool:
-    """Whether the checked / required state of document ``fid``'s boxes may leave the payment tab: only on its top
-    document and only when no document in the lock can read the filled card (:func:`detail_safe`). Elsewhere a page
-    that can read the card could encode it in which boxes it ticks or marks required."""
-    return bool(tree) and fid == tree[0][0] and detail_safe(sup, [(r[0], r[2], r[3]) for r in tree])
-
-
-def _unticked(controls: list) -> list:
-    """The checkboxes the page marks required that are not ticked (their state read: :func:`_state_readable`)."""
-    return [c for c in controls if c["role"] == "checkbox" and c.get("required") is True and c.get("checked") is False]
-
 
 async def _list_all(sup: Any, nonce: str = "") -> tuple:
     """``(page session, tree, child sessions, listed documents, checkout frames)``."""
+    from tools.browser_payment_checkboxes import state_readable
+
     page_sid, tree, child_sessions, docs, checkout = await _documents(sup)
     listed = []
     try:
         for fid, sid, key, loader, top in docs:
-            arr, controls = await _listing(sup, fid, sid, key, loader, top, nonce, _state_readable(sup, tree, fid))
+            arr, controls = await _listing(sup, fid, sid, key, loader, top, nonce, state_readable(sup, tree, fid))
             listed.append((fid, sid, arr, controls, loader))
     except BaseException:
         await _release(sup, child_sessions, listed)
@@ -1220,6 +1211,7 @@ async def _target_point(sup: Any, sid: str, element: str, page_sid: str, tree: t
 
 async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _Gate) -> dict:
     """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
+    from tools import browser_payment_checkboxes as boxes
     from tools import browser_payment_detect as detect
     from tools import browser_payment_return as ret
 
@@ -1247,10 +1239,10 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
             return spent  # nothing was read on the page
-        # A checkbox the page marks required and that is not ticked, in Pay's own document: the shop would only show
-        # its review again. Whether it may be ticked is the owner's decision (D-2371), so nothing is pressed.
-        if pay_like and (unticked := _unticked(next(cs for f, _s, _a, cs, _l in listed if f == fid))):
-            return _unticked_refusal(sup, unticked)
+        # A box Pay's own document marks required and that is not ticked: the shop would only show its review again,
+        # and whether it may be ticked is the owner's decision, so nothing is pressed.
+        if pay_like and (unticked := boxes.unticked(next(cs for f, _s, _a, cs, _l in listed if f == fid))):
+            return boxes.unticked_refusal(sup, unticked)
         row = next((r for r in tree if r[0] == fid), None)
         clicked = (fid, loader, row[2] if row else "", fid == tree[0][0])
         element = await _element(sup, sid, arr, control["_i"])
@@ -1398,14 +1390,6 @@ async def _target_holds(sup: Any, sid: str, element: str, page_sid: str, tree: t
     return None, x, y, outer
 
 
-def _unticked_refusal(sup: Any, boxes: list) -> dict:
-    """``payment_required_unchecked``: each blocking box's ref in the latest listing (None: not in it) and caption."""
-    with _LOCK:
-        refs = {spec: ref for ref, spec in (_ISSUED.get(sup) or {}).items()}
-    return {**_refusal(REQUIRED_UNCHECKED, _REQUIRED_UNCHECKED_TEXT),
-            "required_unchecked": [{"ref": refs.get(c["_spec"]), "text": c["text"]} for c in boxes]}
-
-
 def _changed() -> dict:
     return _refusal("payment_control_changed", "The control moved or changed just before the click; nothing was "
                                                "pressed. Call payment_controls again.")
@@ -1483,11 +1467,6 @@ TOTAL_CHANGED = "payment_total_changed"
 GO_REQUIRED = "payment_go_required"
 TOTAL_UNBOUND = "payment_total_unbound"
 APPROVAL_CHANGED = "payment_approval_changed"
-REQUIRED_UNCHECKED = "payment_required_unchecked"
-_REQUIRED_UNCHECKED_TEXT = (
-    "The page marks a checkbox as required and it is not ticked (required_unchecked: its ref and caption), so nothing "
-    "was pressed. Do not tick it yourself: tell the owner (Danil) which box blocks and what its caption says; whether "
-    "it may be ticked is his decision.")
 _TOTAL_CHANGED_TEXT = (
     "Hermes could not confirm that the merchant's checkout page still shows the total the owner approved (it changed, "
     "is no longer clear, or the checkout page is not the one that was filled), so nothing was pressed and the lock "

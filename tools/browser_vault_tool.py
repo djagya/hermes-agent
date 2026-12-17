@@ -1401,19 +1401,6 @@ def browser_vault_letter_done(handle: str) -> str:
     return json.dumps({"success": True, "state": "done", "next": "The letter's password is retired; nothing will fill it again."})
 
 
-def _confirm_payment_fill(label: str, origin: str) -> bool:
-    """Human confirmation before a card is written into a page: a prompt injection that reaches a checkout
-    must not be able to spend. Routes through the approval surface of the active session (gateway button
-    round-trip or CLI panel); headless sessions cannot confirm and the fill is refused."""
-    from tools.approval_prompt import request_elicitation_consent
-
-    return request_elicitation_consent(
-        f"Fill payment card '{label}' on {origin}",
-        "The agent wants to enter your saved card details into this checkout page. The card number and "
-        "CVC never enter the conversation. Approve only if you intend to pay here.",
-        surface="vault-payment", title="Confirm payment card fill?") == "accept"
-
-
 # ---------------------------------------------------------------------------
 # Schemas + registration
 # ---------------------------------------------------------------------------
@@ -1530,10 +1517,9 @@ BROWSER_VAULT_SCHEMA = {
         "before any new payment; nothing read or clicked). "
         "Continue with the native actions: payment_controls lists "
         "the buttons, links and checkboxes ({ref, role, text, disabled}; never inputs, digits masked; a checkbox or "
-        "radio also has checked (ticked) and required (the page marks it required), each true/false, or null where "
-        "Hermes may not read them because a page in the lock can read the card; a box without a caption of its own "
-        "shows its label's) of the "
-        "card frames and of the payment tab's own page (the merchant checkout, or a bank's 3-D Secure page it "
+        "radio adds checked and required: true/false, null where a page in the lock can read the card; text: its "
+        "label when it has no caption) of the card frames and of the payment tab's own page (the merchant "
+        "checkout, or a bank's 3-D Secure page it "
         "was redirected to) unless that page is a card form; payment_click (ref) makes one trusted click on a "
         "listed control, so the Pay button is clicked there; refs die when the page changes, when you list again, and after one press (successful or uncertain): "
         "a second press needs a new payment_controls. A successful payment_click carries effect, read after a short "
@@ -1581,10 +1567,10 @@ BROWSER_VAULT_SCHEMA = {
         "(the card says so; no separate chat go is needed). Preparatory clicks of the checkout "
         "(Continue, Next, Review order), confirms of the card's method and steps after Pay are "
         "allowed; there is no press limit, but never press anything again when payment_click_uncertain says a press "
-        "may have landed. Never tick a checkbox the shop requires (terms, AGB, withdrawal, privacy) yourself: whether "
-        "it may be ticked is the owner's decision. payment_required_unchecked: Pay's page marks a checkbox required "
-        "and it is not ticked, so nothing was pressed (required_unchecked: each box's ref and caption); tell the "
-        "owner which box blocks and what it says. Before every press Hermes reads the merchant checkout page again and the pressed control's caption: "
+        "may have landed. Never tick a box the shop requires (terms, AGB, withdrawal): the owner decides that. "
+        "payment_required_unchecked: Pay's page has a required box not ticked, nothing was pressed "
+        "(required_unchecked: ref and caption); tell the owner which box blocks. "
+        "Before every press Hermes reads the merchant checkout page again and the pressed control's caption: "
         "payment_total_changed means the page no longer shows exactly the approved total, shows another amount or "
         "currency as what is charged, the control's caption holds another amount, or the checkout page changed "
         "before any press; nothing was pressed, so stop and tell the owner, never retry (after a return: follow its "
@@ -1631,9 +1617,8 @@ BROWSER_VAULT_SCHEMA = {
         "new tab (new_tab; browser_exec stays on its own tab: switch_tab(new_tab) there) and closes the payment tab; lock_released true means browser control confirmed the "
         "unlock, false (with note) means it did not, so follow the note. payment_confirmation_not_reached: no "
         "confirmation within the wait (url: the tab's site only; reason: what the tab showed last), the lock stays, nothing was clicked or closed; press Pay again only when the page shows the payment failed or was declined; "
-        "order_status unknown means the page changed after Pay and shows the checkout's purchase button again with "
-        "no order and no decline: never press again or start a new checkout; tell the owner, naming any box in "
-        "required_unchecked, and ask him to check the shop's e-mail or order history and his bank; "
+        "order_status unknown: Pay navigated and the checkout's Buy is back, no order, no decline: press nothing and "
+        "start no new checkout; tell the owner (naming required_unchecked), ask him to check e-mail and bank; "
         "follow the error (call payment_done again after the user finishes a bank check, or ask the user). "
         "fill_result_unverified: the page's answer to a fill could not be verified and a field may hold the "
         "password; do not submit or retry, tell the user."

@@ -52,7 +52,8 @@ from tools.browser_payment_card_values import (
     register_dialog_card_values,
     slot_of,
 )
-from tools.browser_payment_order_evidence import order_evidence, review_back
+from tools.browser_payment_checkboxes import review_back
+from tools.browser_payment_order_evidence import order_evidence
 # parse_lock_status is re-exported: the one lock-state reader lives in browser_payment_surface.
 from tools.browser_payment_surface import _wait, lock_status, parse_lock_status, pay_press
 from tools.browser_supervisor_payment_admission import wrapper_frames, wrapper_origin_frames
@@ -1040,6 +1041,19 @@ def _other_tab(supervisor: Any, payment: _Payment, expected: str, previous: Opti
     return (info if state == "ready" else None), (key if state == "settling" else None)
 
 
+def _not_reached(supervisor: Any, seen: dict, reason: str, back: Optional[dict], told: dict) -> dict:
+    """``payment_confirmation_not_reached``; ``back`` (``review_back``): the order status is unknown. The tab is still
+    locked: like browser-control for every agent connection, report its site only (a locked page's title and path
+    could carry what a planted script copied there)."""
+    from tools.browser_payment_return import way_on
+
+    unknown = {"order_status": "unknown", **back} if back is not None else {}
+    return _refusal("payment_confirmation_not_reached",  # D-0961, D-2156 b: the way on; D-0984 a: ask
+                    _ORDER_UNKNOWN if unknown else _NOT_REACHED + (way_on(supervisor) or _NOT_REACHED_ASK),
+                    url=_shown_origin(seen.get("url", "")), title="", reason=reason, lock_released=False, **told,
+                    **unknown, **_dialog_report(supervisor))
+
+
 def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     """``browser_vault action=payment_done``: see the module docstring."""
     loop = getattr(supervisor, "_loop", None)
@@ -1051,7 +1065,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     if lost:
         return lost
     from tools.browser_payment_orphan import answer
-    from tools.browser_payment_return import settle, way_on
+    from tools.browser_payment_return import settle
 
     payment, refused = _payment_for(supervisor)
     if refused:
@@ -1098,13 +1112,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
         previous = key if state == "settling" else None
         time.sleep(max(0.0, min(_POLL_S, deadline - time.monotonic())))
     if page is None:
-        # The tab is still locked: like browser-control for every agent connection, report its site only
-        # (a locked page's title and path could carry what a planted script copied there).
-        unknown = {"order_status": "unknown", **back} if back is not None else {}
-        return _refusal("payment_confirmation_not_reached",  # D-0961, D-2156 b: the way on; D-0984 a: ask
-                        _ORDER_UNKNOWN if unknown else _NOT_REACHED + (way_on(supervisor) or _NOT_REACHED_ASK),
-                        url=_shown_origin(seen.get("url", "")), title="", reason=reason, lock_released=False, **told,
-                        **unknown, **_dialog_report(supervisor))
+        return _not_reached(supervisor, seen, reason, back, told)
     settled_at = settle(supervisor)  # D-0878: the purchase is finished; the task's next lock is no returned one
     context = page.pop("browser_context", None)
     raw_url = page["url"]  # the tab must open exactly this; only what is returned to the model is scrubbed

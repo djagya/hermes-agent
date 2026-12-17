@@ -10,6 +10,7 @@ import subprocess
 
 import pytest
 
+from tools import browser_payment_checkboxes as boxes
 from tools import browser_payment_done as done
 from tools import browser_payment_order_evidence as evidence
 from tools import browser_payment_press_kind as kind
@@ -271,7 +272,7 @@ def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
             zip(("text", "checked", "required"), box))
     out = surface.payment_click(sup, refs[BUY])
     if blocking:
-        assert out["error_type"] == surface.REQUIRED_UNCHECKED and "nothing was pressed" in out["error"], out
+        assert out["error_type"] == boxes.REQUIRED_UNCHECKED and "nothing was pressed" in out["error"], out
         assert out["required_unchecked"] == [{"ref": refs[BOX], "text": AGB}]
         assert "Do not tick it yourself" in out["error"]
         assert not _mouse_presses(sup) and surface.presses_in_lock(sup) == 0
@@ -282,7 +283,7 @@ def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
 def test_a_required_box_blocks_an_owner_go_press_too_and_never_a_preparatory_one():
     """A fill-only card's owner_go press meets the same check; a link or the box itself is no Pay-like press."""
     sup, refs, _controls = _on_review(REQUIRED_AGB)
-    assert surface.payment_click(sup, refs[BUY], owner_go=True)["error_type"] == surface.REQUIRED_UNCHECKED
+    assert surface.payment_click(sup, refs[BUY], owner_go=True)["error_type"] == boxes.REQUIRED_UNCHECKED
     assert surface.payment_click(sup, refs[0])["success"] is True  # the AGB link: preparatory, not checked
 
 

@@ -10,6 +10,7 @@ import logging
 import pytest
 
 from agent.vault_payment_policy import PaymentDestinationError, PaymentPolicyError
+from tools import browser_payment_checkboxes as boxes
 from tools import browser_payment_surface as surface
 from tests.tools.test_browser_payment_surface import (
     APPROVED,
@@ -643,13 +644,16 @@ def test_the_page_scripts_do_carry_what_an_adversarial_page_chooses():
     assert _in_page(surface._OVERLAYS) == 4 and _in_page(surface._OCCLUDER, this=True) == "dialog"
 
 
-@pytest.mark.parametrize("inspected, tree", [
+CARD_READABLE = [
     (_inspected, None),  # a merchant card field (same-origin card document) next to the hosted frame
     (_hosted, (("PAGE", "LP", "https://psp.test/checkout", "https://psp.test", ""),
                ("CARD", "L1", "https://psp.test/f", "https://psp.test", "PAGE"))),  # the top is on the card origin
     (_hosted, (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
                ("CARD", "L1", "https://shop.test/card", "https://shop.test", "PAGE"))),  # card frame same-origin
-])
+]
+
+
+@pytest.mark.parametrize("inspected, tree", CARD_READABLE)
 def test_page_controlled_metadata_never_leaves_a_lock_whose_documents_can_read_the_card(inspected, tree):
     sup = PageSup()
     if tree:
@@ -668,14 +672,7 @@ BOX_ROWS = [{"i": 0, "role": "checkbox", "text": "AGB akzeptieren", "disabled": 
             {"i": 1, "role": "button", "text": "Pay now", "disabled": False}]
 
 
-@pytest.mark.parametrize("inspected, tree", [
-    (_inspected, None),
-    (_hosted, (("PAGE", "LP", "https://psp.test/checkout", "https://psp.test", ""),
-               ("CARD", "L1", "https://psp.test/f", "https://psp.test", "PAGE"))),
-    (_hosted, (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
-               ("CARD", "L1", "https://shop.test/card", "https://shop.test", "PAGE"))),
-    (_hosted, None),  # a safe lock: only its card frame's boxes stay unread
-])
+@pytest.mark.parametrize("inspected, tree", CARD_READABLE + [(_hosted, None)])  # the last: a safe lock
 def test_a_boxs_state_leaves_only_the_top_document_of_a_lock_no_page_of_which_can_read_the_card(inspected, tree):
     """checkout-consent: checked / required are page-controlled bits like the effect counts above. They are read
     only on the payment tab's top document of a lock whose documents cannot read the card (else null), and a Pay
@@ -691,7 +688,7 @@ def test_a_boxs_state_leaves_only_the_top_document_of_a_lock_no_page_of_which_ca
     pays = [c["ref"] for c in controls if c["text"] == "Pay now"]
     out = surface.payment_click(sup, pays[-1])
     if safe:  # the top document's Pay: its own required box is unticked
-        assert out["error_type"] == surface.REQUIRED_UNCHECKED and not _mouse_presses(sup), out
+        assert out["error_type"] == boxes.REQUIRED_UNCHECKED and not _mouse_presses(sup), out
     else:
         assert out["success"] is True and len(_mouse_presses(sup)) == 1, out
 
