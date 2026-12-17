@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests.waiting import wait_until
+from tools import browser_payment_checkboxes as boxes
 from tools import browser_payment_surface as surface
 
 pytestmark = [
@@ -35,6 +36,15 @@ REVIEW = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</titl
         style="display:inline-block;width:16px;height:16px"></span></p>
 <p><label>Gutschein <input type="checkbox" id="gc"> <input type="text" value="SECRET-CODE"></label></p>
 <button type="submit">JETZT KAUFEN</button>"""
+# D-2371 a: the live review's shape. The terms box has no label text and a hidden input (a styled label box is what
+# shows); the shop renders its review again ("wieder") unless the terms box is ticked and the newsletter box is not.
+REVIEW_TICK = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
+<form onsubmit="event.preventDefault(); document.title = this.agb.checked && !this.nl.checked ? 'bestellt' : 'wieder'">
+<div><input type="checkbox" name="agb" id="agb" style="opacity:0;position:absolute;left:-9999px">
+  <label for="agb" style="display:inline-block;width:16px;height:16px;border:1px solid #333"></label>
+  <span>Ich habe die <a href="#agb">AGB</a> und die <a href="#widerruf">Widerrufsbelehrung</a> gelesen.</span></div>
+<div><input type="checkbox" name="nl" id="nl"><label for="nl">Newsletter abonnieren</label></div>
+<button type="submit">JETZT KAUFEN</button></form>"""
 
 
 @pytest.fixture
@@ -73,17 +83,38 @@ def page(tmp_path):
         proc.wait(timeout=30)
 
 
-def test_the_review_lists_each_box_with_its_label_and_state(page):
+def _listed(page, html):
+    """The page loaded and listed as payment_controls lists it: (the listing's array object, its rows)."""
     page("Page.enable")
-    page("Page.navigate", url="data:text/html;charset=utf-8," + urllib.parse.quote(REVIEW))
+    page("Page.navigate", url="data:text/html;charset=utf-8," + urllib.parse.quote(html))
     wait_until(lambda: page("Runtime.evaluate", expression="document.readyState")["result"]["value"] == "complete"
                and page("Runtime.evaluate", expression="!!document.querySelector('button')")["result"]["value"],
                timeout=30)
     frame = page("Page.getFrameTree")["frameTree"]["frame"]["id"]
     ctx = page("Page.createIsolatedWorld", frameId=frame, worldName="hermes-payment-controls")["executionContextId"]
     arr = page("Runtime.evaluate", expression=surface._TOP_LISTER, contextId=ctx)["result"]["objectId"]
-    rows = page("Runtime.callFunctionOn", objectId=arr, functionDeclaration=surface._DESCRIBE,
+    return arr, _rows(page, arr)
+
+
+def _rows(page, arr):
+    return page("Runtime.callFunctionOn", objectId=arr, functionDeclaration=surface._DESCRIBE,
                 returnByValue=True)["result"]["value"]
+
+
+def _click(page, arr, index):
+    """One trusted click at the listed control's hit-tested centre, as payment_click sends it."""
+    el = page("Runtime.callFunctionOn", objectId=arr, functionDeclaration="function(i){return this[i]}",
+              arguments=[{"value": index}])["result"]["objectId"]
+    assert page("Runtime.callFunctionOn", objectId=el, functionDeclaration=surface._HIT,
+                returnByValue=True)["result"]["value"] is True
+    quad = page("DOM.getContentQuads", objectId=el)["quads"][0]
+    x, y = sum(quad[0::2]) / 4, sum(quad[1::2]) / 4
+    for kind in ("mousePressed", "mouseReleased"):
+        page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+
+
+def test_the_review_lists_each_box_with_its_label_and_state(page):
+    _arr, rows = _listed(page, REVIEW)
     assert [(r["role"], r["text"], r.get("checked"), r.get("required")) for r in rows] == [
         ("checkbox", "Ich akzeptiere die AGB und die Widerrufsbelehrung.", False, True),
         ("link", "AGB", None, None), ("link", "Widerrufsbelehrung", None, None),
@@ -93,3 +124,20 @@ def test_the_review_lists_each_box_with_its_label_and_state(page):
         ("checkbox", "", False, False),  # its label holds a text field: no caption, never the field's value
         ("button", "JETZT KAUFEN", None, None)]
     assert "SECRET-CODE" not in json.dumps(rows)
+
+
+def test_the_terms_box_without_a_label_is_ticked_through_its_shown_label_and_buy_then_orders(page):
+    """D-2371 a: the hidden terms input is listed through its label box with its row's text; one trusted click there
+    ticks it (read back), the newsletter box stays unticked, and Buy then orders instead of showing the review again."""
+    arr, rows = _listed(page, REVIEW_TICK)
+    assert [(r["role"], r["text"], r.get("checked")) for r in rows] == [
+        ("checkbox", "Ich habe die AGB und die Widerrufsbelehrung gelesen.", False),
+        ("link", "AGB", None), ("link", "Widerrufsbelehrung", None),
+        ("checkbox", "Newsletter abonnieren", False), ("button", "JETZT KAUFEN", None)]
+    terms = [r["i"] for r in rows if r["role"] == "checkbox" and not r["checked"] and boxes.terms_box(r["text"])]
+    assert terms == [0]
+    _click(page, arr, 0)
+    assert [r.get("checked") for r in _rows(page, arr) if r["role"] == "checkbox"] == [True, False]
+    _click(page, arr, 4)
+    wait_until(lambda: page("Runtime.evaluate", expression="document.title")["result"]["value"] == "bestellt",
+               timeout=10)
