@@ -433,6 +433,10 @@ _ATOM = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+|[^\w\s]")  # a number (1.000, 1,5
 _UUENCODED = {"x-uuencode", "uuencode", "uue", "x-uue"}  # some mail apps decode these, others show the code
 
 
+class _Uuencoded(Exception):
+    """A body text part has a uuencode transfer encoding (`_leaves`)."""
+
+
 class _Leaf(NamedTuple):
     """A body text part: `text` as the card shows it, `flat` as `_words` reads it (links left out, a tag joins nothing),
     its `urls` (`_url_set`), and `differs` when another version of the email reads differently."""
@@ -540,6 +544,8 @@ def _leaves(part) -> list[_Leaf]:
         return [leaf for sub in part.iter_parts() for leaf in _leaves(sub)]
     if not _is_body(part, False):
         return []
+    if getattr(part.get("content-transfer-encoding"), "cte", "") in _UUENCODED:  # as `email` reads it to decode
+        raise _Uuencoded
     text = _read(part)
     if kind == "text/html":
         shown, hrefs = _HtmlText.read(text, True)
@@ -634,14 +640,12 @@ def card_email(key: Key, raw: bytes) -> tuple[list[str], list[Text]]:
         attachments = [_one_line(name) for name in _files(message)]
         texts = _texts(message)
         defects = [defect for part in message.walk() for defect in part.defects]
-        uuencoded = [part for part in message.walk() if _is_body(part, False)
-                     and str(part.get("content-transfer-encoding", "")).strip().lower() in _UUENCODED]
+    except _Uuencoded:  # one app shows the decoded text, another the code: the card cannot show what he will read
+        raise ValueError("a body text is uuencoded, which mail apps show differently; nothing was sent") from None
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
     if defects:  # a junk header line, or a part's broken boundary, can hide what follows it from the card
         raise ValueError(f"the message has a defect ({type(defects[0]).__name__}); nothing was sent")
-    if uuencoded:  # one app shows the decoded text, another the code: the card cannot show what he will read
-        raise ValueError("a body text is uuencoded, which mail apps show differently; nothing was sent")
     if unclear:
         raise ValueError(f"the {unclear[0]} header is not an address list the card can show whole; nothing was sent")
     if repeated:  # the card would show only the first of them

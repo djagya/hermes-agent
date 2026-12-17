@@ -667,12 +667,29 @@ def test_a_charset_labelled_iso_8859_1_is_read_as_windows_1252_and_us_ascii_is_n
     assert _body(_card(_plain('text/plain; charset="us-ascii"', "8bit", b"\x80")))[1] == "│\u200e �"
 
 
-@pytest.mark.parametrize("encoding", ["x-uuencode", "uuencode", "uue", " X-UUE "])
+@pytest.mark.parametrize("encoding", ["x-uuencode", "uuencode", "uue", " X-UUE ", "x-uuencode (a comment)"])
 @pytest.mark.parametrize("charset,name", [("utf-8", b"x"), ("utf-8", b"caf\xc3\xa9"), ("us-ascii", b"caf\xc3\xa9")])
 def test_a_uuencoded_body_text_is_refused_since_one_mail_app_decodes_it_and_another_shows_the_code(encoding, charset, name):
     body = b"begin 644 " + name + b"\n" + binascii.b2a_uu(b"Pay 500 EUR\n") + b"`\nend"
     with pytest.raises(ValueError, match="uuencoded.*nothing was sent"):
         _card(_plain(f'text/plain; charset="{charset}"', encoding, body))
+
+
+_UU = b"begin 644 x\n" + binascii.b2a_uu(b"Pay 500 EUR\n") + b"`\nend\n"
+
+
+@pytest.mark.parametrize("part", [
+    pytest.param(b"Content-Type: message/rfc822\n\nFrom: a@example.com\nSubject: old\nMIME-Version: 1.0\n"
+                 b'Content-Type: text/plain; charset="utf-8"\nContent-Transfer-Encoding: x-uuencode\n\n' + _UU,
+                 id="text-of-an-attached-email"),
+    pytest.param(b'Content-Type: text/plain; name="a.txt"\nContent-Transfer-Encoding: x-uuencode\n'
+                 b'Content-Disposition: attachment; filename="a.txt"\n\n' + _UU, id="attached-file"),
+])
+def test_a_uuencoded_part_the_card_lists_as_a_file_still_gets_a_card(part):
+    raw = (b"From: owner@example.com\nTo: person@example.com\nSubject: Hi\nMIME-Version: 1.0\n"
+           b'Content-Type: multipart/mixed; boundary="b"\n\n--b\nContent-Type: text/plain\n\nsee below\n--b\n'
+           + part + b"\n--b--\n")
+    assert _body(_card(raw))[1] == "│\u200e see below"
 
 
 @pytest.mark.parametrize("html,shown", [
