@@ -258,10 +258,12 @@ def card_text(key: Key, raw: bytes) -> str:
 
 def limits(count: int) -> tuple[int, float]:
     """(seconds the card waits for the tap, seconds each send may run) for `count` emails: a send as before, or a batch
-    whole minutes shorter by BATCH_SEND_SECONDS per email, so the last tap and every send end within TTL_SECONDS."""
+    whole minutes shorter by at least BATCH_SEND_SECONDS per email, each send getting its share of what the whole minutes
+    leave, so the last tap and every send end within TTL_SECONDS."""
     if count == 1:
         return TTL_SECONDS, SEND_TIMEOUT_SECONDS
-    return (TTL_SECONDS - BATCH_SEND_SECONDS * count) // 60 * 60, BATCH_SEND_SECONDS
+    window = (TTL_SECONDS - BATCH_SEND_SECONDS * count) // 60 * 60
+    return window, (TTL_SECONDS - window) // count
 
 
 def card(messages: list[str]) -> str:
@@ -290,7 +292,8 @@ def card(messages: list[str]) -> str:
 
 
 class Approver:
-    """One card at a time; only the owner's tap on its buttons, within 9 minutes, lets the send run."""
+    """One card at a time; only the owner's tap on its buttons, within its window (9 minutes for one email, less for a
+    batch), lets the send run."""
 
     def __init__(
         self,
@@ -695,6 +698,11 @@ def _result(code: int, out: bytes, err: bytes) -> dict:
 Send = Callable[[Key, bytes, float], tuple[int, bytes, bytes]]  # key, bytes, seconds it may run
 
 
+def outcome(code: object) -> str:
+    """One email's outcome in a batch: exit 75 means it may have gone out."""
+    return "sent" if code == 0 else "uncertain (exit 75), check Sent" if code == 75 else f"failed (exit {code})"
+
+
 def send_each(send: Send, messages: list[tuple[Key, bytes]]) -> tuple[dict, str]:
     """Each approved email once, in order (one failing stops none of the others); the reply and the card's outcome."""
     timeout = limits(len(messages))[1]
@@ -703,7 +711,7 @@ def send_each(send: Send, messages: list[tuple[Key, bytes]]) -> tuple[dict, str]
         code = results[0]["exit"]
         return results[0], "Approved: sent." if code == 0 else f"Approved, but the send failed (exit {code})."
     failed = [r["exit"] for r in results if not r["ok"]]
-    lines = [f"Email {n}: " + ("sent" if r["ok"] else f"failed (exit {r['exit']})") for n, r in enumerate(results, 1)]
+    lines = [f"Email {n}: {outcome(r['exit'])}" for n, r in enumerate(results, 1)]
     reply = {"ok": not failed, "exit": failed[0] if failed else 0, "results": results}
     return reply, "\n".join([f"Approved: {len(results) - len(failed)} of {len(results)} sent.", *lines])
 

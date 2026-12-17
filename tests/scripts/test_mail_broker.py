@@ -672,7 +672,7 @@ def test_an_approved_batch_sends_each_email_once_in_order_on_one_card():
                      f"Subject: Unsubscribe {n}", "Attachments: none", f"Draft: {m['draft_id']}",
                      f"sha256: {m['sha256'][:12]}"]:
             assert line in block
-    assert sender.timeouts == [broker.BATCH_SEND_SECONDS] * 3
+    assert sender.timeouts == [20] * 3  # (540 - 480) // 3, by hand
     closed = bot.calls[-1][1]
     assert closed["text"] == card + "\n\nApproved: 3 of 3 sent.\nEmail 1: sent\nEmail 2: sent\nEmail 3: sent"
     assert "reply_markup" not in closed
@@ -689,7 +689,7 @@ def test_a_send_failing_after_approve_stops_none_of_the_others_and_is_reported()
     assert [r["exit"] for r in reply["results"]] == [0, 75, 0]
     assert base64.b64decode(reply["results"][1]["stderr"]) == b"the send timed out\n"
     assert bot.calls[-1][1]["text"].endswith(
-        "\n\nApproved: 2 of 3 sent.\nEmail 1: sent\nEmail 2: failed (exit 75)\nEmail 3: sent")
+        "\n\nApproved: 2 of 3 sent.\nEmail 1: sent\nEmail 2: uncertain (exit 75), check Sent\nEmail 3: sent")
 
 
 @pytest.mark.parametrize(
@@ -872,6 +872,15 @@ def test_a_tap_at_the_last_second_and_every_send_at_its_bound_end_before_the_cal
     reply = _batch(_approver(bot, clock), slowest, _emails(count))
     assert [r["exit"] for r in reply["results"]] == [75] * count
     assert clock.t - started < 600  # the terminal tool's limit, by hand
+
+
+@pytest.mark.parametrize("count,window,each", [(2, 480, 30), (3, 480, 20), (10, 360, 18), (20, 240, 15)])
+def test_each_batch_send_gets_its_share_of_what_the_whole_minutes_leave(count, window, each):
+    assert broker.limits(count) == (window, each)  # by hand: (540 - window) // count, never under 15
+
+
+def test_a_failed_send_that_is_not_uncertain_still_reads_failed():
+    assert broker.outcome(1) == "failed (exit 1)" and broker.outcome(0) == "sent"
 
 
 def test_a_single_send_keeps_its_nine_minute_card_and_its_send_bound():
@@ -1686,7 +1695,7 @@ def test_a_batch_send_reports_each_email_and_exits_with_the_first_failure(monkey
     out = capsys.readouterr()
     assert out.out == "sent\nsent\n"
     assert "email 1 of 3 (draft M001abc): sent\n" in out.err
-    assert "email 2 of 3 (draft M002abc): failed (exit 75)\ntimed out\n" in out.err
+    assert "email 2 of 3 (draft M002abc): uncertain (exit 75), check Sent\ntimed out\n" in out.err
     assert "email 3 of 3 (draft M003abc): sent\n" in out.err
 
 
