@@ -51,13 +51,10 @@ _AIM = r"""function(){ const r = this.getBoundingClientRect(); const cx = r.left
   return null; }"""
 
 
-class NoClearPoint(surface.SurfaceRefused):
-    """Every point of the element is on a link nested in it: a click there would open the link."""
-
-
 async def aim_point(sup: Any, sid: str, element: str) -> tuple:
     """Where a click on ``element`` lands, in its document's viewport: the centre of its first quad, or, when a link
-    nested in it sits at its centre, a point of it that is no link. ``NoClearPoint``: there is none."""
+    nested in it sits at its centre, a point of it that is no link. ``SurfaceRefused``: there is none (a click there
+    would open the link)."""
     quads = (await sup._cdp("DOM.getContentQuads", {"objectId": element}, session_id=sid))["result"]["quads"]
     if not quads:
         raise surface.SurfaceRefused("control not rendered")
@@ -68,7 +65,7 @@ async def aim_point(sup: Any, sid: str, element: str) -> tuple:
         return sum(q[0::2]) / 4, sum(q[1::2]) / 4
     if isinstance(aim.get("value"), dict):
         return aim["value"]["x"], aim["value"]["y"]
-    raise NoClearPoint("no point of the control is clear of a link in it")
+    raise surface.SurfaceRefused("no point of the control is clear of a link in it")
 
 
 def terms_box(caption: str) -> bool:
