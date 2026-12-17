@@ -1187,9 +1187,12 @@ async def _target_point(sup: Any, sid: str, element: str, page_sid: str, tree: t
                         child_sessions: dict) -> tuple:
     """The control's centre in page coordinates and its outermost OOPIF owner, or ``(None, None, None)`` when
     another element (inside the frame chain, read on the page) sits at that point."""
-    from tools.browser_payment_point import _page_point
+    from tools.browser_payment_point import Covered, _page_point
 
-    x, y, outer = await _page_point(sup, sid, element, page_sid, tree, child_sessions)
+    try:
+        x, y, outer = await _page_point(sup, sid, element, page_sid, tree, child_sessions)
+    except Covered:  # in a child frame, another element of the page sits there
+        return None, None, None
     if outer is not None:
         at = (await sup._cdp("DOM.getNodeForLocation", {"x": round(x), "y": round(y)},
                              session_id=page_sid))["result"].get("backendNodeId")

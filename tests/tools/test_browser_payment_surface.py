@@ -125,7 +125,7 @@ class FakeSup:
             if fn == surface._HIT:
                 return {"result": {"value": self.hit}}
             if fn == point._AIM:  # the centre is clear of nested links
-                return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0, "left": 0, "top": 0}}}
+                return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0, "left": 10, "top": 10, "width": 20, "height": 20}}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}
@@ -755,6 +755,30 @@ def test_payment_click_refuses(change, error_type):
         browser_payment_done._forget(sup, "PAGE")
     assert surface.payment_click(sup, ref)["error_type"] == error_type
     assert not sup.sent("Input.dispatchMouseEvent")
+
+
+@pytest.mark.parametrize("hit, error_type", [(5, None), (6, None), (99, "payment_control_covered")])
+def test_a_control_in_a_child_frame_is_pressed_only_where_the_page_hits_it_or_a_node_in_it(hit, error_type):
+    """J-4297: the frame's own hit test passed; the page-level node at the mapped point must be the control or inside it
+    (a descendant, 6), else another element of the page covers it (99): nothing is pressed."""
+    sup = _claimed()
+    ref = surface.payment_controls(sup)["controls"][0]["ref"]
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == point._AIM:
+            value = base(method, params, session)["result"]["value"]
+            return {"result": {"value": {**value, "nested": True}}}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 5, "children": [{"backendNodeId": 6}]}}
+        if method == "DOM.getNodeForLocation" and session == "S-card":  # the frame's own session, not the page's
+            return {"backendNodeId": hit}
+        return base(method, params, session)
+
+    sup.on = on
+    out = surface.payment_click(sup, ref)
+    assert out.get("error_type") == error_type
+    assert bool(_presses(sup)) is (error_type is None)
 
 
 # ---------------------------------------------- B1 (Codex r2 P1, owner 2026-11-13): the approved total at Pay

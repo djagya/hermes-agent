@@ -297,3 +297,38 @@ def test_a_pay_button_in_a_same_process_child_frame_is_clicked_where_it_is_on_th
     for kind in ("mousePressed", "mouseReleased"):
         page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
     assert page("Runtime.evaluate", expression="document.title")["result"]["value"] == "PAY"
+
+
+# The same frame scaled to half (the origin at its corner): the button's frame-local centre (120, 55) is at (360, 227.5)
+# on the page; a fixed link of the top page covers the frame's right half.
+REVIEW_SCALED = REVIEW_FRAME.replace("border:0}", "border:0;transform:scale(.5);transform-origin:0 0}").replace(
+    "a{position:absolute;left:0;top:0;width:290px;height:190px;display:block}", "a{position:absolute;left:0;top:0;width:1px;height:1px}")
+
+
+def _frame_button(page, html):
+    _listed(page, html)
+    wait_until(lambda: page("Runtime.evaluate", expression="!!document.querySelector('iframe').contentDocument"
+                            ".querySelector('button')")["result"]["value"], timeout=30)
+    return page("Runtime.evaluate", expression="document.querySelector('iframe').contentDocument"
+                ".querySelector('button')")["result"]["objectId"]
+
+
+def test_a_pay_button_in_a_scaled_same_process_frame_is_clicked_where_the_frame_puts_it(page):
+    """J-4297: the aim point is mapped through the frame's scale, not only its offset (the click went to (420, 255), outside
+    the scaled button, instead of its centre)."""
+    el = _frame_button(page, REVIEW_SCALED)
+    x, y = asyncio.run(point.aim_point(_Page(page), "page", el))
+    assert (round(x), round(y)) == (360, 228)
+    for kind in ("mousePressed", "mouseReleased"):
+        page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+    assert page("Runtime.evaluate", expression="document.title")["result"]["value"] == "PAY"
+
+
+def test_a_top_page_element_over_the_frame_point_of_a_pay_button_refuses_the_aim(page):
+    """J-4297: the frame's own hit test passes (the button is at its centre in the frame), but a top-page element covers
+    that point on the page: nothing may be pressed there."""
+    covered = REVIEW_FRAME.replace("a{position:absolute;left:0;top:0;width:290px;height:190px;display:block}",
+                                   "a{position:absolute;left:340px;top:200px;width:200px;height:150px;display:block;z-index:5}")
+    el = _frame_button(page, covered)
+    with pytest.raises(point.Covered):
+        asyncio.run(point.aim_point(_Page(page), "page", el))

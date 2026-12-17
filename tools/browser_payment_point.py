@@ -5,49 +5,66 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from tools.browser_payment_surface import SurfaceRefused, logger
+from tools.browser_payment_surface import SurfaceRefused
 
 # The point a click on an element lands on, the very point it tested: ``{x, y}`` (in its document's viewport) of the
 # element or something in it that is no link nested in it (the centre first, else a grid of points of it), ``null``
-# (none), with ``left, top``: its document's root box in that viewport (aim_point maps the point to the session's).
-# A link nested in a wrapping label (the AGB link) would open, not tick.
+# (none), with the element's box there (``left, top, width, height``: aim_point maps the point by how the element's
+# quads sit against it) and ``nested``: the document has a parent frame. A link nested in a wrapping label (the AGB
+# link) would open, not tick.
 _AIM = r"""function(){ const doc = this.ownerDocument, r = this.getBoundingClientRect();
-  const d = doc.documentElement.getBoundingClientRect();
   const free = (x, y) => { const h = doc.elementFromPoint(x, y);
     if (!h || !(h === this || this.contains(h))) return false;
     const a = h.closest('a, [role=link]'); return !(a && a !== this && this.contains(a)); };
-  const at = (x, y) => ({x, y, left: d.left, top: d.top});
+  const at = (x, y) => ({x, y, left: r.left, top: r.top, width: r.width, height: r.height,
+                         nested: doc.defaultView.parent !== doc.defaultView});
   if (free(r.left + r.width / 2, r.top + r.height / 2)) return at(r.left + r.width / 2, r.top + r.height / 2);
   for (const fy of [0.5, 0.2, 0.8, 0.35, 0.65]) for (const fx of [0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95]) {
     const x = r.left + r.width * fx, y = r.top + r.height * fy; if (free(x, y)) return at(x, y); }
   return null; }"""
 
 
+class Covered(SurfaceRefused):
+    """The point a click on the control would land on is not the control's (another element covers it)."""
+
+
+async def _clear(sup: Any, sid: str, element: str, x: float, y: float) -> bool:
+    """Whether the node a click at ``(x, y)`` of ``sid``'s frame hits is the element or one inside it (a same-process
+    child frame's content can sit under an element of its parent page)."""
+    hit = (await sup._cdp("DOM.getNodeForLocation", {"x": round(x), "y": round(y), "ignorePointerEventsNone": True},
+                          session_id=sid))["result"].get("backendNodeId")
+    node = (await sup._cdp("DOM.describeNode", {"objectId": element, "depth": -1, "pierce": True},
+                           session_id=sid))["result"]["node"]
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if node.get("backendNodeId") == hit:
+            return True
+        stack += [*(node.get("children") or []), *(node.get("shadowRoots") or [])]
+    return False
+
+
 async def aim_point(sup: Any, sid: str, element: str) -> tuple:
     """Where a click on ``element`` lands, in the viewport of ``sid``'s frame (the local root; a document in a child
-    frame of the same process sits at an offset in it): the point the page script tested (the centre of the element's
-    box, or, when a link nested in it sits there, a point of it that is no link), moved by the offset of its
-    document's root box between the two viewports. ``SurfaceRefused``: the element is not rendered, or no point of it
+    frame of the same process sits at an offset in it, maybe scaled): the point the page script tested (the centre of
+    the element's box, or, when a link nested in it sits there, a point of it that is no link), mapped from the
+    element's box in its own document to where its quads put it in the viewport. In a child frame the node a click
+    there hits must be the element's (``Covered``). ``SurfaceRefused``: the element is not rendered, or no point of it
     is clear of a link in it (a click there would open the link)."""
     quads = (await sup._cdp("DOM.getContentQuads", {"objectId": element}, session_id=sid))["result"]["quads"]
     if not quads:
         raise SurfaceRefused("control not rendered")
     aim = (await sup._cdp("Runtime.callFunctionOn", {"objectId": element, "functionDeclaration": _AIM,
                                                      "returnByValue": True}, session_id=sid))["result"]["result"]
-    if not isinstance(aim.get("value"), dict):
+    a = aim.get("value")
+    if not isinstance(a, dict):
         raise SurfaceRefused("no point of the control is clear of a link in it")
-    root = (await sup._cdp("Runtime.callFunctionOn", {"objectId": element, "functionDeclaration":
-                                                      "function(){return this.ownerDocument.documentElement}"},
-                           session_id=sid))["result"]["result"]["objectId"]
-    try:
-        border = (await sup._cdp("DOM.getBoxModel", {"objectId": root}, session_id=sid))["result"]["model"]["border"]
-    finally:
-        try:
-            await sup._cdp("Runtime.releaseObject", {"objectId": root}, session_id=sid)
-        except Exception as exc:  # health: allow BLE001 -- a navigation already destroyed it; the point is still read
-            logger.debug("payment aim: root handle not released: %s", exc)
-    a = aim["value"]
-    return a["x"] + border[0] - a["left"], a["y"] + border[1] - a["top"]
+    xs, ys = [c for q in quads for c in q[0::2]], [c for q in quads for c in q[1::2]]
+    x = min(xs) + (a["x"] - a["left"]) * (max(xs) - min(xs)) / a["width"]
+    y = min(ys) + (a["y"] - a["top"]) * (max(ys) - min(ys)) / a["height"]
+    if a.get("nested") is True and not await _clear(sup, sid, element, x, y):
+        raise Covered("another element covers the control")
+    return x, y
 
 
 def _owner_target(sid: str, page_sid: str, child_sessions: dict, iframes: set) -> Optional[str]:

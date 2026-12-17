@@ -36,7 +36,7 @@ class TickSup(PaySup):
     frame's; ``frame_rows``: what the card frame lists (None: the top's rows)."""
 
     sticks, frame_rows, buy_blocked = True, None, False
-    aim = {"x": 20.0, "y": 20.0, "left": 0, "top": 0}  # what the aim script answers for the terms box: the point it tested, or None (none)
+    aim = {"x": 20.0, "y": 20.0, "left": 10, "top": 10, "width": 20, "height": 20}  # what the aim script answers for the terms box: the point it tested, or None (none)
 
     def __init__(self):
         super().__init__([CHECKOUT], status=dict(LOCKED_TAB))
@@ -289,7 +289,7 @@ def test_a_fill_only_card_without_the_owners_go_ticks_nothing():
 
 def test_a_label_whose_centre_is_a_link_is_clicked_at_another_point():
     sup = TickSup()
-    sup.aim = {"x": 123.5, "y": 44.0, "left": 0, "top": 0}
+    sup.aim = {"x": 123.5, "y": 44.0, "left": 10, "top": 10, "width": 20, "height": 20}
     sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
     out = surface.payment_click(sup, refs[BUY])
     assert out["success"] is True and out["ticked_terms"] == [AGB], out
