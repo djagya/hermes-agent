@@ -266,7 +266,7 @@ def test_random_tags_between_two_numbers_never_join_them():
     sheet = "<style>.c0{display:block}.c1{display:inline}.c2{float:left}</style>"
     for _ in range(int(os.environ.get("MAIL_BROKER_HTML_CASES", "200"))):
         between = soup(1) if rng.random() < 0.8 else rng.choice(["\n", " \n ", "&#8203;\n", "<span>&#8203;</span>", "<b>&lrm;</b>", "&#x2067;<i></i>&#x2069;"])
-        _apart(sheet + soup(0) + "Total 1" + rng.choice(["", " ", "&#8203;", "&shy;", "&lrm;", "&rlm;", "&#x61c;", "&#x2061;", "&#x202a;"]) + between + "500 EUR" + soup(0))
+        _apart(sheet + soup(0) + "Total 1" + rng.choice(["", " ", "&#8203;", "&shy;", "&lrm;", "&rlm;", "&#x61c;", "&#x2061;", "&#x202a;", "\x01", "\x80", "\x7f"]) + between + "500 EUR" + soup(0))
 
 
 @pytest.mark.parametrize("html", [
@@ -277,8 +277,9 @@ def test_random_tags_between_two_numbers_never_join_them():
     '<span style="display:block">Total 1&lrm;</span><span style="display:block">500 EUR</span>',
     'Total 1<span>&#8206;</span>500 EUR',
     'Total 1&rlm;<b>&#x2067;500 EUR&#x2069;</b>',
+    '<span style="display:block">Total 1\x80</span><span style="display:block">500 EUR</span>',
 ], ids=["pre-line", "textarea", "zero-width-in-a-span", "zero-width-before-a-tag", "lrm-in-block-spans", "lrm-in-a-span",
-        "rlm-and-isolate"])
+        "rlm-and-isolate", "c1-control"])
 def test_a_line_break_or_a_format_character_never_joins_two_numbers(html):
     _apart(html)
 

@@ -321,7 +321,8 @@ class _HtmlText(HTMLParser):
 
     def handle_data(self, data):
         if not self._hidden:  # format characters show as spaces on the card (_one_line): read them as the space they become
-            data = "".join(" " if unicodedata.category(c) in {"Cf", "Cs"} else c for c in data)
+            data = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Cs"} and not c.isspace() and c != self.EDGE
+                           else c for c in data)
             # a line break in the text is an edge too: CSS (white-space: pre-line) may show the two sides apart
             self.parts.append(data if self._pre else re.sub(r"\s+", lambda m: " \0" if "\n" in m.group() else " ", data))
             self._fresh = self._fresh and not data.strip()
