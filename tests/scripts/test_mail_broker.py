@@ -786,17 +786,19 @@ def test_a_batch_card_over_telegrams_limit_is_refused_and_nothing_is_sent():
 
 @pytest.mark.parametrize("count", [2, 20])
 def test_a_batch_card_that_is_shown_has_room_for_its_closing_lines(count):
-    """The longest card accepted, closed with every email on its longest outcome line, still fits Telegram."""
-    longest = ""
-    for size in range(1, 4000):
-        try:
-            longest = broker.card(["x" * size] * count)
-        except ValueError:
-            break
-    assert longest  # the loop found the limit
-    for line in ("uncertain, check Sent", "failed (exit -15)"):  # written out, not from outcome()
-        closing = f"\n\nApproved: 0 of {count} sent." + "".join(f"\nEmail {n}: {line}" for n in range(1, count + 1))
-        assert len(longest + closing) <= 4096
+    """The longest batch card accepted, closed through the approver with every send uncertain or failed, fits."""
+    def batch(size):
+        subject = "S" * size
+        return [_email(n, _message(Subject=f"{subject} {n}")) for n in range(1, count + 1)]
+
+    size = 1
+    while "could not be shown" not in _batch(*_setup()[2:], batch(size + 1)).get("error", ""):
+        size += 1
+    for code in (75, -15):
+        _, bot, approver, _ = _setup([(3, [("approve", USER, "card")])])
+        reply = _batch(approver, lambda key, raw, timeout: (code, b"", b""), batch(size))
+        assert len(reply["results"]) == count
+        assert bot.calls[-1][0] == "editMessageText" and len(bot.calls[-1][1]["text"]) <= 4096
 
 
 def test_a_batch_holds_the_cards_lock_and_the_sending_lock_for_its_whole_run():
@@ -1664,7 +1666,7 @@ def test_the_guard_names_the_telegram_topic_of_the_turn_and_nothing_else(monkeyp
     assert seen[0].get("chat") == (-1001234 if thread is not None else None)  # the chat travels with its topic
 
 
-def test_a_batch_send_reports_each_email_and_exits_with_the_first_failure(monkeypatch, tmp_path, capsys):
+def test_a_batch_send_reports_each_email_and_exits_with_the_batch_code(monkeypatch, tmp_path, capsys):
     guard = _guard_module(monkeypatch, broker_user=False)
     for name, value in {"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_THREAD_ID": "17585",
                         "HERMES_SESSION_CHAT_ID": "-1001234"}.items():

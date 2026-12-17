@@ -392,6 +392,9 @@ def turn_topic() -> dict:
 
 def broker_wait(request: dict) -> dict:
     """A send request to the broker; its reply comes once the owner answered the card."""
+    if request.get("op") == "send-batch":  # 9 minutes for the tap, then every send: past a 600 s foreground call
+        print("himalaya: a batch can outlast a 600 s terminal call: run batch-send in the background "
+              "(notify on complete); a call cut short stops no approved send", file=sys.stderr)
     print("himalaya: waiting for the owner's tap on the mail approval card (up to 9 minutes)", file=sys.stderr)
     sys.stderr.flush()
     return broker_call(request, [], "nothing was sent")
