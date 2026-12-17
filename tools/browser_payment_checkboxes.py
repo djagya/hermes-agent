@@ -18,9 +18,8 @@ _REQUIRED_UNCHECKED_TEXT = (
     "it may be ticked is his decision.")
 TERMS_NOT_TICKED = "payment_terms_not_ticked"
 _TERMS_NOT_TICKED_TEXT = (
-    "Hermes could not tick the shop's terms checkbox (terms_not_ticked: its ref and caption; its click was refused or "
-    "it does not read as ticked after it), so Pay was not pressed. Do not tick it or press Pay yourself: tell the "
-    "owner (Danil) which box it is.")
+    "Hermes clicked the shop's terms checkbox (terms_not_ticked: its ref and caption) but it does not read as ticked, "
+    "so Pay was not pressed. Do not tick it or press Pay yourself: tell the owner (Danil) which box it is.")
 
 # D-2371 a: a box whose caption names the shop's terms (AGB, withdrawal, conditions of sale) and nothing else the owner
 # would agree to with it. Datenschutz needs no entry: it counts only beside terms wording, which matches by itself.
@@ -49,16 +48,16 @@ def unticked(controls: list) -> list:
     return [c for c in controls if c["role"] == "checkbox" and c.get("required") is True and c.get("checked") is False]
 
 
-def _boxes_refusal(sup: Any, error_type: str, text: str, key: str, boxes: list) -> dict:
-    """A refusal naming each box (``key``): its ref in the latest listing (None: not in it) and caption."""
+def _named(sup: Any, boxes: list) -> list:
+    """Each box's ref in the latest listing (None: not in it) and caption."""
     with surface._LOCK:
         refs = {spec: ref for ref, spec in (surface._ISSUED.get(sup) or {}).items()}
-    return {**surface._refusal(error_type, text), key: [{"ref": refs.get(c["_spec"]), "text": c["text"]} for c in boxes]}
+    return [{"ref": refs.get(c["_spec"]), "text": c["text"]} for c in boxes]
 
 
 def unticked_refusal(sup: Any, boxes: list) -> dict:
     """``payment_required_unchecked``: nothing was pressed."""
-    return _boxes_refusal(sup, REQUIRED_UNCHECKED, _REQUIRED_UNCHECKED_TEXT, "required_unchecked", boxes)
+    return {**surface._refusal(REQUIRED_UNCHECKED, _REQUIRED_UNCHECKED_TEXT), "required_unchecked": _named(sup, boxes)}
 
 
 async def _listed(sup: Any) -> list:
@@ -73,8 +72,9 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     Pay's own document is read: a box it marks required and that is not ticked refuses the press
     (``payment_required_unchecked``), except, on a press the owner's card approved (an approved total: the card said
     so, D-2371 a), a box whose caption names the shop's terms. Each such box that is not ticked is ticked first, by
-    one trusted click through the same click path, and must read back ticked (else ``payment_terms_not_ticked``);
-    then Pay is pressed once. The answer lists the ticked boxes' captions (``ticked_terms``)."""
+    one trusted click through the same click path (its refusal is the answer, with ``terms_not_ticked``), and must
+    read back ticked (else ``payment_terms_not_ticked``); then Pay is pressed once. The answer lists the ticked boxes'
+    captions (``ticked_terms``)."""
     from tools.browser_payment_detect import spent_refusal
 
     if not _pay_press(spec[2], spec[3]) or surface.admission_refusal(gate) or spent_refusal(gate.gen):
@@ -84,12 +84,12 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     terms = [c for c in doc if approved and c["role"] == "checkbox" and c["checked"] is False and c["_terms"]]
     if any(c["_spec"] == spec for c in doc) and (blocking := [c for c in unticked(doc) if c not in terms]):
         return unticked_refusal(sup, blocking)
-    for box in terms:
-        if not (await surface._click(sup, box["_spec"], progress, deadline, gate)).get("success"):
-            return _boxes_refusal(sup, TERMS_NOT_TICKED, _TERMS_NOT_TICKED_TEXT, "terms_not_ticked", [box])
+    for box in terms:  # a refused tick: that refusal is the answer (nothing was pressed for it)
+        if not (out := await surface._click(sup, box["_spec"], progress, deadline, gate)).get("success"):
+            return {**out, "terms_not_ticked": _named(sup, [box])}
     now = {c["_spec"]: c for c in (await _listed(sup) if terms else [])}
     if missed := [c for c in terms if (now.get(c["_spec"]) or {}).get("checked") is not True]:
-        return {**_boxes_refusal(sup, TERMS_NOT_TICKED, _TERMS_NOT_TICKED_TEXT, "terms_not_ticked", missed),
+        return {**surface._refusal(TERMS_NOT_TICKED, _TERMS_NOT_TICKED_TEXT), "terms_not_ticked": _named(sup, missed),
                 "ticked_terms": [c["text"] for c in terms if c not in missed]}
     out = await surface._click(sup, spec, progress, deadline, gate)
     return {**out, "ticked_terms": [c["text"] for c in terms]} if terms else out

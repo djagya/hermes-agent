@@ -12,7 +12,8 @@ import subprocess
 
 import pytest
 
-from tests.tools.test_browser_payment_detect import AGB, BOX, BUY, PaySup, _fast, _on_review, _review  # noqa: F401
+# _fast: that file's autouse fixture (short settle and waits), in force here too
+from tests.tools.test_browser_payment_detect import AGB, BOX, BUY, PaySup, _fast, _on_review, _review
 from tests.tools.test_browser_payment_done import CHECKOUT, LOCKED_TAB
 from tests.tools.test_browser_payment_surface_honesty import _row
 from tools import browser_payment_checkboxes as boxes
@@ -98,6 +99,16 @@ def test_a_tick_that_does_not_stick_refuses_buy():
     assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
     assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}] and out["ticked_terms"] == []
     assert sup.pressed == [("arr", BOX)]  # the tick went out; Buy never did
+
+
+def test_a_tick_the_click_path_refuses_answers_that_refusal_and_buy_is_not_pressed():
+    """The tick is an ordinary click of the listed box (every check of a press applies): its refusal is the answer,
+    naming the box; nothing was pressed."""
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review(None) + [{**_box(AGB, 4), "disabled": True}])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == "payment_control_disabled" and out["terms_not_ticked"] == [
+        {"ref": refs[4], "text": AGB}], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
 def test_a_box_in_a_card_frame_is_never_ticked():
