@@ -22,6 +22,7 @@ from urllib.request import urlopen
 import pytest
 
 from tests.tools.browser_control_record_fake import managed_seams
+from tests.tools.payment_drawn_cvc_pages import _drawn_page
 from tests.waiting import wait_until
 
 pytestmark = [
@@ -573,7 +574,8 @@ def payment_browser(tmp_path, record_property):
             }.get(self.path) or _shopify_page(self.path, origins) or _paypal_page(self.path, origins) \
                 or _payone_page(self.path, origins) or _kps_page(self.path, origins) \
                 or _datatrans_page(self.path, origins) or _fill_auto_page(self.path, origins) \
-                or _provider_page(self.path, origins) or _adyen_page(self.path, origins) or FIELDS
+                or _provider_page(self.path, origins) or _adyen_page(self.path, origins) \
+                or _drawn_page(self.path, origins) or FIELDS
             body = (
                 '<!doctype html><form onsubmit="window.submitted=true;return false">'
                 + body
@@ -1976,3 +1978,4 @@ def test_fill_auto_datatrans_shaped_re_renders(payment_browser, tmp_path, monkey
         held = sorted(k for k, v in states.items() if v == "held")
         assert len(held) == 1 and "other" not in states.values(), (variant, states)
         assert states.get("num", "empty") == "empty" and states.get("name", "empty") in ("empty", "held"), (variant, states)
+
