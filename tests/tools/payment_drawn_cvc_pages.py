@@ -26,6 +26,23 @@ _DRAWN_MASK = ("<script>for(const el of document.querySelectorAll('.box input'))
                "for(const t of ['input','focus','blur'])el.addEventListener(t,up)}</script>")
 
 
+# dlz (12-17): what the cashier's form does once the card number is in (``?v=`` names it). ``reset`` clears a field and
+# lets the page's own handlers redraw its label and digit layer, as a re-render does.
+_OTHERS = "['validity','verify_no','card_holder'].map(i=>document.getElementById(i))"
+_RESET = "const reset=()=>{for(const e of " + _OTHERS + "){e.value='';e.dispatchEvent(new Event('blur'))}};"
+_REACTIONS = {
+    # Re-renders the card form twice: on the number's brand (a moment later) and on the card lookup's answer (seconds
+    # later, after a fill's one repair would have landed); each re-render shows the brand and clears the fields beside
+    # the number, on the same elements.
+    "lookup": ("let d=0;document.getElementById('cardNum').addEventListener('input',()=>{if(d++)return;"
+               "for(const t of [300,3400])setTimeout(()=>{reset();document.body.dataset.brand='visa'+t},t)})"),
+    # A framework-controlled form whose model takes only typed input (isTrusted) and puts its model back on blur:
+    # every field beside the number loses a value only the DOM held.
+    "model": ("for(const e of " + _OTHERS + "){let m='';e.addEventListener('input',ev=>{if(ev.isTrusted)m=e.value});"
+              "e.addEventListener('blur',()=>{e.value=m},true)}"),
+}
+
+
 def _drawn_box(id_, type_, ac, text, w, cls="", css="", extra="", label_css="", after=""):
     label = f'<label class="ph" for="{id_}" style="{label_css}">{text}</label>' if text is not None else ""
     return _DRAWN_BOX.format(cls=cls, w=w, css=css, id=id_, type=type_, ac=ac, extra=extra, label=label, after=after)
@@ -88,4 +105,4 @@ def _drawn_page(path, origins):
             + '<iframe src="about:blank" style="display:none"></iframe>'
             + "".join(f'<iframe src="{origins["psp"]}/drawn-beacon?{n}" width="0" height="0" style="border:0">'
                       "</iframe>" for n in range(2))
-            + _DRAWN_MASK)
+            + _DRAWN_MASK + (f"<script>{_RESET}{_REACTIONS[variant]}</script>" if variant in _REACTIONS else ""))

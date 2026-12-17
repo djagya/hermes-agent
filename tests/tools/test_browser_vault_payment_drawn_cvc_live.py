@@ -241,3 +241,42 @@ def test_a_total_that_changes_after_the_fill_refuses_the_pay_press(payment_brows
     pressed, _listing = _press_pay(sup, origins)
     assert pressed["success"] is False and pressed["error_type"] == "payment_total_changed", pressed
     assert pages.PAYS == [], pages.PAYS
+
+
+def _receipt(out):
+    return json.dumps({k: out.get(k) for k in ("success", "error_type", "filled_fields", "field_retention",
+                                               "field_lengths", "fill_reinspect")}, sort_keys=True)
+
+
+def test_a_cashier_that_re_renders_its_card_form_twice_after_the_number_ends_with_all_four_fields(
+        payment_browser, tmp_path, monkeypatch, caplog):
+    """dlz (12-17): once the number is in, the cashier re-renders its card form on the brand and again on the card
+    lookup's answer, clearing expiry, CVC and holder each time. Before the fix the lookup's re-render cleared the one
+    repair (``payment_fields_not_retained``: number held, the three others empty, ``refused: budget``). The first
+    re-render is the page's reaction to the number, part of the fill: one generation writes the three again, the one
+    repair follows the lookup's re-render, and all four hold. Nothing is submitted, and no value leaves the page."""
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "lookup")
+    print("RECEIPT lookup", _receipt(out))
+    assert out["success"] and out["retention_verified"] is True and out["submitted"] is False, out
+    assert out["fill_reinspect"] == {"count": 2, "repairs": 1}, out
+    assert len(asked) == 1 and asked[0]["payment"]["page_match"]["state"] == "matched", asked
+    values = dict(_drawn_values(sup))
+    assert values["cardNum"].replace(" ", "") == CARD["card_number"] and values["verify_no"] == CARD["cvc"], values
+    assert values["card_holder"] == "Ada Lovelace" and values["validity"].replace(" ", "") in ("07/35", "0735"), values
+    assert sup.evaluate_runtime("document.body.dataset.brand")["result"] == "visa3400"  # both re-renders ran
+    assert sup.evaluate_runtime("!!window.submitted")["result"] is False
+    for secret in (CARD["card_number"], CARD["cvc"]):
+        assert secret not in json.dumps(out) and secret not in caplog.text
+
+
+def test_a_cashier_form_that_keeps_only_typed_input_still_fails_closed(payment_browser, tmp_path, monkeypatch):
+    """dlz (12-17): a framework-controlled form whose model takes only typed input puts an empty model back on every
+    blur: the native fill cannot make it keep expiry, CVC or holder. The fill writes them three times (the fill, the
+    page's reaction to the number, the one repair) and stops typed, nothing submitted."""
+    out, _asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "model")
+    print("RECEIPT model", _receipt(out))
+    assert out["success"] is False and out["error_type"] == "payment_fields_not_retained", out
+    assert out["field_retention"] == {"cc-csc": "empty", "cc-exp": "empty", "cc-name": "empty",
+                                      "cc-number": "held"}, out
+    assert out["fill_reinspect"] == {"count": 2, "repairs": 1, "refused": "budget"}, out
+    assert out["submitted"] is False and sup.evaluate_runtime("!!window.submitted")["result"] is False
