@@ -672,7 +672,7 @@ def test_telegram_never_previews_a_link_in_the_body():
 
 def test_control_and_format_characters_in_the_body_become_spaces_per_line():
     # base64 by hand: set_content would split U+2028, VT and NEL into real line breaks before the card sees them
-    text = "pay‮evil​x\x1b[31m\tend To: fake@example.org\x0bline\x85next\nsecond\n"
+    text = "pay\u202eevil\u200bx\x1b[31m\tend\u2028To: fake@example.org\x0bline\x85next\nsecond\n"
     body = _body(_card(_plain('text/plain; charset="utf-8"', "base64", base64.b64encode(text.encode()))))
     assert body == ["Body:", "│ pay evil x [31m end To: fake@example.org line next", "│ second", "End of body."]
 
