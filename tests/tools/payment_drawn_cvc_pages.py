@@ -98,8 +98,8 @@ def _drawn_page(path, origins):
         return None
     frame = (f'<iframe src="{origins["psp"]}/drawn-cvc-frame" style="width:260px;height:90px;border:0"></iframe>'
              if variant == "other_origin" else "")
-    return ('<meta charset="utf-8">' + _DRAWN_CSS + "<p>2 × Erwachsene, Reihe 6</p>" + _TOTALS.get(variant, "<p>Gesamtbetrag 22,66 €</p>")
-            '<div style="width:526px">'
+    return ('<meta charset="utf-8">' + _DRAWN_CSS + "<p>2 × Erwachsene, Reihe 6</p>"
+            + _TOTALS.get(variant, "<p>Gesamtbetrag 22,66 €</p>") + '<div style="width:526px">'
             + _drawn_box("cardNum", "tel", "cc-number", "Kartennummer", 526)
             + _drawn_box("card_holder", "text", "off", "Karteninhaber", 526,
                          extra=' placeholder="Name (wie bei der Kontoerstellung angegeben)"')
