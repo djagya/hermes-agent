@@ -36,7 +36,7 @@ class _Control:
         self.messages = 0
         self.methods = []
         self.ended = threading.Event()
-        self.seen = threading.Event()
+        self._opened = threading.Condition()
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._main, daemon=True)
@@ -49,8 +49,9 @@ class _Control:
 
     async def _serve(self):
         async def handler(ws):
-            self.open += 1
-            self.seen.set()
+            with self._opened:
+                self.open += 1
+                self._opened.notify_all()
             try:
                 async for raw in ws:
                     self.messages += 1
@@ -64,7 +65,8 @@ class _Control:
             except Exception:
                 pass
             finally:
-                self.open -= 1
+                with self._opened:
+                    self.open -= 1
                 self.ended.set()
 
         self._stop = asyncio.Event()
@@ -72,6 +74,12 @@ class _Control:
             self.url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/devtools/browser/x"
             self._ready.set()
             await self._stop.wait()
+
+    def wait_open(self, count):
+        """True once ``count`` sockets are open here. A supervisor's ``start()`` returning says its dial landed
+        on the client side only: this endpoint's own thread counts the connection when it next runs."""
+        with self._opened:
+            return self._opened.wait_for(lambda: self.open == count, 5)
 
     def close(self):
         self._loop.call_soon_threadsafe(self._stop.set)
@@ -93,7 +101,7 @@ def supervisor(control, monkeypatch):
     for name in ("_attach_initial_page", "_rewatch_dialog_tabs", "_payment_recovery"):
         monkeypatch.setattr(bs.CDPSupervisor, name, _none)
     sup = bs.SUPERVISOR_REGISTRY.get_or_start(task_id=TASK, cdp_url=control.url)
-    assert control.seen.wait(5) and control.open == 1
+    assert control.wait_open(1)
     yield sup
     sup._stop_requested = True
     bs.SUPERVISOR_REGISTRY.stop(TASK)
@@ -250,7 +258,7 @@ def test_a_replacement_registered_after_the_check_is_not_stopped(control, superv
     replacement = bs.CDPSupervisor(task_id=TASK, cdp_url=control.url)
     replacement.start()
     try:
-        assert control.open == 2
+        assert control.wait_open(2), "browser-control never saw the replacement's socket"
 
         def replaced(_sup):
             with bs.SUPERVISOR_REGISTRY._lock:  # as get_or_start registers it

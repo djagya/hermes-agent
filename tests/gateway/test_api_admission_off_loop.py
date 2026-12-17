@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 KEY = 'off-loop-admission-key-long-enough'
 HOLD_S = 1.5
+HOLDER_BUSY_TIMEOUT_S = 5.0  # the writes the holder waits out take milliseconds; only a wedged one reaches this
 AUTH = {'Authorization': 'Bearer ' + KEY}
 
 DOORS = [
@@ -48,8 +49,11 @@ async def test_admission_waits_for_the_writer_off_the_owner_loop(api, owner, mon
         warm = await client.post(path, json=warm_body,
                                  headers={**AUTH, **{k: v + '-warm' for k, v in headers.items()}})
         assert warm.status == expected, await warm.text()
-        # Another process holds the profile's state.db writer for HOLD_S (a long transaction).
-        holder = sqlite3.connect(owner.db.db_path, timeout=0, isolation_level=None, check_same_thread=False)
+        # Another process holds the profile's state.db writer for HOLD_S (a long transaction). With no busy
+        # timeout its BEGIN IMMEDIATE lost the race with another connection's short write
+        # ("database is locked", 3 of 50 local runs of [chat]); it now waits that write out first.
+        holder = sqlite3.connect(owner.db.db_path, timeout=HOLDER_BUSY_TIMEOUT_S, isolation_level=None,
+                                 check_same_thread=False)
         holder.execute('BEGIN IMMEDIATE')
         threading.Timer(HOLD_S, lambda: holder.execute('COMMIT')).start()
         request = asyncio.create_task(client.post(path, json=body, headers={**AUTH, **headers}))

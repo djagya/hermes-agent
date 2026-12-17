@@ -109,15 +109,43 @@ ROW = {**CLEAN, "claimed_at": 1.7e9, "ended_by": "human", "ended_at": 1.9e9}
     ({"presses": True}, False),  # a flag where a count belongs
     ({"presses": -1}, False),
     ({"known": 1}, False),
-    ({"task": "t"}, False),  # a key the contract does not have
-    ({"answered": False}, False),  # the current lock carries no answered key any more
-    ({"ended": [{**ROW, "ended_at": "late"}]}, False),
-    ({"ended": [{k: v for k, v in ROW.items() if k != "asks"}]}, False),
     ({"ended": None}, False),
 ])
-def test_control_s_record_is_read_only_in_the_contracts_exact_shape(change, read):
+def test_control_s_record_is_read_only_in_the_contracts_shape(change, read):
     record = {**LOCKED, **change}
     assert (orphan.parse(record) == record) is read
+
+
+def test_a_key_the_contract_has_and_the_record_lacks_is_no_record():
+    """An older control: a missing key is no record (the owner is asked)."""
+    assert orphan.parse({k: v for k, v in LOCKED.items() if k != "asks"}) is None
+    assert orphan.parse({**LOCKED, "ended": [{k: v for k, v in ROW.items() if k != "asks"}]})["ended"][0]["asks"] is True
+
+
+def test_a_key_control_adds_later_is_left_out_and_does_not_make_the_record_an_old_control():
+    """J-4136: a newer control's extra key, on the record or on a row, is not the contract's: it is left out and the
+    rest is read (before, the whole record read as an older control and the owner was asked on every card)."""
+    record = {**LOCKED, "task": "t", "answered": False, "ended": [{**ROW, "future": 1}]}
+    assert orphan.parse(record) == {**LOCKED, "ended": [ROW]}
+
+
+@pytest.mark.parametrize("bad, key", [
+    ({"ended_at": "late"}, ROW["claimed_at"]),
+    ({"claimed_at": 0.0}, 0.0),  # control's key for a row that did not read back
+    ({"claimed_at": -3.0}, 0.0),
+    ({"claimed_at": "x"}, 0.0),
+    ({"claimed_at": float("nan")}, 0.0),
+    ({"presses": True}, ROW["claimed_at"]),
+    ({"ended_by": None}, ROW["claimed_at"]),
+])
+def test_a_row_hermes_cannot_read_asks_while_the_others_are_read_one_by_one(bad, key):
+    """J-4136: one unreadable ended row no longer makes the whole record unreadable (a slot blocked for good): that
+    row asks (fail closed for it), keeping its key when it is a number so his tap can answer it, and the rest reads."""
+    other = {**ROW, "claimed_at": 1.6e9}
+    rec = orphan.parse({**LOCKED, "ended": [other, {**ROW, **bad}, "not a row", {**ROW, "asks": None}]})
+    assert rec["ended"][0] == other
+    assert [orphan.verdict(row) for row in rec["ended"]] == ["clean", "ask", "ask", "ask"]
+    assert rec["ended"][1]["claimed_at"] == key and rec["ended"][2]["claimed_at"] == 0.0
 
 
 @pytest.mark.parametrize("same_task", [True, False])
@@ -307,7 +335,7 @@ def test_an_older_control_or_an_unreadable_record_asks_on_a_card_fill_too(env):
     flow.ctl.refuse = {orphan.OWNER_METHOD}
     out, card = flow.card_fill()
     assert out["error_type"] == orphan.ORPHANED and card is None, out
-    for record in ({"locked": False}, {**flow.ctl.owner(), "task_match": False}, {**flow.ctl.owner(), "presses": -1}):
+    for record in ({"locked": False}, {**flow.ctl.owner(), "own": "yes"}, {**flow.ctl.owner(), "presses": -1}):
         assert orphan.parse(record) is None, record
 
 
@@ -325,10 +353,13 @@ def test_after_control_closed_a_lock_with_a_press_every_tasks_card_names_it_unti
     """Sera pressed Pay, Hermes restarted and control closed the orphaned lock itself (its clear after the payment
     hold, an operator, the board). The row never blocks the slot: every task's next card names the press and asks him
     to confirm he has not already paid; a card he declines leaves it for the next one; only his tap on such a card
-    answers it."""
+    answers it. The slot's first payment call after the clear is the owner question (D-0984 a, J-4154), once."""
     first = _pressed(env)
     _restart(env, first)
     first.ctl.close_owning()
+    out, card = first.card_fill()
+    assert out["error_type"] == orphan.ORPHANED and out["error"] == orphan._ENDED_ASK_TEXT and card is None, out
+    assert len(first.ctl.ended) == 1 and first.ctl.lock == set(), "nothing was filled, the row stays until his tap"
     for caller, answer in ((first if same_task else _flow(env, first.ctl), "decline"), (_flow(env, first.ctl),
                                                                                          "decline"),
                            (first if same_task else _flow(env, first.ctl), "accept")):
@@ -352,6 +383,7 @@ def test_his_tap_answers_only_the_rows_its_card_named(env):
     other = _flow(env, first.ctl)
     other.ctl.own = False  # control: the asking lease runs another task
     _freed(other)
+    assert other.card_fill()[0]["error_type"] == orphan.ORPHANED  # the owner question, once
     out, card = other.card_fill(during=lambda _i: first.ctl.ended.append(late))
     assert out["success"] is True and OTHERS_PRESS in card and "2 times" not in card, (out, card)
     assert first.ctl.ended == [late] and _answers(first.ctl) == [named["claimed_at"]]
@@ -543,3 +575,115 @@ def test_a_record_on_its_way_to_the_tasks_next_supervisor_is_adopted_never_close
     is adopted with its ticket, never closed."""
     race(env, monkeypatch)
     assert env.ctl.closes() == []
+
+
+def test_the_slots_first_payment_call_after_control_cleared_a_lock_with_a_press_is_the_owner_question_once(env):
+    """J-4154 (D-0984 a): Hermes' connection to a pressed-in lock was gone (a restart, a lost socket) and control
+    cleared it itself (its auto-clear after the payment hold). The claiming session's next payment call, a fill or
+    not, is refused with the question and fills nothing; a row that ends later asks once more. After that the calls go
+    on: the card names the presses and asks him to confirm he has not paid, a declined card leaves the rows, only his
+    tap answers them."""
+    first = _pressed(env)
+    _restart(env, first)
+    first.ctl.close_owning()
+    (row,) = first.ctl.ended
+    out = first.act()
+    assert out["error_type"] == orphan.ORPHANED and out["error"] == orphan._ENDED_ASK_TEXT, out
+    assert "went through" in out["error"] and "did not" in out["error"]
+    assert first.ctl.ended == [row] and _answers(first.ctl) == []
+    late = {**row, "claimed_at": row["claimed_at"] + 5}
+    first.ctl.ended.append(late)  # another lock of the slot ended meanwhile, with a press
+    assert first.act()["error_type"] == orphan.ORPHANED, "a row not asked yet asks"
+    assert first.act().get("error_type") != orphan.ORPHANED, "once per row"
+    out, card = first.card_fill(answer="decline")
+    assert out["success"] is False and out["error_type"] != orphan.ORPHANED and card is not None, (out, card)
+    assert rt.PRESSED % "2 times" in card and prompt.RETURNED_CONFIRMS in card and first.ctl.ended == [row, late]
+    out, card = first.card_fill()
+    assert out["success"] is True and first.ctl.ended == []
+    assert _answers(first.ctl) == [row["claimed_at"], late["claimed_at"]]
+
+
+def test_a_row_that_does_not_read_back_never_blocks_the_slot_and_the_others_are_read(env):
+    """J-4136: control wrote ``claimed_at`` 0 for an ended row that did not read back from its state file (its facts
+    unknown). Before, Hermes read the whole record as an older control and every card fill asked the owner for good.
+    Now that row asks (the question once, then his card names it and his tap answers it by that key) and a clean row
+    beside it is answered and read as usual."""
+    flow = _flow(env)
+    flow.fill()
+    _restart(env, flow)
+    flow.ctl.close_owning()
+    (clean,) = flow.ctl.ended
+    broken = {"claimed_at": 0.0, "presses": 0, "known": False, "ordered": False, "settled": False,
+              "human_had": False, "ended_by": "", "closes": 0}
+    flow.ctl.ended.append(broken)
+    out = flow.act()
+    assert out["error_type"] == orphan.ORPHANED and out["error"] == orphan._ENDED_ASK_TEXT, out
+    assert flow.ctl.ended == [broken] and _answers(flow.ctl) == [clean["claimed_at"]], "the clean row was answered"
+    out, card = flow.card_fill()
+    assert out["success"] is True and prompt.EARLIER_LINE in card and prompt.RETURNED_CONFIRMS in card, (out, card)
+    assert flow.ctl.ended == [] and _answers(flow.ctl) == [clean["claimed_at"], 0.0], "his tap answered it"
+
+
+def test_a_key_control_adds_later_does_not_make_every_card_fill_ask_the_owner(env):
+    """J-4136: control's reply with a key this Hermes does not know (on the record and on a row) is read as the
+    record it is: the clean ended row is answered and the fill goes on, never the older-control question."""
+    flow = _flow(env)
+    flow.fill()
+    _restart(env, flow)
+    flow.ctl.close_owning()
+    real = flow.ctl.owner
+    flow.ctl.owner = lambda: {**real(), "future": 1, "ended": [{**row, "future": 2} for row in real()["ended"]]}
+    out, card = flow.card_fill()
+    assert out["success"] is True and "earlier payment" not in card, (out, card)
+    assert flow.ctl.ended == [], "the clean row was answered"
+
+
+def test_no_text_says_hermes_restarted_where_a_lost_socket_is_also_possible():
+    """J-4139: an orphaned lock also comes from a lost socket, so no text Sera reads blames a restart; the two that
+    said so name only that Hermes' connection was gone."""
+    texts = {name: text for name, text in vars(orphan).items() if name.startswith("_") and not name.startswith("__")
+             and isinstance(text, str)
+             and len(text) > 60}
+    assert len(texts) >= 12, sorted(texts)
+    assert [name for name, text in texts.items() if "restart" in text.lower()] == []
+    assert "Hermes connection was gone" in orphan._CLOSED_TEXT and "Hermes connection is gone" in orphan._ASK_TEXT
+
+
+@pytest.mark.parametrize("control, text_name", [("refuse", "_REFUSED_TEXT"), ("silent", "_UNANSWERED_TEXT")])
+@pytest.mark.parametrize("via", ["call", "payment_close"])
+def test_a_refused_close_asks_the_owner_and_a_close_with_no_answer_says_retry(env, monkeypatch, control, text_name, via):
+    """J-4155: control refusing to close the lock (a person has the browser, it is changing hands) is not the same as
+    control not answering. A refusal is the owner question (nothing is closed from here; payment_close says the same),
+    no answer is retry with no owner step; the lock stays in both, and the retry closes it."""
+    flow = _pressed(env) if via == "payment_close" else _flow(env)  # a press: payment_close is the owner's answer
+    if via == "call":
+        flow.fill()
+    monkeypatch.setattr(orphan, "_CALL_TIMEOUT_S", 0.2)
+    _restart(env, flow)
+    flow.ctl.own = True
+    text = getattr(orphan, text_name, None)
+    setattr(flow.ctl, control, {orphan.CLOSE_METHOD})
+    out = flow.act() if via == "call" else flow.close()
+    if via == "call" and control == "refuse":  # a clean lock: the call closes it, control refuses
+        assert out["error_type"] == orphan.ORPHANED and out["error"] == text, out
+    elif via == "call":
+        assert out["error_type"] == orphan.UNANSWERED and out["error"] == text, out
+    else:
+        assert out["success"] is False and out["closed_tabs"] == 0 and out["lock_released"] is False, out
+        assert out["error"] == text and out["error_type"] == (orphan.ORPHANED if control == "refuse" else orphan.UNANSWERED)
+    assert flow.ctl.lock == {"TAB"} and flow.ctl.gone == set()
+    assert ("owner" in out["error"]) is (control == "refuse")
+    setattr(flow.ctl, control, set())
+    after = flow.act() if via == "call" else flow.close()
+    assert (after["error_type"] == orphan.CLOSED) if via == "call" else (after["success"] is True), after
+    assert flow.ctl.lock == set()
+
+
+def test_a_row_of_a_lock_sera_closed_herself_is_not_put_to_the_owner_again(env):
+    """J-4154: payment_close's own note already tells Sera to ask the owner about a lock she pressed in; the row it
+    leaves is named on the next card and answered by his tap, not asked a second time by the next payment call."""
+    flow = _pressed(env)
+    assert flow.close()["success"] is True and len(flow.ctl.ended) == 1
+    rt._reopen(flow)
+    out, card = flow.card_fill()
+    assert out["success"] is True and rt.PRESSED % "1 time" in card and flow.ctl.ended == [], (out, card)

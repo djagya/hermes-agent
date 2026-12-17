@@ -16,9 +16,10 @@ line each way per connection on a unix socket:
   the same connection, so the caller blocks until the owner answers.
 - send-batch {messages: [2 to 20 of send's {account, draft_id, from, sha256, raw_b64}][, chat, thread]}: the guard's
   `himalaya batch-send <file.json>`. Every email passes every check `send` makes before its card, or the whole batch
-  is refused with no card (a duplicate draft or message too). One card lists them all, numbered, and is refused
-  before it is shown if it does not fit Telegram's 4096 characters (when every email shares Account and From, the
-  card shows them once in its header). Approve sends each once, in order, through the same guard run as `send`;
+  is refused with no card (a duplicate draft or message too). One card lists them all, numbered, by their header
+  lines (a batch card shows no bodies; a single send's card does), and a card whose headers do not fit
+  Telegram's 4096 characters is refused before it is shown (when every email shares Account and From, the card
+  shows them once in its header). Approve sends each once, in order, through the same guard run as `send`;
   one failing stops none of the others. The reply holds each email's {exit, stdout, stderr} under `results` and the
   closed card a line per email. Decline or no tap sends none. The card's lock and `sending` are held for the
   whole run, as for one send. The card waits as long as a send's card, and each send has a send's bound: a batch
@@ -45,6 +46,7 @@ import base64
 from email.errors import MessageError
 from email.parser import BytesParser
 import hashlib
+from html.parser import HTMLParser
 from email.policy import default as email_policy
 import json
 import os
@@ -74,7 +76,9 @@ BOT_CHAT = f"{HOME}/.config/approval-telegram-chat"  # `<chat id>` or `<chat id>
 THREAD_MAX = 2**31 - 1  # a Telegram message_thread_id is a 32-bit message id; 1 is the General topic
 TELEGRAM_API = "https://api.telegram.org"
 TTL_SECONDS = 540  # under the terminal tool's 600 s limit, so Sera reads EXPIRED, not a killed call
-CARD_LIMIT = 4096  # Telegram's message text limit; a longer card is refused, never cut
+CARD_LIMIT = 4096  # Telegram's message text limit (UTF-16 units); the bodies are cut to fit, the headers never are
+# Telegram would fetch a link in the body for its preview: an unsent mail's one-time link must not be opened
+NO_PREVIEW = {"link_preview_options": {"is_disabled": True}}
 BATCH_MAX = 20  # emails under one card; a batch is at least 2 (one is a send)
 POLL_SECONDS = 25  # getUpdates long poll
 CALL_SECONDS = 15  # every Bot API call is bounded by this plus its long poll
@@ -206,24 +210,273 @@ def canonical_sha256(raw: bytes) -> str:
 
 
 def _one_line(value: str) -> str:
-    """Line breaks, control and format characters (U+202E, U+200B, ...) become spaces."""
-    return "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in value)
+    """Line breaks, control and format characters (U+202E, U+200B, ...) and lone surrogates become spaces."""
+    return "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else c for c in value)
+
+
+def _units(text: str) -> int:
+    """A text's length as Telegram counts it: UTF-16 code units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _is_body(part, nested: bool) -> bool:
+    """A text part the reader sees as the message, not as a file: never one inside an attached message."""
+    return (not nested and part.get_content_type() in {"text/plain", "text/html"} and not part.get_filename()
+            and part.get_content_disposition() != "attachment")
+
+
+def _size(part) -> str:
+    """The decoded size of a file part (an attached message: its bytes)."""
+    size = len(part.get_payload(0).as_bytes() if part.is_multipart() else part.get_payload(decode=True) or b"")
+    return f"{size} B" if size < 1024 else f"{size / 1024:.1f} KB" if size < 1024**2 else f"{size / 1024**2:.1f} MB"
 
 
 def _files(part, nested: bool = False) -> list[str]:
-    """Every part that goes out as a file, by name or `(unnamed <type>)`. Only a body text part is no file; what
-    sits inside an attached message (`nested`) counts as files, its text too."""
+    """Every part that goes out as a file, as `name (size)` or `(unnamed <type>) (size)`. Only a body text part is
+    no file; what sits inside an attached message (`nested`) counts as files, its text too."""
     kind = part.get_content_type()
     if kind.startswith("multipart/"):
         return [name for sub in part.iter_parts() for name in _files(sub, nested)]
-    name = part.get_filename()
-    body = not nested and kind in {"text/plain", "text/html"} and not name and part.get_content_disposition() != "attachment"
     inner = [n for sub in part.iter_parts() for n in _files(sub, True)] if part.is_multipart() else []
-    return ([] if body else [str(name or f"(unnamed {kind})")]) + inner
+    return ([] if _is_body(part, nested) else [f"{part.get_filename() or f'(unnamed {kind})'} ({_size(part)})"]) + inner
 
 
-def card_text(key: Key, raw: bytes) -> str:
-    """One message's lines on the card, as the provider will get it (ValueError: unreadable headers)."""
+class _HtmlText(HTMLParser):
+    """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out.
+    With `links` (the card), a link shows as `text (href)`, its href as written (once when its text is the href), and
+    every tag is an edge (`_settle`): no CSS is read, so nothing the email may show apart is joined. Without `links`
+    (the words two versions are compared by), a tag joins nothing."""
+
+    HIDDEN = {"script", "style", "title"}
+    VOID = {"br", "hr"}  # `<br/>` is the start tag alone; a stray `</br>` still breaks, as browsers do
+    BREAKS = {"br", "p", "div", "li", "table", "ul", "ol", "dl", "dd", "dt", "blockquote", "pre", "hr", "address",
+              "section", "article", "aside", "nav", "header", "footer", "main", "center", "figure", "figcaption",
+              "details", "summary", "h1", "h2", "h3", "h4", "h5", "h6"}
+    EDGE = "\0"  # where a tag was; a NUL in the text itself reads as one (the card shows it as a space either way)
+
+    def __init__(self, links: bool) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links = links
+        self.parts: list[str] = []
+        self._hidden = 0
+        self._pre = 0  # inside <pre>: line breaks and spacing stay
+        self._cells = [0]  # the cells so far of each open row, innermost last
+        self._fresh = True  # the text so far ends in a line break
+        self._link: tuple[str, int] | None = None  # the open link's href and where its text starts in `parts`
+
+    def _break(self, once: bool = False) -> None:
+        if not (once and self._fresh):
+            self.parts.append("\n")
+            self._fresh = True
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self._close_link()  # a link ends where the next one starts, its edge outside it
+        self.parts.append(self.EDGE)
+        self._hidden += tag in self.HIDDEN
+        self._pre += tag == "pre"
+        if tag == "table":  # its own cell count, so a cell outside a row or an earlier table does not leak in
+            self._cells.append(0)
+        if tag in self.BREAKS:
+            self._break()
+        elif tag == "tr":  # a row is a line, never a blank line; its cells are told apart by " | "
+            self._break(once=True)
+            self._cells[-1] = 0
+        elif tag in {"td", "th"}:
+            self.parts += [" | "] if self._cells[-1] else []
+            self._cells[-1] += 1
+            self._fresh = False
+        if tag == "a" and self.links:
+            href = dict(attrs).get("href")
+            self._link = None if href is None else (re.sub(r"\s+", " ", _one_line(href)).strip(), len(self.parts))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self._close_link()
+        self.parts.append(self.EDGE)
+        self._hidden -= tag in self.HIDDEN and self._hidden > 0
+        self._pre -= tag == "pre" and self._pre > 0
+        if tag in self.BREAKS:
+            self._break()
+        elif tag == "tr":
+            self._break(once=True)
+        if tag == "table" and len(self._cells) > 1:
+            self._cells.pop()
+
+    def _close_link(self) -> None:
+        if self._link is None:
+            return
+        (href, start), self._link = self._link, None
+        # one line: its edges settled as if its line breaks were spaces, so two blocks' "1" and "500" stay apart
+        text = re.sub(r"\s+", " ", self._settle("".join(self.parts[start:]), flat=True))
+        if text.strip() != href:
+            shown = f"{text.strip()} ({href})".lstrip()
+            self.parts[start:] = [" " * text.startswith(" ") + shown + " " * text.endswith(" ")]
+            self._fresh = False
+
+    def handle_data(self, data):
+        if not self._hidden:  # format characters show as spaces on the card (_one_line): read them as the space they become
+            data = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Cs"} and not c.isspace() and c != self.EDGE
+                           else c for c in data)
+            # a line break in the text is an edge too: CSS (white-space: pre-line) may show the two sides apart
+            self.parts.append(data if self._pre else re.sub(r"\s+", lambda m: " \0" if "\n" in m.group() else " ", data))
+            self._fresh = self._fresh and not data.strip()
+
+    @classmethod
+    def text(cls, html: str, links: bool) -> str:
+        parser = cls(links)
+        parser.feed(html)
+        parser.close()
+        parser._close_link()
+        text = "".join(parser.parts)
+        text = cls._settle(text, flat=False) if links else text.replace(cls.EDGE, "")
+        lines = [line.strip() for line in text.split("\n")]
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+    @classmethod
+    def _settle(cls, text: str, flat: bool) -> str:
+        """A run of white space holding an edge: " ¦ " between number characters (digit, sign, currency), which the email
+        may show apart, unless it breaks the line (`flat`: never); a space between others if bare; else its spaces."""
+        def gap(match: re.Match) -> str:
+            run, before, after = match.group(), text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
+            if cls.EDGE in run and before and after:
+                if (flat or "\n" not in run) and all(c.isdigit() or c in "+-" or ord(c) in _DASHES or _money(c)
+                                                    for c in before + after):
+                    return " ¦ "
+                return run.replace(cls.EDGE, "") or " "
+            return run.replace(cls.EDGE, "")
+        return re.sub(r"[\s\0]+", gap, text)
+
+
+_URL = r"(?i:https?://|mailto:|www\.)\S+"
+_DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−﹣－"})  # hyphen, non-breaking, figure, en, em, minus, small, fullwidth
+
+
+def _joined(texts: list[tuple[str, str, bool]]) -> str:
+    return "\n".join(text for _, text, _ in texts)
+
+
+def _money(char: str) -> bool:
+    return unicodedata.category(char) == "Sc"
+
+
+def _words(texts: list[tuple[str, str, bool]]) -> str:
+    """What two versions of one email must share to read the same, URLs and quote marks (`> ` at a line start) left
+    out (a URL's own `<` too), dashes alike, a range's spaces dropped (`10 - 17`): letters and digits, currency
+    symbols, `% < > :`, a `.` or `,` between two digits, a `-` or `+` before a digit or a currency symbol (a sign, not a
+    bullet or a hyphen)."""
+    text = re.sub(r"<?" + _URL, "", _joined(texts))
+    text = re.sub(r"(?<=\d)[ \t]*-[ \t]*(?=\d)", "-", text.translate(_DASHES))
+    text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", text)
+    return "".join(c for i, c in enumerate(text)
+                   if c.isalnum() or c in "%<>:" or _money(c)
+                   or c in "-+" and text[i + 1:i + 2] and (text[i + 1].isdigit() or _money(text[i + 1]))
+                   or c in ".," and 0 < i < len(text) - 1 and text[i - 1].isdigit() and text[i + 1].isdigit())
+
+
+def _urls(texts: list[tuple[str, str, bool]]) -> set[str]:
+    """The URLs written in texts, link targets included (a link shows as `text (href)`)."""
+    return {url.rstrip(".,;:!?)]>'\"") for url in re.findall(_URL, _joined(texts))}
+
+
+def _texts(part, links: bool = True) -> list[tuple[str, str, bool]]:
+    """(type, text, differs) of every body text part in order; of a multipart/alternative only its last variant with
+    text, as mail apps show it (RFC 2046 5.1.4), `differs` when another variant's words (`_words`, link targets left
+    out) are not the same or it has a URL (`_urls`) the shown one lacks. Each part decoded by its charset, bad bytes
+    replaced."""
+    kind = part.get_content_type()
+    if kind == "multipart/alternative":
+        variants = [(found, _words(_texts(sub, False)), _urls(found))
+                    for sub in part.iter_parts() if (found := _texts(sub, links))]
+        if not variants:
+            return []
+        shown, words, urls = variants[-1]
+        differs = any(other != words or not other_urls <= urls for _, other, other_urls in variants)
+        return [(k, text, was or differs) for k, text, was in shown]
+    if kind.startswith("multipart/"):
+        return [found for sub in part.iter_parts() for found in _texts(sub, links)]
+    if not _is_body(part, False):
+        return []
+    data, charset = part.get_payload(decode=True) or b"", part.get_content_charset() or "us-ascii"
+    try:
+        text = data.decode(charset, "replace")
+    except LookupError:  # a charset Python does not know: read as UTF-8 rather than show nothing
+        text = data.decode("utf-8", "replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")  # a bare CR breaks the line too
+    return [(kind, _HtmlText.text(text, links) if kind == "text/html" else text, False)]
+
+
+OUTCOME_ROOM = 100  # the outcome line added when one email's card closes ("Approved, but the send failed (exit N).")
+NO_BODY = "Body: (no text body)"
+Text = tuple[str, str, bool]  # (type, text, differs) of a body text part, as `_texts` reads it
+
+
+def _fit(line: str, room: int) -> str:
+    """The most of `line` (as `│ ` + text + line break) that fits in `room` UTF-16 units, cut at a word boundary;
+    a single word longer than the room is cut at the room."""
+    used, fit = 2 + 1, 0
+    for char in line:
+        used += _units(char)
+        if used > room:
+            break
+        fit += 1
+    head = line[:fit]
+    if fit < len(line) and line[fit] != " " and " " in head.strip():  # the cut falls inside a word: drop its start
+        head = head[:head.rfind(" ")]
+    return head.rstrip()
+
+
+def _row(line: str) -> str:
+    """A body line on the card: control and format characters made spaces, one for one (the counts are the body's)."""
+    return f"│ {_one_line(line)}" if line else "│"
+
+
+def _cut(hidden: int) -> str:
+    return f"Cut: {hidden} more characters of the body are not shown."
+
+
+def _block_units(block: list[str]) -> int:
+    """What a body block adds to the card: the blank line before it, and each line with its line break."""
+    return 1 + sum(_units(line) + 1 for line in block)
+
+
+def _body_block(texts: list[Text], room: int) -> list[str]:
+    """The body as card lines, every one prefixed `│` so no body line can pass for a card line, in `room` UTF-16 units
+    (`_block_units`): the whole body and `End of body.`, or whole lines while they fit, the first that does not cut at a
+    word boundary, and a line counting the characters not shown. With less room than its first line and its Cut line,
+    those two: a card holding them is over its limit and refused."""
+    if not texts:
+        return [NO_BODY]
+    html = all(kind == "text/html" for kind, _, _ in texts)
+    first = "Body (HTML shown as text):" if html else "Body:"
+    body = "\n\n".join(text.rstrip("\n") for _, text, _ in texts)
+    rows = body.split("\n")
+    if len(body) < room:  # every character takes a unit at least: a longer body cannot fit whole
+        whole = [first, *map(_row, rows), "End of body."]
+        if _block_units(whole) <= room:
+            return whole
+    room -= _block_units([first, _cut(len(body))])  # the Cut line at its longest
+    lines, shown, head = [first], 0, ""
+    for line in rows:
+        row = _row(line)
+        if _units(row) + 1 > room:
+            head = _fit(_one_line(line), room)
+            lines += [f"│ {head}"] if head else []
+            break
+        lines.append(row)
+        room -= _units(row) + 1
+        shown += len(line) + 1
+    return lines + [_cut(len(body) - shown - len(head))]
+
+
+def card_email(key: Key, raw: bytes) -> tuple[list[str], list[Text]]:
+    """One email as the card shows it, as the provider will get it: its header lines and its body texts (ValueError:
+    unreadable headers)."""
     account, draft_id, _, sha256 = key
     try:
         message = BytesParser(policy=email_policy).parsebytes(raw)
@@ -234,42 +487,58 @@ def card_text(key: Key, raw: bytes) -> str:
         # one card line per header: a decoded line break or control character must not fake another line
         headers = {name: _one_line(str(message.get(name) or "")) for name in (*ADDRESS_HEADERS, "Subject")}
         attachments = [_one_line(name) for name in _files(message)]
+        texts = _texts(message)
+        defects = [defect for part in message.walk() for defect in part.defects]
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
-    if message.defects:  # a junk line in the header block can hide the headers after it from the card
-        raise ValueError(f"the message has a defect ({type(message.defects[0]).__name__}); nothing was sent")
+    if defects:  # a junk header line, or a part's broken boundary, can hide what follows it from the card
+        raise ValueError(f"the message has a defect ({type(defects[0]).__name__}); nothing was sent")
     if unclear:
         raise ValueError(f"the {unclear[0]} header is not an address list the card can show whole; nothing was sent")
     if repeated:  # the card would show only the first of them
         raise ValueError(f"the message has more than one {repeated[0]} header; nothing was sent")
     lines = [f"Account: {account}"]
     lines += [f"{name}: {value}" for name, value in headers.items() if value or name in {"To", "Subject"}]
-    lines += [f"Attachments: {', '.join(attachments) or 'none'}", f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
-    return "\n".join(lines)
+    # one file a line: a name with a comma or a size in it cannot pass for two files
+    lines += ["Attachments:", *(f"• {name}" for name in attachments)] if attachments else ["Attachments: none"]
+    lines += [f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
+    return lines, texts
 
 
-def card(messages: list[str]) -> str:
-    """The whole card: one message, or a batch numbered under one header; over CARD_LIMIT it is refused, never cut."""
+DIFFERS = "Another version of this email (some mail apps show it) reads differently."
+
+
+def card(emails: list[tuple[list[str], list[Text]]]) -> str:
+    """The whole card: one email, with its body block after its header lines, or a batch numbered under one header,
+    which shows no bodies. Over CARD_LIMIT it is refused: the headers are never cut, the single email's body is cut to
+    the room they leave."""
     # room: what closing the card adds, one outcome line and, for a batch, one line per email
     minutes = TTL_SECONDS // 60
-    if len(messages) == 1:
+    if len(emails) == 1:
+        (head, texts), = emails
+        if any(differs for *_, differs in texts):  # the body below is the version most mail apps show, not every one
+            head = [*head, DIFFERS]
         parts, room = [f"Sera asks to send this email. Approve sends it once; the card lapses in {minutes} minutes.",
-                       *messages], 100
+                       "\n".join(head)], OUTCOME_ROOM
+        body_short = _units("\n\n".join(parts)) <= CARD_LIMIT - room  # the headers fit, the body's start does not
+        parts[-1] += "\n\n" + "\n".join(_body_block(texts, CARD_LIMIT - room - _units("\n\n".join(parts))))
     else:
-        parts = [f"Sera asks to send {len(messages)} emails, one approval. Approve sends each once, in order; the "
+        parts = [f"Sera asks to send {len(emails)} emails, one approval. Approve sends each once, in order; the "
                  f"card lapses in {minutes} minutes."]
-        blocks = [text.splitlines() for text in messages]
+        blocks = [head for head, _ in emails]
         # the Account and From lines every email has alike are shown once, so more emails fit one card
         shared = [line for line in blocks[0] if line.startswith(("Account: ", "From: ")) and all(line in b for b in blocks)]
         if shared:
             parts.append("\n".join(["Every email:", *shared]))
         parts += [f"Email {n} of {len(blocks)}\n" + "\n".join(line for line in block if line not in shared)
                   for n, block in enumerate(blocks, 1)]
-        room = 100 + max(len(f"\nEmail {BATCH_MAX}: {outcome(code)}") for code in (75, -15)) * len(messages)
+        body_short = False
+        room = OUTCOME_ROOM + max(len(f"\nEmail {BATCH_MAX}: {outcome(code)}") for code in (75, -15)) * len(emails)
     text = "\n\n".join(parts)
-    if len(text) > CARD_LIMIT - room:
-        raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "
-                         "do not fit one card). Nothing was sent.")
+    if _units(text) > CARD_LIMIT - room:
+        what = ("the recipients, subject and attachment names leave no room for the start of the body"
+                if body_short else "the recipients, subject and attachment names do not fit one card")
+        raise ValueError(f"the mail approval card could not be shown ({what}). Nothing was sent.")
     return text
 
 
@@ -310,7 +579,8 @@ class Approver:
             topic = (thread if asked_chat == chat else None) or default
             where = {"chat_id": chat, **({"message_thread_id": topic} if topic and topic != 1 else {})}
             try:
-                card = telegram.call("sendMessage", {**where, "text": text, "reply_markup": {"inline_keyboard": buttons}})
+                card = telegram.call("sendMessage", {**where, **NO_PREVIEW, "text": text,
+                                                     "reply_markup": {"inline_keyboard": buttons}})
                 card_id = card["message_id"]  # type: ignore[index]
             except (TelegramError, TypeError, KeyError) as exc:
                 return _refuse(f"the mail approval card could not be shown ({exc}). Nothing was sent.")
@@ -322,7 +592,8 @@ class Approver:
                 reply = _refuse(DECLINED if choice == "decline" else EXPIRED + problem)
                 outcome = "Declined: not sent." if choice == "decline" else "No tap in 9 minutes: not sent."
             try:  # close the card (no buttons left); the reply does not depend on it
-                telegram.call("editMessageText", {"chat_id": chat, "message_id": card_id, "text": f"{text}\n\n{outcome}"})
+                telegram.call("editMessageText",
+                              {"chat_id": chat, "message_id": card_id, **NO_PREVIEW, "text": f"{text}\n\n{outcome}"})
             except TelegramError:
                 pass
             return reply
@@ -651,8 +922,8 @@ def handle_run(
     return {"ok": code == 0, "exit": code, "files": written}
 
 
-def checked_message(message: object) -> tuple[Key, bytes, str]:
-    """(key, bytes, card lines) of one email to send, after every check made before a card; ValueError refuses it."""
+def checked_message(message: object) -> tuple[Key, bytes, tuple[list[str], list[Text]]]:
+    """(key, bytes, `card_email`) of one email to send, after every check made before a card; ValueError refuses it."""
     if not isinstance(message, dict):
         raise ValueError("each email must be a JSON object")
     key, error = message_key(message)
@@ -668,7 +939,7 @@ def checked_message(message: object) -> tuple[Key, bytes, str]:
         raise ValueError("the message has a carriage return without a line feed. Nothing was sent.")
     if canonical_sha256(raw) != key[3]:
         raise ValueError("the message bytes do not match HIMALAYA_APPROVED_MESSAGE_SHA256. Nothing was sent.")
-    return key, raw, card_text(key, raw)
+    return key, raw, card_email(key, raw)
 
 
 def _result(code: int, out: bytes, err: bytes) -> dict:
@@ -731,7 +1002,7 @@ def handle_request(
             keys = [key for key, _, _ in checked]
             if len({k[:2] for k in keys}) < len(keys) or len({k[3] for k in keys}) < len(keys):
                 raise ValueError("the batch names the same draft or the same message twice. Nothing was sent.")
-        text = card([lines for _, _, lines in checked])
+        text = card([email for _, _, email in checked])
     except ValueError as exc:
         return _refuse(str(exc))
     return approver.send(text, lambda: send_each(send, [(key, raw) for key, raw, _ in checked]), thread, asked_chat)
