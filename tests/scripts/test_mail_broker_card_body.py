@@ -366,8 +366,9 @@ def test_a_single_word_longer_than_the_card_is_cut_at_the_room():
     msg = _mail()
     msg.set_content("x" * 6000 + "\n")
     body = _body(_card(msg))
-    assert len(body) == 3 and set(body[1].removeprefix("│\u200e ")) == {"x"}
-    assert body[2] == f"Cut: {6000 - len(body[1].removeprefix('│\u200e '))} more characters of the body are not shown."
+    shown = body[1].removeprefix("│\u200e ")
+    assert len(body) == 3 and set(shown) == {"x"}
+    assert body[2] == f"Cut: {6000 - len(shown)} more characters of the body are not shown."
 
 
 def _crowded(recipients: int, body: str) -> bytes:
