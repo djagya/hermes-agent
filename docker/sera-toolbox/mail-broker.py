@@ -640,7 +640,7 @@ DIFFERS = "Another version of this email (some mail apps show it) reads differen
 def card(emails: list[tuple[list[str], list[Text]]]) -> str:
     """The whole card: one email, with its body block after its header lines, or a batch numbered under one header,
     which shows no bodies. Over CARD_LIMIT it is refused: the headers are never cut, the single email's body is cut to
-    the room they leave (or says it is not shown, when they leave no room for its start)."""
+    the room they leave (down to `Body:` and a Cut line counting it whole, when they leave no room for its start)."""
     # room: what closing the card adds, one outcome line and, for a batch, one line per email
     minutes = TTL_SECONDS // 60
     if len(emails) == 1:

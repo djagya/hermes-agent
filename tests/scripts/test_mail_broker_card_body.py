@@ -824,3 +824,12 @@ def test_a_uuencoded_text_with_8_bit_bytes_still_gets_a_card_shown_as_written():
         body = b"begin 644 caf\xc3\xa9\n" + binascii.b2a_uu(b"x") + b"`\nend"
         lines = _body(_card(_plain(f'text/plain; charset="{charset}"', "x-uuencode", body)))
         assert lines[1] == f"│\u200e begin 644 {shown}" and lines[-1] == "End of body."
+
+
+def test_the_outcome_reserve_holds_every_closing_line_a_single_card_gets():
+    """OUTCOME_ROOM is a literal; every line a single email's card can close with must fit it. Exit codes a child can
+    return on Linux (0..255, -1..-64 for a signal) plus the guard's own 70 and 75; the other closings by hand."""
+    closings = ["Declined: not sent.", "No tap in 9 minutes: not sent."]
+    for code in [*range(-64, 256)]:
+        closings.append(broker.send_each(lambda key, raw, seconds, code=code: (code, b"", b""), [(None, b"")])[1])
+    assert max(len("\n\n" + line) for line in closings) <= broker.OUTCOME_ROOM == 44
