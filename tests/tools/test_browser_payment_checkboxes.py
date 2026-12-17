@@ -779,3 +779,49 @@ def test_a_box_whose_naming_source_held_a_field_is_no_terms_box_and_nothing_is_t
     assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"] == [
         {"ref": refs[4], "text": AGB}], out
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def _buy(i, form, spec_index=None):
+    return {**_row("JETZT KAUFEN", i=i), "_spec": ("TOP|L0", i if spec_index is None else spec_index, "button", "JETZT KAUFEN"),
+            "_form": form}
+
+
+@pytest.mark.parametrize("before, after, found", [
+    # (a) the selected Buy is gone and a same-caption Buy is left in another form: refused
+    ([_buy(3, 0), _buy(4, 1)], [_buy(4, 1)], None),
+    # (b) both in no form, one gone: the caption was not unique before the tick, so refused
+    ([_buy(3, None), _buy(4, None)], [_buy(4, None)], None),
+    # two in one form before the tick, one gone: refused
+    ([_buy(3, 0), _buy(4, 0)], [_buy(4, 0)], None),
+    # (c) re-rendered as a new node (its index moved) in its own form, alone with the caption before and after: found
+    ([_buy(3, 0), _buy(4, 1, spec_index=4)], [_buy(5, 0), _buy(4, 1)], 5),
+    ([_buy(3, None)], [_buy(5, None)], 5),
+    # the very one (its spec) is found whatever else reads alike
+    ([_buy(3, None), _buy(4, None)], [_buy(3, None), _buy(4, None)], 3),
+    # a re-render that leaves two of the caption in its form: refused
+    ([_buy(3, 0)], [_buy(5, 0), _buy(6, 0)], None),
+    # gone altogether
+    ([_buy(3, 0)], [], None),
+])
+def test_buy_is_found_again_only_by_its_own_spec_or_its_unique_role_caption_and_form(before, after, found):
+    got = boxes._again(after, before[0], before)
+    assert (got["_spec"][1] if got else None) == found
+
+
+def test_a_buy_the_handler_removes_is_not_replaced_by_a_same_caption_buy_in_another_form():
+    """The terms box's handler removes Buy and another form's Buy of the same caption stays: the box is ticked, Pay is
+    not pressed (the other form's Buy is not the one the owner's card named)."""
+
+    class Drop(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = [r for r in self.rows if r["i"] != BUY]
+            return out
+
+    rows = _in_forms(_review((AGB, False, True)) + [_row("JETZT KAUFEN", i=4)],
+                     **{f"i{BUY}": BUY_FORM, f"i{BOX}": BUY_FORM, "i4": 1})
+    sup, refs, _controls = _on_review(None, sup=Drop(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is False and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: no Buy went out
