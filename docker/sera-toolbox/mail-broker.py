@@ -241,10 +241,8 @@ def _number(char: str) -> bool:
     return char.isdigit() or char in "+-" or ord(char) in _DASHES or _money(char)
 
 
-def _apart(run: str) -> bool:
-    """White space the email may show as more than a gap: not a space, a tab (HTML shows it as a space) or a space
-    separator (a no-break space draws as a gap too)."""
-    return any(c not in " \t" and unicodedata.category(c) != "Zs" for c in run)
+# white space the email may show as more than a gap: not a space, a tab (HTML shows it as a space) or a space separator
+_ASIDE = r"[^\S \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 
 
 def _units(text: str) -> int:
@@ -368,7 +366,7 @@ class _HtmlText(HTMLParser):
         data = "".join(f" {self.EDGE}" if _blank(c) and (not c.isspace() or self._pre and c != "\n") else c for c in data) \
             if _has_blank(data) else data
         if not self._pre:  # a run holding a line break or the like is an edge too: CSS (white-space: pre-line) may show it apart
-            data = re.sub(r"\s+", lambda m: " \0" if _apart(m.group()) else " ", data)
+            data = re.sub(r"\s+", " ", re.sub(rf"\s*{_ASIDE}\s*", f" {self.EDGE}", data))
         self.parts.append(data)
         self._fresh = self._fresh and not data.replace(self.EDGE, "").strip()
 
@@ -401,14 +399,14 @@ class _HtmlText(HTMLParser):
         else its spaces."""
         def gap(match: re.Match) -> str:
             run, before, after = match.group(), text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
-            if cls.EDGE in run and before and after:
+            if before and after:
                 if (flat or "\n" not in run) and _number(before) and _number(after):
                     return " ¦ "
                 bare = run.replace(cls.EDGE, "")
                 # a tag between a word and the mark that follows it (`paid</b>.`) adds no space
                 return "" if not bare and after in ".,;:!?)" and not _number(before) else bare or " "
             return run.replace(cls.EDGE, "")
-        return re.sub(r"[\s\0]+", gap, text)
+        return re.sub(r"[\s\0]*\0[\s\0]*", gap, text)
 
 
 _URL = r"(?i:https?://|mailto:|www\.)\S+"
