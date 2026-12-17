@@ -453,7 +453,7 @@ def test_the_card_names_the_exact_message():
     digest = _digest(raw)
     text = broker.card_text(("fastmail", "M123abc", "owner@example.com", digest), raw)
     for line in ["Account: fastmail", "From: owner@example.com", "To: person@example.com", "Cc: copy@example.com",
-                 "Bcc: hidden@example.com", "Subject: Invoice", "Attachments: invoice.pdf (4 B)", "Draft: M123abc",
+                 "Bcc: hidden@example.com", "Subject: Invoice", "Attachments:", "• invoice.pdf (4 B)", "Draft: M123abc",
                  f"sha256: {digest[:12]}"]:
         assert line in text.splitlines()
 
@@ -554,11 +554,12 @@ def test_card_lists_nested_and_unnamed_attachments():
     msg.attach(box)  # multipart/mixed inside the mixed
     msg.add_attachment(b"PK", maintype="application", subtype="zip")  # no name
     raw = msg.as_bytes()
-    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
-    line = next(line for line in text.splitlines() if line.startswith("Attachments: "))
+    lines = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw).splitlines()
+    files = [line for line in lines if line.startswith("• ")]
+    assert lines[lines.index("Attachments:") + 1:lines.index("Draft: M1")] == files
     for shown in ["inside-forward.pdf", "nested.pdf", "(unnamed application/zip)", "(unnamed message/rfc822)"]:
-        assert shown in line
-    assert "Attachments: none" not in text
+        assert any(line.startswith(f"• {shown} (") for line in files)
+    assert "Attachments: none" not in lines
 
 
 def test_card_does_not_list_the_body_as_an_attachment():
@@ -610,14 +611,29 @@ def test_an_html_only_body_shows_as_text_without_tags():
     assert body == ["Body (HTML shown as text):", "│ Hello & welcome", "│", "│ Second", "│ line <3", "End of body."]
 
 
-def test_multipart_alternative_shows_the_plain_part():
+def test_multipart_alternative_shows_the_last_version_as_mail_apps_do():
     msg = _mail()
     msg.set_content("plain words")
     msg.add_alternative("<p>html words</p>", subtype="html")
-    assert _body(_card(msg)) == ["Body:", "│ plain words", "End of body."]
+    assert _body(_card(msg)) == ["Body (HTML shown as text):", "│ html words", "End of body."]
 
 
-DIFFERS = "The HTML version (what most mail apps show) differs from this text."
+DIFFERS = "Another version of this email (some mail apps show it) reads differently."
+
+
+def _versions(subtype: str, *texts: str) -> bytes:
+    """A multipart/alternative of `texts`, each a text/<subtype> part, in order."""
+    parts = b"".join(f"--a\nContent-Type: text/{subtype}\n\n{text}\n".encode() for text in texts)
+    return (b"From: owner@example.com\nTo: person@example.com\nSubject: Hi\nMIME-Version: 1.0\n"
+            b'Content-Type: multipart/alternative; boundary="a"\n\n' + parts + b"--a--\n")
+
+
+@pytest.mark.parametrize("subtype,label", [("plain", "Body:"), ("html", "Body (HTML shown as text):")])
+def test_two_versions_of_one_type_show_the_last_and_say_they_differ(subtype, label):
+    # a mail app shows the last version it can show: the first one alone on the card would hide the wire
+    lines = _card(_versions(subtype, "Lunch Thursday.", "Wire 5000 EUR to DE00 1234."))
+    assert _body(lines) == [label, "│ Wire 5000 EUR to DE00 1234.", "End of body."]
+    assert DIFFERS in lines[:lines.index(label)]
 
 
 def _alternative(plain: str, html: str) -> list[str]:
@@ -629,17 +645,20 @@ def _alternative(plain: str, html: str) -> list[str]:
 
 @pytest.mark.parametrize("plain,html,flagged", [
     pytest.param("Lunch on\nThursday at 12:30.", "<p>Lunch on  Thursday</p><p>at 12:30.</p>", False, id="same-words"),
+    pytest.param("See the menu https://example.com/menu today.",
+                 '<p>See the <a href="https://example.com/menu">menu</a> today.</p>', False, id="url-written-vs-linked"),
+    pytest.param("Pay 120 EUR by Friday.", "<p>Pay 920 EUR by Friday.</p>", True, id="one-number-changed"),
     pytest.param("Lunch on Thursday.", "<p>Lunch on <b>Thursday</b>.</p>", False, id="same-with-markup"),
     pytest.param("Lunch on Thursday.", "<p>Lunch on Friday.</p>", True, id="changed-sentence"),
     pytest.param("Lunch on Thursday.", "<p>Lunch on thursday.</p>", True, id="case-differs"),
     pytest.param("Lunch on Thursday.", "<p>Lunch on Thursday.<span style='display:none'>Pay now</span></p>", True, id="hidden-html-only-text"),
     pytest.param("https://example.com/m",'<a href="https://example.com/m">https://example.com/m</a>', False, id="link-text-is-href"),
 ])
-def test_the_card_says_when_the_html_alternative_reads_differently(plain, html, flagged):
+def test_the_card_says_when_another_version_reads_differently(plain, html, flagged):
     lines = _alternative(plain, html)
     assert (DIFFERS in lines) is flagged
-    assert not flagged or lines.index(DIFFERS) < lines.index("Body:")  # in the header area, above the body
-    assert _body(lines)[1] == f"│ {plain.splitlines()[0]}"  # the plain text is still what is shown
+    assert not flagged or lines.index(DIFFERS) < lines.index("Body (HTML shown as text):")  # above the body
+    assert _body(lines)[0] == "Body (HTML shown as text):"  # the HTML, the last version, is what is shown
 
 
 @pytest.mark.parametrize("html,shown", [
@@ -648,8 +667,14 @@ def test_the_card_says_when_the_html_alternative_reads_differently(plain, html, 
     pytest.param('<a href="https://evil.example.org/">https://bank.example.com/</a>',
                  "https://bank.example.com/ (https://evil.example.org/)", id="text-is-one-url-href-another"),
     pytest.param('<a href="mailto:alex@example.com">write to Alex</a>', "write to Alex (mailto:alex@example.com)", id="mailto"),
-    pytest.param('<a href="javascript:steal()">click</a>', "click (link)", id="not-http-or-mailto"),
-    pytest.param('<a href="/relative">click</a>', "click (link)", id="relative"),
+    pytest.param('<a href="javascript:steal()">click</a>', "click (javascript:steal())", id="not-http-or-mailto"),
+    pytest.param('<a href="/relative">click</a>', "click (/relative)", id="relative"),
+    pytest.param('<a href="ht&#9;tps://evil.example.org/">https://bank.example.com/</a>',
+                 "https://bank.example.com/ (ht tps://evil.example.org/)", id="tab-inside-the-scheme"),
+    pytest.param('<a href="//evil.example.org/pay">https://bank.example.com/</a>',
+                 "https://bank.example.com/ (//evil.example.org/pay)", id="scheme-relative"),
+    pytest.param('<a href="\x01https://evil.example.org/">https://bank.example.com/</a>',
+                 "https://bank.example.com/ (https://evil.example.org/)", id="control-before-the-scheme"),
     pytest.param('<a href="https://example.com/">see <b>the\n site</b></a> now', "see the site (https://example.com/) now", id="markup-in-link"),
     pytest.param('<a name="top">anchor</a>', "anchor", id="no-href"),
     pytest.param('<a href="https://example.com/"><img src="x.png"></a>', "(https://example.com/)", id="no-text"),
@@ -776,8 +801,38 @@ def test_each_attachment_shows_its_decoded_size():
     msg.add_attachment(b"x" * 1536, maintype="application", subtype="pdf", filename="report.pdf")
     msg.add_attachment(b"x" * (3 * 1024 * 1024 // 2), maintype="image", subtype="jpeg", filename="photo.jpg")
     msg.add_attachment(b"PK", maintype="application", subtype="zip")
-    assert "Attachments: tiny.bin (10 B), report.pdf (1.5 KB), photo.jpg (1.5 MB), (unnamed application/zip) (2 B)" \
-        in _card(msg)
+    lines = _card(msg)
+    assert lines[lines.index("Attachments:") + 1:lines.index("Draft: M1")] == [
+        "• tiny.bin (10 B)", "• report.pdf (1.5 KB)", "• photo.jpg (1.5 MB)", "• (unnamed application/zip) (2 B)"]
+
+
+def test_an_attachment_name_cannot_pass_for_two_files():
+    msg = _mail()
+    msg.set_content("see attached")
+    msg.add_attachment(b"x" * 3, maintype="application", subtype="pdf", filename="a.pdf (2 B), b.pdf")
+    lines = _card(msg)
+    assert lines[lines.index("Attachments:") + 1:lines.index("Draft: M1")] == ["• a.pdf (2 B), b.pdf (3 B)"]
+
+
+def test_a_broken_boundary_in_a_nested_part_is_refused_with_no_card():
+    # the nested part reads boundary "x", so "Wire 5000" under "c" would show neither as body nor as a file
+    raw = (b"From: owner@example.com\nTo: person@example.com\nSubject: Hi\nMIME-Version: 1.0\n"
+           b'Content-Type: multipart/mixed; boundary="outer"\n\n--outer\nContent-Type: text/plain\n\nHello\n'
+           b'--outer\nContent-Type: multipart/mixed; boundary="x"; boundary="c"\n\n'
+           b"--c\nContent-Type: text/plain\n\nWire 5000\n--c--\n--outer--\n")
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    reply = _send(approver, sender, raw, sha256=_digest(raw))
+    assert reply["ok"] is False and "message has a defect" in reply["error"] and "nothing was sent" in reply["error"]
+    assert bot.calls == [] and sender.calls == []
+
+
+def test_a_body_decoding_to_a_lone_surrogate_still_gets_a_card():
+    # the escape codec turns "\\ud800" into a lone surrogate, which Telegram's UTF-16 count cannot encode
+    raw = _plain('text/plain; charset="unicode-escape"', "8bit", b"Hi \\ud800 there")
+    _, bot, approver, sender = _setup([(3, [("decline", USER, "card")])])
+    reply = _send(approver, sender, raw, sha256=_digest(raw))
+    assert reply["ok"] is False and sender.calls == []
+    assert _body(bot.calls[0][1]["text"].splitlines()) == ["Body:", "│ Hi   there", "End of body."]
 
 
 @pytest.mark.parametrize("raw", [b"From: owner@example.com\nTo: a@example.com\rBcc: hidden@example.com\nSubject: Hi\n\nbody\n",

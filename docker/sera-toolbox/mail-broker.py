@@ -192,8 +192,8 @@ def canonical_sha256(raw: bytes) -> str:
 
 
 def _one_line(value: str) -> str:
-    """Line breaks, control and format characters (U+202E, U+200B, ...) become spaces."""
-    return "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in value)
+    """Line breaks, control and format characters (U+202E, U+200B, ...) and lone surrogates become spaces."""
+    return "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else c for c in value)
 
 
 def _units(text: str) -> int:
@@ -225,14 +225,15 @@ def _files(part, nested: bool = False) -> list[str]:
 
 class _HtmlText(HTMLParser):
     """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out.
-    A link shows as `text (href)` (once when its text is the href; `text (link)` unless the href is http(s) or mailto)."""
+    With `links`, a link shows as `text (href)`, its href as written (once when its text is the href)."""
 
     HIDDEN = {"script", "style", "title"}
     BREAKS = {"br", "p", "div", "li", "tr", "table", "ul", "ol", "blockquote", "pre", "hr",
               "h1", "h2", "h3", "h4", "h5", "h6"}
 
-    def __init__(self) -> None:
+    def __init__(self, links: bool) -> None:
         super().__init__(convert_charrefs=True)
+        self.links = links
         self.parts: list[str] = []
         self._hidden = 0
         self._link: tuple[str, int] | None = None  # the open link's href and where its text starts in `parts`
@@ -240,10 +241,10 @@ class _HtmlText(HTMLParser):
     def handle_starttag(self, tag, attrs):
         self._hidden += tag in self.HIDDEN
         self.parts += ["\n"] if tag in self.BREAKS else []
-        if tag == "a":
+        if tag == "a" and self.links:
             self._close_link()
             href = dict(attrs).get("href")
-            self._link = None if href is None else (href.strip(), len(self.parts))
+            self._link = None if href is None else (_one_line(href).strip(), len(self.parts))
 
     def handle_endtag(self, tag):
         self._hidden -= tag in self.HIDDEN and self._hidden > 0
@@ -256,18 +257,16 @@ class _HtmlText(HTMLParser):
             return
         (href, start), self._link = self._link, None
         text = re.sub(r"\s+", " ", "".join(self.parts[start:]))
-        if text.strip() == href:
-            return
-        target = href if re.match(r"(?i)(https?|mailto):", href) else "link"
-        shown = f"{text.strip()} ({target})" if text.strip() else f"({target})"
-        self.parts[start:] = [" " * text.startswith(" ") + shown + " " * text.endswith(" ")]
+        if text.strip() != href:
+            shown = f"{text.strip()} ({href})".lstrip()
+            self.parts[start:] = [" " * text.startswith(" ") + shown + " " * text.endswith(" ")]
 
     def handle_data(self, data):
         self.parts += [] if self._hidden else [re.sub(r"\s+", " ", data)]
 
     @classmethod
-    def text(cls, html: str) -> str:
-        parser = cls()
+    def text(cls, html: str, links: bool) -> str:
+        parser = cls(links)
         parser.feed(html)
         parser.close()
         parser._close_link()
@@ -275,24 +274,26 @@ class _HtmlText(HTMLParser):
         return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
-def _flat(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
+def _words(texts: list[tuple[str, str, bool]]) -> str:
+    """The letters and digits of texts, URLs left out: what two versions of one email must share to read the same."""
+    text = re.sub(r"(?i)(https?://|mailto:|www\.)\S+", "", " ".join(text for _, text, _ in texts))
+    return "".join(char for char in text if char.isalnum())
 
 
-def _texts(part) -> list[tuple[str, str, bool]]:
-    """(type, text, differs) of every body text part in order; of a multipart/alternative only its first variant with
-    text/plain (else its first with any text), `differs` when the other variants' HTML text reads differently.
-    Each part decoded by its charset, bad bytes replaced."""
+def _texts(part, links: bool = True) -> list[tuple[str, str, bool]]:
+    """(type, text, differs) of every body text part in order; of a multipart/alternative only its last variant with
+    text, as mail apps show it (RFC 2046 5.1.4), `differs` when another variant's words (`_words`, link targets left
+    out) are not the same. Each part decoded by its charset, bad bytes replaced."""
     kind = part.get_content_type()
     if kind == "multipart/alternative":
-        variants = [found for sub in part.iter_parts() if (found := _texts(sub))]
-        shown = next((v for v in variants if any(k == "text/plain" for k, *_ in v)), variants[0] if variants else [])
-        html = [text for v in variants if v is not shown for k, text, _ in v if k == "text/html"]
-        differs = (any(k == "text/plain" for k, *_ in shown) and bool(html)
-                   and _flat(" ".join(html)) != _flat(" ".join(text for _, text, _ in shown)))
+        variants = [(found, _words(_texts(sub, False))) for sub in part.iter_parts() if (found := _texts(sub, links))]
+        if not variants:
+            return []
+        shown, words = variants[-1]
+        differs = any(other != words for _, other in variants)
         return [(k, text, was or differs) for k, text, was in shown]
     if kind.startswith("multipart/"):
-        return [found for sub in part.iter_parts() for found in _texts(sub)]
+        return [found for sub in part.iter_parts() for found in _texts(sub, links)]
     if not _is_body(part, False):
         return []
     data, charset = part.get_payload(decode=True) or b"", part.get_content_charset() or "us-ascii"
@@ -301,7 +302,7 @@ def _texts(part) -> list[tuple[str, str, bool]]:
     except LookupError:  # a charset Python does not know: read as UTF-8 rather than show nothing
         text = data.decode("utf-8", "replace")
     text = text.replace("\r\n", "\n")
-    return [(kind, _HtmlText.text(text) if kind == "text/html" else text, False)]
+    return [(kind, _HtmlText.text(text, links) if kind == "text/html" else text, False)]
 
 
 OUTCOME_ROOM = 100  # the outcome line added when the card closes ("Approved, but the send failed (exit N).")
@@ -359,10 +360,11 @@ def card_text(key: Key, raw: bytes) -> str:
         headers = {name: _one_line(str(message.get(name) or "")) for name in (*ADDRESS_HEADERS, "Subject")}
         attachments = [_one_line(name) for name in _files(message)]
         texts = _texts(message)
+        defects = [defect for part in message.walk() for defect in part.defects]
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
-    if message.defects:  # a junk line in the header block can hide the headers after it from the card
-        raise ValueError(f"the message has a defect ({type(message.defects[0]).__name__}); nothing was sent")
+    if defects:  # a junk header line, or a part's broken boundary, can hide what follows it from the card
+        raise ValueError(f"the message has a defect ({type(defects[0]).__name__}); nothing was sent")
     if unclear:
         raise ValueError(f"the {unclear[0]} header is not an address list the card can show whole; nothing was sent")
     if repeated:  # the card would show only the first of them
@@ -370,9 +372,11 @@ def card_text(key: Key, raw: bytes) -> str:
     lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 9 minutes.", "",
              f"Account: {account}"]
     lines += [f"{name}: {value}" for name, value in headers.items() if value or name in {"To", "Subject"}]
-    lines += [f"Attachments: {', '.join(attachments) or 'none'}", f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
-    if any(differs for *_, differs in texts):  # most mail apps show the HTML version, not the text shown below
-        lines.append("The HTML version (what most mail apps show) differs from this text.")
+    # one file a line: a name with a comma or a size in it cannot pass for two files
+    lines += ["Attachments:", *(f"• {name}" for name in attachments)] if attachments else ["Attachments: none"]
+    lines += [f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
+    if any(differs for *_, differs in texts):  # the body below is the version most mail apps show, not every one
+        lines.append("Another version of this email (some mail apps show it) reads differently.")
     room = CARD_LIMIT - OUTCOME_ROOM - BODY_ROOM - _units("\n".join(lines))
     if room < 0:  # the body is cut to fit; the headers and attachment names never are
         raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "
