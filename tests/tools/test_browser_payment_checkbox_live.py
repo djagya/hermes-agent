@@ -67,6 +67,11 @@ class _Page:
         return {"result": self.page(method, **(params or {}))}
 
 
+def _pages(page):
+    """The browser's tabs; service workers and browser UI come and go on their own."""
+    return sorted(t["targetId"] for t in page("Target.getTargets")["targetInfos"] if t["type"] == "page")
+
+
 @pytest.fixture
 def page(tmp_path):
     from websockets.sync.client import connect
@@ -171,7 +176,7 @@ def test_a_label_whose_centre_is_the_agb_link_is_ticked_at_a_point_off_the_link_
         ("checkbox", "Ich akzeptiere die AGB", False), ("link", "Ich akzeptiere die AGB", None)]
     el = page("Runtime.callFunctionOn", objectId=arr, functionDeclaration="function(i){return this[i]}",
               arguments=[{"value": 0}])["result"]["objectId"]
-    tabs = len(page("Target.getTargets")["targetInfos"])
+    tabs = _pages(page)
     assert page("Runtime.callFunctionOn", objectId=el, functionDeclaration=surface._HIT,
                 returnByValue=True)["result"]["value"] is True
     x, y = asyncio.run(boxes.aim_point(_Page(page), "page", el))
@@ -181,4 +186,4 @@ def test_a_label_whose_centre_is_the_agb_link_is_ticked_at_a_point_off_the_link_
         page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
     assert [r.get("checked") for r in _rows(page, arr) if r["role"] == "checkbox"] == [True]
     assert page("Runtime.evaluate", expression="location.hash")["result"]["value"] == ""
-    assert len(page("Target.getTargets")["targetInfos"]) == tabs
+    assert _pages(page) == tabs  # no new tab: the link was not followed
