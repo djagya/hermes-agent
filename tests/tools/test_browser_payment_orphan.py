@@ -649,9 +649,9 @@ def test_no_text_says_hermes_restarted_where_a_lost_socket_is_also_possible():
     assert "Hermes connection was gone" in orphan._CLOSED_TEXT and "Hermes connection is gone" in orphan._ASK_TEXT
 
 
-@pytest.mark.parametrize("control, text", [("refuse", orphan._REFUSED_TEXT), ("silent", orphan._UNANSWERED_TEXT)])
+@pytest.mark.parametrize("control, text_name", [("refuse", "_REFUSED_TEXT"), ("silent", "_UNANSWERED_TEXT")])
 @pytest.mark.parametrize("via", ["call", "payment_close"])
-def test_a_refused_close_asks_the_owner_and_a_close_with_no_answer_says_retry(env, monkeypatch, control, text, via):
+def test_a_refused_close_asks_the_owner_and_a_close_with_no_answer_says_retry(env, monkeypatch, control, text_name, via):
     """J-4155: control refusing to close the lock (a person has the browser, it is changing hands) is not the same as
     control not answering. A refusal is the owner question (nothing is closed from here; payment_close says the same),
     no answer is retry with no owner step; the lock stays in both, and the retry closes it."""
@@ -661,6 +661,7 @@ def test_a_refused_close_asks_the_owner_and_a_close_with_no_answer_says_retry(en
     monkeypatch.setattr(orphan, "_CALL_TIMEOUT_S", 0.2)
     _restart(env, flow)
     flow.ctl.own = True
+    text = getattr(orphan, text_name, None)
     setattr(flow.ctl, control, {orphan.CLOSE_METHOD})
     out = flow.act() if via == "call" else flow.close()
     if via == "call" and control == "refuse":  # a clean lock: the call closes it, control refuses
