@@ -1,5 +1,5 @@
 """The mail approval card's body block (docker/sera-toolbox/mail-broker.py): the text of exactly the bytes sent,
-cut to the room the headers leave, and shared between the emails of a batch card."""
+cut to the room the headers leave, on a single send's card (a batch card shows no bodies)."""
 from __future__ import annotations
 
 import base64
@@ -193,6 +193,19 @@ def test_a_line_break_tag_breaks_the_line_once(tag, write):
 
 def test_a_stray_br_end_tag_breaks_the_line_as_browsers_show_it():
     assert _html_lines("<p>Total 1</br>200 EUR</p>") == ["│ Total 1", "│ 200 EUR"]
+
+
+@pytest.mark.parametrize("html", [
+    '<span style="display:block">Total 1</span><span style="display:block">500 EUR</span>',
+    '<span style="color:red; display: block">Total 1</span>500 EUR',
+    '<font style="DISPLAY:flex">Total 1</font><span>500 EUR</span>',
+], ids=["two-block-spans", "block-span-then-text", "flex-font"])
+def test_a_span_styled_as_a_block_is_its_own_line(html):
+    assert [line for line in _html_lines(html) if line != "│"] == ["│ Total 1", "│ 500 EUR"]
+
+
+def test_an_inline_styled_span_stays_on_its_line():
+    assert _html_lines('<p>Total <span style="display:inline;font-weight:bold">1500</span> EUR</p>') == ["│ Total 1500 EUR"]
 
 
 @pytest.mark.parametrize("tag", ["section", "article", "header", "footer", "center", "dd", "dt", "address", "dl",

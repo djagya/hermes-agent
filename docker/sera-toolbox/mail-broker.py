@@ -16,8 +16,8 @@ line each way per connection on a unix socket:
   the same connection, so the caller blocks until the owner answers.
 - send-batch {messages: [2 to 20 of send's {account, draft_id, from, sha256, raw_b64}][, chat, thread]}: the guard's
   `himalaya batch-send <file.json>`. Every email passes every check `send` makes before its card, or the whole batch
-  is refused with no card (a duplicate draft or message too). One card lists them all, numbered, each with its
-  body; the bodies share the room the headers leave, each cut to its share, and a card whose headers do not fit
+  is refused with no card (a duplicate draft or message too). One card lists them all, numbered, by their header
+  lines (a batch card shows no bodies; a single send's card does), and a card whose headers do not fit
   Telegram's 4096 characters is refused before it is shown (when every email shares Account and From, the card
   shows them once in its header). Approve sends each once, in order, through the same guard run as `send`;
   one failing stops none of the others. The reply holds each email's {exit, stdout, stderr} under `results` and the
@@ -250,6 +250,7 @@ class _HtmlText(HTMLParser):
     BREAKS = {"br", "p", "div", "li", "table", "ul", "ol", "dl", "dd", "dt", "blockquote", "pre", "hr", "address",
               "section", "article", "aside", "nav", "header", "footer", "main", "center", "figure", "figcaption",
               "details", "summary", "h1", "h2", "h3", "h4", "h5", "h6"}
+    BLOCK_STYLE = re.compile(r"(?i)(?:^|;)\s*display\s*:\s*(?:block|flex|grid|list-item|table)\b")  # a span laid out as a line
 
     def __init__(self, links: bool) -> None:
         super().__init__(convert_charrefs=True)
@@ -260,6 +261,7 @@ class _HtmlText(HTMLParser):
         self._cells = [0]  # the cells so far of each open row, innermost last
         self._fresh = True  # the text so far ends in a line break
         self._link: tuple[str, int] | None = None  # the open link's href and where its text starts in `parts`
+        self._styled: list[str] = []  # open tags whose own style makes them a block: their end breaks too
 
     def _break(self, once: bool = False) -> None:
         if not (once and self._fresh):
@@ -271,7 +273,10 @@ class _HtmlText(HTMLParser):
         self._pre += tag == "pre"
         if tag == "table":  # its own cell count, so a cell outside a row or an earlier table does not leak in
             self._cells.append(0)
-        if tag in self.BREAKS:
+        if tag not in self.BREAKS and tag not in self.VOID and self.BLOCK_STYLE.search(dict(attrs).get("style") or ""):
+            self._styled.append(tag)
+            self._break()
+        elif tag in self.BREAKS:
             self._break()
         elif tag == "tr":  # a row is a line, never a blank line; its cells are told apart by " | "
             self._break(once=True)
@@ -293,7 +298,10 @@ class _HtmlText(HTMLParser):
     def handle_endtag(self, tag):
         self._hidden -= tag in self.HIDDEN and self._hidden > 0
         self._pre -= tag == "pre" and self._pre > 0
-        if tag in self.BREAKS:
+        if tag in self._styled:
+            del self._styled[len(self._styled) - 1 - self._styled[::-1].index(tag)]
+            self._break()
+        elif tag in self.BREAKS:
             self._break()
         elif tag == "tr":
             self._break(once=True)
