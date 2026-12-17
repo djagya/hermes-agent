@@ -23,7 +23,8 @@ import os
 import pytest
 
 from tests.tools import test_browser_vault_payment_live as live
-from tests.tools.test_browser_vault_payment_live import CARD, _fa_fill, _fa_setup, managed_seams, navigate
+from tests.tools.browser_control_record_fake import managed_seams
+from tests.tools.test_browser_vault_payment_live import CARD, _fa_fill, _fa_setup, navigate
 from tests.waiting import wait_until
 
 payment_browser = live.payment_browser  # the fixture: one isolated Chromium and two synthetic HTTPS origins
