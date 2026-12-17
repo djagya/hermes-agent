@@ -97,12 +97,14 @@ class FakeSup:
                 return {"result": {"value": getattr(self, "rows", None)
                                    or [{"i": 0, "role": "button", "text": "Pay 22.66 EUR", "disabled": False}]}}
             if fn == boxes._AIM:  # the point a click lands on: the centre of the quad below
-                return {"result": {"value": {"x": 20.0, "y": 20.0}}}
+                return {"result": {"value": {"x": 20.0, "y": 20.0, "left": 0, "top": 0}}}
             if fn in (surface._HIT, surface._pay_js("caption")):  # r4 C1: the caption check
                 return {"result": {"value": True}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}
+        if method == "DOM.getBoxModel" and "objectId" in params:  # the aimed document's root box: not shifted
+            return {"model": {"border": [0, 0, 800, 0, 800, 600, 0, 600]}}
         if method == "Page.getFrameTree":
             return frame_tree(self.tree)
         if method == "Page.getNavigationHistory":

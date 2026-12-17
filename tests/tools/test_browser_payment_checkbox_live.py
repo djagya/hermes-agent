@@ -270,3 +270,29 @@ def test_a_wrapped_label_whose_first_line_is_the_agb_link_is_ticked_at_the_teste
     assert [r.get("checked") for r in _rows(page, arr) if r["role"] == "checkbox"] == [True]
     assert page("Runtime.evaluate", expression="location.hash")["result"]["value"] == ""
     assert _pages(page) == tabs
+
+
+# A Pay button in a child frame of the same process (a same-site card frame, or a form nested in a provider's frame):
+# the frame sits 300 px right and 200 px down; a link of the top page covers the frame-local point of the button.
+REVIEW_FRAME = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
+<style>body{margin:0} iframe{position:absolute;left:300px;top:200px;width:300px;height:150px;border:0}
+a{position:absolute;left:0;top:0;width:290px;height:190px;display:block}</style>
+<a href="#oben" onclick="document.title='TOP LINK'; return false">oben</a>
+<iframe srcdoc="<body style='margin:0'><button style='margin:40px 60px;width:120px;height:30px'
+  onclick='parent.document.title=&quot;PAY&quot;'>Pay 22,66 EUR</button>"></iframe>
+<button>JETZT KAUFEN</button>"""
+
+
+def test_a_pay_button_in_a_same_process_child_frame_is_clicked_where_it_is_on_the_page(page):
+    """The aim tests a point in the frame's own viewport; the click is sent in the page's: aim_point moves the point by
+    the frame's offset (on 8d6b1a9's off-centre path and adc4eaa's every path the click hit the top page's link)."""
+    _listed(page, REVIEW_FRAME)
+    wait_until(lambda: page("Runtime.evaluate", expression="!!document.querySelector('iframe').contentDocument"
+                            ".querySelector('button')")["result"]["value"], timeout=30)
+    el = page("Runtime.evaluate", expression="document.querySelector('iframe').contentDocument"
+              ".querySelector('button')")["result"]["objectId"]
+    x, y = asyncio.run(boxes.aim_point(_Page(page), "page", el))
+    assert (round(x), round(y)) == (300 + 60 + 60, 200 + 40 + 15)  # the button's centre on the page
+    for kind in ("mousePressed", "mouseReleased"):
+        page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+    assert page("Runtime.evaluate", expression="document.title")["result"]["value"] == "PAY"

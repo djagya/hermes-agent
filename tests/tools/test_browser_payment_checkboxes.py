@@ -28,7 +28,7 @@ class TickSup(PaySup):
     frame's; ``frame_rows``: what the card frame lists (None: the top's rows)."""
 
     sticks, frame_rows, buy_blocked = True, None, False
-    aim = {"x": 20.0, "y": 20.0}  # what the aim script answers for the terms box: the point it tested, or None (none)
+    aim = {"x": 20.0, "y": 20.0, "left": 0, "top": 0}  # what the aim script answers for the terms box: the point it tested, or None (none)
 
     def __init__(self):
         super().__init__([CHECKOUT], status=dict(LOCKED_TAB))
@@ -212,6 +212,28 @@ def test_a_box_the_tick_makes_required_refuses_buy_and_says_the_terms_box_was_ti
     assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: Buy never went out
 
 
+def test_after_the_tick_buys_form_is_read_again_when_the_handler_shifts_the_forms():
+    """The tick's handler inserts a form before the checkout (every index moves up by one) and marks a waiver box of
+    Buy's form required: the read-back finds Buy's form again by Buy, so the waiver box refuses Buy."""
+    waiver = "Ich stimme zu, dass mein Widerrufsrecht erlischt."
+
+    class Shift(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = [{**r, "form": None if r.get("form") is None else r["form"] + 1,
+                              "required": r.get("required") or r["i"] == 4} for r in self.rows]
+            return out
+
+    rows = _in_forms(_review((AGB, False, True)) + [_box(waiver, 4)],
+                     **{f"i{BUY}": BUY_FORM, f"i{BOX}": BUY_FORM, "i4": BUY_FORM})
+    sup, refs, _controls = _on_review(None, sup=Shift(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["ticked_terms"] == [AGB], out
+    assert out["required_unchecked"] == [{"ref": refs[4], "text": waiver}], out
+    assert sup.pressed == [("arr", BOX)]
+
+
 def test_a_buy_that_is_no_longer_listed_ticks_nothing():
     sup, refs, _controls = _on_review((AGB, False, True), sup=TickSup())
     sup.rows = [r for r in sup.rows if r["i"] != BUY]  # the page changed after the listing
@@ -259,7 +281,7 @@ def test_a_fill_only_card_without_the_owners_go_ticks_nothing():
 
 def test_a_label_whose_centre_is_a_link_is_clicked_at_another_point():
     sup = TickSup()
-    sup.aim = {"x": 123.5, "y": 44.0}
+    sup.aim = {"x": 123.5, "y": 44.0, "left": 0, "top": 0}
     sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
     out = surface.payment_click(sup, refs[BUY])
     assert out["success"] is True and out["ticked_terms"] == [AGB], out

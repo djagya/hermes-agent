@@ -35,8 +35,10 @@ _TERMS_NOT_TICKED_TEXT = (
 # it names the shop's terms (_TERMS; "terms of service" and "conditions of sale" count only as that whole phrase, so
 # "the Terms and Conditions of the service" is an add-on's terms). Any other word (a consent, a contact, an upsell, a subscription, a waiver, a
 # payment provider) or a number: no terms box, Hermes ticks nothing and Sera asks the owner. No word of it names a
-# consent, a contact, marketing, data sharing, a subscription, a waiver, a paid add-on or a provider on its own (each
-# word beyond the legal documents has a consent caption that still reads False: test_browser_payment_checkboxes).
+# consent, a contact, marketing, data sharing, a subscription, a waiver, a paid add-on or a provider on its own; a
+# caption that is one needs a word outside the table. Add a word only for a shop system's own default caption, pinned
+# with its source in test_browser_payment_checkboxes (its consent row shows the topic word still refuses; it cannot
+# prove the new word harmless, so read each addition against real consent wordings).
 _TERMS_WORDS = frozenset("""
     agb agbs allgemeine allgemeinen geschäftsbedingungen widerrufsbelehrung datenschutzerklärung
     datenschutzbestimmungen datenschutzhinweise hinweise gewährleistungsrechte gewährleistungsrechten
@@ -58,21 +60,26 @@ _TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*cond
 
 # The point a click on an element lands on, the very point it tested: ``{x, y}`` (in its document's viewport) of the
 # element or something in it that is no link nested in it (the centre first, else a grid of points of it), ``null``
-# (none). A link nested in a wrapping label (the AGB link) would open, not tick.
-_AIM = r"""function(){ const r = this.getBoundingClientRect();
-  const free = (x, y) => { const h = document.elementFromPoint(x, y);
+# (none), with ``left, top``: its document's root box in that viewport (aim_point maps the point to the session's).
+# A link nested in a wrapping label (the AGB link) would open, not tick.
+_AIM = r"""function(){ const doc = this.ownerDocument, r = this.getBoundingClientRect();
+  const d = doc.documentElement.getBoundingClientRect();
+  const free = (x, y) => { const h = doc.elementFromPoint(x, y);
     if (!h || !(h === this || this.contains(h))) return false;
     const a = h.closest('a, [role=link]'); return !(a && a !== this && this.contains(a)); };
-  if (free(r.left + r.width / 2, r.top + r.height / 2)) return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+  const at = (x, y) => ({x, y, left: d.left, top: d.top});
+  if (free(r.left + r.width / 2, r.top + r.height / 2)) return at(r.left + r.width / 2, r.top + r.height / 2);
   for (const fy of [0.5, 0.2, 0.8, 0.35, 0.65]) for (const fx of [0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95]) {
-    const x = r.left + r.width * fx, y = r.top + r.height * fy; if (free(x, y)) return {x, y}; }
+    const x = r.left + r.width * fx, y = r.top + r.height * fy; if (free(x, y)) return at(x, y); }
   return null; }"""
 
 
 async def aim_point(sup: Any, sid: str, element: str) -> tuple:
-    """Where a click on ``element`` lands, in its document's viewport: the point the page script tested (the centre of
-    the element's box, or, when a link nested in it sits there, a point of it that is no link). ``SurfaceRefused``:
-    the element is not rendered, or no point of it is clear of a link in it (a click there would open the link)."""
+    """Where a click on ``element`` lands, in the viewport of ``sid``'s frame (the local root; a document in a child
+    frame of the same process sits at an offset in it): the point the page script tested (the centre of the element's
+    box, or, when a link nested in it sits there, a point of it that is no link), moved by the offset of its
+    document's root box between the two viewports. ``SurfaceRefused``: the element is not rendered, or no point of it
+    is clear of a link in it (a click there would open the link)."""
     quads = (await sup._cdp("DOM.getContentQuads", {"objectId": element}, session_id=sid))["result"]["quads"]
     if not quads:
         raise surface.SurfaceRefused("control not rendered")
@@ -80,7 +87,12 @@ async def aim_point(sup: Any, sid: str, element: str) -> tuple:
                                                      "returnByValue": True}, session_id=sid))["result"]["result"]
     if not isinstance(aim.get("value"), dict):
         raise surface.SurfaceRefused("no point of the control is clear of a link in it")
-    return aim["value"]["x"], aim["value"]["y"]
+    root = (await sup._cdp("Runtime.callFunctionOn", {"objectId": element, "functionDeclaration":
+                                                      "function(){return this.ownerDocument.documentElement}"},
+                           session_id=sid))["result"]["result"]["objectId"]
+    border = (await sup._cdp("DOM.getBoxModel", {"objectId": root}, session_id=sid))["result"]["model"]["border"]
+    a = aim["value"]
+    return a["x"] + border[0] - a["left"], a["y"] + border[1] - a["top"]
 
 
 def terms_box(caption: str) -> bool:
@@ -170,7 +182,9 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
         try:  # the tick has its own booking: only a Pay press booked in ``progress`` is an uncertain press
             out = await surface._click(sup, terms[0]["_spec"], [], deadline, gate)
             if out.get("success"):
-                after = scoped([c for c in (await _listed(sup))[1] if c["_spec"][0] == spec[0]], buy)
+                after = [c for c in (await _listed(sup))[1] if c["_spec"][0] == spec[0]]
+                again = next((c for c in after if c["_spec"] == spec), None)  # its form read again: the tick's
+                after = scoped(after, again) if again else []  # handler may add or drop a form; Buy gone: not ticked
                 if not any(c["_spec"] == terms[0]["_spec"] and c["checked"] is True for c in after):
                     out = {}  # not read back ticked
                 elif later := unticked(after):  # the tick made the page require another box

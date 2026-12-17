@@ -125,14 +125,15 @@ class FakeSup:
             if fn == surface._HIT:
                 return {"result": {"value": self.hit}}
             if fn == boxes._AIM:  # the centre is clear of nested links
-                return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0}}}
+                return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0, "left": 0, "top": 0}}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": 77}
-        if method == "DOM.getBoxModel":
-            return {"model": {"content": [100, 200, 400, 200, 400, 300, 100, 300]}}
+        if method == "DOM.getBoxModel":  # a frame owner's content box; the aimed document's root box (not shifted)
+            return {"model": {"content": [100, 200, 400, 200, 400, 300, 100, 300],
+                              "border": [0, 0, 800, 0, 800, 600, 0, 600]}}
         if method == "DOM.getNodeForLocation":
             return {"backendNodeId": self.at_point}
         if method == "Page.getFrameTree":
