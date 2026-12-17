@@ -1,6 +1,6 @@
 """D-2371 a (checkout-consent r2): on a Buy the owner's card approved, Hermes ticks the shop's terms box on the
-merchant's own review (one trusted click, read back ticked) and then presses Buy once; never another box, never a box
-in a card frame, never without that card (test_browser_payment_detect: an owner_go press is refused, nothing ticked).
+merchant's own review (one trusted click, read back ticked) and then presses Buy once; never another box (a consent,
+a waiver, a second terms box), never a box in a card frame or off the merchant's site, never without that card (test_browser_payment_detect: an owner_go press is refused, nothing ticked).
 The page scripts' captions for a label-less or hidden box run here in node; real Chromium:
 test_browser_payment_checkbox_live."""
 

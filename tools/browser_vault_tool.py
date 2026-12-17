@@ -1569,7 +1569,7 @@ BROWSER_VAULT_SCHEMA = {
         "allowed; there is no press limit, but never press anything again when payment_click_uncertain says a press "
         "may have landed. Never tick a box yourself: on a Buy the owner's card covered (his tap, or his go in chat "
         "after a fill-only card), the tool ticks the shop's terms box (AGB / terms) first and says which "
-        "(ticked_terms); terms_not_ticked names a box it could not tick, Buy was not pressed. "
+        "(ticked_terms); terms_not_ticked names the box(es) it did not tick, Buy was not pressed. "
         "payment_required_unchecked: another box Pay's page requires is not ticked, "
         "nothing was pressed (required_unchecked: ref and caption). Either way tell the owner which box blocks. "
         "Before every press Hermes reads the merchant checkout page again and the pressed control's caption: "
