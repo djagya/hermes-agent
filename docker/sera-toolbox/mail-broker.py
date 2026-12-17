@@ -394,15 +394,16 @@ class _HtmlText(HTMLParser):
 
     @classmethod
     def _settle(cls, text: str, flat: bool) -> str:
-        """A run of white space holding an edge: " ¦ " between number characters (`_number`), which the email may show
-        apart, unless it breaks the line (`flat`: never); a space between others if bare, none before a closing mark;
-        else its spaces."""
+        """A run of white space holding an edge: " ¦ " between number characters (`_number`, also a decimal mark after a
+        digit), which the email may show apart, unless it breaks the line (`flat`: never); a space between others if
+        bare, none before a closing mark; else its spaces."""
         def gap(match: re.Match) -> str:
             run, before, after = match.group(), text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
             if cls.EDGE not in run:
                 return run
             if before and after:
-                if (flat or "\n" not in run) and _number(before) and _number(after):
+                decimal = before in ".," and text[match.start() - 2:match.start() - 1].isdigit()
+                if (flat or "\n" not in run) and (_number(before) or decimal) and _number(after):
                     return " ¦ "
                 bare = run.replace(cls.EDGE, "")
                 # a tag between a word and the mark that follows it (`paid</b>.`) adds no space
@@ -474,17 +475,18 @@ def _read(part) -> str:
 
 def _flowed(text: str, delsp: bool) -> str:
     """Text as a mail app shows format=flowed (RFC 3676): a line ending in a space, the signature mark `-- ` aside, runs
-    on into the next line of the same quote depth (the space dropped with delsp=yes, an edge left where it joins two
-    number characters, which an app without flowed support shows apart: `_settle`); one space at a line start is
-    stuffing. The pieces of a line are joined once."""
+    on into the next line of the same quote depth (the space dropped with delsp=yes); where it joins two numbers, also
+    across a space or a decimal mark, an edge is left, since an app without flowed support shows them apart (`_settle`).
+    A signature mark `-- ` always starts its own line; one space at a line start is stuffing. The pieces of a line are
+    joined once."""
     lines: list[list[str]] = []
     running = None  # the quote depth of the line above when it runs on
-    last = ""  # the last character of the line being built
+    last = ""  # the last two characters of the line being built, its trailing spaces aside
     for raw in text.split("\n"):
         line = raw.lstrip(">")
         depth, line = len(raw) - len(line), line.removeprefix(" ")
-        if running == depth:
-            if delsp and last and line and _number(last) and _number(line[0]):
+        if running == depth and line != "-- ":
+            if line and _number(line[0]) and last and (_number(last[-1]) or last[-1] in ".," and last[:1].isdigit()):
                 lines[-1].append(_HtmlText.EDGE)
             lines[-1].append(line)
         else:
@@ -493,7 +495,7 @@ def _flowed(text: str, delsp: bool) -> str:
         flows = line.endswith(" ") and line != "-- "
         if flows and delsp:
             lines[-1][-1] = lines[-1][-1][:-1]
-        last = lines[-1][-1][-1:] or last
+        last = lines[-1][-1].rstrip(" ")[-2:] or last
         running = depth if flows else None
     return "\n".join("".join(pieces) for pieces in lines)
 
