@@ -22,6 +22,7 @@ from agent.vault_login_classifier import LoginControl, classify_checkout_control
 from agent.vault_payment_policy import PaymentDestinationError, PaymentPolicyError
 from tools import browser_payment_orphan as orphan
 from tools import browser_supervisor_payment as sp
+from tools import browser_supervisor_payment_closure as closure
 from tools import browser_use_cli
 from tools import browser_vault_payment as bvp
 from tools.browser_supervisor_payment import PaymentDocument, PaymentInspection
@@ -251,9 +252,24 @@ const EXPOSED = __EXPOSED__;
 const spec = __CASE__;
 const wrap = node(R(...spec.wrap), spec.wrapCss, body);
 const el = node(R(...spec.rect), spec.css, wrap);
-hit = spec.covered ? body : el;
-process.stdout.write(JSON.stringify({exposed: EXPOSED(el)}));
+let lab = null, child = null;
+if (spec.label) {
+  const L = spec.label, box = L.box ? node(R(...L.box.rect), L.box.css, wrap) : wrap;
+  lab = node(R(...L.rect), L.css, box, {textContent: L.text, innerText: 'inner' in L ? L.inner : L.text,
+    contains: n => n === lab || n === child});
+  child = node(R(...L.rect), {}, lab);
+  el.labels = [lab];
+}
+const within = (r, x, y) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+// The label is drawn over the field (it is later and positioned): its own rectangle is hit first.
+document.elementFromPoint = (x, y) => lab && within(lab.getBoundingClientRect(), x, y) ?
+  (spec.label.covered ? body : spec.label.hitChild ? child : lab) : spec.covered ? body : el;
+process.stdout.write(JSON.stringify({exposed: EXPOSED(el), drawn: (__DRAWN__)(el, EXPOSED, spec.ours)}));
 """
+
+
+_DRAWN_LABEL = {"rect": [108, 105, 60, 20], "css": {}, "text": "CVV/CVC"}
+_DRAWN_CASE = {"rect": [100, 100, 200, 30], "wrap": [0, 0, 1000, 600], "css": {"opacity": "0"}, "label": _DRAWN_LABEL}
 
 
 @pytest.mark.parametrize("case, exposed", [
@@ -287,43 +303,106 @@ process.stdout.write(JSON.stringify({exposed: EXPOSED(el)}));
     # that does not report them (here: none of them) keeps the clip.
     ({"rect": [100, 100, 200, 30], "wrap": [100, 100, 200, 0], "css": {"position": "absolute"},
       "wrapCss": {"position": "static", "overflowX": "hidden", "overflowY": "hidden"}}, False),
+    # dlz (12-16): a field the page draws itself (``_DRAWN``): transparent by its own opacity, named by a shown label
+    # with text. Shown; covered, in a transparent box, off the page, unlabelled or with a hidden or empty label: not.
+    ({**_DRAWN_CASE}, True),
+    ({**_DRAWN_CASE, "covered": True}, False),
+    ({**_DRAWN_CASE, "wrapCss": {"opacity": "0"}}, False),
+    ({**_DRAWN_CASE, "rect": [-9999, 100, 200, 30]}, False),
+    ({**_DRAWN_CASE, "rect": [100, 9500, 200, 30], "wrap": [0, 0, 1000, 9900]}, False),
+    ({**_DRAWN_CASE, "label": None}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "css": {"visibility": "hidden"}}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "css": {"opacity": "0"}}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "rect": [100, 80, 0, 0]}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "text": " "}}, False),
+    # the label must be shown as the field is, and its text must be what is rendered (``innerText``)
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "css": {"clipPath": "inset(100%)"}}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "box": {"rect": [108, 105, 0, 0],
+                                                        "css": {"overflowX": "hidden", "overflowY": "hidden"}}}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "rect": [-9999, 105, 60, 20]}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "covered": True}}, False),  # another element at the label's centre
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "inner": ""}}, False),  # text only in a display:none child
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "hitChild": True}}, True),  # a descendant of the label takes the hit
+    # below the fold its hit test is left to the per-setter check, as for any field
+    ({**_DRAWN_CASE, "rect": [100, 1500, 200, 30], "wrap": [0, 0, 1000, 2000], "covered": True}, True),
 ])
 def test_exposure_predicate_table(case, exposed):
+    assert _exposure(case)["exposed"] is exposed
+
+
+def _exposure(case):
     case = {"wrapCss": {}, "css": {}, "covered": False, **case}
-    script = _EXPOSED_HARNESS.replace("__EXPOSED__", sp._EXPOSED).replace("__CASE__", json.dumps(case))
-    assert _node(script)["exposed"] is exposed
+    script = (_EXPOSED_HARNESS.replace("__EXPOSED__", sp._EXPOSED).replace("__DRAWN__", closure._DRAWN)
+              .replace("__CASE__", json.dumps(case)))
+    return _node(script)
+
+
+@pytest.mark.parametrize("case, drawn", [
+    (_DRAWN_CASE, True),
+    ({**_DRAWN_CASE, "covered": True}, False),  # the reviewed path's only hit test of the field
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "covered": True}}, False),
+    ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "inner": ""}}, False),
+    ({**_DRAWN_CASE, "css": {}}, False),  # an opaque field is no drawn field
+    # dlz (12-16): written by the commit and still holding that value (``ours``): the page's digit layer may paint
+    # over the floated label; the label needs its text, the field every check of its own.
+    ({**_DRAWN_CASE, "ours": True, "label": {**_DRAWN_LABEL, "covered": True}}, True),
+    ({**_DRAWN_CASE, "ours": 1, "label": {**_DRAWN_LABEL, "covered": True}}, False),  # the literal true only
+    ({**_DRAWN_CASE, "ours": True, "label": {**_DRAWN_LABEL, "inner": ""}}, False),
+    ({**_DRAWN_CASE, "ours": True, "label": None}, False),
+    ({**_DRAWN_CASE, "ours": True, "covered": True}, False),
+    ({**_DRAWN_CASE, "ours": True, "wrapCss": {"opacity": "0"}}, False),
+    ({**_DRAWN_CASE, "ours": True, "rect": [-9999, 100, 200, 30]}, False),
+])
+def test_the_drawn_predicate_alone_checks_the_hit_at_the_centre_and_the_label(case, drawn):
+    """``_DRAWN`` on its own, as the reviewed pass calls it (``__EXPOSED__`` is null there): its own hit test and its
+    label's exposure decide, not ``_EXPOSED``'s test of the field. A field the commit wrote keeps its own checks and a
+    label with text, without the label's hit test."""
+    assert _exposure(case)["drawn"] is drawn
 
 
 _INSPECT_HARNESS = _DOM + r"""
 let mono = 1000;
 const performance = {now: () => mono};
-class HTMLInputElement { get value() { return ''; } set value(v) {} }
+class HTMLInputElement { get value() { return this._v; } set value(v) { this._v = v; } }
 class HTMLSelectElement { get value() { return ''; } set value(v) {} }
 class Event {} class InputEvent extends Event {} class FocusEvent extends Event {}
 const location = {href: 'https://kps.example/customer/wallet/pc/WalletInput.jsp'};
 const spec = __CASE__;
 const shown = node(R(0, 0, 1000, 9000), {}, body);
 const transparent = node(R(0, 0, 1000, 9000), spec.altCss || {opacity: '0'}, body);
-const inputs = [];
-spec.inputs.forEach(([token, alternate], n) => {
-  const rect = R(10, (alternate && spec.altTop || 10) + n * 25, 300, 20);
-  const el = node(rect, {}, alternate ? transparent : shown, {tagName: 'INPUT', autocomplete: token, name: 'f' + n,
-    id: 'f' + n, labels: null, placeholder: '', type: 'text', form: null, maxLength: 0, disabled: false,
+const inputs = [], labs = [];
+spec.inputs.forEach(([token, alternate, extra], n) => {
+  const x = extra || {}, rect = R(10, (alternate && spec.altTop || 10) + n * 25, 300, 20);
+  const L = x.label, box = L && L.box ? node(R(...L.box), {overflowX: 'hidden', overflowY: 'hidden'}, shown) : shown;
+  const lab = L ? node(R(...(L.rect || [320, rect.top, 60, 18])), L.css, box, {textContent: L.text,
+    innerText: 'inner' in L ? L.inner : L.text, contains: n => n === lab}) : null;
+  if (lab) { lab.covered = L.covered; labs.push(lab); }
+  const labels = lab ? [lab] : null;
+  const el = node(rect, x.css, alternate ? transparent : shown, {tagName: 'INPUT', autocomplete: token, name: 'f' + n,
+    id: 'f' + n, labels, _v: x.value || '', placeholder: '', type: 'text', form: null, maxLength: 0, disabled: false,
     readOnly: false, tabIndex: 0, shadowRoot: null, getAttribute: () => null, hasAttribute: () => false,
-    style: {setProperty() {}}});
+    style: {setProperty() {}}, focus() {}, blur() {},
+    // the page's layer of typed digits: a written CVC's label is painted over ('cover'), or its value replaced too
+    dispatchEvent(ev) { if (lab && ev instanceof InputEvent && spec.layer && token === 'cc-csc') {
+      lab.covered = true; if (spec.layer === 'replace') this._v = '999'; } }});
   Object.setPrototypeOf(el, HTMLInputElement.prototype);
   inputs.push(el);
 });
 document.querySelectorAll = () => inputs;
-// The hit test answers with the input under the point (the visible form's inputs; the alternate form is below).
-document.elementFromPoint = (x, y) => inputs.find(e => !spec.inputs[inputs.indexOf(e)][1] &&
+// The hit test answers with the label or the input under the point (the visible form's inputs; the alternate form is below).
+const within = (r, x, y) => r.left <= x && x < r.right && r.top <= y && y <= r.bottom;
+document.elementFromPoint = (x, y) => (lab => lab ? (lab.covered ? body : lab) : null)(
+  labs.find(l => within(l.getBoundingClientRect(), x, y))) || inputs.find(e => (!spec.inputs[inputs.indexOf(e)][1] ||
+  (spec.inputs[inputs.indexOf(e)][2] || {}).hittable) &&
+  !(spec.inputs[inputs.indexOf(e)][2] || {}).covered &&
   e.getBoundingClientRect().top <= y && y <= e.getBoundingClientRect().bottom) || body;
 const api = __INSPECT__;
 const d = api.describe();
 const before = api.valid();
 if (spec.reveal) transparent.css = {};  // page code shows the alternate form after inspection
+const commit = spec.fills ? api.commit(spec.fills, 60000) : null;
 process.stdout.write(JSON.stringify({describe: Array.isArray(d) ? d.map(x => x.index) : d, before,
-                                     valid: api.valid()}));
+                                     valid: api.valid(), commit, retained: commit && api.retained()}));
 """
 
 
@@ -341,6 +420,57 @@ def test_a_transparent_alternate_form_is_no_candidate_in_discovery():
               ["cc-number", True], ["cc-csc", True], ["cc-exp", True]]
     assert _inspect(sp._INSPECT_DISCOVERY, inputs) == [0, 1, 2]
     assert _inspect(sp._INSPECT, inputs) == [0, 1, 2, 3, 4, 5]
+
+
+_DRAWN_CVC = {"css": {"opacity": "0"}, "label": {"css": {}, "text": "CVV/CVC"}}
+
+
+def test_a_cvc_the_page_draws_under_its_shown_label_is_described_on_both_passes():
+    """dlz (12-16): a CVC input transparent by its own opacity (the page shows the typed digits in a layer of its
+    own) and named by a shown label: both closures describe it with the other card fields."""
+    inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", False, _DRAWN_CVC]]
+    assert _inspect(sp._INSPECT, inputs) == [0, 1, 2]
+    assert _inspect(sp._INSPECT_DISCOVERY, inputs) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("cvc, alternate", [
+    ({"css": {"opacity": "0"}}, False),  # no label
+    ({**_DRAWN_CVC, "label": {"css": {"visibility": "hidden"}, "text": "CVV/CVC"}}, False),
+    ({**_DRAWN_CVC, "label": {"css": {"opacity": "0"}, "text": "CVV/CVC"}}, False),
+    ({**_DRAWN_CVC, "label": {"css": {}, "text": ""}}, False),
+    # the label is shown the way the field is, and its text is what is rendered
+    ({**_DRAWN_CVC, "label": {**_DRAWN_CVC["label"], "css": {"clipPath": "inset(100%)"}}}, False),
+    ({**_DRAWN_CVC, "label": {**_DRAWN_CVC["label"], "box": [320, 10, 0, 0]}}, False),  # in a zero-size clipping box
+    ({**_DRAWN_CVC, "label": {**_DRAWN_CVC["label"], "rect": [-9999, 10, 60, 18]}}, False),  # off the page
+    ({**_DRAWN_CVC, "label": {**_DRAWN_CVC["label"], "covered": True}}, False),
+    ({**_DRAWN_CVC, "label": {**_DRAWN_CVC["label"], "inner": ""}}, False),  # text only in a display:none child
+    ({**_DRAWN_CVC, "covered": True}, False),  # another element at its centre
+    # a value already in the field at inspection is the page's, never the commit's: the label is checked
+    ({**_DRAWN_CVC, "value": "123", "label": {**_DRAWN_CVC["label"], "css": {"clipPath": "inset(100%)"}}}, False),
+    (_DRAWN_CVC, True),  # inside a transparent box
+    ({**_DRAWN_CVC, "hittable": True}, True),  # in a transparent box its shown label is outside of
+])
+def test_a_transparent_cvc_without_a_shown_label_or_reachable_centre_is_dropped(cvc, alternate):
+    """Every other transparent CVC stays hidden on both passes, so the form has no CVC."""
+    inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", alternate, cvc]]
+    assert _inspect(sp._INSPECT, inputs) == [0, 1]
+    assert _inspect(sp._INSPECT_DISCOVERY, inputs) == [0, 1]
+
+
+@pytest.mark.parametrize("layer, success", [("cover", True), ("replace", False)])
+def test_a_drawn_cvc_the_commit_wrote_is_not_judged_by_its_covered_label(layer, success):
+    """dlz (12-16): the CVC is written before the card number; the page's digit layer then covers its label at the
+    label's centre. The checks before the number's write and the retention check keep the CVC: the commit wrote it
+    and it holds that value. A page that also replaced the value gets the label's hit test again: refused."""
+    inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", False, _DRAWN_CVC]]
+    fills = [{"index": n, "token": t, "value": v} for n, (t, v) in enumerate(
+        [("cc-number", "4111111111111111"), ("cc-exp", "0735"), ("cc-csc", "123")])]
+    out = _inspect(sp._INSPECT, inputs, full=True, fills=fills, layer=layer)
+    assert out["commit"]["success"] is success, out
+    if success:
+        assert out["commit"]["filled_fields"] == 3 and out["retained"][2]["state"] == "held", out
+    else:
+        assert out["commit"]["error_type"] == "payment_fields_changed" and out["commit"]["filled_fields"] == 2, out
 
 
 def test_revealing_a_hidden_duplicate_in_a_receiving_document_changes_it():
