@@ -86,11 +86,11 @@ def state_readable(sup: Any, tree: tuple, fid: str) -> bool:
     return bool(tree) and fid == tree[0][0] and surface.detail_safe(sup, [(r[0], r[2], r[3]) for r in tree])
 
 
-def scoped(controls: list, buy: dict, terms: bool = False) -> list:
-    """The listed ``controls`` that belong to ``buy``'s press: those in no form (as in a script-validated checkout) and
-    those in Buy's own form (a footer newsletter form's required box does not stop a Buy in another form or in none).
-    ``terms`` (the shop's terms box to tick): a Buy in no form is a script that submits every form, so all of them."""
-    return [c for c in controls if c["_form"] is None or c["_form"] == buy["_form"] or (terms and buy["_form"] is None)]
+def scoped(controls: list, buy: dict) -> list:
+    """The listed ``controls`` that belong to ``buy``'s press: those in no form (as in a script-validated checkout), those
+    in Buy's own form, and all of them when Buy is in no form (a script submits every form). A footer newsletter form's
+    required box does not stop a Buy in another form."""
+    return [c for c in controls if c["_form"] is None or buy["_form"] is None or c["_form"] == buy["_form"]]
 
 
 def unticked(controls: list) -> list:
@@ -163,12 +163,12 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     buy = next((c for c in doc if c["_spec"] == spec), None)
     if buy is None:  # not listed in its document: its own click refuses it, nothing is ticked for it
         return await surface._click(sup, spec, progress, deadline, gate)
-    whole, doc = doc, scoped(doc, buy)
+    doc = scoped(doc, buy)
     # an approved total, or (the owner's go in chat) a fill-only card's approval (every card names the tick), on the
     # merchant's own page
     approved = isinstance(gate.approved, tuple) or gate.approved is surface.FILL_ONLY
     approved = approved and _shop_page(sup, gate, top_url)
-    terms = [c for c in scoped(whole, buy, True) if approved and c["role"] == "checkbox" and c["checked"] is False and c["_terms"]]
+    terms = [c for c in doc if approved and c["role"] == "checkbox" and c["checked"] is False and c["_terms"]]
     if blocking := [c for c in unticked(doc) if c not in terms]:
         return unticked_refusal(sup, blocking)
     if len(terms) > 1:  # the card names one box: which one is the owner's call
@@ -181,7 +181,7 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
             if out.get("success"):
                 after = [c for c in (await _listed(sup))[1] if c["_spec"][0] == spec[0]]
                 again, box = _again(after, buy), _again(after, terms[0])  # the tick's handler may add or drop a form
-                if box is None or box["checked"] is not True or box not in scoped(after, again or buy, True):
+                if box is None or box["checked"] is not True:
                     out = {}  # not read back ticked
                 elif again is None:  # ticked, but Buy is gone or two controls read as Buy: it is not pressed
                     return _pay_not_pressed(ticked, " (Pay is not found on the page again)")

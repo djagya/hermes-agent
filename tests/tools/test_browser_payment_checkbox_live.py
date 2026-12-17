@@ -360,7 +360,7 @@ REVIEW_FORMLESS = """<!doctype html><meta charset="utf-8"><title>Bestellung prü
   aria-label="Rolle im Formular"></div></form>"""
 
 
-def test_a_buy_in_no_form_keeps_the_boxes_of_no_form_and_drops_those_of_the_footer_form(page):
+def test_a_buy_in_no_form_keeps_every_box_of_the_page(page):
     _arr, rows = _listed(page, REVIEW_FORMLESS)
     assert [(r["text"], r["form"]) for r in rows if r["role"] != "link"] == [
         ("AGB akzeptieren", None), ("JETZT KAUFEN", None), ("Newsletter Datenschutz", 0), ("Anmelden", 0),
@@ -368,7 +368,8 @@ def test_a_buy_in_no_form_keeps_the_boxes_of_no_form_and_drops_those_of_the_foot
         ("Rolle im Formular", 0)]  # a role control has no .form: its ancestor form
     buy = next(r for r in rows if r["text"] == "JETZT KAUFEN")
     controls = [{"text": r["text"], "_form": r["form"]} for r in rows if r["role"] == "checkbox"]
-    assert [c["text"] for c in boxes.scoped(controls, {"_form": buy["form"]})] == ["AGB akzeptieren"]
+    assert [c["text"] for c in boxes.scoped(controls, {"_form": buy["form"]})] == [
+        "AGB akzeptieren", "Newsletter Datenschutz", "Rolle im Formular"]
 
 
 # J-4251: a label that holds a text field is dropped from the caption, and the box is then no terms box whatever its other

@@ -616,7 +616,7 @@ def test_a_label_less_box_reads_its_rows_text_and_a_hidden_box_reads_through_its
 
 
 @pytest.mark.parametrize("buy_form, forms, kept", [
-    (None, [None, 0, 1], [None]),  # J-4288: a Buy in no form: the boxes of no form, never a footer form's required box
+    (None, [None, 0, 1], [None, 0, 1]),  # a Buy in no form is a script that submits every form: all of them (#241)
     (0, [None, 0, 1], [None, 0]),  # a Buy in form 0: the boxes of no form and of form 0
     (1, [None, 0, 1], [None, 1]),
 ])
@@ -625,11 +625,15 @@ def test_the_boxes_of_buys_press_are_those_in_no_form_and_in_its_own(buy_form, f
     assert [c["_form"] for c in boxes.scoped(controls, {"_form": buy_form})] == kept
 
 
-def test_a_formless_buy_is_not_stopped_by_a_footer_forms_required_box():
+def test_a_formless_buy_is_stopped_by_a_required_box_in_another_form():
+    """#241's one scope: a Buy in no form is a script that submits every form, so a footer form's required box blocks it
+    (Sera asks the owner); it accepts less than r1's narrow scope, which let such a Buy through."""
     rows = _in_forms(_review(None) + [_box(PRIVACY, 4, required=True)], i4=1)  # Buy in no form, the box in form 1
     sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
     out = surface.payment_click(sup, refs[BUY])
-    assert out["success"] is True and out["pay_pressed"] is True and sup.pressed == [("arr", BUY)], out
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"] == [
+        {"ref": refs[4], "text": PRIVACY}], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
 def test_buy_is_found_again_after_the_tick_when_a_handler_lists_a_control_before_it():
@@ -669,6 +673,26 @@ def test_a_buy_that_two_controls_read_as_after_the_tick_is_not_pressed_and_the_a
     assert sup.pressed == [("arr", BOX)]
 
 
+def test_a_tick_that_renumbers_the_forms_still_reads_the_box_back_ticked_when_buy_is_gone():
+    """L2: the box and Buy sit in form 0; the tick's handler moves the box to another form and shows two Buy-like buttons.
+    The box is read back ticked by its own spec (not by Buy's old form): the answer says it is ticked, Pay not pressed."""
+
+    class Renumber(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and len(self.rows) == 4:
+                moved = [{**r, "form": 7} if r["i"] == BOX else r for r in self.rows[:BUY]]
+                self.rows = [*moved, _row("Gutschein einlösen", role="link", i=BUY),
+                             {**self.rows[BUY], "i": BUY + 1, "form": 5}, {**self.rows[BUY], "i": BUY + 2, "form": 6}]
+            return out
+
+    rows = _in_forms(_review((AGB, False, True)), **{f"i{BOX}": BUY_FORM, f"i{BUY}": BUY_FORM})
+    sup, refs, _controls = _on_review(None, sup=Renumber(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == surface.UNAVAILABLE and out["ticked_terms"] == [AGB], out
+    assert "Pay was not pressed" in out["error"] and sup.pressed == [("arr", BOX)], out
+
+
 @pytest.mark.parametrize("form", [None, BUY_FORM], ids=["no_form", "one_form"])
 def test_a_page_with_the_same_buy_caption_twice_presses_the_listed_one_after_the_tick(form):
     """Main matched Buy by its exact spec: a top and a bottom Buy with one caption (in one form, or in none) are not
@@ -683,13 +707,23 @@ def test_a_page_with_the_same_buy_caption_twice_presses_the_listed_one_after_the
 
 def test_a_terms_box_in_a_form_is_ticked_when_buy_is_a_script_button_in_no_form():
     """#241 kept every listed box when Buy sat in no form: a review whose AGB box is in a form and whose Buy button (a
-    script submits it) is in none ticks the box, then presses Buy; the box in another form that is required stays no
-    blocker of a Buy in no form."""
-    rows = _in_forms(_review((AGB, False, True)) + [_box(PRIVACY, 4, required=True)], **{f"i{BOX}": 0, "i4": 1})
+    script submits it) is in none ticks the box, then presses Buy."""
+    rows = _in_forms(_review((AGB, False, True)), **{f"i{BOX}": 0})
     sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
     out = surface.payment_click(sup, refs[BUY])
     assert out["success"] is True and out["ticked_terms"] == [AGB], out
     assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def test_a_second_required_box_in_the_terms_boxs_form_stops_a_formless_buy_and_nothing_is_ticked():
+    """M1: AGB and a required privacy box in form 0, Buy in no form: #241 refused naming the privacy box; one scope for
+    the candidates and the blocking list keeps it so (the terms box was ticked while that box blocked nobody)."""
+    rows = _in_forms(_review((AGB, False, True)) + [_box(PRIVACY, 4, required=True)], **{f"i{BOX}": 0, "i4": 0})
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"] == [
+        {"ref": refs[4], "text": PRIVACY}], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
 def test_a_box_that_only_its_description_names_as_the_shops_terms_is_not_ticked():
