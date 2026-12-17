@@ -312,6 +312,17 @@ def test_a_review_shown_again_after_buy_is_an_unknown_order_naming_the_required_
     assert not sup.sent("Target.createTarget") and not sup.sent("Target.closeTarget")
 
 
+@pytest.mark.parametrize("box_form, named", [(1, []), (0, [AGB]), (None, [AGB])])
+def test_the_unknown_order_names_only_the_required_boxes_of_buys_own_form(box_form, named):
+    """A footer newsletter form's required box is not what stopped Buy's form (browser validation is per form)."""
+    sup = _pressed()
+    rows = _review(REQUIRED_AGB)
+    sup.trees, sup.rows = [REVIEW_AGAIN], [{**r, "form": box_form if r["i"] == BOX else 0} for r in rows]
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["order_status"] == "unknown" and out["required_unchecked"] == named, out
+
+
 @pytest.mark.parametrize("tree, rows, text, reason", [
     (SAME_DOC, _review(REQUIRED_AGB), REVIEW["text"], "no_order_wording"),  # Buy did not navigate
     (REVIEW_AGAIN, _review(REQUIRED_AGB), "Zahlung fehlgeschlagen. Bitte erneut versuchen.", "failure_wording"),

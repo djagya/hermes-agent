@@ -27,8 +27,8 @@ class TickSup(PaySup):
     ``(listing, index)`` each mousePressed went to, ``"arr"`` the top document's listing, ``"arr-card"`` the card
     frame's; ``frame_rows``: what the card frame lists (None: the top's rows)."""
 
-    sticks, frame_rows = True, None
-    aim = True  # what the aim script answers: True (the centre is clear), {"x", "y"} (another point) or None (none)
+    sticks, frame_rows, buy_blocked = True, None, False
+    aim = {"x": 20.0, "y": 20.0}  # what the aim script answers for the terms box: the point it tested, or None (none)
 
     def __init__(self):
         super().__init__([CHECKOUT], status=dict(LOCKED_TAB))
@@ -47,6 +47,8 @@ class TickSup(PaySup):
             self.picked = (params["objectId"], params["arguments"][0]["value"])
         if method == "Runtime.callFunctionOn" and fn == boxes._AIM and self.picked == ("arr", BOX):
             return {"result": {"value": self.aim}}
+        if method == "Runtime.callFunctionOn" and fn == boxes._AIM and self.picked == ("arr", BUY) and self.buy_blocked:
+            return {"result": {"value": None}}  # no point of Buy is clear of a link: its click is refused unsent
         if method == "Input.dispatchMouseEvent" and params["type"] == "mousePressed":
             self.pressed.append(self.picked)
             self.points.append((params["x"], params["y"]))
@@ -155,6 +157,81 @@ def test_a_tick_the_click_path_refuses_answers_that_refusal_and_buy_is_not_press
     assert out["error_type"] == "payment_control_disabled" and out["terms_not_ticked"] == [
         {"ref": refs[4], "text": AGB}], out
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def _in_forms(rows, **forms):
+    """``rows`` with the form index each listed row (by ``i<index>``) sits in (the others in none)."""
+    return [{**r, "form": forms.get(f"i{r['i']}")} for r in rows]
+
+
+BUY_FORM = 0  # the checkout's own form; the footer's newsletter form is 1
+PRIVACY = "Ich akzeptiere die Datenschutzerklärung des Newsletters."
+
+
+@pytest.mark.parametrize("form, pressed", [
+    (1, True),  # another form: its required box does not stop Buy (browser validation is per form)
+    (BUY_FORM, False),  # Buy's own form
+    (None, False),  # no form (a script-validated checkout): still blocks, as before
+])
+def test_a_required_box_blocks_buy_only_when_it_is_in_buys_form_or_in_none(form, pressed):
+    rows = _in_forms(_review(None) + [_box(PRIVACY, 4, required=True)], **{f"i{BUY}": BUY_FORM, "i4": form})
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    if pressed:
+        assert out["success"] is True and out["pay_pressed"] is True and sup.pressed == [("arr", BUY)], out
+    else:
+        assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"] == [
+            {"ref": refs[4], "text": PRIVACY}], out
+        assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_a_terms_box_in_another_form_is_not_ticked_and_the_one_in_buys_form_is():
+    rows = _in_forms(_review((AGB, False, True)) + [_box("Ich akzeptiere die AGB.", 4)],
+                     **{f"i{BUY}": BUY_FORM, f"i{BOX}": BUY_FORM, "i4": 1})
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)], out
+
+
+def test_a_box_the_tick_makes_required_refuses_buy_and_says_the_terms_box_was_ticked():
+    """The AGB box's change handler marks a waiver box required: read back after the tick, it refuses Buy."""
+    waiver = "Ich stimme zu, dass mein Widerrufsrecht erlischt."
+
+    class Late(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = [{**r, "required": True} if r["i"] == 4 else r for r in self.rows]
+            return out
+
+    sup, refs, _controls = _on_review(None, sup=Late(), rows=_review((AGB, False, True)) + [_box(waiver, 4)])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["ticked_terms"] == [AGB], out
+    assert out["required_unchecked"] == [{"ref": refs[4], "text": waiver}], out
+    assert "ticked the shop's terms checkbox" in out["error"] and "Pay was not pressed" in out["error"]
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: Buy never went out
+
+
+def test_a_buy_that_is_no_longer_listed_ticks_nothing():
+    sup, refs, _controls = _on_review((AGB, False, True), sup=TickSup())
+    sup.rows = [r for r in sup.rows if r["i"] != BUY]  # the page changed after the listing
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is False and "ticked_terms" not in out and "terms_not_ticked" not in out, out
+    assert sup.pressed == [] and [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [False]
+
+
+def test_a_buy_refused_before_its_dispatch_after_the_tick_is_no_uncertain_press_and_names_the_tick():
+    sup = TickSup()
+    sup.buy_blocked = True
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == surface.UNAVAILABLE and out["ticked_terms"] == [AGB], out
+    assert "Pay was not pressed" in out["error"] and "ticked" in out["error"]
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1
+    sup.buy_blocked = False  # nothing of Buy was booked: its ref is still good, and the box stays ticked
+    again = surface.payment_click(sup, refs[BUY])
+    assert again["success"] is True and again["pay_pressed"] is True and "ticked_terms" not in again, again
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
 
 
 def _fill_only(sup, **kwargs):
@@ -303,7 +380,7 @@ const EDIT_FIELD = {};
 const node = (innerText, parentElement = null, holdsEdit = false) => ({innerText, parentElement,
   matches: () => false, querySelector: () => (holdsEdit ? EDIT_FIELD : null)});
 const byName = {legal: node('I agree to the Terms and Conditions'), promo: node('and to receive promotional emails')};
-const document = {getElementById: id => byName[id] ?? null};
+const document = {forms: [], getElementById: id => byName[id] ?? null};
 const E = o => Object.assign({tagName: 'INPUT', type: 'checkbox', checked: false, required: false, disabled: false,
   value: 'on', innerText: '', title: '', attrs: {}, labels: [], closest: () => null, getRootNode: () => document,
   parentElement: null, getAttribute(n) { return this.attrs[n] ?? null; }}, o);

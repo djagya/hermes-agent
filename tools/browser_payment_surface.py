@@ -779,7 +779,10 @@ _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
     : (el.tagName === 'A' || role === 'link') ? 'link' : 'button';
   const input = el.tagName === 'INPUT' && (t === 'submit' || t === 'button' || t === 'reset');
   let raw = String(el.getAttribute('aria-label') || (input ? el.value : el.innerText) || el.title || '');
-  const row = {i, role: kind, disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true')};
+  const form = el.form || (el.closest ? el.closest('form') : null);  // its form owner: the index among the document's forms
+  const fi = form ? Array.prototype.indexOf.call(document.forms, form) : -1;
+  const row = {i, role: kind, disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+               form: fi >= 0 ? fi : null};
   if (kind === 'checkbox' || kind === 'radio') {
     const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
@@ -1103,7 +1106,8 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
     """(array object id, [control dicts]) for one listed document. The isolated world is checked to belong
     to the document that was judged (its loader read again after the listing). A checkbox or radio carries its
     ``checked`` and ``required`` state only with ``state`` (``browser_payment_checkboxes``), else null for both, and
-    then whether its whole caption (before the bound) names the shop's terms (``_terms``)."""
+    then whether its whole caption (before the bound) names the shop's terms (``_terms``). Every control carries, with
+    ``state``, the index of its form among the document's forms (``_form``; None: in none, or not read)."""
     from tools.browser_payment_checkboxes import terms_box
     ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-controls"},
                           session_id=sid))["result"]["executionContextId"]
@@ -1125,7 +1129,8 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         role = row.get("role") if row.get("role") in {"button", "link", "checkbox", "radio"} else "button"
         index = int(row.get("i") or 0)
         control = {"ref": _ref(key, index, role, text, nonce), "role": role, "text": text,
-                   "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text)}
+                   "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text),
+                   "_form": row.get("form") if state and type(row.get("form")) is int else None}
         if role in ("checkbox", "radio"):
             control.update(checked=row.get("checked") is True if state else None,
                            required=row.get("required") is True if state else None,

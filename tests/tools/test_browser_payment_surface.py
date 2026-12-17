@@ -125,7 +125,7 @@ class FakeSup:
             if fn == surface._HIT:
                 return {"result": {"value": self.hit}}
             if fn == boxes._AIM:  # the centre is clear of nested links
-                return {"result": {"value": True}}
+                return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0}}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}
@@ -637,8 +637,6 @@ def test_a_change_during_the_move_never_gets_the_press(change):
                 sup.quad_shift = 40
             else:
                 sup.hit = False
-        if method == "DOM.getContentQuads" and getattr(sup, "quad_shift", 0):
-            return {"quads": [[x + sup.quad_shift for x in [10, 10, 30, 10, 30, 30, 10, 30]]]}
         return base(method, params, session)
 
     sup.on = on
@@ -1239,7 +1237,7 @@ const els = [
   E('INPUT', {type: 'submit', value: 'Confirm'}),
   E('A', {innerText: 'Terms', getBoundingClientRect: () => ({width: 0, height: 0})}),
 ];
-const document = {querySelectorAll: () => els};
+const document = {forms: [], querySelectorAll: () => els};
 const getComputedStyle = () => ({visibility: 'visible', display: 'block'});
 const list = LISTER;
 const rows = (DESCRIBE).call(list);
@@ -1265,7 +1263,7 @@ _BOX_HARNESS = r"""
 const label = (innerText, holdsEdit = false) => ({innerText, matches: () => false,
   querySelector: () => (holdsEdit ? {} : null)});
 const ids = {gift: label('Als Geschenk verpacken')};
-const document = {getElementById: id => ids[id] || null};
+const document = {forms: [], getElementById: id => ids[id] || null};
 const E = o => Object.assign({tagName: 'INPUT', type: 'checkbox', checked: false, required: false, disabled: false,
   value: 'on', innerText: '', title: '', attrs: {}, labels: [], closest: () => null, getRootNode: () => document,
   getAttribute(n) { return this.attrs[n] ?? null; }}, o);
@@ -1305,7 +1303,7 @@ def test_a_box_without_its_own_caption_reads_its_label_and_reports_checked_and_r
         ("checkbox", "", False, False),
         ("radio", "Standardversand", True, False),
         ("button", "JETZT KAUFEN", None, None)]
-    assert "SECRET-CODE" not in run.stdout and set(rows[-1]) == {"i", "role", "text", "disabled"}
+    assert "SECRET-CODE" not in run.stdout and set(rows[-1]) == {"i", "role", "text", "disabled", "form"}
 
 
 def test_claims_are_serialized_and_a_refusal_never_clears_another_claims_hold():

@@ -71,6 +71,28 @@ REVIEW_SPLIT = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen
 <button type="submit">JETZT KAUFEN</button></form>"""
 
 
+# A wrapped inline label whose first line is the AGB link: the box's centre is free, the first line's centre is the link.
+REVIEW_WRAP = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
+<form onsubmit="event.preventDefault()" style="width:300px;font:16px Helvetica, Arial, sans-serif">
+<input type="checkbox" name="agb" id="agb" required style="opacity:0;position:absolute;left:-9999px">
+<label for="agb" style="display:inline"><a href="#agb-seite" target="_blank">Allgemeine Geschäftsbedingungen</a>
+  akzeptieren und weitere Hinweise zur Bestellung bitte beachten und lesen</label>
+<button type="submit">JETZT KAUFEN</button></form>"""
+
+
+# Forms: the checkout's own (0), a footer newsletter form (1), a required box outside every form, and one attached to
+# the checkout's form by its form attribute from outside it.
+REVIEW_FORMS = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
+<form id="checkout" onsubmit="event.preventDefault()"><label><input type="checkbox" required> AGB akzeptieren</label>
+<button type="submit">JETZT KAUFEN</button></form>
+<form onsubmit="event.preventDefault()"><label><input type="checkbox" required> Datenschutz Newsletter</label>
+<button type="submit">Anmelden</button></form>
+<label><input type="checkbox" required> Ohne Formular</label>
+<label><input type="checkbox" required form="checkout"> Ausserhalb, zum Checkout</label>
+<div role="checkbox" aria-checked="false" aria-required="true" tabindex="0" style="width:16px;height:16px"
+  aria-label="Rolle ohne Formular"></div>"""
+
+
 class _Page:
     """``sup._cdp`` of the production click path, answered by the live page (one page session)."""
 
@@ -212,3 +234,39 @@ def test_a_box_named_by_several_sources_reads_all_of_them_and_a_consent_word_in_
                      "AGB akzeptieren und Werbung per E-Mail",  # its title too
                      "Ich akzeptiere die AGB"]  # a hidden input in the label is no field: the label still names it
     assert [boxes.terms_box(t) for t in texts] == [False, False, True, False, False, True]
+
+
+def test_a_box_that_is_in_none_of_the_forms_or_in_buys_own_is_in_buys_scope_and_one_of_the_footer_form_is_not(page):
+    _arr, rows = _listed(page, REVIEW_FORMS)
+    assert [(r["text"], r["form"]) for r in rows if r["role"] == "checkbox"] == [
+        ("AGB akzeptieren", 0), ("Datenschutz Newsletter", 1), ("Ohne Formular", None),
+        ("Ausserhalb, zum Checkout", 0), ("Rolle ohne Formular", None)]
+    buy = next(r for r in rows if r["text"] == "JETZT KAUFEN")
+    assert buy["form"] == 0
+    controls = [{"text": r["text"], "_form": r["form"]} for r in rows if r["role"] == "checkbox"]
+    assert [c["text"] for c in boxes.scoped(controls, {"_form": buy["form"]})] == [
+        "AGB akzeptieren", "Ohne Formular", "Ausserhalb, zum Checkout", "Rolle ohne Formular"]
+
+
+def test_a_wrapped_label_whose_first_line_is_the_agb_link_is_ticked_at_the_tested_point_and_the_link_is_not_followed(page):
+    """The box's centre is on the second line (free), the first line's centre is the link: the click goes where the aim
+    tested, not to the first line's centre (which opened the AGB page)."""
+    arr, rows = _listed(page, REVIEW_WRAP)
+    assert rows[0]["role"] == "checkbox" and rows[0]["required"] is True
+    el = page("Runtime.callFunctionOn", objectId=arr, functionDeclaration="function(i){return this[i]}",
+              arguments=[{"value": 0}])["result"]["objectId"]
+    tabs = _pages(page)
+    assert page("Runtime.callFunctionOn", objectId=el, functionDeclaration=surface._HIT,
+                returnByValue=True)["result"]["value"] is True
+    quad = page("DOM.getContentQuads", objectId=el)["quads"][0]
+    first = sum(quad[0::2]) / 4, sum(quad[1::2]) / 4
+    on_link = page("Runtime.evaluate", expression=f"document.elementFromPoint({first[0]}, {first[1]}).closest('a') !== null"
+                   )["result"]["value"]
+    assert on_link is True  # the page's shape: the first line's centre is the link
+    x, y = asyncio.run(boxes.aim_point(_Page(page), "page", el))
+    assert (x, y) != first
+    for kind in ("mousePressed", "mouseReleased"):
+        page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+    assert [r.get("checked") for r in _rows(page, arr) if r["role"] == "checkbox"] == [True]
+    assert page("Runtime.evaluate", expression="location.hash")["result"]["value"] == ""
+    assert _pages(page) == tabs

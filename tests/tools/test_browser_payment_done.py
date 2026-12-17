@@ -96,7 +96,9 @@ class FakeSup:
             if fn == surface._DESCRIBE:
                 return {"result": {"value": getattr(self, "rows", None)
                                    or [{"i": 0, "role": "button", "text": "Pay 22.66 EUR", "disabled": False}]}}
-            if fn in (surface._HIT, boxes._AIM, surface._pay_js("caption")):  # r4 C1: the caption check; the aim
+            if fn == boxes._AIM:  # the point a click lands on: the centre of the quad below
+                return {"result": {"value": {"x": 20.0, "y": 20.0}}}
+            if fn in (surface._HIT, surface._pay_js("caption")):  # r4 C1: the caption check
                 return {"result": {"value": True}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
