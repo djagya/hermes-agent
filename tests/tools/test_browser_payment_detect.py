@@ -280,7 +280,7 @@ def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
     if blocking:
         assert out["error_type"] == boxes.REQUIRED_UNCHECKED and "nothing was pressed" in out["error"], out
         assert out["required_unchecked"] == [{"ref": refs[BOX], "text": ADULT}]
-        assert "Do not tick it yourself" in out["error"]
+        assert "only if he asks you to in chat" in out["error"]  # D-2381 a: no enforcement, her own tick only on his word
         assert not _mouse_presses(sup) and surface.presses_in_lock(sup) == 0
     else:
         assert out["success"] is True and out["pay_pressed"] is True and len(_mouse_presses(sup)) == 1, out
@@ -324,17 +324,31 @@ def test_the_unknown_order_names_only_the_required_boxes_of_buys_own_form(box_fo
 
 
 @pytest.mark.parametrize("tree, rows, text, reason", [
-    (SAME_DOC, _review(REQUIRED_AGB), REVIEW["text"], "no_order_wording"),  # Buy did not navigate
     (REVIEW_AGAIN, _review(REQUIRED_AGB), "Zahlung fehlgeschlagen. Bitte erneut versuchen.", "failure_wording"),
     (REVIEW_AGAIN, [_row("Weiter einkaufen", role="link")], REVIEW["text"], "no_order_wording"),  # no Buy back
 ])
-def test_the_order_is_unknown_only_when_buy_navigated_back_to_an_enabled_buy(tree, rows, text, reason):
+def test_the_order_is_unknown_only_when_an_enabled_buy_is_back_with_no_failure_wording(tree, rows, text, reason):
     sup = _pressed()
     sup.trees, sup.rows = [tree], rows
     sup.page.update({**REVIEW, "text": text})
     out = done.payment_done(sup)
     _not_reached(out, reason)
     assert "order_status" not in out and "required_unchecked" not in out, out
+
+
+@pytest.mark.parametrize("tree", [
+    SAME_DOC,  # J-4248: an AJAX checkout answered in place (a refusal beside the form): the same document, Buy still listed
+    (REVIEW_AGAIN[0], ("CARD", "L8", done_tests.CARD_URL, done_tests.STRIPE, "TOP")),  # the returned review keeps its card frame
+], ids=["same_document", "returned_review_with_card_frame"])
+def test_the_order_is_unknown_when_buy_is_back_in_the_same_document_or_beside_its_card_frame(tree):
+    sup = _pressed()
+    sup.trees, sup.rows = [tree], _review(REQUIRED_AGB)
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["error_type"] == "payment_confirmation_not_reached", out
+    assert out["order_status"] == "unknown" and out["required_unchecked"] == [AGB], out
+    assert "do not press Pay or Buy again" in out["error"]
+    assert not sup.sent("Target.createTarget") and not sup.sent("Target.closeTarget")
 
 
 # ------------------------------------------------------------------ the wording (Python and the page script)

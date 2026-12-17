@@ -361,8 +361,7 @@ async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state,
     assert ("One tap covers one fill only" in text) is not pays
     # D-2371 a: every card-fill approval card (a fill-only one too: the owner's go in chat then covers the Buy press
     # that ticks) names the terms box the tool ticks, in fixed words
-    assert TERMS_LINE == ("On the order review Hermes ticks the shop's terms checkbox (AGB / terms) if there is one, "
-                          "and no other box.")
+    assert TERMS_LINE == "Hermes ticks the shop's terms checkbox (AGB) on the review, no other box."
     assert TERMS_LINE in text
     adapter = _adapter()
     entry = _pending(exact_request=True, approver=OWNER)

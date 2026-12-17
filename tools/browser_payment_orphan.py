@@ -32,6 +32,7 @@ import time
 from typing import Any, Optional
 
 from tools import browser_payment_surface as surface
+from tools.browser_payment_card_values import window_key
 
 logger = logging.getLogger("tools.browser_payment_surface")
 
@@ -91,6 +92,11 @@ _REFUSED_TEXT = (  # control answered the close with a refusal (a person has the
     "changing hands), so nothing was closed, filled or pressed. Do not fill the card again and do not buy again: tell "
     "the owner the lock could not be closed and ask him in chat whether that earlier order went through. Call "
     "browser_vault payment_close again after his answer.")
+_REFUSED_CLEAN_TEXT = (  # the same refusal on a lock with no press and no order (or a settled one): no order to ask about
+    "Browser control refused to close this browser's card-payment lock (the owner may have the browser, or it is "
+    "changing hands), so nothing was closed, filled or pressed. Nothing was pressed in that lock and no order was "
+    "detected in it (or its purchase is done), so there is no order to ask the owner about. Retry this call in a "
+    "moment; if control keeps refusing, tell the owner (Danil) the browser's lock could not be closed.")
 _OLD_TEXT = (  # an older browser control or a record Hermes cannot read: nothing says an earlier payment is answered
     "Browser control did not give Hermes a record it can read of the card payments on this browser (it may be an "
     "older browser control), so Hermes cannot tell whether an earlier payment here was pressed or went through. Press "
@@ -113,16 +119,16 @@ _ROW_KEYS = {"claimed_at", "ended_by", "ended_at", *_FACTS}
 # a row Hermes cannot read: it asks, whatever it was (control writes ``claimed_at`` 0 for one that did not read back)
 _UNREAD = {"own": False, "presses": 0, "known": False, "ordered": False, "settled": False, "human_had": False,
            "asks": True, "closes": 0, "ended_by": "", "ended_at": 0.0}
-# the locks (``claimed_at``) whose question this process already put to the owner (:func:`asked`). Memory only: a
+# the locks (slot, ``claimed_at``) whose question this process already put to the owner (:func:`asked`). Memory only: a
 # restart asks once more (more, never fewer).
 _ASKED: set = set()
 
 
-def asked(*claimed_at: Any) -> None:
-    """The owner is asked about these locks (``claimed_at``): an orphaned lock's question, an ended row's
-    (:func:`_ended`), or the note of payment_close on a lock this process held. Their rows, once ended, are not put to
-    him again by the slot's next payment call: his card names them and his tap answers them."""
-    _ASKED.update(claimed_at)
+def asked(sup: Any, *claimed_at: Any) -> None:
+    """The owner is asked about these locks (``claimed_at``) of ``sup``'s slot: an orphaned lock's question, an ended
+    row's (:func:`_ended`), or the note of payment_close on a lock this process held that asks. Their rows, once
+    ended, are not put to him again by the slot's next payment call: his card names them and his tap answers them."""
+    _ASKED.update((window_key(sup), at) for at in claimed_at)
 
 
 def stamp(value: Any) -> bool:
@@ -253,11 +259,11 @@ def meet(sup: Any) -> Optional[dict]:
     found = verdict(rec)
     if found == "ask":
         logger.warning("payment lock orphaned with a press, an order or a human take (or unknown): the owner is asked")
-        asked(rec["claimed_at"])
+        asked(sup, rec["claimed_at"])
         return surface._refusal(ORPHANED, _ASK_TEXT)
-    closed, released = _close(sup, rec["closes"])
+    closed, released = _close(sup, rec)
     if not closed:
-        return _not_closed(closed)
+        return _not_closed(closed, found)
     if released:
         _ended(sup, read(sup))  # its row (and any other that asks nothing) is answered; the text below says it
     if found == "settled":
@@ -281,28 +287,29 @@ def _ended(sup: Any, rec: Any, ask: bool = False) -> Optional[dict]:
             answer(sup, row["claimed_at"])
         if found == "settled":
             settled.append(row)
-        if found == "ask" and row["claimed_at"] not in _ASKED:
+        if found == "ask" and (window_key(sup), row["claimed_at"]) not in _ASKED:
             unasked.append(row)
     if settled:
         own = any(row["own"] for row in settled)
         return surface._refusal(SETTLED, (_SETTLED if own else _SETTLED_OTHER) + _RETRY_NOW)
     if unasked and ask:
         logger.warning("ended payment lock with a press, an order or a human take (or unknown): the owner is asked")
-        asked(*(row["claimed_at"] for row in unasked))
+        asked(sup, *(row["claimed_at"] for row in unasked))
         return surface._refusal(ORPHANED, _ENDED_ASK_TEXT)
     return None
 
 
-def _close(sup: Any, closes: int) -> tuple:
+def _close(sup: Any, rec: dict) -> tuple:
     """``Hermes.closePaymentSurface`` on ``sup``'s socket, then a bounded wait for control's release (its watcher's
     proof): ``(tabs Chrome closed, released)``. Nothing closed: the count is 0 when control refused (an error reply,
-    or one that closed nothing: a person has the browser, it is changing hands) and None when retrying is the way
-    (no answer, or the lock's tabs were closed before, ``closes`` rows: it only waits for its release)."""
+    or one that closed nothing: a person has the browser, it is changing hands: ``human_had``) and None when retrying
+    is the way (no answer, or the lock's tabs were closed before, ``closes`` rows: it only waits for its release)."""
     result = _call(sup, CLOSE_METHOD)
     closed = len(result["closed"]) if isinstance(result, dict) and isinstance(result.get("closed"), list) else 0
     if not closed:
-        logger.info("orphaned payment lock not closed (control %s)", "did not answer" if result is None else "refused")
-        return (0 if result is not None and not closes else None), False
+        refused = result == "old" or (result is not None and (not rec["closes"] or rec["human_had"]))
+        logger.info("orphaned payment lock not closed (control %s)", "refused" if refused else "did not answer")
+        return (0 if refused else None), False
     deadline = _monotonic() + _RELEASE_WAIT_S
     while surface.lock_status(sup) != "unlocked":
         if _monotonic() >= deadline:
@@ -313,10 +320,13 @@ def _close(sup: Any, closes: int) -> tuple:
     return closed, True
 
 
-def _not_closed(closed: Optional[int]) -> dict:
-    """What a close that closed nothing answers: retry, no owner step (None) or control refused (0: the owner is
-    asked, nothing is closed from here)."""
-    return surface._refusal(*((UNANSWERED, _UNANSWERED_TEXT) if closed is None else (ORPHANED, _REFUSED_TEXT)))
+def _not_closed(closed: Optional[int], found: str) -> dict:
+    """What a close that closed nothing answers: retry, no owner step (None) or control refused (0: nothing is closed
+    from here; the owner is asked whether the order went through only when ``found`` (:func:`verdict`) says it may
+    have, else to retry: a clean or settled lock has no order to ask about)."""
+    if closed is None:
+        return surface._refusal(UNANSWERED, _UNANSWERED_TEXT)
+    return surface._refusal(*((ORPHANED, _REFUSED_TEXT) if found == "ask" else (UNANSWERED, _REFUSED_CLEAN_TEXT)))
 
 
 def close(sup: Any) -> Optional[dict]:
@@ -332,9 +342,9 @@ def close(sup: Any) -> Optional[dict]:
     if rec == "old" or not rec["locked"] or rec["native_connected"]:
         return None
     found = verdict(rec)
-    closed, released = _close(sup, rec["closes"])
+    closed, released = _close(sup, rec)
     if not closed:
-        return {**_not_closed(closed), "closed_tabs": 0, "lock_released": False}
+        return {**_not_closed(closed, found), "closed_tabs": 0, "lock_released": False}
     if released and found != "ask":
         _ended(sup, read(sup))
     text = (_ANSWERED_NOTE if found == "ask" else _CLEAN_CLOSE_NOTE if found == "clean"

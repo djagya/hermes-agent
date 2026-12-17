@@ -332,3 +332,17 @@ def test_a_top_page_element_over_the_frame_point_of_a_pay_button_refuses_the_aim
     el = _frame_button(page, covered)
     with pytest.raises(point.Covered):
         asyncio.run(point.aim_point(_Page(page), "page", el))
+
+
+# 200 hidden checkboxes, each listed through its shown label, in front of Buy (a facet list, a consent wall).
+REVIEW_CROWDED = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title><form onsubmit="return false"><script>
+for (let i = 0; i < 200; i++) document.write(`<input type=checkbox id=c${i} style="opacity:0;position:absolute;left:-9999px">
+<label for=c${i}>Option ${i}</label> `);</script><button type="submit">JETZT KAUFEN</button></form>"""
+
+
+def test_checkbox_rows_never_push_buy_out_of_the_listing(page):
+    """J-4249: hidden checkboxes listed through their labels counted toward the top document's 150 controls, so 150 of them
+    in front of Buy left Buy unlisted; boxes have a cap of their own."""
+    _arr, rows = _listed(page, REVIEW_CROWDED)
+    assert [r["text"] for r in rows if r["role"] == "button"] == ["JETZT KAUFEN"]
+    assert len([r for r in rows if r["role"] == "checkbox"]) == surface._MAX_TOP_CONTROLS

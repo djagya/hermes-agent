@@ -14,21 +14,21 @@ from tools.browser_payment_press_kind import _pay_press
 REQUIRED_UNCHECKED = "payment_required_unchecked"
 _REQUIRED_UNCHECKED_TEXT = (
     "The page marks a checkbox as required and it is not ticked (required_unchecked: its ref and caption), so nothing "
-    "was pressed. Do not tick it yourself: tell the owner (Danil) which box blocks and what its caption says; whether "
-    "it may be ticked is his decision.")
+    "was pressed. Tell the owner (Danil) which box blocks and what its caption says; tick it with payment_click only "
+    "if he asks you to in chat.")
 _REQUIRED_AFTER_TICK_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms), and the page then marks another checkbox as required that "
-    "is not ticked (required_unchecked: its ref and caption), so Pay was not pressed. Do not tick it yourself: tell the "
-    "owner (Danil) which box blocks and what its caption says; whether it may be ticked is his decision.")
+    "is not ticked (required_unchecked: its ref and caption), so Pay was not pressed. Tell the owner (Danil) which "
+    "box blocks and what its caption says; tick it with payment_click only if he asks you to in chat.")
 _PAY_NOT_PRESSED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms) and then could not press Pay{why}; Pay was not pressed. "
-    "Call payment_controls again; do not tick a box yourself.")
+    "Call payment_controls again.")
 TERMS_NOT_TICKED = "payment_terms_not_ticked"
 _TERMS_NOT_TICKED_TEXT = (
     "Hermes did not tick the shop's terms checkbox (terms_not_ticked: its ref and caption): more than one box reads as "
     "the shop's terms, the box could not be clicked, its click failed after it was sent (it may be ticked or not), or "
-    "it does not read as ticked after the click. Pay was not pressed. Do not tick a box or press Pay yourself: tell "
-    "the owner (Danil) which box it is.")
+    "it does not read as ticked after the click. Pay was not pressed. Tell the owner (Danil) which box it "
+    "is; tick it with payment_click only if he asks you to in chat.")
 
 # D-2371 a: the shop's terms box is a box whose whole caption is the shop's terms and nothing else. Every word of it
 # is one of these (the shop's legal documents, reading or accepting them, the words that join them; no number), and
@@ -63,9 +63,11 @@ _TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*cond
 
 
 def terms_box(caption: str) -> bool:
-    """Whether a checkbox's caption names the shop's terms and every word (or number) of it is in ``_TERMS_WORDS``."""
+    """Whether a checkbox's caption names the shop's terms and every word (or number) of it is in ``_TERMS_WORDS``,
+    once the policy and right names (``_POLICY``) and then the terms names (``_TERMS``) are taken out of it, in that
+    order: "the withdrawal Terms and Conditions rights" leaves "withdrawal" and "rights" apart, no policy name."""
     caption = caption.replace("\u00ad", "")  # a soft hyphen a template sets inside a word (plentyShop) is no word break
-    words = re.findall(r"[^\W_]+", _POLICY.sub(" ", _TERMS.sub(" ", caption)).lower())
+    words = re.findall(r"[^\W_]+", _TERMS.sub(" ", _POLICY.sub(" ", caption)).lower())
     return bool(_TERMS.search(caption)) and all(w in _TERMS_WORDS for w in words)
 
 
@@ -78,9 +80,9 @@ def state_readable(sup: Any, tree: tuple, fid: str) -> bool:
 
 
 def scoped(controls: list, buy: dict) -> list:
-    """The listed ``controls`` that belong to ``buy``'s press: those not in another form than Buy's (a footer newsletter
-    form's required box does not stop Buy's own form; a box in no form, as in a script-validated checkout, stays)."""
-    return [c for c in controls if c["_form"] is None or buy["_form"] is None or c["_form"] == buy["_form"]]
+    """The listed ``controls`` that belong to ``buy``'s press: those in no form (as in a script-validated checkout) and
+    those in Buy's own form (a footer newsletter form's required box does not stop a Buy in another form or in none)."""
+    return [c for c in controls if c["_form"] is None or c["_form"] == buy["_form"]]
 
 
 def unticked(controls: list) -> list:
@@ -103,6 +105,15 @@ def unticked_refusal(sup: Any, boxes: list, ticked: Optional[list] = None) -> di
     return out
 
 
+def _again(listed: list, control: dict) -> Optional[dict]:
+    """The one of ``listed`` that is ``control`` again: its role and caption, and (when several read so) its form; its
+    list index may have moved. None when there is none or more than one."""
+    found = [c for c in listed if (c["role"], c["text"]) == (control["role"], control["text"])]
+    if len(found) > 1:
+        found = [c for c in found if c["_form"] == control["_form"]]
+    return found[0] if len(found) == 1 else None
+
+
 async def _listed(sup: Any) -> tuple:
     """The payment tab's top document URL now and every listed control (their page objects released)."""
     _page_sid, tree, child_sessions, listed, _checkout = await surface._list_all(sup)
@@ -116,7 +127,7 @@ def _not_ticked(sup: Any, boxes: list, out: Optional[dict] = None) -> dict:
             "terms_not_ticked": _named(sup, boxes)}
 
 
-async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: Any) -> dict:
+async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: Any, ticking: list) -> dict:
     """payment_click's click of the listed control ``spec``. Before a Pay-like press ``surface._click`` would admit,
     Pay's own document is read: a box it marks required and that is not ticked refuses the press
     (``payment_required_unchecked``), except, on a press the owner's card covered (D-2371 a: an approved total, or a
@@ -124,7 +135,10 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     merchant's own site (never a bank's or provider's page), the one box whose caption names the shop's terms. That box,
     when not ticked, is ticked first by one trusted click through the same click path and must read back ticked; then
     Pay is pressed once and the answer names it (``ticked_terms``). ``payment_terms_not_ticked`` (Pay not pressed,
-    ``terms_not_ticked`` names the boxes): more than one such box, or the tick refused, failed or not read back."""
+    ``terms_not_ticked`` names the boxes): more than one such box, or the tick refused, failed or not read back.
+    ``ticking`` gets an item once a tick may be on the wire: the caller's own timeout then says so (not "nothing was
+    clicked"). Buy is found again after the tick by its role and caption, and its form when several read so (never
+    its list index, which a handler may shift), and pressed at its new place; none or several: not ticked."""
     from tools.browser_payment_detect import _shop_page, spent_refusal
 
     if not _pay_press(spec[2], spec[3]) or surface.admission_refusal(gate) or spent_refusal(gate.gen):
@@ -147,12 +161,15 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     ticked = [c["text"] for c in terms]
     if terms:  # a refused tick answers its own refusal (nothing was pressed for it)
         try:  # the tick has its own booking: only a Pay press booked in ``progress`` is an uncertain press
+            ticking.append(terms[0]["_spec"])
             out = await surface._click(sup, terms[0]["_spec"], [], deadline, gate)
             if out.get("success"):
                 after = [c for c in (await _listed(sup))[1] if c["_spec"][0] == spec[0]]
-                again = next((c for c in after if c["_spec"] == spec), None)  # its form read again: the tick's
-                after = scoped(after, again) if again else []  # handler may add or drop a form; Buy gone: not ticked
-                if not any(c["_spec"] == terms[0]["_spec"] and c["checked"] is True for c in after):
+                again, box = _again(after, buy), _again(after, terms[0])  # the tick's handler may add or drop a form
+                after = scoped(after, again) if again else []  # or a listed control: Buy gone or ambiguous: not ticked
+                if again:
+                    spec = again["_spec"]
+                if box is None or box["checked"] is not True or box not in after:
                     out = {}  # not read back ticked
                 elif later := unticked(after):  # the tick made the page require another box
                     return unticked_refusal(sup, later, ticked)
@@ -171,20 +188,21 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
 
 
 async def review_back(sup: Any, sid: str, tree: tuple, pay: Optional[dict]) -> Optional[dict]:
-    """After a Pay press on the payment tab's top document that navigated (the top document is another one now), a
+    """After a Pay press on the payment tab's top document (it navigated, or an AJAX checkout answered in place), a
     document that lists an enabled purchase button again (the shop showed its review once more):
-    ``{"required_unchecked": [captions]}``, the boxes it marks required and not ticked (None: their state may not be
-    read there). None otherwise. The caller judged the document checkout-like, with no order evidence, no failure
+    ``{"required_unchecked": [captions]}``, the boxes of the form of the button that reads as the one pressed (else the
+    first) that it marks required and not ticked (None: their state may not be read there). None otherwise. The caller judged the document checkout-like, with no order evidence, no failure
     wording and no detected payment."""
     from tools.browser_payment_press_kind import purchase_button
 
     row = tree[0]
-    if pay is None or pay.get("frame") != row[0] or pay.get("loader") == row[1]:
+    if pay is None or pay.get("frame") != row[0]:
         return None
     state = state_readable(sup, tree, row[0])
     arr, controls = await surface._listing(sup, row[0], sid, f"{row[0]}|{row[1]}", row[1], True, "", state)
     await sup._release_payment_object(sid, arr)
-    buy = next((c for c in controls if purchase_button(c)), None)
+    buys = [c for c in controls if purchase_button(c)]
+    buy = next((c for c in buys if c["text"] == pay.get("caption")), buys[0] if buys else None)  # the pressed one
     if buy is None:
         return None
     return {"required_unchecked": [c["text"] for c in unticked(scoped(controls, buy))] if state else None}

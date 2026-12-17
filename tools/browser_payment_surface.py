@@ -746,20 +746,22 @@ _LISTER_SRC = r"""(() => {
   const EDIT = '__EDIT__';
   const SEL = 'button,a[href],[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],summary,'
     + 'input[type=checkbox],input[type=radio],input[type=submit],input[type=button]';
-  const out = [];
+  const out = [], LIM = %d;
+  let boxes = 0;  // checkbox and radio rows have a cap of their own: they never push a Pay button out of the list
   const shown = el => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
     return r.width >= 1 && r.height >= 1 && st.visibility === 'visible' && st.display !== 'none'; };
   for (let el of document.querySelectorAll(SEL)) {
     if (el.matches(EDIT) || el.querySelector(EDIT)) continue;
     if (el.tagName === 'LABEL' && el.control && el.control.matches(EDIT)) continue;
-    const r = el.getBoundingClientRect();
+    const r = el.getBoundingClientRect(), box = el.matches('input[type=checkbox],input[type=radio],[role=checkbox],[role=radio]');
     if (el.matches('input[type=checkbox],input[type=radio]') && (!shown(el) || +getComputedStyle(el).opacity === 0
         || r.right + scrollX <= 0 || r.bottom + scrollY <= 0)) {
       el = [...(el.labels || []), el.closest('label')].find(l => l && shown(l) && !l.querySelector(EDIT));
       if (!el || out.includes(el)) continue;
     } else if (!shown(el)) continue;
-    out.push(el);
-    if (out.length >= %d) break;
+    if (box ? boxes >= LIM : out.length - boxes >= LIM) continue;
+    out.push(el); boxes += box;
+    if (boxes >= LIM && out.length - boxes >= LIM) break;
   }
   return out;
 })()""".replace("__EDIT__", _EDIT)
@@ -767,8 +769,9 @@ _LISTER = _LISTER_SRC.replace("%d", str(_MAX_CONTROLS))
 _TOP_LISTER = _LISTER_SRC.replace("%d", str(_MAX_TOP_CONTROLS))
 
 # A checkbox or radio's caption is all its naming text joined, each once (its aria-label, own text and title, every
-# aria-labelledby element, every el.labels label, a wrapping label; none that holds an editable field), so a word of any
-# source reaches terms_box; with none: its nearest ancestor's text up to 300 characters, 3 levels up (no field in it).
+# aria-labelledby and aria-describedby element, every el.labels label, a wrapping label; one that holds an editable
+# field is dropped and the row says ``dropped``: never a terms box), so a word of any source reaches terms_box; with
+# none: its nearest ancestor's text up to 300 characters, 3 levels up (no field in it).
 # It reports its checked and required state (a label listed for a hidden box: its input's).
 _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
   const named = n => (n && !n.matches(EDIT) && !n.querySelector(EDIT) && n.innerText) || '';
@@ -779,13 +782,17 @@ _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
     : (el.tagName === 'A' || role === 'link') ? 'link' : 'button';
   const input = el.tagName === 'INPUT' && (t === 'submit' || t === 'button' || t === 'reset');
   let raw = String(el.getAttribute('aria-label') || (input ? el.value : el.innerText) || el.title || '');
-  const fi = Array.prototype.indexOf.call(document.forms, el.form || (el.closest ? el.closest('form') : null));  // its form
+  const owner = el.form !== undefined ? el.form : (el.closest ? el.closest('form') : null);  // a role control: its ancestor
+  const fi = Array.prototype.indexOf.call(document.forms, owner);  // its form (form="missing-id": the browser gives none)
   const row = {i, role: kind, disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'), form: fi >= 0 ? fi : null};
   if (kind === 'checkbox' || kind === 'radio') {
     const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-    const src = [el.getAttribute('aria-label'), el.innerText, el.title, ...ids.map(byId), ...(el.labels || []), el.closest('label')];
+    const more = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+    const nodes = [...ids.map(byId), ...(el.labels || []), el.closest('label'), ...more.map(byId)];
+    const src = [el.getAttribute('aria-label'), el.innerText, el.title, ...nodes];
     raw = [...new Set(src.map(n => (typeof n === 'string' ? n : named(n)).replace(/\s+/g, ' ').trim()))].join(' ');
+    row.dropped = nodes.some(n => n && (n.matches(EDIT) || n.querySelector(EDIT)));  // a naming source dropped for its field
     for (let n = el.parentElement, k = 0; !raw.trim() && n && k < 3; n = n.parentElement, k++) {
       if (named(n).length <= 300) raw = named(n);  // no label: the text of its row (no field in it)
     }
@@ -1138,7 +1145,8 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         if role in ("checkbox", "radio"):
             control.update(checked=row.get("checked") is True if state else None,
                            required=row.get("required") is True if state else None,
-                           _terms=state and role == "checkbox" and terms_box(str(row.get("text") or "")))
+                           _terms=state and role == "checkbox" and row.get("dropped") is not True
+                           and terms_box(str(row.get("text") or "")))
         controls.append(control)
     return arr, controls
 
@@ -1740,7 +1748,7 @@ def _bank_challenge(sup: Any, clicked: tuple, merchant: str) -> bool:
             and not _provider_site(sup, url))
 
 
-def _run(supervisor: Any, coro_factory, progress: list | None = None) -> dict:
+def _run(supervisor: Any, coro_factory, progress: list | None = None, ticking: list | None = None) -> dict:
     from tools.browser_payment_done import has_payment
 
     lost = native_lost_refusal(supervisor)  # build C4: before anything is read or pressed
@@ -1754,16 +1762,21 @@ def _run(supervisor: Any, coro_factory, progress: list | None = None) -> dict:
     try:
         return _wait(coro_factory(deadline), supervisor._loop, timeout=_ACTION_TIMEOUT_S)
     except SurfaceRefused as exc:
-        if progress:
-            return _uncertain_click()
+        if progress or ticking:
+            return _uncertain_click() if progress else _tick_unfinished()
         return _refusal(UNAVAILABLE, f"The payment page could not be used ({exc}); nothing was clicked.")
     except Exception as exc:  # health: allow BLE001 -- CDP text can quote the page; fixed type only
         logger.info("payment surface action failed: %s", type(exc).__name__)
-        if progress:
-            return _uncertain_click()
+        if progress or ticking:
+            return _uncertain_click() if progress else _tick_unfinished()
         return _refusal(UNAVAILABLE, "The payment page could not be read by the native action; nothing "
                                      "was clicked. If the native browser connection was replaced, finish on the "
                                      "merchant page or ask the user.")
+
+
+def _tick_unfinished() -> dict:
+    return _refusal(UNAVAILABLE, "The shop's terms checkbox may be ticked (Hermes was ticking it when the action failed "
+                    "or ran out of time); Pay was not pressed. Call payment_controls again.")
 
 
 def _uncertain_click() -> dict:
@@ -1888,11 +1901,12 @@ def admit_close(supervisor: Any) -> tuple[bool, Optional[bool]]:
             return False, None
         _CLOSING_N += 1
         gen = _GENS.get(supervisor) if supervisor in _HELD else None
-        if gen is not None:  # the close's note tells Sera to ask the owner about this lock: its row is not asked again
-            from tools.browser_payment_orphan import asked
+        pressed = gen.pressed if gen is not None and gen.known else None
+        if pressed is not False and gen is not None:  # the close's note tells Sera to ask the owner about this lock
+            from tools.browser_payment_orphan import asked  # (not when nothing was pressed): its row is not asked again
 
-            asked(gen.claimed_at)
-        return True, (gen.pressed if gen is not None and gen.known else None)
+            asked(supervisor, gen.claimed_at)
+        return True, pressed
 
 
 def pay_press(supervisor: Any) -> Optional[dict]:
@@ -1959,9 +1973,11 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
                                                    "not used for a press yet; call payment_controls again.")
     from tools import browser_payment_checkboxes as boxes
     progress: list = []
+    ticking: list = []
     try:
         out = _with_dialog(supervisor, _run(
-            supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate), progress))
+            supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate, ticking), progress,
+            ticking))
         if out.get("error_type") == TOTAL_CHANGED:  # D-0961: after a return the way out is not the owner
             from tools.browser_payment_return import way_out
 

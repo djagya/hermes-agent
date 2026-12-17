@@ -1188,7 +1188,7 @@ def _book(supervisor, progress):
     assert surface._book_press(supervisor, gate, False, False, progress) is None
 
 
-def _pressing_run(supervisor, factory, progress=None):
+def _pressing_run(supervisor, factory, progress=None, ticking=None):
     _book(supervisor, progress)  # the press went out
     return {"success": True}
 
@@ -1198,7 +1198,7 @@ def test_payment_close_waits_for_a_payment_click_that_is_still_running(monkeypat
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
     seen = []
 
-    def click_running(supervisor, factory, progress=None):
+    def click_running(supervisor, factory, progress=None, ticking=None):
         seen.append(done.payment_close(sup))  # a parallel payment_close while the click runs
         _book(supervisor, progress)  # the press went out
         return {"success": True}
@@ -1226,7 +1226,7 @@ def test_payment_close_and_payment_click_are_admitted_one_at_a_time(monkeypatch,
     inside, go = threading.Event(), threading.Event()
     presses, out = [], {}
 
-    def click_run(supervisor, factory, progress=None):
+    def click_run(supervisor, factory, progress=None, ticking=None):
         if order == "click_first":
             inside.set()
             go.wait(5)
@@ -1361,7 +1361,7 @@ def test_a_stale_click_never_marks_a_later_lock(monkeypatch):
     lock began, that lock is unknown rather than "no press"."""
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
 
-    def stale_click(supervisor, factory, progress=None):
+    def stale_click(supervisor, factory, progress=None, ticking=None):
         _book(supervisor, progress)  # the press of the first lock went out
         sup.status = dict(UNLOCKED)
         assert surface.lock_status(sup) == "unlocked"  # the first lock ends (e.g. the owner's clear)
