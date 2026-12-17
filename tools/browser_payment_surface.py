@@ -766,7 +766,7 @@ _LISTER_SRC = r"""(() => {
 _LISTER = _LISTER_SRC.replace("%d", str(_MAX_CONTROLS))
 _TOP_LISTER = _LISTER_SRC.replace("%d", str(_MAX_TOP_CONTROLS))
 
-# A checkbox or radio's caption is all its naming text joined, each once (its own aria-label or text, every
+# A checkbox or radio's caption is all its naming text joined, each once (its aria-label, own text and title, every
 # aria-labelledby element, every el.labels label, a wrapping label; none that holds an editable field), so a word of any
 # source reaches terms_box; with none: its nearest ancestor's text up to 300 characters, 3 levels up (no field in it).
 # It reports its checked and required state (a label listed for a hidden box: its input's).
