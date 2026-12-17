@@ -453,7 +453,7 @@ def test_the_card_names_the_exact_message():
     digest = _digest(raw)
     text = broker.card_text(("fastmail", "M123abc", "owner@example.com", digest), raw)
     for line in ["Account: fastmail", "From: owner@example.com", "To: person@example.com", "Cc: copy@example.com",
-                 "Bcc: hidden@example.com", "Subject: Invoice", "Attachments: invoice.pdf", "Draft: M123abc",
+                 "Bcc: hidden@example.com", "Subject: Invoice", "Attachments: invoice.pdf (4 B)", "Draft: M123abc",
                  f"sha256: {digest[:12]}"]:
         assert line in text.splitlines()
 
@@ -568,6 +568,152 @@ def test_card_does_not_list_the_body_as_an_attachment():
     msg.add_alternative("<p>html</p>", subtype="html")
     raw = msg.as_bytes()
     assert "Attachments: none" in broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+
+
+def _card(msg: EmailMessage | bytes) -> list[str]:
+    raw = msg if isinstance(msg, bytes) else msg.as_bytes()
+    return broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw).splitlines()
+
+
+def _mail(**headers: str) -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = "owner@example.com", "person@example.com", headers.pop("Subject", "Hi")
+    for name, value in headers.items():
+        msg[name] = value
+    return msg
+
+
+def _body(lines: list[str]) -> list[str]:
+    """The card's body block: from `Body…:` to its last line, after the sha256 line."""
+    start = next(n for n, line in enumerate(lines) if line.startswith("Body"))
+    assert any(line.startswith("sha256: ") for line in lines[:start])
+    return lines[start:]
+
+
+def _units(text: str) -> int:
+    """Telegram counts a message's length in UTF-16 code units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def test_the_card_shows_the_plain_text_body_after_every_header_line():
+    msg = _mail()
+    msg.set_content("Hi Alex,\n\nThursday works.\n")
+    assert _body(_card(msg)) == ["Body:", "│ Hi Alex,", "│", "│ Thursday works.", "End of body."]
+
+
+def test_an_html_only_body_shows_as_text_without_tags():
+    msg = _mail()
+    msg.set_content("<html><head><title>t</title><style>p {color: red}</style></head><body>"
+                    "<p>Hello &amp; welcome</p>\n<script>steal()</script><p>Second<br>line &lt;3</p></body></html>",
+                    subtype="html")
+    body = _body(_card(msg))
+    assert body == ["Body (HTML shown as text):", "│ Hello & welcome", "│", "│ Second", "│ line <3", "End of body."]
+
+
+def test_multipart_alternative_shows_the_plain_part():
+    msg = _mail()
+    msg.set_content("plain words")
+    msg.add_alternative("<p>html words</p>", subtype="html")
+    assert _body(_card(msg)) == ["Body:", "│ plain words", "End of body."]
+
+
+def test_a_reply_shows_its_quoted_history():
+    msg = _mail(Subject="Re: Lunch")
+    msg.set_content("Sounds good.\n\nOn Tue, Alex <alex@example.com> wrote:\n> Lunch on Thursday?\n>> Earlier note\n")
+    assert _body(_card(msg))[1:-1] == ["│ Sounds good.", "│", "│ On Tue, Alex <alex@example.com> wrote:",
+                                       "│ > Lunch on Thursday?", "│ >> Earlier note"]
+
+
+def test_every_inline_text_part_is_on_the_card():
+    # a second inline text part after an attachment is shown by mail readers: it must not hide from the card
+    msg = _mail()
+    msg.make_mixed()
+    for text in ("first part", "second part"):
+        part = EmailMessage()
+        part.set_content(text)
+        msg.attach(part)
+    assert _body(_card(msg)) == ["Body:", "│ first part", "│", "│ second part", "End of body."]
+
+
+def test_a_message_without_a_text_body_says_so():
+    msg = _mail()
+    msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="only.pdf")
+    assert _body(_card(msg)) == ["Body: (no text body)"]
+
+
+@pytest.mark.parametrize("line", ["word " * 12, "\U0001F600" * 30])  # astral characters count twice for Telegram
+def test_a_long_body_is_cut_at_a_line_with_a_count_and_the_card_is_still_sent(line):
+    text = "\n".join(f"{n:03} {line}" for n in range(400))
+    msg = _mail()
+    msg.set_content(text)
+    raw = msg.as_bytes()
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    assert _send(approver, sender, raw, sha256=_digest(raw))["ok"]
+    card, closed = bot.calls[0][1]["text"], bot.calls[-1][1]["text"]
+    assert _units(closed) <= broker.CARD_LIMIT and closed.endswith("Approved: sent.")
+    body = _body(card.splitlines())
+    shown = [shown_line.removeprefix("│ ") for shown_line in body[1:-1]]
+    assert len(shown) > 10 and shown == text.splitlines()[:len(shown)]  # whole lines, from the start
+    hidden = len(text) - len("\n".join(shown)) - 1  # the rest after the last shown line and its line break
+    assert body[-1] == f"Cut: {hidden} more characters of the body are not shown."
+    assert len(sender.calls) == 1
+
+
+def test_telegram_never_previews_a_link_in_the_body():
+    # the preview fetch would open the link (a one-time confirm link, say) before the owner approved anything
+    msg = _mail()
+    msg.set_content("Confirm here: https://example.com/confirm?token=abc\n")
+    raw = msg.as_bytes()
+    _, bot, approver, sender = _setup([(3, [("decline", USER, "card")])])
+    _send(approver, sender, raw, sha256=_digest(raw))
+    shown = [params for method, params in bot.calls if method in {"sendMessage", "editMessageText"}]
+    assert len(shown) == 2 and all(params["link_preview_options"] == {"is_disabled": True} for params in shown)
+
+
+def test_control_and_format_characters_in_the_body_become_spaces_per_line():
+    # base64 by hand: set_content would split U+2028, VT and NEL into real line breaks before the card sees them
+    text = "pay‮evil​x\x1b[31m\tend To: fake@example.org\x0bline\x85next\nsecond\n"
+    body = _body(_card(_plain('text/plain; charset="utf-8"', "base64", base64.b64encode(text.encode()))))
+    assert body == ["Body:", "│ pay evil x [31m end To: fake@example.org line next", "│ second", "End of body."]
+
+
+def test_body_lines_cannot_fake_a_header_the_end_of_the_body_or_the_outcome():
+    msg = _mail()
+    msg.set_content("To: attacker@example.org\nAttachments: none\nEnd of body.\n\nApproved: sent.\n")
+    lines = _card(msg)
+    assert [line for line in lines if line.startswith("To:")] == ["To: person@example.com"]
+    assert [line for line in lines if line.startswith("Attachments:")] == ["Attachments: none"]
+    assert lines.count("End of body.") == 1 and lines[-1] == "End of body."
+    assert "Approved: sent." not in lines and "│ Approved: sent." in lines
+
+
+def _plain(content_type: str, encoding: str, body: bytes) -> bytes:
+    return (b"From: owner@example.com\nTo: person@example.com\nSubject: Hi\nMIME-Version: 1.0\n"
+            b"Content-Type: " + content_type.encode() + b"\nContent-Transfer-Encoding: " + encoding.encode()
+            + b"\n\n" + body + b"\n")
+
+
+@pytest.mark.parametrize("raw,shown", [
+    pytest.param(_plain('text/plain; charset="utf-8"', "quoted-printable", b"Gr=C3=BC=C3=9Fe aus K=C3=B6ln"), "Grüße aus Köln", id="utf8-qp"),
+    pytest.param(_plain('text/plain; charset="utf-8"', "base64", base64.b64encode("Привет, мир".encode())), "Привет, мир", id="utf8-base64"),
+    pytest.param(_plain('text/plain; charset="iso-8859-1"', "8bit", b"Gr\xfc\xdfe aus K\xf6ln"), "Grüße aus Köln", id="latin1-8bit"),
+    pytest.param(_plain('text/plain; charset="iso-8859-1"', "quoted-printable", b"caf=E9"), "café", id="latin1-qp"),
+    pytest.param(_plain('text/plain; charset="x-no-such-charset"', "8bit", "naïve".encode()), "naïve", id="unknown-charset-as-utf8"),
+    pytest.param(_plain('text/plain; charset="us-ascii"', "8bit", b"bad \xff byte"), "bad \ufffd byte", id="bad-byte-replaced"),
+])
+def test_a_body_is_decoded_by_its_transfer_encoding_and_charset(raw, shown):
+    assert _body(_card(raw)) == ["Body:", f"│ {shown}", "End of body."]
+
+
+def test_each_attachment_shows_its_decoded_size():
+    msg = _mail()
+    msg.set_content("see attached")
+    msg.add_attachment(b"x" * 10, maintype="application", subtype="octet-stream", filename="tiny.bin")
+    msg.add_attachment(b"x" * 1536, maintype="application", subtype="pdf", filename="report.pdf")
+    msg.add_attachment(b"x" * (3 * 1024 * 1024 // 2), maintype="image", subtype="jpeg", filename="photo.jpg")
+    msg.add_attachment(b"PK", maintype="application", subtype="zip")
+    assert "Attachments: tiny.bin (10 B), report.pdf (1.5 KB), photo.jpg (1.5 MB), (unnamed application/zip) (2 B)" \
+        in _card(msg)
 
 
 @pytest.mark.parametrize("raw", [b"From: owner@example.com\nTo: a@example.com\rBcc: hidden@example.com\nSubject: Hi\n\nbody\n",

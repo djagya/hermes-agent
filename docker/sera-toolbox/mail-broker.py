@@ -35,6 +35,7 @@ import base64
 from email.errors import MessageError
 from email.parser import BytesParser
 import hashlib
+from html.parser import HTMLParser
 from email.policy import default as email_policy
 import json
 import os
@@ -64,7 +65,9 @@ BOT_CHAT = f"{HOME}/.config/approval-telegram-chat"  # `<chat id>` or `<chat id>
 THREAD_MAX = 2**31 - 1  # a Telegram message_thread_id is a 32-bit message id; 1 is the General topic
 TELEGRAM_API = "https://api.telegram.org"
 TTL_SECONDS = 540  # under the terminal tool's 600 s limit, so Sera reads EXPIRED, not a killed call
-CARD_LIMIT = 4096  # Telegram's message text limit; a longer card is refused, never cut
+CARD_LIMIT = 4096  # Telegram's message text limit (UTF-16 units); the body is cut to fit, the headers never are
+# Telegram would fetch a link in the body for its preview: an unsent mail's one-time link must not be opened
+NO_PREVIEW = {"link_preview_options": {"is_disabled": True}}
 POLL_SECONDS = 25  # getUpdates long poll
 CALL_SECONDS = 15  # every Bot API call is bounded by this plus its long poll
 RETRY_SECONDS = 5
@@ -193,16 +196,106 @@ def _one_line(value: str) -> str:
     return "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c for c in value)
 
 
+def _units(text: str) -> int:
+    """A text's length as Telegram counts it: UTF-16 code units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _is_body(part, nested: bool) -> bool:
+    """A text part the reader sees as the message, not as a file: never one inside an attached message."""
+    return (not nested and part.get_content_type() in {"text/plain", "text/html"} and not part.get_filename()
+            and part.get_content_disposition() != "attachment")
+
+
+def _size(part) -> str:
+    """The decoded size of a file part (an attached message: its bytes)."""
+    size = len(part.get_payload(0).as_bytes() if part.is_multipart() else part.get_payload(decode=True) or b"")
+    return f"{size} B" if size < 1024 else f"{size / 1024:.1f} KB" if size < 1024**2 else f"{size / 1024**2:.1f} MB"
+
+
 def _files(part, nested: bool = False) -> list[str]:
-    """Every part that goes out as a file, by name or `(unnamed <type>)`. Only a body text part is no file; what
-    sits inside an attached message (`nested`) counts as files, its text too."""
+    """Every part that goes out as a file, as `name (size)` or `(unnamed <type>) (size)`. Only a body text part is
+    no file; what sits inside an attached message (`nested`) counts as files, its text too."""
     kind = part.get_content_type()
     if kind.startswith("multipart/"):
         return [name for sub in part.iter_parts() for name in _files(sub, nested)]
-    name = part.get_filename()
-    body = not nested and kind in {"text/plain", "text/html"} and not name and part.get_content_disposition() != "attachment"
     inner = [n for sub in part.iter_parts() for n in _files(sub, True)] if part.is_multipart() else []
-    return ([] if body else [str(name or f"(unnamed {kind})")]) + inner
+    return ([] if _is_body(part, nested) else [f"{part.get_filename() or f'(unnamed {kind})'} ({_size(part)})"]) + inner
+
+
+class _HtmlText(HTMLParser):
+    """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out."""
+
+    HIDDEN = {"script", "style", "title"}
+    BREAKS = {"br", "p", "div", "li", "tr", "table", "ul", "ol", "blockquote", "pre", "hr",
+              "h1", "h2", "h3", "h4", "h5", "h6"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        self._hidden += tag in self.HIDDEN
+        self.parts += ["\n"] if tag in self.BREAKS else []
+
+    def handle_endtag(self, tag):
+        self._hidden -= tag in self.HIDDEN and self._hidden > 0
+        self.parts += ["\n"] if tag in self.BREAKS else []
+
+    def handle_data(self, data):
+        self.parts += [] if self._hidden else [re.sub(r"\s+", " ", data)]
+
+    @classmethod
+    def text(cls, html: str) -> str:
+        parser = cls()
+        parser.feed(html)
+        parser.close()
+        lines = [line.strip() for line in "".join(parser.parts).split("\n")]
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+
+def _texts(part) -> list[tuple[str, str]]:
+    """(type, text) of every body text part in order; of a multipart/alternative only its first variant with
+    text/plain (else its first with any text). Each part decoded by its charset, bad bytes replaced."""
+    kind = part.get_content_type()
+    if kind == "multipart/alternative":
+        variants = [found for sub in part.iter_parts() if (found := _texts(sub))]
+        return next((v for v in variants if any(k == "text/plain" for k, _ in v)), variants[0] if variants else [])
+    if kind.startswith("multipart/"):
+        return [found for sub in part.iter_parts() for found in _texts(sub)]
+    if not _is_body(part, False):
+        return []
+    data, charset = part.get_payload(decode=True) or b"", part.get_content_charset() or "us-ascii"
+    try:
+        text = data.decode(charset, "replace")
+    except LookupError:  # a charset Python does not know: read as UTF-8 rather than show nothing
+        text = data.decode("utf-8", "replace")
+    text = text.replace("\r\n", "\n")
+    return [(kind, _HtmlText.text(text) if kind == "text/html" else text)]
+
+
+OUTCOME_ROOM = 100  # the outcome line added when the card closes ("Approved, but the send failed (exit N).")
+BODY_ROOM = 120  # the body block's first line, its last (the cut line is the longest) and the blank line before it
+
+
+def _body_block(texts: list[tuple[str, str]], room: int) -> list[str]:
+    """The body as card lines, every one prefixed `│` so no body line can pass for a card line; whole lines while they
+    fit in `room` UTF-16 units (their line breaks included), then a line counting the characters not shown."""
+    if not texts:
+        return ["Body: (no text body)"]
+    html = all(kind == "text/html" for kind, _ in texts)
+    lines = ["Body (HTML shown as text):" if html else "Body:"]
+    body = "\n\n".join(text.rstrip("\n") for _, text in texts)
+    shown = 0
+    for line in body.split("\n"):
+        card_line = f"│ {_one_line(line)}" if line else "│"
+        if _units(card_line) + 1 > room:
+            return lines + [f"Cut: {len(body) - shown} more characters of the body are not shown."]
+        lines.append(card_line)
+        room -= _units(card_line) + 1
+        shown += len(line) + 1
+    return lines + ["End of body."]
 
 
 def card_text(key: Key, raw: bytes) -> str:
@@ -217,6 +310,7 @@ def card_text(key: Key, raw: bytes) -> str:
         # one card line per header: a decoded line break or control character must not fake another line
         headers = {name: _one_line(str(message.get(name) or "")) for name in (*ADDRESS_HEADERS, "Subject")}
         attachments = [_one_line(name) for name in _files(message)]
+        texts = _texts(message)
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
     if message.defects:  # a junk line in the header block can hide the headers after it from the card
@@ -229,11 +323,11 @@ def card_text(key: Key, raw: bytes) -> str:
              f"Account: {account}"]
     lines += [f"{name}: {value}" for name, value in headers.items() if value or name in {"To", "Subject"}]
     lines += [f"Attachments: {', '.join(attachments) or 'none'}", f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
-    text = "\n".join(lines)
-    if len(text) > CARD_LIMIT - 100:  # room for the outcome line added when the card closes
+    room = CARD_LIMIT - OUTCOME_ROOM - BODY_ROOM - _units("\n".join(lines))
+    if room < 0:  # the body is cut to fit; the headers and attachment names never are
         raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "
                          "do not fit one card). Nothing was sent.")
-    return text
+    return "\n".join([*lines, "", *_body_block(texts, room)])  # the body last: no body text stands above a header
 
 
 class Approver:
@@ -271,7 +365,8 @@ class Approver:
             topic = (thread if asked_chat == chat else None) or default
             where = {"chat_id": chat, **({"message_thread_id": topic} if topic and topic != 1 else {})}
             try:
-                card = telegram.call("sendMessage", {**where, "text": text, "reply_markup": {"inline_keyboard": buttons}})
+                card = telegram.call("sendMessage", {**where, **NO_PREVIEW, "text": text,
+                                                     "reply_markup": {"inline_keyboard": buttons}})
                 card_id = card["message_id"]  # type: ignore[index]
             except (TelegramError, TypeError, KeyError) as exc:
                 return _refuse(f"the mail approval card could not be shown ({exc}). Nothing was sent.")
@@ -286,7 +381,8 @@ class Approver:
                 reply = _refuse(DECLINED if choice == "decline" else EXPIRED + problem)
                 outcome = "Declined: not sent." if choice == "decline" else "No tap in 9 minutes: not sent."
             try:  # close the card (no buttons left); the reply does not depend on it
-                telegram.call("editMessageText", {"chat_id": chat, "message_id": card_id, "text": f"{text}\n\n{outcome}"})
+                telegram.call("editMessageText",
+                              {"chat_id": chat, "message_id": card_id, **NO_PREVIEW, "text": f"{text}\n\n{outcome}"})
             except TelegramError:
                 pass
             return reply
