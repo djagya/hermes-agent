@@ -18,7 +18,11 @@ import pytest
 from agent.vault_payment_policy import PaymentPolicyError
 from tests.tools import payment_drawn_cvc_pages as pages
 from tests.tools import test_browser_vault_payment_live as live
+from tests.tools.browser_control_record_fake import managed_seams
 from tests.tools.test_browser_vault_payment_live import CARD, navigate
+from tools.browser_payment_orphan import NOTE_METHOD
+
+CLAIMED_AT = 1765000000.0  # the lock's key, as control sends it
 
 payment_browser = live.payment_browser  # the fixture: one isolated Chromium and two synthetic HTTPS origins
 
@@ -91,7 +95,7 @@ def test_a_second_cvc_beside_the_drawn_one_is_ambiguous(payment_browser, unrevie
 
 
 def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_consent=None, claim=False):
-    """One fill call that states the cart (``_kps_fill``'s managed seams): (result, consent kwargs, supervisor).
+    """One fill call that states the cart (:func:`managed_seams`): (result, consent kwargs, supervisor).
     ``claim``: the real claim runs; plain Chrome lacks control's claim method, so only that one call is answered."""
     from agent.vault_store import VaultStore
     from tools.browser_vault_tool import browser_vault_fill
@@ -101,24 +105,22 @@ def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_cons
     card = store.add_item("payment", "Synthetic card", {**CARD, "cardholder_name": "Ada Lovelace"},
                           origin=origins["merchant"])
     monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
-    monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
-    monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
-    monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
-    monkeypatch.setattr("tools.browser_use_cli.vault_route", lambda task_id: {"lease": "live", "token": "t"})
-    monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
-    if claim:
-        from tools import browser_payment_surface as surface
+    from tools import browser_payment_surface as surface
 
+    real_claim = surface.claim_payment_surface
+    managed_seams(sup, monkeypatch)
+    if claim:  # plain Chrome lacks control's claim and note methods, so only those two are answered
+        monkeypatch.setattr(surface, "claim_payment_surface", real_claim)
         cdp = sup._cdp
 
         async def claim_only(method, params=None, *args, **kwargs):
             if method == surface.CLAIM_METHOD:
-                return {"result": {"claimed": True, "locked": True, "tabs": params["tabs"]}}
+                return {"result": {"claimed": True, "locked": True, "tabs": params["tabs"], "claimed_at": CLAIMED_AT}}
+            if method == NOTE_METHOD:
+                return {"result": {"noted": params["kind"], "claimed_at": params["claimed_at"]}}
             return await cdp(method, params, *args, **kwargs)
 
         monkeypatch.setattr(sup, "_cdp", claim_only)
-    else:
-        monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: None)
     monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", False))
     asked = []
 
