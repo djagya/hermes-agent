@@ -349,8 +349,8 @@ async def test_a_card_without_a_stated_total_is_fill_only_in_button_and_toast():
 async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state, pays):
     """Peer r2 P2: a stated total the page check did not match (not_found / ambiguous) is a fill-only card in its
     scope line, its footer, its button, its record and its toast, like a card with no stated total."""
-    from tools.payment_consent_prompt import (APPROVE_LABEL, APPROVE_LABEL_FILL_ONLY, pays_once, render_plain,
-                                              scope_line)
+    from tools.payment_consent_prompt import (APPROVE_LABEL, APPROVE_LABEL_FILL_ONLY, TERMS_LINE, pays_once,
+                                              render_plain, scope_line)
     facts = _facts() if state is None else _facts(cart=StatedCart((CartItem("Ticket", 1),), "12.50", "CHF"),
                                                   page_match=PageMatch(state, "the merchant page"))
     assert pays_once(facts) is pays
@@ -359,6 +359,11 @@ async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state,
     assert ("does not cover pressing Pay: Pay needs your go in chat" in scope_line(facts)) is not pays
     assert ("One tap covers one fill and one purchase" in text) is pays
     assert ("One tap covers one fill only" in text) is not pays
+    # D-2371 a: every card-fill approval card (a fill-only one too: the owner's go in chat then covers the Buy press
+    # that ticks) names the terms box the tool ticks, in fixed words
+    assert TERMS_LINE == ("On the order review Hermes ticks the shop's terms checkbox (AGB / terms) if there is one, "
+                          "and no other box.")
+    assert TERMS_LINE in text
     adapter = _adapter()
     entry = _pending(exact_request=True, approver=OWNER)
     result = await adapter.send_payment_approval(chat_id=str(OWNER_ID), facts=facts,
@@ -366,6 +371,7 @@ async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state,
                                                  approver=OWNER)
     buttons = [b for row in adapter._bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
     assert buttons[0].text == (APPROVE_LABEL if pays else APPROVE_LABEL_FILL_ONLY)
+    assert TERMS_LINE in adapter._bot.send_message.call_args.kwargs["text"]
     assert ("Pay needs your go in chat" in next(iter(adapter._approval_cards.values()))["approved"]) is not pays
     coro, query = _tap(adapter, buttons[0].callback_data, chat_id=OWNER_ID, message_id=int(result.message_id))
     await coro

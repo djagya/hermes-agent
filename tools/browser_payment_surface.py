@@ -37,15 +37,16 @@ import time
 import weakref
 from typing import Any, NamedTuple, Optional
 
-from tools.browser_payment_surface_after_pay import (  # build C r4: site rules
-    _DIALOG_SEL,
-    _provider_site,
-    cross_site,
-)
 from tools.browser_payment_press_kind import (  # build F/G1: which press is Pay-like
     CAPTION_WITHHELD,
     _pay_press,
     pay_node,
+)
+from tools.browser_payment_surface_after_pay import (  # build C r4: site rules
+    _DIALOG_SEL,
+    _origin_of,
+    _provider_site,
+    cross_site,
 )
 
 logger = logging.getLogger(__name__)
@@ -736,35 +737,64 @@ def supervisor_route_refusal(supervisor: Any, frame_id: str, method: str, params
 
 # Runs in a fresh isolated world of one protected document. Lists clickable controls and never an
 # editable field: text inputs, selects, textareas and contenteditable are skipped, and so is any
-# control that contains one or labels one. Returns the elements array (by reference) so the caller
-# describes or clicks by index without the page seeing the call.
+# control that contains one or labels one. A checkbox or radio whose input is hidden (none, invisible, transparent or
+# off-screen) is listed by its shown label (the ref clicks the label). Returns the elements array (by reference) so
+# the caller describes or clicks by index without the page seeing the call.
+_EDIT = ('input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=hidden]),select,textarea,'
+         '[contenteditable=""],[contenteditable=true]')
 _LISTER_SRC = r"""(() => {
-  const EDIT = 'input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]),select,textarea,[contenteditable=""],[contenteditable=true]';
+  const EDIT = '__EDIT__';
   const SEL = 'button,a[href],[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],summary,'
     + 'input[type=checkbox],input[type=radio],input[type=submit],input[type=button]';
   const out = [];
-  for (const el of document.querySelectorAll(SEL)) {
+  const shown = el => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
+    return r.width >= 1 && r.height >= 1 && st.visibility === 'visible' && st.display !== 'none'; };
+  for (let el of document.querySelectorAll(SEL)) {
     if (el.matches(EDIT) || el.querySelector(EDIT)) continue;
     if (el.tagName === 'LABEL' && el.control && el.control.matches(EDIT)) continue;
-    const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
-    if (r.width < 1 || r.height < 1 || st.visibility !== 'visible' || st.display === 'none') continue;
+    const r = el.getBoundingClientRect();
+    if (el.matches('input[type=checkbox],input[type=radio]') && (!shown(el) || +getComputedStyle(el).opacity === 0
+        || r.right + scrollX <= 0 || r.bottom + scrollY <= 0)) {
+      el = [...(el.labels || []), el.closest('label')].find(l => l && shown(l) && !l.querySelector(EDIT));
+      if (!el || out.includes(el)) continue;
+    } else if (!shown(el)) continue;
     out.push(el);
     if (out.length >= %d) break;
   }
   return out;
-})()"""
+})()""".replace("__EDIT__", _EDIT)
 _LISTER = _LISTER_SRC.replace("%d", str(_MAX_CONTROLS))
 _TOP_LISTER = _LISTER_SRC.replace("%d", str(_MAX_TOP_CONTROLS))
 
-_DESCRIBE = r"""function(){ return this.map((el, i) => {
+# A checkbox or radio's caption is all its naming text joined, each once (its aria-label, own text and title, every
+# aria-labelledby element, every el.labels label, a wrapping label; none that holds an editable field), so a word of any
+# source reaches terms_box; with none: its nearest ancestor's text up to 300 characters, 3 levels up (no field in it).
+# It reports its checked and required state (a label listed for a hidden box: its input's).
+_DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
+  const named = n => (n && !n.matches(EDIT) && !n.querySelector(EDIT) && n.innerText) || '';
+  return this.map((label, i) => {
+  const el = label.tagName === 'LABEL' && label.control ? label.control : label;  // a hidden box listed by its label
   const t = (el.type || '').toLowerCase(); const role = (el.getAttribute('role') || '').toLowerCase();
   const kind = (t === 'checkbox' || role === 'checkbox') ? 'checkbox' : (t === 'radio' || role === 'radio') ? 'radio'
     : (el.tagName === 'A' || role === 'link') ? 'link' : 'button';
   const input = el.tagName === 'INPUT' && (t === 'submit' || t === 'button' || t === 'reset');
-  const raw = el.getAttribute('aria-label') || (input ? el.value : el.innerText) || el.title || '';
-  return {i, role: kind, text: String(raw).replace(/\s+/g, ' ').trim(),
-          disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true')};
-}); }"""
+  let raw = String(el.getAttribute('aria-label') || (input ? el.value : el.innerText) || el.title || '');
+  const fi = Array.prototype.indexOf.call(document.forms, el.form || (el.closest ? el.closest('form') : null));  // its form
+  const row = {i, role: kind, disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'), form: fi >= 0 ? fi : null};
+  if (kind === 'checkbox' || kind === 'radio') {
+    const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
+    const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    const src = [el.getAttribute('aria-label'), el.innerText, el.title, ...ids.map(byId), ...(el.labels || []), el.closest('label')];
+    raw = [...new Set(src.map(n => (typeof n === 'string' ? n : named(n)).replace(/\s+/g, ' ').trim()))].join(' ');
+    for (let n = el.parentElement, k = 0; !raw.trim() && n && k < 3; n = n.parentElement, k++) {
+      if (named(n).length <= 300) raw = named(n);  // no label: the text of its row (no field in it)
+    }
+    row.checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
+    row.required = !!el.required || el.getAttribute('aria-required') === 'true';
+  }
+  row.text = raw.replace(/\s+/g, ' ').trim();
+  return row;
+}); }""".replace("__EDIT__", _EDIT)
 
 _HIT = r"""function(){ this.scrollIntoView({block: 'center', inline: 'center'});
   const r = this.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -895,6 +925,8 @@ async def _occluder(sup: Any, sid: str, element: str, page_sid: str, tree: tuple
                                                          "returnByValue": True}, session_id=sid))["result"]["result"]
         if hit.get("value") is not True or sid == page_sid:
             return own.get("value") if own.get("value") in _OCCLUDER_CLASSES else "other"
+        from tools.browser_payment_point import _page_point
+
         x, y, _outer = await _page_point(sup, sid, element, page_sid, tree, child_sessions)
         ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": tree[0][0], "worldName": "hermes-payment-effect"},
                               session_id=page_sid))["result"]["executionContextId"]
@@ -1043,7 +1075,11 @@ async def _documents(sup: Any) -> tuple:
         raise SurfaceRefused("supervised browser required")
     child_sessions: dict = {}
     tree = await sup._payment_tree(page_sid, child_sessions)
-    from tools.browser_payment_done import card_frame_ids, top_document, wrapper_documents
+    from tools.browser_payment_done import (
+        card_frame_ids,
+        top_document,
+        wrapper_documents,
+    )
     from tools.browser_supervisor_payment_admission import wrapper_origin_frames
 
     # The payment's card documents (claimed by this supervisor), the reviewed checkout frames recorded with them (Kustom
@@ -1069,9 +1105,14 @@ async def _documents(sup: Any) -> tuple:
     return page_sid, tree, child_sessions, docs, checkout
 
 
-async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: bool, nonce: str) -> tuple:
+async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: bool, nonce: str,
+                   state: bool = False) -> tuple:
     """(array object id, [control dicts]) for one listed document. The isolated world is checked to belong
-    to the document that was judged (its loader read again after the listing)."""
+    to the document that was judged (its loader read again after the listing). A checkbox or radio carries its
+    ``checked`` and ``required`` state only with ``state`` (``browser_payment_checkboxes``), else null for both, and
+    then whether its whole caption (before the bound) names the shop's terms (``_terms``). With ``state``, every control
+    carries the index of its form in the document (``_form``; None: none, or not read)."""
+    from tools.browser_payment_checkboxes import terms_box
     ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-controls"},
                           session_id=sid))["result"]["executionContextId"]
     arr = (await sup._cdp("Runtime.evaluate", {"expression": _TOP_LISTER if top else _LISTER, "contextId": ctx,
@@ -1091,18 +1132,26 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         text = _caption(str(row.get("text") or ""), sup)
         role = row.get("role") if row.get("role") in {"button", "link", "checkbox", "radio"} else "button"
         index = int(row.get("i") or 0)
-        controls.append({"ref": _ref(key, index, role, text, nonce), "role": role, "text": text,
-                         "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text)})
+        control = {"ref": _ref(key, index, role, text, nonce), "role": role, "text": text,
+                   "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text),
+                   "_form": row.get("form") if state and type(row.get("form")) is int else None}
+        if role in ("checkbox", "radio"):
+            control.update(checked=row.get("checked") is True if state else None,
+                           required=row.get("required") is True if state else None,
+                           _terms=state and role == "checkbox" and terms_box(str(row.get("text") or "")))
+        controls.append(control)
     return arr, controls
 
 
 async def _list_all(sup: Any, nonce: str = "") -> tuple:
     """``(page session, tree, child sessions, listed documents, checkout frames)``."""
+    from tools.browser_payment_checkboxes import state_readable
+
     page_sid, tree, child_sessions, docs, checkout = await _documents(sup)
     listed = []
     try:
         for fid, sid, key, loader, top in docs:
-            arr, controls = await _listing(sup, fid, sid, key, loader, top, nonce)
+            arr, controls = await _listing(sup, fid, sid, key, loader, top, nonce, state_readable(sup, tree, fid))
             listed.append((fid, sid, arr, controls, loader))
     except BaseException:
         await _release(sup, child_sessions, listed)
@@ -1134,47 +1183,12 @@ async def _controls(sup: Any) -> dict:
         await _release(sup, child_sessions, listed)
 
 
-def _owner_target(sid: str, page_sid: str, child_sessions: dict, iframes: set) -> Optional[str]:
-    if sid == page_sid:
-        return None
-    owners = [k for k, v in child_sessions.items() if v == sid and k in iframes]
-    if len(owners) != 1:
-        raise SurfaceRefused("payment document owner unknown")
-    return owners[0]
-
-
-async def _page_point(sup: Any, sid: str, element: str, page_sid: str, tree: tuple,
-                      child_sessions: dict) -> tuple:
-    """The element's centre in page coordinates, plus the outermost OOPIF owner node (or None)."""
-    quads = (await sup._cdp("DOM.getContentQuads", {"objectId": element}, session_id=sid))["result"]["quads"]
-    if not quads:
-        raise SurfaceRefused("control not rendered")
-    q = quads[0]
-    x, y = sum(q[0::2]) / 4, sum(q[1::2]) / 4
-    infos = (await sup._cdp("Target.getTargets"))["result"]["targetInfos"]
-    iframes = {t["targetId"] for t in infos if t.get("type") == "iframe"}
-    parents = {f[0]: f[4] for f in tree}
-    outer = None
-    target = _owner_target(sid, page_sid, child_sessions, iframes)
-    while target is not None:
-        parent = parents.get(target)
-        if not parent:
-            raise SurfaceRefused("payment frame owner unknown")
-        parent_sid = child_sessions.get(parent, page_sid)
-        owner = (await sup._cdp("DOM.getFrameOwner", {"frameId": target}, session_id=parent_sid))["result"]
-        box = (await sup._cdp("DOM.getBoxModel", {"backendNodeId": owner["backendNodeId"]},
-                              session_id=parent_sid))["result"]["model"]["content"]
-        x, y = x + box[0], y + box[1]
-        if parent_sid == page_sid:
-            outer = owner["backendNodeId"]
-        target = _owner_target(parent_sid, page_sid, child_sessions, iframes)
-    return x, y, outer
-
-
 async def _target_point(sup: Any, sid: str, element: str, page_sid: str, tree: tuple,
                         child_sessions: dict) -> tuple:
     """The control's centre in page coordinates and its outermost OOPIF owner, or ``(None, None, None)`` when
     another element (inside the frame chain, read on the page) sits at that point."""
+    from tools.browser_payment_point import _page_point
+
     x, y, outer = await _page_point(sup, sid, element, page_sid, tree, child_sessions)
     if outer is not None:
         at = (await sup._cdp("DOM.getNodeForLocation", {"x": round(x), "y": round(y)},
@@ -1184,19 +1198,27 @@ async def _target_point(sup: Any, sid: str, element: str, page_sid: str, tree: t
     return x, y, outer
 
 
-async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _Gate) -> dict:
-    """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
-    from tools import browser_payment_detect as detect
+def admission_refusal(gate: _Gate) -> Optional[dict]:
+    """What refuses a click before anything is read (None: nothing)."""
     from tools import browser_payment_return as ret
-
     if gate.approved is UNBOUND:  # r4 C8: the card covered Pay but its total is not bound: never the owner_go path
         return _refusal(TOTAL_UNBOUND, _TOTAL_UNBOUND_TEXT)
     # D-0922 a, D-2156 b: after a return only a card that covers Pay counts, owner_go never (nothing is read first)
     if gate.gen is not None and (nxt := ret.pending(gate.gen, gate.approved)):
         return _refusal(GO_REQUIRED, "Nothing was pressed. " + nxt)
-    checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
-    if not checked and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
+    if not isinstance(gate.approved, tuple) and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
         return _refusal(GO_REQUIRED, _GO_REQUIRED_TEXT)
+    return None
+
+
+async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _Gate) -> dict:
+    """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
+    from tools import browser_payment_detect as detect
+    from tools import browser_payment_return as ret
+
+    if refused := admission_refusal(gate):
+        return refused
+    checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
     page_sid, tree, child_sessions, listed, checkout = await _list_all(sup)
     element = None
     sid = ""
@@ -1608,12 +1630,6 @@ def mark_unbound(supervisor: Any) -> None:
             gen.approved = UNBOUND
 
 
-def _origin_of(url: Any) -> str:
-    from tools.browser_payment_done import _url_origin
-
-    return _url_origin(url)
-
-
 def approved_total(supervisor: Any) -> Optional[tuple]:
     """``(cents, currency)`` bound to this supervisor's current lock, or None."""
     with _LOCK:
@@ -1938,10 +1954,11 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
     if spec is None:
         return _refusal("payment_control_unknown", "ref must be one returned by the latest payment_controls and "
                                                    "not used for a press yet; call payment_controls again.")
+    from tools import browser_payment_checkboxes as boxes
     progress: list = []
     try:
         out = _with_dialog(supervisor, _run(
-            supervisor, lambda deadline: _click(supervisor, spec, progress, deadline, gate), progress))
+            supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate), progress))
         if out.get("error_type") == TOTAL_CHANGED:  # D-0961: after a return the way out is not the owner
             from tools.browser_payment_return import way_out
 

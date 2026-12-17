@@ -14,11 +14,12 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_constants import hermes_home_key
+from tests.waiting import wait_until
 from tools import browser_cdp_tool as cdp_tool
+from tools import browser_payment_point as point
 from tools import browser_payment_surface as surface
 from tools import browser_use_cli
 from tools import browser_vault_payment as bvp
-from tests.waiting import wait_until
 
 TREE = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
         ("CARD", "L1", "https://psp.test/f", "https://psp.test", "PAGE"))
@@ -123,13 +124,16 @@ class FakeSup:
                 return {"result": {"value": ROWS}}
             if fn == surface._HIT:
                 return {"result": {"value": self.hit}}
+            if fn == point._AIM:  # the centre is clear of nested links
+                return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0, "left": 0, "top": 0}}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}
         if method == "DOM.getFrameOwner":
             return {"backendNodeId": 77}
-        if method == "DOM.getBoxModel":
-            return {"model": {"content": [100, 200, 400, 200, 400, 300, 100, 300]}}
+        if method == "DOM.getBoxModel":  # a frame owner's content box; the aimed document's root box (not shifted)
+            return {"model": {"content": [100, 200, 400, 200, 400, 300, 100, 300],
+                              "border": [0, 0, 800, 0, 800, 600, 0, 600]}}
         if method == "DOM.getNodeForLocation":
             return {"backendNodeId": self.at_point}
         if method == "Page.getFrameTree":
@@ -495,7 +499,10 @@ def test_payment_controls_mask_digit_runs_and_each_listing_issues_new_refs():
     assert [c["role"] for c in out["controls"]] == ["button", "link", "checkbox"]
     assert out["controls"][0]["text"] == "Pay with card •••• •••• •••• ••••"
     assert not any(re.search(r"\d{4}", c["text"]) for c in out["controls"])
-    assert all(set(c) == {"ref", "role", "text", "disabled"} for c in out["controls"])
+    assert all(set(c) == {"ref", "role", "text", "disabled"} for c in out["controls"][:2])
+    # a box in a card document: its checked / required state never leaves (_state_readable)
+    assert set(out["controls"][2]) == {"ref", "role", "text", "disabled", "checked", "required"}
+    assert out["controls"][2]["checked"] is None and out["controls"][2]["required"] is None
     again = surface.payment_controls(sup)["controls"]
     assert [c["text"] for c in again] == [c["text"] for c in out["controls"]]
     assert not {c["ref"] for c in again} & {c["ref"] for c in out["controls"]}
@@ -555,6 +562,7 @@ def test_presses_in_lock_counts_every_press_including_an_uncertain_one(outcome):
 
 def test_payment_done_reports_the_presses_read_before_it_ends_the_lock(monkeypatch):
     import json
+
     from tools import browser_payment_done, browser_vault_tool
 
     sup = _claimed()
@@ -631,8 +639,6 @@ def test_a_change_during_the_move_never_gets_the_press(change):
                 sup.quad_shift = 40
             else:
                 sup.hit = False
-        if method == "DOM.getContentQuads" and getattr(sup, "quad_shift", 0):
-            return {"quads": [[x + sup.quad_shift for x in [10, 10, 30, 10, 30, 30, 10, 30]]]}
         return base(method, params, session)
 
     sup.on = on
@@ -1121,7 +1127,12 @@ def test_the_go_required_text_never_claims_the_card_said_fill_only():
 def test_pay_once_rests_on_the_merchant_page_alone(merchant, card):
     """r4 C6 (peer r3 P2-3): the page check matched across the merchant page and an unreviewed payment form, but Pay
     is gated on the merchant page only: unless that page alone matched, the card is fill-only (ambiguous)."""
-    from tools.payment_consent_prompt import CartItem, StatedCart, facts_for_inspection, pays_once
+    from tools.payment_consent_prompt import (
+        CartItem,
+        StatedCart,
+        facts_for_inspection,
+        pays_once,
+    )
 
     inspected = SimpleNamespace(
         operation_id="c" * 32, merchant_origin="https://shop.test", expires_at=time.monotonic() + 100,
@@ -1170,7 +1181,13 @@ def test_a_fill_binds_the_total_only_when_its_card_covered_pay(state, bound):
 def test_with_the_pay_once_switch_off_nothing_is_bound_and_pay_needs_the_owners_go(made, now, monkeypatch):
     """r4 S (owner fallback): ``vault.payment_pay_once`` off (when the card's facts were made, or now) binds no total,
     so every press needs ``owner_go`` exactly as for a fill-only card."""
-    from tools.payment_consent_prompt import CartItem, PageMatch, PaymentPromptFacts, ReceivingOrigin, StatedCart
+    from tools.payment_consent_prompt import (
+        CartItem,
+        PageMatch,
+        PaymentPromptFacts,
+        ReceivingOrigin,
+        StatedCart,
+    )
 
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"vault": {"payment_pay_once": made}})
     stated = bvp._stated_cart({"items": [{"description": "Ticket", "quantity": 1}], "total": "100.00",
@@ -1221,6 +1238,7 @@ _LISTER_HARNESS = r"""
 const E = (tag, o) => Object.assign({tagName: tag, type: tag === 'BUTTON' ? 'submit' : '', disabled: false, value: '', innerText: '', title: '',
   attrs: {}, edit: false, holdsEdit: false, getAttribute(n) { return this.attrs[n] ?? null; },
   matches() { return this.edit; }, querySelector() { return this.holdsEdit ? {} : null; },
+  closest: () => null, getRootNode: () => document,
   getBoundingClientRect: () => ({width: 50, height: 20})}, o);
 const els = [
   E('BUTTON', {innerText: 'Pay  4242 4242'}),
@@ -1232,7 +1250,7 @@ const els = [
   E('INPUT', {type: 'submit', value: 'Confirm'}),
   E('A', {innerText: 'Terms', getBoundingClientRect: () => ({width: 0, height: 0})}),
 ];
-const document = {querySelectorAll: () => els};
+const document = {forms: [], querySelectorAll: () => els};
 const getComputedStyle = () => ({visibility: 'visible', display: 'block'});
 const list = LISTER;
 const rows = (DESCRIBE).call(list);
@@ -1252,6 +1270,53 @@ def test_lister_never_lists_inputs_selects_or_controls_holding_them():
         ("button", "Pay 4242 4242"), ("button", "Cancel"), ("checkbox", "Save card"), ("button", "Confirm")]
     # Python masks the digit runs before anything reaches the model.
     assert surface._mask(rows[0]["text"]) == "Pay •••• ••••"
+
+
+_BOX_HARNESS = r"""
+const label = (innerText, holdsEdit = false) => ({innerText, matches: () => false,
+  querySelector: () => (holdsEdit ? {} : null)});
+const ids = {gift: label('Als Geschenk verpacken')};
+const document = {forms: [], getElementById: id => ids[id] || null};
+const E = o => Object.assign({tagName: 'INPUT', type: 'checkbox', checked: false, required: false, disabled: false,
+  value: 'on', innerText: '', title: '', attrs: {}, labels: [], closest: () => null, getRootNode: () => document,
+  getAttribute(n) { return this.attrs[n] ?? null; }}, o);
+const agb = label('Ich akzeptiere die  AGB und die Widerrufsbelehrung.');
+const els = [
+  E({required: true, labels: [agb], closest: () => agb}),  // wrapped in its label (links inside), required, unticked
+  E({labels: [label('Newsletter abonnieren')]}),  // a for= label, optional
+  E({checked: true, required: true, labels: [label('Datenschutz gelesen')]}),
+  E({tagName: 'DIV', type: undefined, attrs: {role: 'checkbox', 'aria-checked': 'true', 'aria-required': 'true',
+     'aria-labelledby': 'gift'}}),
+  E({attrs: {'aria-label': 'Karte speichern'}, labels: [label('Karte speichern')]}),  // the same text twice: once
+  E({labels: [label('Gutschein SECRET-CODE', true)]}),  // a label holding an editable field gives no caption
+  E({type: 'radio', checked: true, labels: [label('Standardversand')]}),
+  E({tagName: 'BUTTON', type: 'submit', innerText: 'JETZT KAUFEN'}),
+];
+process.stdout.write(JSON.stringify((DESCRIBE).call(els)));
+"""
+
+
+def test_a_box_without_its_own_caption_reads_its_label_and_reports_checked_and_required():
+    """checkout-consent (a review's terms box was listed with an empty caption and no state): a checkbox or radio
+    takes its associated label's text (el.labels, a wrapping label, aria-labelledby, joined with its own caption; never
+    a label that holds an editable field) and reports checked / required; a button carries neither."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for the synthetic describer")
+    harness = _BOX_HARNESS.replace("DESCRIBE", surface._DESCRIBE)
+    run = subprocess.run([node], input=harness, text=True, capture_output=True, timeout=10, check=False)
+    assert run.returncode == 0, run.stderr
+    rows = json.loads(run.stdout)
+    assert [(r["role"], r["text"], r.get("checked"), r.get("required")) for r in rows] == [
+        ("checkbox", "Ich akzeptiere die AGB und die Widerrufsbelehrung.", False, True),
+        ("checkbox", "Newsletter abonnieren", False, False),
+        ("checkbox", "Datenschutz gelesen", True, True),
+        ("checkbox", "Als Geschenk verpacken", True, True),
+        ("checkbox", "Karte speichern", False, False),
+        ("checkbox", "", False, False),
+        ("radio", "Standardversand", True, False),
+        ("button", "JETZT KAUFEN", None, None)]
+    assert "SECRET-CODE" not in run.stdout and set(rows[-1]) == {"i", "role", "text", "disabled", "form"}
 
 
 def test_claims_are_serialized_and_a_refusal_never_clears_another_claims_hold():

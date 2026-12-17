@@ -1,0 +1,599 @@
+"""D-2371 a (checkout-consent r2): on a Buy the owner's card approved, Hermes ticks the shop's terms box on the
+merchant's own review (one trusted click, read back ticked) and then presses Buy once; never another box (a consent,
+a waiver, a second terms box), never a box in a card frame or off the merchant's site, never without that card (test_browser_payment_detect: an owner_go press is refused, nothing ticked).
+The page scripts' captions for a label-less or hidden box run here in node; real Chromium:
+test_browser_payment_checkbox_live."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+# _fast: that file's autouse fixture (short settle and waits), in force here too
+from tests.tools.test_browser_payment_detect import (
+    AGB,
+    BOX,
+    BUY,
+    PaySup,
+    _on_review,
+    _review,
+)
+from tests.tools.test_browser_payment_done import CHECKOUT, LOCKED_TAB
+from tests.tools.test_browser_payment_surface_honesty import _row
+from tools import browser_payment_checkboxes as boxes
+from tools import browser_payment_point as point
+from tools import browser_payment_surface as surface
+
+_PICK = "function(i){return this[i]}"  # surface._element: the listed control a click goes to
+
+
+class TickSup(PaySup):
+    """A trusted click on a listed box ticks it (``sticks`` False: the page unticks it again at once). ``pressed``: the
+    ``(listing, index)`` each mousePressed went to, ``"arr"`` the top document's listing, ``"arr-card"`` the card
+    frame's; ``frame_rows``: what the card frame lists (None: the top's rows)."""
+
+    sticks, frame_rows, buy_blocked = True, None, False
+    aim = {"x": 20.0, "y": 20.0, "left": 0, "top": 0}  # what the aim script answers for the terms box: the point it tested, or None (none)
+
+    def __init__(self):
+        super().__init__([CHECKOUT], status=dict(LOCKED_TAB))
+        self.pressed, self.picked, self.points = [], None, []
+
+    def answer(self, method, params, session_id=None):
+        fn = params.get("functionDeclaration")
+        card = self.frame_rows is not None
+        if method == "Page.createIsolatedWorld" and card and params.get("frameId") == "CARD":
+            return {"executionContextId": 8}
+        if method == "Runtime.evaluate" and params.get("contextId") == 8 and "querySelectorAll" in params["expression"]:
+            return {"result": {"objectId": "arr-card"}}
+        if method == "Runtime.callFunctionOn" and fn == surface._DESCRIBE and params.get("objectId") == "arr-card":
+            return {"result": {"value": self.frame_rows}}
+        if method == "Runtime.callFunctionOn" and fn == _PICK:
+            self.picked = (params["objectId"], params["arguments"][0]["value"])
+        if method == "Runtime.callFunctionOn" and fn == point._AIM and self.picked == ("arr", BOX):
+            return {"result": {"value": self.aim}}
+        if method == "Runtime.callFunctionOn" and fn == point._AIM and self.picked == ("arr", BUY) and self.buy_blocked:
+            return {"result": {"value": None}}  # no point of Buy is clear of a link: its click is refused unsent
+        if method == "Input.dispatchMouseEvent" and params["type"] == "mousePressed":
+            self.pressed.append(self.picked)
+            self.points.append((params["x"], params["y"]))
+        if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and self.sticks:
+            self.rows = [{**r, "checked": True} if ("arr", r["i"]) == self.picked and r["role"] == "checkbox" else r
+                         for r in self.rows]
+        return super().answer(method, params, session_id)
+
+
+def _box(text, i, checked=False, required=False):
+    return {**_row(text, role="checkbox", i=i), "checked": checked, "required": required}
+
+
+ROW_AGB = "Ich habe die AGB und die Widerrufsbelehrung gelesen und akzeptiere sie."  # a label-less box's row text
+
+
+@pytest.mark.parametrize("caption, required", [
+    (AGB, True),  # its wrapping label, required
+    (ROW_AGB, False),  # the live review's box: no label, no required mark, its row's text
+    ("I agree to the Terms and Conditions", True),
+])
+def test_on_an_approved_buy_the_terms_box_is_ticked_then_buy_is_pressed_once(caption, required):
+    sup, refs, _controls = _on_review((caption, False, required), sup=TickSup())
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [caption[:60]], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)] and surface.presses_in_lock(sup) == 2
+
+
+def test_only_the_terms_box_is_ticked_never_a_newsletter_or_a_combined_box():
+    sup = TickSup()
+    rows = _review((AGB, False, True)) + [_box("Newsletter abonnieren", 4), _box("AGB und Newsletter", 5),
+                                         _box("Angebote unserer Partner per E-Mail", 6)]
+    sup, refs, _controls = _on_review(None, sup=sup, rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)]
+    assert [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [True, False, False, False]
+
+
+def test_a_required_box_that_also_names_a_newsletter_refuses_before_anything_is_ticked():
+    combined = "Ich akzeptiere die AGB und abonniere den Newsletter."
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, False, True)) + [_box(combined, 4,
+                                                                                                    required=True)])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and [b["text"] for b in out["required_unchecked"]] == [
+        combined], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_a_tick_that_does_not_stick_refuses_buy():
+    sup = TickSup()
+    sup.sticks = False
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}] and "ticked_terms" not in out
+    assert sup.pressed == [("arr", BOX)]  # the tick went out; Buy never did
+
+
+def test_a_tick_that_fails_after_its_click_went_out_says_so_and_buy_is_not_pressed():
+    """Not "a press may have landed": only the tick may have; Pay was not pressed."""
+    sup = TickSup()
+    base = sup.answer
+
+    def answer(method, params, session_id=None):
+        if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+            raise RuntimeError("CDP error: target closed")
+        return base(method, params, session_id)
+
+    sup.answer = answer
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
+    assert "may be ticked or not" in out["error"] and out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}]
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1
+
+
+def test_two_unticked_terms_boxes_tick_none_and_buy_is_not_pressed():
+    """The card names the shop's terms box and no other: with two, which one is the owner's call."""
+    other = "I agree to the Terms and Conditions"
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, False, True)) + [_box(other, 4)])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "more than one box" in out["error"], out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}, {"ref": refs[4], "text": other}]
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+BANK = (("TOP", "L0", "https://bank.test/3ds/challenge", "https://bank.test", ""),)
+
+
+def test_on_a_page_off_the_merchants_site_no_box_is_ticked():
+    """A bank's 3-D Secure page (or any other site the tab moved to) showing a terms box: never ticked; a required one
+    refuses the press as any required box does."""
+    sup = TickSup()
+    sup.trees = [BANK]
+    sup, refs, _controls = _fill_only(sup=sup, box=(AGB, False, True))
+    out = surface.payment_click(sup, refs[BUY], owner_go=True)
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and "ticked_terms" not in out, out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_a_tick_the_click_path_refuses_answers_that_refusal_and_buy_is_not_pressed():
+    """The tick is an ordinary click of the listed box (every check of a press applies): its refusal is the answer,
+    naming the box; nothing was pressed."""
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review(None) + [{**_box(AGB, 4), "disabled": True}])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == "payment_control_disabled" and out["terms_not_ticked"] == [
+        {"ref": refs[4], "text": AGB}], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def _in_forms(rows, **forms):
+    """``rows`` with the form index each listed row (by ``i<index>``) sits in (the others in none)."""
+    return [{**r, "form": forms.get(f"i{r['i']}")} for r in rows]
+
+
+BUY_FORM = 0  # the checkout's own form; the footer's newsletter form is 1
+PRIVACY = "Ich akzeptiere die Datenschutzerklärung des Newsletters."
+
+
+@pytest.mark.parametrize("form, pressed", [
+    (1, True),  # another form: its required box does not stop Buy (browser validation is per form)
+    (BUY_FORM, False),  # Buy's own form
+    (None, False),  # no form (a script-validated checkout): still blocks, as before
+])
+def test_a_required_box_blocks_buy_only_when_it_is_in_buys_form_or_in_none(form, pressed):
+    rows = _in_forms(_review(None) + [_box(PRIVACY, 4, required=True)], **{f"i{BUY}": BUY_FORM, "i4": form})
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    if pressed:
+        assert out["success"] is True and out["pay_pressed"] is True and sup.pressed == [("arr", BUY)], out
+    else:
+        assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"] == [
+            {"ref": refs[4], "text": PRIVACY}], out
+        assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_a_terms_box_in_another_form_is_not_ticked_and_the_one_in_buys_form_is():
+    rows = _in_forms(_review((AGB, False, True)) + [_box("Ich akzeptiere die AGB.", 4)],
+                     **{f"i{BUY}": BUY_FORM, f"i{BOX}": BUY_FORM, "i4": 1})
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)], out
+
+
+def test_a_box_the_tick_makes_required_refuses_buy_and_says_the_terms_box_was_ticked():
+    """The AGB box's change handler marks a waiver box required: read back after the tick, it refuses Buy."""
+    waiver = "Ich stimme zu, dass mein Widerrufsrecht erlischt."
+
+    class Late(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = [{**r, "required": True} if r["i"] == 4 else r for r in self.rows]
+            return out
+
+    sup, refs, _controls = _on_review(None, sup=Late(), rows=_review((AGB, False, True)) + [_box(waiver, 4)])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["ticked_terms"] == [AGB], out
+    assert out["required_unchecked"] == [{"ref": refs[4], "text": waiver}], out
+    assert "ticked the shop's terms checkbox" in out["error"] and "Pay was not pressed" in out["error"]
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: Buy never went out
+
+
+def test_after_the_tick_buys_form_is_read_again_when_the_handler_shifts_the_forms():
+    """The tick's handler inserts a form before the checkout (every index moves up by one) and marks a waiver box of
+    Buy's form required: the read-back finds Buy's form again by Buy, so the waiver box refuses Buy."""
+    waiver = "Ich stimme zu, dass mein Widerrufsrecht erlischt."
+
+    class Shift(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = [{**r, "form": None if r.get("form") is None else r["form"] + 1,
+                              "required": r.get("required") or r["i"] == 4} for r in self.rows]
+            return out
+
+    rows = _in_forms(_review((AGB, False, True)) + [_box(waiver, 4)],
+                     **{f"i{BUY}": BUY_FORM, f"i{BOX}": BUY_FORM, "i4": BUY_FORM})
+    sup, refs, _controls = _on_review(None, sup=Shift(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["ticked_terms"] == [AGB], out
+    assert out["required_unchecked"] == [{"ref": refs[4], "text": waiver}], out
+    assert sup.pressed == [("arr", BOX)]
+
+
+def test_a_buy_that_is_no_longer_listed_ticks_nothing():
+    sup, refs, _controls = _on_review((AGB, False, True), sup=TickSup())
+    sup.rows = [r for r in sup.rows if r["i"] != BUY]  # the page changed after the listing
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is False and "ticked_terms" not in out and "terms_not_ticked" not in out, out
+    assert sup.pressed == [] and [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [False]
+
+
+def test_a_buy_refused_before_its_dispatch_after_the_tick_is_no_uncertain_press_and_names_the_tick():
+    sup = TickSup()
+    sup.buy_blocked = True
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == surface.UNAVAILABLE and out["ticked_terms"] == [AGB], out
+    assert "Pay was not pressed" in out["error"] and "ticked" in out["error"]
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1
+    sup.buy_blocked = False  # nothing of Buy was booked: its ref is still good, and the box stays ticked
+    again = surface.payment_click(sup, refs[BUY])
+    assert again["success"] is True and again["pay_pressed"] is True and "ticked_terms" not in again, again
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def _fill_only(sup, **kwargs):
+    """The review of a lock whose card-fill approval was a fill-only card (no total bound; the card named the tick)."""
+    sup, refs, controls = _on_review(sup=sup, approved=False, **kwargs)
+    surface.record_fill_only(sup)
+    return sup, refs, controls
+
+
+def test_with_the_owners_go_after_a_fill_only_card_the_terms_box_is_ticked_then_buy_is_pressed_once():
+    """The incident's own path: the card page showed no total, the owner tapped a fill-only card (which names the
+    tick) and gave the Buy go in chat."""
+    sup, refs, _controls = _fill_only(sup=TickSup(), box=(AGB, False, True))
+    out = surface.payment_click(sup, refs[BUY], owner_go=True)
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def test_a_fill_only_card_without_the_owners_go_ticks_nothing():
+    sup, refs, _controls = _fill_only(sup=TickSup(), box=(AGB, False, True))
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == "payment_go_required" and "ticked_terms" not in out, out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_a_label_whose_centre_is_a_link_is_clicked_at_another_point():
+    sup = TickSup()
+    sup.aim = {"x": 123.5, "y": 44.0, "left": 0, "top": 0}
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.points[0] == (123.5, 44.0) and sup.points[1] == (20.0, 20.0)  # the box off the link; Buy at its centre
+
+
+def test_a_box_with_no_point_clear_of_a_link_is_never_clicked_and_buy_is_not_pressed():
+    sup = TickSup()
+    sup.aim = None
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}]
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_a_box_in_a_card_frame_is_never_ticked():
+    """The card frame lists a terms box of its own: its state never leaves the frame, so it is never ticked; the
+    merchant review's own terms box is."""
+    sup = TickSup()
+    sup.frame_rows = [_box("Ich akzeptiere die AGB.", 0, required=True)]
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+# The terms box is a caption of the shop's legal documents and reading or accepting them, nothing else (D-2371 a).
+# The False captions are the ones both full reviews of 2026-12-17 read as terms: a consent, an upsell, a subscription,
+# a waiver or a payment provider beside the AGB. None of them may be ticked.
+@pytest.mark.parametrize("caption, terms", [
+    ("Ich akzeptiere die AGB", True), ("Ich akzeptiere die AGB.", True), ("Die AGBs habe ich gelesen", True),
+    ("Ich habe die AGB gelesen und akzeptiere sie.", True), (AGB, True), (ROW_AGB, True),
+    ("Ich habe die Allgemeinen Geschäftsbedingungen gelesen", True), ("Geschäftsbedingungen akzeptieren", True),
+    ("Ich habe die Allgemeinen Geschäftsbedingungen und die Widerrufsbelehrung gelesen und akzeptiere sie.", True),
+    ("Ich habe die Datenschutzbestimmungen, die Widerrufsbelehrung, die Hinweise zu Gewährleistungsrechten und die "
+     "Allgemeinen Geschäftsbedingungen gelesen und akzeptiere diese", True),
+    ("Mit den AGB bin ich einverstanden", True), ("Ich stimme den AGB zu", True),
+    ("Ich stimme den AGB und der Datenschutzerklärung zu", True),
+    ("Ich habe die Datenschutzerklärung und die AGB zur Kenntnis genommen", True),
+    ("I agree to the Terms and Conditions", True), ("I agree to the Terms & Conditions", True),
+    ("I have read and accept the Terms and Conditions", True), ("I accept the terms of sale", True),
+    ("I accept the Terms of Service", True), ("I accept the conditions of sale", True),
+    ("I agree to the Terms of Service and the Privacy Policy", True),
+    # no terms document named
+    ("Widerrufsbelehrung zur Kenntnis genommen", False), ("Datenschutzerklärung gelesen", False),
+    ("I accept the terms", False), ("Als Geschenk verpacken", False), ("", False),
+    # newsletter, offers, partners, data sharing, an account beside the terms
+    ("Newsletter abonnieren", False), ("AGB und Newsletter", False),
+    ("AGB akzeptieren und Werbung per E-Mail erhalten", False), ("AGB und Angebote per E-Mail", False), ("Terms and marketing e-mails", False),
+    ("I accept the terms and want special offers", False), ("AGB akzeptieren, Daten an Dritte weitergeben", False),
+    ("Terms; share my data with partners", False), ("AGB akzeptieren und Kundenkonto anlegen", False),
+    ("Accept the terms and create an account", False),
+    # consent, contact and reviews
+    ("Ich willige ein, dass meine E-Mail-Adresse an DHL zur Ankündigung der Zustellung übermittelt wird. Die "
+     "Einwilligung kann ich jederzeit widerrufen.", False),
+    ("Ja, ich möchte eine Bewertungserinnerung von Trusted Shops per E-Mail erhalten. Meine Einwilligung kann ich "
+     "jederzeit widerrufen.", False),
+    ("Ich möchte über Produktneuheiten per E-Mail informiert werden (jederzeit widerrufbar)", False),
+    ("Produktempfehlungen per E-Mail (Widerruf jederzeit möglich)", False),
+    ("Send me SMS updates about my order. Terms apply.", False), ("Text me shipping updates. See terms.", False),
+    ("Save my information for a faster checkout with Shop Pay. Shop Pay terms apply. Remember me.", False),
+    ("Join our loyalty programme and accept its terms and conditions.", False),
+    ("Ich akzeptiere die AGB und Gutscheine per Post (jederzeit widerrufbar).", False),
+    ("Ich habe die AGB gelesen und willige in die Kontaktaufnahme per WhatsApp ein.", False),
+    ("Ich akzeptiere die AGB und willige ein, dass Sie mich zu Zufriedenheitsumfragen kontaktieren.", False),
+    ("Ich akzeptiere die AGB und bin einverstanden, dass meine Adresse an den Paketdienst weitergeleitet wird.", False),
+    ("Ich akzeptiere die AGB sowie die Nutzung meiner Daten für personalisierte Empfehlungen.", False),
+    ("I agree to the Terms & Conditions and to receive news and promotions", False),
+    ("I agree to the Terms and Conditions and to receive promotional texts", False),
+    ("Ich akzeptiere die AGB und möchte Gutscheine und den Katalog per Post erhalten.", False),
+    # a waiver of the withdrawal right
+    ("Ich stimme ausdrücklich zu, dass mit der Ausführung des Vertrags vor Ablauf der Widerrufsfrist begonnen wird, "
+     "und weiß, dass ich mein Widerrufsrecht damit verliere.", False),
+    ("Ich akzeptiere die AGB und weiß, dass mein Widerrufsrecht mit dem Download erlischt.", False),
+    ("Ich akzeptiere die AGB und bestätige meine Kenntnis vom Verlust des Widerrufsrechts.", False),
+    ("Ich akzeptiere die AGB; mein Widerrufsrecht entfällt.", False),
+    ("I accept the Terms and Conditions; my right of withdrawal expires once the download starts.", False),
+    # an upsell, a subscription, a membership, an insurance, a payment provider
+    ("Start my free 30-day trial of Plus. I agree to the Plus Terms and Conditions; it renews at 9.99/month.", False),
+    ("Yes, add the 2-year protection plan. I agree to the Terms and Conditions of the plan.", False),
+    ("I accept the Terms and Conditions and agree to the automatic renewal of my subscription.", False),
+    ("Ja, ich möchte Mitglied im Club werden und akzeptiere die AGB der Mitgliedschaft.", False),
+    ("Yes, insure my parcel. I accept the Terms and Conditions of the insurance.", False),
+    ("Ich stimme den AGB zu und möchte zusätzlich die Versandversicherung für 2,99 EUR", False),
+    ("Ich akzeptiere die AGB und bestelle das Abo", False),
+    ("I accept the Terms of Service and authorise recurring charges", False),
+    ("Ich akzeptiere die AGB von Klarna Ratenkauf", False),
+    ("Ich akzeptiere die AGB des Zahlungsdienstes.", False),
+    # a number in the caption
+    ("Ich akzeptiere die AGB 2", False),
+    # common acceptance wordings (r5 middle review): an unmarked box that does not match is left unticked
+    ("Ich habe die AGB gelesen und akzeptiert.", True),
+    ("Ich habe die AGB gelesen und bin mit ihnen einverstanden.", True),
+    ("Ich erkläre mich mit den AGB einverstanden.", True),
+    ("Ich bestätige, dass ich die AGB gelesen habe.", True),
+    ("I have read and accepted the general terms and conditions", True),
+    ("I agree with the terms and conditions", True),
+    # "service" and "sale" count only inside "terms of service" / "conditions of sale"
+    ("I accept the Terms and Conditions of the service", False),
+    ("I agree to the Terms and Conditions and to the service", False),
+    ("I agree to the Terms of Service and to the sale", False),
+    ("Ich bestätige, dass Sie mich zu den AGB kontaktieren dürfen.", False),
+    # shop-template wordings (final review): words that only point at the shop or join phrases
+    ("I have read and agree to the website terms and conditions", True),
+    ("Ich habe die AGB Ihres Shops gelesen und bin mit deren Geltung einverstanden.", True),
+    ("Ich habe die Datenschutzerklärung sowie die AGB gelesen und akzeptiere diese.", True),
+    ("Ich habe die AGB und die Widerrufsbestimmungen gelesen.", True),
+    ("I have read and agree to our terms and conditions", True),
+    ("I agree to the website terms and conditions and to receive our newsletter", False),
+    ("Ich akzeptiere die AGB und möchte unseren Newsletter", False),
+    # "cancellation" and "withdrawal" only as the policy's or the right's name (final3, Codex): as nouns of their own
+    # they are waivers
+    ("I agree to the Terms and Conditions and the cancellation of my right of withdrawal", False),
+    ("I agree to the Terms and Conditions and the withdrawal of my rights", False),
+    ("I accept the Terms and Conditions; my withdrawal period ends with the download", False),
+    ("I agree to the Terms and Conditions and the Cancellation Policy", True),
+    ("I accept the Terms and Conditions and the withdrawal policy", True),
+    ("I agree to the Terms and Conditions and have read my rights of withdrawal", True),
+])
+def test_which_captions_are_the_shops_terms_box(caption, terms):
+    assert boxes.terms_box(caption) is terms
+
+
+# The shop systems' own default checkbox captions (each row: the system's source or translation file, read 2026-12-17;
+# the label's link texts filled in as the shop shows them). All of them are the shop's own terms (privacy and withdrawal
+# acknowledgements included): Hermes ticks them after the owner's card.
+SHOP_DEFAULTS = [
+    # WooCommerce, woocommerce/woocommerce trunk bf8c3df1654b: plugins/woocommerce/includes/wc-template-functions.php
+    # (wc_get_terms_and_conditions_checkbox_text, [terms] = "terms and conditions"); de: translate.wordpress.org
+    # wp-plugins/woocommerce/stable/de (PO of 2026-12-15): "I have read and agree to the website %s", "terms and conditions"
+    "I have read and agree to the website terms and conditions",
+    "Ich habe die Allgemeine Geschäftsbedingungen gelesen und stimme ihnen zu.",
+    # WooCommerce Blocks, same commit: plugins/woocommerce/client/blocks/assets/js/blocks/checkout/inner-blocks/
+    # checkout-terms-block/constants.js (termsCheckboxDefaultText); de: the same PO file
+    "You must accept our Terms and Conditions and Privacy Policy to continue with your purchase.",
+    "Du musst unseren Allgemeine Geschäftsbedingungen und unserer Datenschutzerklärung zustimmen, um mit dem Einkauf "
+    "fortzufahren.",
+    # Shopware 6, shopware/shopware trunk 16cd342caeeb: src/Storefront/Resources/snippet/storefront.{de,en}.json
+    # (checkout.confirmTermsText)
+    "Ich habe die AGB gelesen und bin mit ihnen einverstanden.",
+    "I have read and accepted the general terms and conditions.",
+    # Shopware 5, shopware5/shopware 5.7 63ff03085ce8: snippets/frontend/checkout/confirm.ini (ConfirmTerms)
+    "Ich habe die AGB Ihres Shops gelesen und bin mit deren Geltung einverstanden.",
+    "I have read and accepted the General terms and conditions of your shop.",
+    # PrestaShop 1.7 / 8, PrestaShop/PrestaShop develop 5c8ce1fbe184: classes/checkout/ConditionsToApproveFinder.php:33
+    # ("[terms of service]" is the link); de: i18n.prestashop.com translations/1.7.8.0/de-DE (ShopThemeCheckout.de-DE.xlf;
+    # 8.1.0 the same)
+    "I agree to the terms of service and will adhere to them unconditionally.",
+    "Ich habe die Allgemeinen Geschäftsbedingungen gelesen und stimme ihnen uneingeschränkt zu.",
+    # OXID eShop, OXID-eSales/oxideshop_ce b-7.1.x eb8d76a8a135: source/Setup/Sql/initial_data.sql (CMS snippet
+    # oxrighttocancellegend, in the checkbox label of OXID-eSales/wave-theme b-7.0.x 2fe2b87cea3b: tpl/page/checkout/inc/agb.tpl)
+    "Ich habe die AGB gelesen und erkläre mich mit ihnen einverstanden. Ich wurde über mein Widerrufsrecht informiert.",
+    "I agree to the Terms and Conditions. I have been informed about my Right of Withdrawal.",
+    # plentyShop, plentymarkets/plugin-ceres stable 01c70d011a8f: resources/views/Checkout/Components/AcceptGtcCheck.twig
+    # (the input's aria-label, then its label, "*" for required; "&shy;" soft hyphens) with resources/lang/{de,en}/
+    # Template.properties (checkoutGtcAgree, checkoutChooseOur, checkoutGtc, checkoutCancellationRight, checkoutPrivacyPolicy)
+    "Checkbox zur Bestätigung der Annahme der Geschäftsbedingungen, des Widerrufsrechts und der Datenschutzbestimmungen. "
+    "Es gelten unsere AGB. Bitte nehmen Sie unser Widerrufs\u00adrecht und unsere Daten\u00adschutz\u00aderklärung zur "
+    "Kenntnis. *",
+    "Checkbox to acknowledge acceptance of terms, conditions, cancellation rights, and privacy policy. Our Terms and "
+    "conditions, Cancellation rights and Privacy policy apply. *",
+    # Germanized for WooCommerce, vendidero/woocommerce-germanized master 3e5b2ae35d42:
+    # includes/class-wc-gzd-legal-checkbox-manager.php:213; de: translate.wordpress.org wp-plugins/woocommerce-germanized/
+    # stable/de (PO of 2026-12-15), which also holds the older three-document default
+    "With your order, you agree to have read and understood our Terms and Conditions and Cancellation Policy.",
+    "Mit deiner Bestellung erklärst du dich mit unseren Allgemeinen Geschäftsbedingungen und Widerrufsbestimmungen "
+    "einverstanden.",
+    "Mit deiner Bestellung erklärst du dich mit unseren Allgemeinen Geschäftsbedingungen, Widerrufsbestimmungen und "
+    "Datenschutzbestimmungen einverstanden.",
+]
+# Sources read that ship no terms checkbox text to pin: Magento 2 (magento/magento2 2.4-develop 8313beb85027,
+# Magento_CheckoutAgreements: the label is the merchant's own "Checkbox Text"), JTL-Shop 5 (jtl-software/jtl-shop/core
+# master ff1a06808c79: templates/NOVA/checkout/step5_confirmation.tpl shows a notice paragraph and shop-defined
+# checkboxes), Shopify (Shopify/dawn ff017e5e8e62: none). Not public, so no row: Gambio, German Market.
+
+
+@pytest.mark.parametrize("caption", SHOP_DEFAULTS)
+def test_the_default_terms_checkbox_of_each_major_shop_system_is_the_shops_terms_box(caption):
+    assert boxes.terms_box(caption) is True
+
+
+# Real defaults of the same systems that are NOT the shop's terms: a waiver of the withdrawal right, a shortened
+# warranty, a consent, a provider's mandate (beside the same sources as above; Germanized: the same PO file and manager).
+SHOP_DEFAULT_CONSENTS = [
+    "Ja, ich möchte sofort Zugang zu dem digitalen Inhalt und weiß, dass mein Widerrufsrecht mit dem Zugang erlischt.",
+    "I want immediate access to the digital content and I acknowledge that thereby I waive my right to cancel once the "
+    "service has begun.",
+    "I agree to the starting of the service and I acknowledge that I waive my right to cancel once the service has been "
+    "fully performed.",
+    "Ich verzichte auf mein Widerrufsrecht für Artikel, die mit der ausgewählten Eigenschaft verknüpft sind.",  # ceres
+    "For digital products: I strongly agree that the execution of the agreement starts before the revocation period has "
+    "expired. I am aware that my right of withdrawal ceases with the beginning of the agreement.",
+    "For used goods: I have taken note that my warranty period is shortened to 12 months.",
+    "Ja, ich möchte ein Kundenkonto eröffnen und akzeptiere die Datenschutzerklärung.",
+    "Ich bin damit einverstanden, dass meine E-Mail-Adresse bzw. meine Telefonnummer an den Paketdienstleister "
+    "weitergegeben wird.",
+    "Hiermit erteile ich das SEPA Lastschriftmandat.",
+]
+
+
+@pytest.mark.parametrize("caption", SHOP_DEFAULT_CONSENTS)
+def test_the_default_consent_and_waiver_checkboxes_of_the_same_systems_are_no_terms_box(caption):
+    assert boxes.terms_box(caption) is False
+
+
+# Every word beyond the legal documents that the table above needed, with a consent caption that uses it and still
+# reads False (each has the terms phrase, so only the consent words keep it from reading as the shop's terms).
+NEW_WORD_CONSENT = {
+    "you": "You must accept our Terms and Conditions and want special offers",
+    "your": "I accept the Terms and Conditions and your newsletter",
+    "must": "You must accept our Terms and Conditions and receive the newsletter",
+    "continue": "I accept the Terms and Conditions and continue my subscription",
+    "purchase": "I accept the Terms and Conditions and purchase the extended warranty",
+    "order": "I accept the Terms and Conditions and order the insurance",
+    "understood": "I have understood the Terms and Conditions and consent to promotional emails",
+    "acceptance": "Acceptance of the Terms and Conditions and of data sharing with partners",
+    "rights": "I accept the Terms and Conditions and give up my rights",
+    "apply": "I accept the Terms and Conditions and Plus membership terms apply",
+    "checkbox": "Checkbox to accept the Terms and Conditions and the newsletter",
+    "du": "Du akzeptierst die AGB und willst den Newsletter",
+    "deiner": "Ich akzeptiere die AGB und die Weitergabe deiner Daten an Partner",
+    "dich": "Ich akzeptiere die AGB und ihr dürft dich per E-Mail bewerben",
+    "musst": "Du musst die AGB akzeptieren und den Newsletter abonnieren",
+    "zustimmen": "AGB zustimmen und Datenweitergabe zustimmen",
+    "um": "Ich akzeptiere die AGB, um Werbung zu erhalten",
+    "dem": "Ich akzeptiere die AGB und stimme dem Newsletter zu",
+    "einkauf": "Ich akzeptiere die AGB und buche den Einkauf per Abo",
+    "fortzufahren": "Ich akzeptiere die AGB und die Datenweitergabe, um fortzufahren",
+    "bestellung": "Ich akzeptiere die AGB und die Bestellung der Garantieverlängerung",
+    "erklärst": "Du erklärst dich mit den AGB und mit Werbung per Post einverstanden",
+    "uneingeschränkt": "Ich akzeptiere die AGB und verzichte uneingeschränkt auf mein Widerrufsrecht",
+    "bestätigung": "Bestätigung der AGB und Anmeldung zum Newsletter",
+    "annahme": "Annahme der AGB und der Kundenclub-Mitgliedschaft",
+    "bitte": "Bitte AGB akzeptieren und Newsletter abonnieren",
+    "nehmen": "Wir nehmen die AGB und die Weitergabe der Adresse an Dritte an",
+    "unser": "Ich akzeptiere die AGB und unser Newsletter-Abo",
+    "des": "Ich akzeptiere die AGB und des Weiteren das Abo",
+    "es": "Es gelten die AGB, ich abonniere den Newsletter",
+    "gelten": "Es gelten die AGB und ich willige in Telefonwerbung ein",
+    "will": "I accept the Terms and Conditions and will subscribe to the newsletter",
+    "adhere": "I adhere to the Terms and Conditions and share my data with partners",
+    "them": "I accept the Terms and Conditions and agree that partners may contact them",
+    "unconditionally": "I accept the Terms and Conditions and authorise recurring charges unconditionally",
+    "been": "I accept the Terms and Conditions and have been enrolled in the loyalty club",
+    "informed": "I accept the Terms and Conditions and want to be informed about offers",
+    "about": "I accept the Terms and Conditions and want news about offers",
+    "my": "I accept the Terms and Conditions and share my email with partners",
+    "right": "I accept the Terms and Conditions and waive my right of withdrawal",
+    "wurde": "Ich akzeptiere die AGB und wurde für den Newsletter angemeldet",
+    "über": "Ich akzeptiere die AGB und möchte über Angebote berichtet bekommen",
+    "mein": "Ich akzeptiere die AGB und mein Widerrufsrecht erlischt mit dem Download",
+    "widerrufsrecht": "Ich akzeptiere die AGB und verzichte auf mein Widerrufsrecht",
+    "widerrufsrechts": "Ich akzeptiere die AGB und stimme dem Verlust des Widerrufsrechts zu",
+    "informiert": "Ich akzeptiere die AGB und möchte per E-Mail informiert werden",
+}
+
+
+@pytest.mark.parametrize("word, caption", sorted(NEW_WORD_CONSENT.items()))
+def test_each_neutral_word_added_for_the_shop_defaults_still_leaves_a_consent_caption_no_terms_box(word, caption):
+    assert word in boxes._TERMS_WORDS and word in caption.lower().replace(",", " ").replace(";", " ").split()
+    assert boxes._TERMS.search(caption) and boxes.terms_box(caption) is False
+
+
+_HARNESS = r"""
+const EDIT_FIELD = {};
+const node = (innerText, parentElement = null, holdsEdit = false) => ({innerText, parentElement,
+  matches: () => false, querySelector: () => (holdsEdit ? EDIT_FIELD : null)});
+const byName = {legal: node('I agree to the Terms and Conditions'), promo: node('and to receive promotional emails')};
+const document = {forms: [], getElementById: id => byName[id] ?? null};
+const E = o => Object.assign({tagName: 'INPUT', type: 'checkbox', checked: false, required: false, disabled: false,
+  value: 'on', innerText: '', title: '', attrs: {}, labels: [], closest: () => null, getRootNode: () => document,
+  parentElement: null, getAttribute(n) { return this.attrs[n] ?? null; }}, o);
+const row = node('Ich habe die AGB und die Widerrufsbelehrung gelesen.', node('Bestellung ' + 'x'.repeat(400)));
+const hidden = E({required: true});
+const forLabel = Object.assign(node('Ich akzeptiere die AGB.'), {tagName: 'LABEL', control: hidden});
+hidden.labels = [forLabel];
+const long = 'y'.repeat(301);
+const els = [
+  E({parentElement: node('', row)}),  // no label: its wrapper is empty, the row above holds the sentence
+  E({parentElement: node(long, node(long + ' z'))}),  // the nearest text is too long, and so is every one above
+  E({parentElement: node('Gutschein SECRET-CODE', null, true)}),  // the row holds an editable field: none
+  E({parentElement: node('', node('', node('', node('four levels up'))))}),  // more than 3 levels up: none
+  forLabel,  // a hidden box listed by its label: the label's text, the input's state
+  E({attrs: {'aria-labelledby': 'legal promo'}}),  // two naming fragments: both are the caption
+  E({attrs: {'aria-label': 'AGB akzeptieren'}, labels: [node('AGB akzeptieren und Newsletter erhalten')]}),  // both
+  E({attrs: {'aria-label': 'AGB akzeptieren'}, labels: [node('AGB akzeptieren')], closest: () => node('AGB akzeptieren')}),
+];
+process.stdout.write(JSON.stringify((DESCRIBE).call(els)));
+"""
+
+
+def test_a_label_less_box_reads_its_rows_text_and_a_hidden_box_reads_through_its_label():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for the synthetic describer")
+    run = subprocess.run([node], input=_HARNESS.replace("DESCRIBE", surface._DESCRIBE), text=True, capture_output=True,
+                         timeout=10, check=False)
+    assert run.returncode == 0, run.stderr
+    rows = json.loads(run.stdout)
+    assert [(r["role"], r["text"], r["checked"], r["required"]) for r in rows] == [
+        ("checkbox", "Ich habe die AGB und die Widerrufsbelehrung gelesen.", False, False),
+        ("checkbox", "", False, False), ("checkbox", "", False, False), ("checkbox", "", False, False),
+        ("checkbox", "Ich akzeptiere die AGB.", False, True),
+        ("checkbox", "I agree to the Terms and Conditions and to receive promotional emails", False, False),
+        ("checkbox", "AGB akzeptieren AGB akzeptieren und Newsletter erhalten", False, False),
+        ("checkbox", "AGB akzeptieren", False, False)]  # the same text from three sources: once
+    assert "SECRET-CODE" not in run.stdout
