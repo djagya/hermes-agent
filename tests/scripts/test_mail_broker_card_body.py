@@ -285,7 +285,7 @@ def test_a_line_break_or_a_format_character_never_joins_two_numbers(html):
 
 def test_a_bare_carriage_return_in_html_text_never_joins_two_numbers():
     msg = _mail()
-    msg.set_content('<div style="white-space:pre-line">Total 1\r500 EUR</div>'.encode(), maintype="text",
+    msg.set_content(b'<div style="white-space:pre-line">Total 1\r500 EUR</div>', maintype="text",
                     subtype="html", cte="base64")
     assert not any(re.search("1[ \t\u00a0]*500", line) for line in _body(_card(msg))), _body(_card(msg))
 
