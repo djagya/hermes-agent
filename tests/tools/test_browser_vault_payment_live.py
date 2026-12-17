@@ -1341,11 +1341,50 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
     assert sup.evaluate_runtime("!!window.submitted")["result"] is False
 
 
+class ControlRecord:
+    """Browser control's lock record, answered the way live control does (control-v1 ``Hermes.paymentSurfaceOwner``
+    and ``Hermes.notePayment``) on the real supervisor's socket: bare Chromium refuses those methods. The slot is
+    unlocked (so ``browser_payment_orphan.meet`` goes on); a note is acknowledged and kept in ``notes`` (the "no
+    acknowledgement, no press" rule: a press is noted here before it goes out). ``refuse``: an older control, which
+    answers every Hermes.* method with an error. Everything else goes to Chromium."""
+
+    UNLOCKED = {"locked": False, "native_connected": False, "claimed_at": 0, "own": False, "presses": 0, "known": True,
+                "ordered": False, "settled": False, "human_had": False, "asks": False, "closes": 0, "ended": []}
+
+    def __init__(self, sup, refuse=False):
+        self.refuse, self.methods, self.notes, self._cdp = refuse, [], [], sup._cdp
+
+    async def __call__(self, method, params=None, **kwargs):
+        if not method.startswith("Hermes."):
+            return await self._cdp(method, params, **kwargs)
+        self.methods.append(method)
+        if self.refuse or method not in ("Hermes.paymentSurfaceOwner", "Hermes.notePayment"):
+            raise RuntimeError("CDP error on id=0: {'message': 'cdp_method_blocked'}")
+        if method == "Hermes.paymentSurfaceOwner":
+            return {"result": dict(self.UNLOCKED)}
+        self.notes.append(params["kind"])
+        return {"result": {"noted": params["kind"], "claimed_at": params["claimed_at"]}}
+
+
+def managed_seams(sup, monkeypatch, refuse=False):
+    """The managed-mode seams (lease route, capture guard, A9 claim) faked around a real Chromium page, and control's
+    lock record on ``sup``'s socket (:class:`ControlRecord`, returned)."""
+    control = ControlRecord(sup, refuse)
+    monkeypatch.setattr(sup, "_cdp", control)
+    monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
+    monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
+    monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
+    monkeypatch.setattr("tools.browser_use_cli.vault_route", lambda task_id: {"lease": "live", "token": "t"})
+    monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
+    monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: None)
+    return control
+
+
 def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True, page="/kps-merchant",
               frames="/WalletInput.jsp", approve=("psp",)):
-    """The managed-mode seams (lease route, capture guard, A9 claim) faked around a real Chromium page; the
-    unreviewed-destination switch on. Returns (first result, second result, consent kwargs, frame state by the last
-    query value of each frame whose URL holds ``frames``). ``approve``: the origins (by role) the owner approves."""
+    """:func:`managed_seams` around a real Chromium page; the unreviewed-destination switch on. Returns (first
+    result, second result, consent kwargs, frame state by the last query value of each frame whose URL holds
+    ``frames``, the supervisor, control's record). ``approve``: the origins (by role) the owner approves."""
     from agent.vault_store import VaultStore
     from tools.browser_supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
@@ -1355,12 +1394,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
     card = store.add_item("payment", "Synthetic card", {**CARD, "cardholder_name": "Ada Lovelace"},
                           origin=origins["merchant"])
     monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
-    monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
-    monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
-    monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
-    monkeypatch.setattr("tools.browser_use_cli.vault_route", lambda task_id: {"lease": "live", "token": "t"})
-    monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
-    monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: None)
+    control = managed_seams(sup, monkeypatch)
     monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", False))
     monkeypatch.setattr("tools.browser_vault_payment.payment_fill_auto_enabled", lambda: auto)
     asked = []
@@ -1392,14 +1426,14 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
             assert "value" in reply["result"]["result"], (t["url"], reply["result"].get("exceptionDetails", {}).get("text"),
                                                           reply["result"]["result"].get("description", "")[:200])
             state[t["url"].rsplit("=", 1)[-1]] = reply["result"]["result"]["value"]
-    return json.loads(first), second, asked, state, sup
+    return json.loads(first), second, asked, state, sup, control
 
 
 def test_kps_like_unreviewed_form_fills_once_after_owner_approval(payment_browser, tmp_path, monkeypatch, caplog):
     """v1 §9 test 7 with the v2 cart: the first call names the unreviewed origin and reads nothing; the second shows
     one owner card and fills only the visible form, each select once, without submit; hidden, clipped and covered
     copies stay empty."""
-    first, raw, asked, state, sup = _kps_fill(payment_browser, tmp_path, monkeypatch)
+    first, raw, asked, state, sup, control = _kps_fill(payment_browser, tmp_path, monkeypatch)
     _sup, origins = payment_browser
     assert first["error_type"] == "payment_destination_approval_required", first
     assert first["approval_origins"] == [origins["psp"]] and first["needs"] == ["cart", "approve_origins"]
@@ -1408,6 +1442,8 @@ def test_kps_like_unreviewed_form_fills_once_after_owner_approval(payment_browse
     out = json.loads(raw)
     assert out["success"] and out["retention_verified"] is True and out["destination_reviewed"] is False, out
     assert out["page_match"] == "matched" and out["submitted"] is False
+    # control's record was read (meet's real path ran) and the fill pressed nothing, so noted nothing
+    assert set(control.methods) == {"Hermes.paymentSurfaceOwner"} and control.notes == []
     assert len(asked) == 1 and asked[0]["payment"]["unreviewed"] is True
     assert asked[0]["payment"]["page_match"]["state"] == "matched"
     values, seen = state["x"]
@@ -1443,7 +1479,7 @@ def test_kps_like_form_navigated_during_consent_writes_nothing(payment_browser, 
 
         wait_until(navigated, what="the approved iframe navigated")
 
-    _first, raw, _asked, state, _sup = _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=swap, auto=False)
+    _first, raw, _asked, state, _sup, _control = _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=swap, auto=False)
     out = json.loads(raw)
     assert out["error_type"] == "payment_page_changed", out
     assert all(v in ("", "01", "2026") for values, _seen in state.values() for v in values), state
@@ -1471,7 +1507,7 @@ def test_adyen_split_frames_fill_once_after_owner_approval(payment_browser, tmp_
     """dlz (12-05 OTTO/Adyen): the Adyen split card frames (each input escaping a zero-height static clip) and the
     pay-by-link page's own holder-name field are found by discovery and filled once each after the owner's approval;
     the transparent autofill traps stay empty; no submit."""
-    first, raw, asked, state, sup = _kps_fill(payment_browser, tmp_path, monkeypatch, page="/adyen-merchant",
+    first, raw, asked, state, sup, control = _kps_fill(payment_browser, tmp_path, monkeypatch, page="/adyen-merchant",
                                               frames="/adyen-field", approve=("merchant", "psp"))
     _sup, origins = payment_browser
     assert first["error_type"] == "payment_destination_approval_required", first
@@ -1890,12 +1926,7 @@ def test_fill_auto_unreviewed_form_re_rendered_during_the_approval(payment_brows
     from tools.browser_supervisor import _schedule
 
     sup, origins, card = _fa_setup(payment_browser, tmp_path, monkeypatch, auto=variant != "off", wait=10.0)
-    monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
-    monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
-    monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
-    monkeypatch.setattr("tools.browser_use_cli.vault_route", lambda task_id: {"lease": "live", "token": "t"})
-    monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
-    monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: None)
+    control = managed_seams(sup, monkeypatch)
     monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", False))
     navigate(sup, origins["merchant"] + "/fa-payrails")
 
@@ -1919,6 +1950,7 @@ def test_fill_auto_unreviewed_form_re_rendered_during_the_approval(payment_brows
                    approve_origins=[origins["psp"]])
     if variant == "slow":
         wait_until(lambda: sup.evaluate_runtime("window.rerendered===true")["result"] is True, what="the form came back")
+    assert set(control.methods) == {"Hermes.paymentSurfaceOwner"} and control.notes == []
     states, writes = _fa_frame(sup)
     print("RECEIPT fill-auto payrails", variant, json.dumps({k: out.get(k) for k in (
         "success", "error_type", "filled_fields", "fill_reinspect", "destination_reviewed")}, sort_keys=True))
@@ -1929,6 +1961,20 @@ def test_fill_auto_unreviewed_form_re_rendered_during_the_approval(payment_brows
     assert states == {"num": "held", "exp": "held", "c3": "held"}, states
     assert writes == {"num": 1, "exp": 1, "c3": 1} and "re-inspected after the approval" in caplog.text, writes
     assert out["fill_reinspect"] == {"count": 1, "repairs": 0}, out  # the one after the approval; none under the fill
+
+
+def test_an_older_control_that_refuses_the_record_fails_closed(payment_browser, tmp_path, monkeypatch, caplog):
+    """Browser control answers the record's method with an error (an older control): the fill is refused as
+    payment_lock_orphaned (the owner is asked, never "go on as before") and writes nothing."""
+    sup, origins, card = _fa_setup(payment_browser, tmp_path, monkeypatch)
+    control = managed_seams(sup, monkeypatch, refuse=True)
+    monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", False))
+    navigate(sup, origins["merchant"] + "/fa/retain")
+    out = _fa_fill(sup, origins, card, caplog)
+    assert out["success"] is False and out["error_type"] == "payment_lock_orphaned", out
+    assert "older browser control" in out["error"], out
+    assert set(_fa_top(sup)[0].values()) == {"empty"} and control.notes == []
+    assert set(control.methods) == {"Hermes.paymentSurfaceOwner"}  # refused there; nothing was closed or answered
 
 
 # What the armed fill does with each Datatrans-shaped re-render (the fixtures of the re-pin tests above): filled, with
