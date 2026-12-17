@@ -495,7 +495,10 @@ def test_payment_controls_mask_digit_runs_and_each_listing_issues_new_refs():
     assert [c["role"] for c in out["controls"]] == ["button", "link", "checkbox"]
     assert out["controls"][0]["text"] == "Pay with card •••• •••• •••• ••••"
     assert not any(re.search(r"\d{4}", c["text"]) for c in out["controls"])
-    assert all(set(c) == {"ref", "role", "text", "disabled"} for c in out["controls"])
+    assert all(set(c) == {"ref", "role", "text", "disabled"} for c in out["controls"][:2])
+    # a box in a card document: its checked / required state never leaves (_state_readable)
+    assert set(out["controls"][2]) == {"ref", "role", "text", "disabled", "checked", "required"}
+    assert out["controls"][2]["checked"] is None and out["controls"][2]["required"] is None
     again = surface.payment_controls(sup)["controls"]
     assert [c["text"] for c in again] == [c["text"] for c in out["controls"]]
     assert not {c["ref"] for c in again} & {c["ref"] for c in out["controls"]}
@@ -1252,6 +1255,53 @@ def test_lister_never_lists_inputs_selects_or_controls_holding_them():
         ("button", "Pay 4242 4242"), ("button", "Cancel"), ("checkbox", "Save card"), ("button", "Confirm")]
     # Python masks the digit runs before anything reaches the model.
     assert surface._mask(rows[0]["text"]) == "Pay •••• ••••"
+
+
+_BOX_HARNESS = r"""
+const label = (innerText, holdsEdit = false) => ({innerText, matches: () => false,
+  querySelector: () => (holdsEdit ? {} : null)});
+const ids = {gift: label('Als Geschenk verpacken')};
+const document = {getElementById: id => ids[id] || null};
+const E = o => Object.assign({tagName: 'INPUT', type: 'checkbox', checked: false, required: false, disabled: false,
+  value: 'on', innerText: '', title: '', attrs: {}, labels: [], closest: () => null, getRootNode: () => document,
+  getAttribute(n) { return this.attrs[n] ?? null; }}, o);
+const agb = label('Ich akzeptiere die  AGB und die Widerrufsbelehrung.');
+const els = [
+  E({required: true, labels: [agb], closest: () => agb}),  // wrapped in its label (links inside), required, unticked
+  E({labels: [label('Newsletter abonnieren')]}),  // a for= label, optional
+  E({checked: true, required: true, labels: [label('Datenschutz gelesen')]}),
+  E({tagName: 'DIV', type: undefined, attrs: {role: 'checkbox', 'aria-checked': 'true', 'aria-required': 'true',
+     'aria-labelledby': 'gift'}}),
+  E({attrs: {'aria-label': 'Karte speichern'}, labels: [label('other')]}),  // its own caption wins
+  E({labels: [label('Gutschein SECRET-CODE', true)]}),  // a label holding an editable field gives no caption
+  E({type: 'radio', checked: true, labels: [label('Standardversand')]}),
+  E({tagName: 'BUTTON', type: 'submit', innerText: 'JETZT KAUFEN'}),
+];
+process.stdout.write(JSON.stringify((DESCRIBE).call(els)));
+"""
+
+
+def test_a_box_without_its_own_caption_reads_its_label_and_reports_checked_and_required():
+    """checkout-consent (a review's terms box was listed with an empty caption and no state): a checkbox or radio
+    takes its associated label's text (el.labels, a wrapping label, aria-labelledby; never a label that holds an
+    editable field) and reports checked / required; a button carries neither."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for the synthetic describer")
+    harness = _BOX_HARNESS.replace("DESCRIBE", surface._DESCRIBE)
+    run = subprocess.run([node], input=harness, text=True, capture_output=True, timeout=10, check=False)
+    assert run.returncode == 0, run.stderr
+    rows = json.loads(run.stdout)
+    assert [(r["role"], r["text"], r.get("checked"), r.get("required")) for r in rows] == [
+        ("checkbox", "Ich akzeptiere die AGB und die Widerrufsbelehrung.", False, True),
+        ("checkbox", "Newsletter abonnieren", False, False),
+        ("checkbox", "Datenschutz gelesen", True, True),
+        ("checkbox", "Als Geschenk verpacken", True, True),
+        ("checkbox", "Karte speichern", False, False),
+        ("checkbox", "", False, False),
+        ("radio", "Standardversand", True, False),
+        ("button", "JETZT KAUFEN", None, None)]
+    assert "SECRET-CODE" not in run.stdout and set(rows[-1]) == {"i", "role", "text", "disabled"}
 
 
 def test_claims_are_serialized_and_a_refusal_never_clears_another_claims_hold():

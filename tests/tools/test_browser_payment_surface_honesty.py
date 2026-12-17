@@ -664,6 +664,38 @@ def test_page_controlled_metadata_never_leaves_a_lock_whose_documents_can_read_t
     assert "dialog" not in covered["error"] and not _detail_reads(sup), "the scripts never ran"
 
 
+BOX_ROWS = [{"i": 0, "role": "checkbox", "text": "AGB akzeptieren", "disabled": False, "checked": False, "required": True},
+            {"i": 1, "role": "button", "text": "Pay now", "disabled": False}]
+
+
+@pytest.mark.parametrize("inspected, tree", [
+    (_inspected, None),
+    (_hosted, (("PAGE", "LP", "https://psp.test/checkout", "https://psp.test", ""),
+               ("CARD", "L1", "https://psp.test/f", "https://psp.test", "PAGE"))),
+    (_hosted, (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
+               ("CARD", "L1", "https://shop.test/card", "https://shop.test", "PAGE"))),
+    (_hosted, None),  # a safe lock: only its card frame's boxes stay unread
+])
+def test_a_boxs_state_leaves_only_the_top_document_of_a_lock_no_page_of_which_can_read_the_card(inspected, tree):
+    """checkout-consent: checked / required are page-controlled bits like the effect counts above. They are read
+    only on the payment tab's top document of a lock whose documents cannot read the card (else null), and a Pay
+    press is refused for a required unticked box only where that state was read."""
+    sup = _list_top(EffectSup(BOX_ROWS))
+    if tree:
+        sup.tree = sup.listed = tree
+    _claimed_effect(sup, inspected())
+    safe = inspected is _hosted and tree is None
+    controls = surface.payment_controls(sup)["controls"]
+    states = [(c["checked"], c["required"]) for c in controls if c["role"] == "checkbox"]
+    assert states == ([(None, None), (False, True)] if safe else [(None, None)] * len(states)) and states, states
+    pays = [c["ref"] for c in controls if c["text"] == "Pay now"]
+    out = surface.payment_click(sup, pays[-1])
+    if safe:  # the top document's Pay: its own required box is unticked
+        assert out["error_type"] == surface.REQUIRED_UNCHECKED and not _mouse_presses(sup), out
+    else:
+        assert out["success"] is True and len(_mouse_presses(sup)) == 1, out
+
+
 def test_a_hosted_only_payment_returns_the_page_counts():
     sup = _claimed_effect(_list_top(PageSup()))
     effect = surface.payment_click(sup, _ref(sup, CONTINUE))["effect"]

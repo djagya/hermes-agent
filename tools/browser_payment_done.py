@@ -636,9 +636,9 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
         evidence, reason = await order_evidence(sup, sid, tree[0], checkout, pay, strong_only=bool(sender))
         if evidence is None:  # build F: no order evidence on this document yet: look again
             info = {**seen, "reason": reason}
-            if checkout and reason in ("no_order_wording", "purchase_button_shown"):
+            if checkout and reason in ("no_order_wording", "purchase_button_shown") and not detected(sup):
                 back = await review_back(sup, sid, tree, pay)
-                if back is not None:  # Pay navigated and the shop's purchase button is back: the order is unknown
+                if back is not None:  # Pay navigated, no order seen, the purchase button is back: the order is unknown
                     info["review_back"] = back
             return "settling", info, key
         if await sup._payment_tree(sid, child_sessions) != tree:  # build G2: the document scanned is still this one

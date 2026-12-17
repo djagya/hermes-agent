@@ -227,6 +227,95 @@ def test_not_reached_says_what_the_tab_showed_without_claiming_a_checkout():
         w.strip("(),.") for w in out["error"].split())
 
 
+# ------------------------------------------------------------------ a review's required checkbox (checkout-consent)
+# A German order review: the terms box sits before the AGB / Widerruf links, Buy is enabled, and the shop renders its
+# review again on submit while the box is not ticked. The box's caption comes from its wrapping label (the page script:
+# test_browser_payment_surface's describer tests); here the listed rows carry what that script reads.
+
+AGB = "Ich akzeptiere die AGB und die Widerrufsbelehrung."
+REQUIRED_AGB = (AGB, False, True)
+BOXES = {"required, unticked": (REQUIRED_AGB, [AGB]), "optional newsletter": (("Newsletter abonnieren", False, False), []),
+         "already ticked": ((AGB, True, True), []), "no checkbox": (None, [])}
+REVIEW = {"title": "Bestellung prüfen", "url": SHOP + "/checkout",
+          "text": "Bestellübersicht Lieferung Zahlungsart Kreditkarte Summe 22,66 EUR JETZT KAUFEN"}
+REVIEW_AGAIN = (("TOP", "L7", SHOP + "/checkout", SHOP, ""),)  # the review rendered again on submit, no card frame
+BOX, BUY = 1, 3
+
+
+def _review(box):
+    """The review's controls; ``box``: (caption, checked, required) or None."""
+    rows = [_row("Allgemeinen Geschäftsbedingungen", role="link", i=0)]
+    if box:
+        rows.append({**_row(box[0], role="checkbox", i=BOX), "checked": box[1], "required": box[2]})
+    return rows + [_row("Widerrufsbelehrung", role="link", i=2), _row("JETZT KAUFEN", i=BUY)]
+
+
+def _on_review(box):
+    """The checkout claimed with EUR 22.66 bound and on its review: ``(sup, refs of the top document by row index,
+    its listed controls by ref)``."""
+    sup = done_tests._claimed(PaySup([CHECKOUT], status=dict(done_tests.LOCKED_TAB)))
+    surface.record_approved_total(sup, 2266, "EUR", ("TOP", "L0"), SHOP)
+    sup.rows = _review(box)
+    out = surface.payment_controls(sup)
+    with surface._LOCK:
+        refs = {spec[1]: ref for ref, spec in surface._ISSUED[sup].items() if spec[0] == "TOP|L0"}
+    return sup, refs, {c["ref"]: c for c in out["controls"]}
+
+
+@pytest.mark.parametrize("case", list(BOXES))
+def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
+    box, blocking = BOXES[case]
+    sup, refs, controls = _on_review(box)
+    if box:
+        assert {k: controls[refs[BOX]][k] for k in ("text", "checked", "required")} == dict(
+            zip(("text", "checked", "required"), box))
+    out = surface.payment_click(sup, refs[BUY])
+    if blocking:
+        assert out["error_type"] == surface.REQUIRED_UNCHECKED and "nothing was pressed" in out["error"], out
+        assert out["required_unchecked"] == [{"ref": refs[BOX], "text": AGB}]
+        assert "Do not tick it yourself" in out["error"]
+        assert not _mouse_presses(sup) and surface.presses_in_lock(sup) == 0
+    else:
+        assert out["success"] is True and out["pay_pressed"] is True and len(_mouse_presses(sup)) == 1, out
+
+
+def test_a_required_box_blocks_an_owner_go_press_too_and_never_a_preparatory_one():
+    """A fill-only card's owner_go press meets the same check; a link or the box itself is no Pay-like press."""
+    sup, refs, _controls = _on_review(REQUIRED_AGB)
+    assert surface.payment_click(sup, refs[BUY], owner_go=True)["error_type"] == surface.REQUIRED_UNCHECKED
+    assert surface.payment_click(sup, refs[0])["success"] is True  # the AGB link: preparatory, not checked
+
+
+@pytest.mark.parametrize("case", list(BOXES))
+def test_a_review_shown_again_after_buy_is_an_unknown_order_naming_the_required_box(case):
+    """The live failure (both Buys): Buy pressed, the page navigated, and the shop shows its review again with Buy
+    enabled, no order wording and no decline. payment_done says the order status is unknown (never "press Pay
+    again"), naming each required box that is not ticked."""
+    box, named = BOXES[case]
+    sup = _pressed()
+    sup.trees, sup.rows = [REVIEW_AGAIN], _review(box)
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    _not_reached(out, "no_order_wording")
+    assert out["order_status"] == "unknown" and out["required_unchecked"] == named, out
+    assert "do not press Pay or Buy again" in out["error"] and "press Pay again only" not in out["error"].lower()
+    assert not sup.sent("Target.createTarget") and not sup.sent("Target.closeTarget")
+
+
+@pytest.mark.parametrize("tree, rows, text, reason", [
+    (SAME_DOC, _review(REQUIRED_AGB), REVIEW["text"], "no_order_wording"),  # Buy did not navigate
+    (REVIEW_AGAIN, _review(REQUIRED_AGB), "Zahlung fehlgeschlagen. Bitte erneut versuchen.", "failure_wording"),
+    (REVIEW_AGAIN, [_row("Weiter einkaufen", role="link")], REVIEW["text"], "no_order_wording"),  # no Buy back
+])
+def test_the_order_is_unknown_only_when_buy_navigated_back_to_an_enabled_buy(tree, rows, text, reason):
+    sup = _pressed()
+    sup.trees, sup.rows = [tree], rows
+    sup.page.update({**REVIEW, "text": text})
+    out = done.payment_done(sup)
+    _not_reached(out, reason)
+    assert "order_status" not in out and "required_unchecked" not in out, out
+
+
 # ------------------------------------------------------------------ the wording (Python and the page script)
 
 ORDER_PHRASES = [
