@@ -668,7 +668,7 @@ def test_page_controlled_metadata_never_leaves_a_lock_whose_documents_can_read_t
     assert "dialog" not in covered["error"] and not _detail_reads(sup), "the scripts never ran"
 
 
-BOX_ROWS = [{"i": 0, "role": "checkbox", "text": "AGB akzeptieren", "disabled": False, "checked": False, "required": True},
+BOX_ROWS = [{"i": 0, "role": "checkbox", "text": "Ich bin volljährig", "disabled": False, "checked": False, "required": True},
             {"i": 1, "role": "button", "text": "Pay now", "disabled": False}]
 
 

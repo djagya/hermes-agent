@@ -1,0 +1,165 @@
+"""D-2371 a (checkout-consent r2): on a Buy the owner's card approved, Hermes ticks the shop's terms box on the
+merchant's own review (one trusted click, read back ticked) and then presses Buy once; never another box, never a box
+in a card frame, never without that card (test_browser_payment_detect: an owner_go press is refused, nothing ticked).
+The page scripts' captions for a label-less or hidden box run here in node; real Chromium:
+test_browser_payment_checkbox_live."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from tests.tools.test_browser_payment_detect import AGB, BOX, BUY, PaySup, _fast, _on_review, _review  # noqa: F401
+from tests.tools.test_browser_payment_done import CHECKOUT, LOCKED_TAB
+from tests.tools.test_browser_payment_surface_honesty import _row
+from tools import browser_payment_checkboxes as boxes
+from tools import browser_payment_surface as surface
+
+_PICK = "function(i){return this[i]}"  # surface._element: the listed control a click goes to
+
+
+class TickSup(PaySup):
+    """A trusted click on a listed box ticks it (``sticks`` False: the page unticks it again at once). ``pressed``: the
+    ``(listing, index)`` each mousePressed went to, ``"arr"`` the top document's listing, ``"arr-card"`` the card
+    frame's; ``frame_rows``: what the card frame lists (None: the top's rows)."""
+
+    sticks, frame_rows = True, None
+
+    def __init__(self):
+        super().__init__([CHECKOUT], status=dict(LOCKED_TAB))
+        self.pressed, self.picked = [], None
+
+    def answer(self, method, params, session_id=None):
+        fn = params.get("functionDeclaration")
+        card = self.frame_rows is not None
+        if method == "Page.createIsolatedWorld" and card and params.get("frameId") == "CARD":
+            return {"executionContextId": 8}
+        if method == "Runtime.evaluate" and params.get("contextId") == 8 and "querySelectorAll" in params["expression"]:
+            return {"result": {"objectId": "arr-card"}}
+        if method == "Runtime.callFunctionOn" and fn == surface._DESCRIBE and params.get("objectId") == "arr-card":
+            return {"result": {"value": self.frame_rows}}
+        if method == "Runtime.callFunctionOn" and fn == _PICK:
+            self.picked = (params["objectId"], params["arguments"][0]["value"])
+        if method == "Input.dispatchMouseEvent" and params["type"] == "mousePressed":
+            self.pressed.append(self.picked)
+        if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and self.sticks:
+            self.rows = [{**r, "checked": True} if ("arr", r["i"]) == self.picked and r["role"] == "checkbox" else r
+                         for r in self.rows]
+        return super().answer(method, params, session_id)
+
+
+def _box(text, i, checked=False, required=False):
+    return {**_row(text, role="checkbox", i=i), "checked": checked, "required": required}
+
+
+ROW_AGB = "Ich habe die AGB und die Widerrufsbelehrung gelesen und akzeptiere sie."  # a label-less box's row text
+
+
+@pytest.mark.parametrize("caption, required", [
+    (AGB, True),  # its wrapping label, required
+    (ROW_AGB, False),  # the live review's box: no label, no required mark, its row's text
+    ("I agree to the Terms and Conditions", True),
+])
+def test_on_an_approved_buy_the_terms_box_is_ticked_then_buy_is_pressed_once(caption, required):
+    sup, refs, _controls = _on_review((caption, False, required), sup=TickSup())
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [caption[:60]], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)] and surface.presses_in_lock(sup) == 2
+
+
+def test_only_the_terms_box_is_ticked_never_a_newsletter_or_a_combined_box():
+    sup = TickSup()
+    rows = _review((AGB, False, True)) + [_box("Newsletter abonnieren", 4), _box("AGB und Newsletter", 5),
+                                         _box("Angebote unserer Partner per E-Mail", 6)]
+    sup, refs, _controls = _on_review(None, sup=sup, rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)]
+    assert [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [True, False, False, False]
+
+
+def test_a_required_box_that_also_names_a_newsletter_refuses_before_anything_is_ticked():
+    combined = "Ich akzeptiere die AGB und abonniere den Newsletter."
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, False, True)) + [_box(combined, 4,
+                                                                                                    required=True)])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and [b["text"] for b in out["required_unchecked"]] == [
+        combined], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_a_tick_that_does_not_stick_refuses_buy():
+    sup = TickSup()
+    sup.sticks = False
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}] and out["ticked_terms"] == []
+    assert sup.pressed == [("arr", BOX)]  # the tick went out; Buy never did
+
+
+def test_a_box_in_a_card_frame_is_never_ticked():
+    """The card frame lists a terms box of its own: its state never leaves the frame, so it is never ticked; the
+    merchant review's own terms box is."""
+    sup = TickSup()
+    sup.frame_rows = [_box("Ich akzeptiere die AGB des Zahlungsdienstes.", 0, required=True)]
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+@pytest.mark.parametrize("caption, terms", [
+    ("Ich akzeptiere die AGB.", True), ("Die AGBs habe ich gelesen", True),
+    ("Ich habe die Allgemeinen Geschäftsbedingungen gelesen", True), ("Geschäftsbedingungen akzeptieren", True),
+    ("Widerrufsbelehrung zur Kenntnis genommen", True), ("Ich stimme den AGB und der Datenschutzerklärung zu", True),
+    ("I agree to the Terms and Conditions", True), ("I accept the conditions of sale", True),
+    ("Datenschutzerklärung gelesen", False), ("Newsletter abonnieren", False), ("AGB und Newsletter", False),
+    ("AGB akzeptieren und Werbung per E-Mail erhalten", False), ("AGB und Angebote per E-Mail", False),
+    ("Terms and marketing e-mails", False), ("I accept the terms and want special offers", False),
+    ("AGB akzeptieren, Daten an Dritte weitergeben", False), ("Terms; share my data with partners", False),
+    ("AGB akzeptieren und Kundenkonto anlegen", False), ("Accept the terms and create an account", False),
+    ("Als Geschenk verpacken", False), ("", False),
+])
+def test_which_captions_name_the_shops_terms(caption, terms):
+    assert boxes.terms_box(caption) is terms
+
+
+_HARNESS = r"""
+const EDIT_FIELD = {};
+const node = (innerText, parentElement = null, holdsEdit = false) => ({innerText, parentElement,
+  matches: () => false, querySelector: () => (holdsEdit ? EDIT_FIELD : null)});
+const document = {getElementById: () => null};
+const E = o => Object.assign({tagName: 'INPUT', type: 'checkbox', checked: false, required: false, disabled: false,
+  value: 'on', innerText: '', title: '', attrs: {}, labels: [], closest: () => null, getRootNode: () => document,
+  parentElement: null, getAttribute(n) { return this.attrs[n] ?? null; }}, o);
+const row = node('Ich habe die AGB und die Widerrufsbelehrung gelesen.', node('Bestellung ' + 'x'.repeat(400)));
+const hidden = E({required: true});
+const forLabel = Object.assign(node('Ich akzeptiere die AGB.'), {tagName: 'LABEL', control: hidden});
+hidden.labels = [forLabel];
+const long = 'y'.repeat(301);
+const els = [
+  E({parentElement: node('', row)}),  // no label: its wrapper is empty, the row above holds the sentence
+  E({parentElement: node(long, node(long + ' z'))}),  // the nearest text is too long, and so is every one above
+  E({parentElement: node('Gutschein SECRET-CODE', null, true)}),  // the row holds an editable field: none
+  E({parentElement: node('', node('', node('', node('four levels up'))))}),  // more than 3 levels up: none
+  forLabel,  // a hidden box listed by its label: the label's text, the input's state
+];
+process.stdout.write(JSON.stringify((DESCRIBE).call(els)));
+"""
+
+
+def test_a_label_less_box_reads_its_rows_text_and_a_hidden_box_reads_through_its_label():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for the synthetic describer")
+    run = subprocess.run([node], input=_HARNESS.replace("DESCRIBE", surface._DESCRIBE), text=True, capture_output=True,
+                         timeout=10, check=False)
+    assert run.returncode == 0, run.stderr
+    rows = json.loads(run.stdout)
+    assert [(r["role"], r["text"], r["checked"], r["required"]) for r in rows] == [
+        ("checkbox", "Ich habe die AGB und die Widerrufsbelehrung gelesen.", False, False),
+        ("checkbox", "", False, False), ("checkbox", "", False, False), ("checkbox", "", False, False),
+        ("checkbox", "Ich akzeptiere die AGB.", False, True)]
+    assert "SECRET-CODE" not in run.stdout

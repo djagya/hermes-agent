@@ -251,21 +251,27 @@ def _review(box):
     return rows + [_row("Widerrufsbelehrung", role="link", i=2), _row("JETZT KAUFEN", i=BUY)]
 
 
-def _on_review(box):
-    """The checkout claimed with EUR 22.66 bound and on its review: ``(sup, refs of the top document by row index,
-    its listed controls by ref)``."""
-    sup = done_tests._claimed(PaySup([CHECKOUT], status=dict(done_tests.LOCKED_TAB)))
-    surface.record_approved_total(sup, 2266, "EUR", ("TOP", "L0"), SHOP)
-    sup.rows = _review(box)
+def _on_review(box, approved=True, sup=None, rows=None):
+    """The checkout claimed (EUR 22.66 bound when ``approved``: the owner's card covered Pay) and on its review (``rows``,
+    else ``_review(box)``): ``(sup, refs of the top document by row index, its listed controls by ref)``."""
+    sup = done_tests._claimed(sup or PaySup([CHECKOUT], status=dict(done_tests.LOCKED_TAB)))
+    if approved:
+        surface.record_approved_total(sup, 2266, "EUR", ("TOP", "L0"), SHOP)
+    sup.rows = rows or _review(box)
     out = surface.payment_controls(sup)
     with surface._LOCK:
         refs = {spec[1]: ref for ref, spec in surface._ISSUED[sup].items() if spec[0] == "TOP|L0"}
     return sup, refs, {c["ref"]: c for c in out["controls"]}
 
 
-@pytest.mark.parametrize("case", list(BOXES))
+# A required box that names no shop terms: Hermes never ticks it (D-2371 a ticks only the terms box).
+ADULT = "Ich bestätige, dass ich volljährig bin."
+PRESS_BOXES = {**BOXES, "required, unticked": ((ADULT, False, True), [ADULT])}
+
+
+@pytest.mark.parametrize("case", list(PRESS_BOXES))
 def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
-    box, blocking = BOXES[case]
+    box, blocking = PRESS_BOXES[case]
     sup, refs, controls = _on_review(box)
     if box:
         assert {k: controls[refs[BOX]][k] for k in ("text", "checked", "required")} == dict(
@@ -273,7 +279,7 @@ def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
     out = surface.payment_click(sup, refs[BUY])
     if blocking:
         assert out["error_type"] == boxes.REQUIRED_UNCHECKED and "nothing was pressed" in out["error"], out
-        assert out["required_unchecked"] == [{"ref": refs[BOX], "text": AGB}]
+        assert out["required_unchecked"] == [{"ref": refs[BOX], "text": ADULT}]
         assert "Do not tick it yourself" in out["error"]
         assert not _mouse_presses(sup) and surface.presses_in_lock(sup) == 0
     else:
@@ -281,10 +287,13 @@ def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
 
 
 def test_a_required_box_blocks_an_owner_go_press_too_and_never_a_preparatory_one():
-    """A fill-only card's owner_go press meets the same check; a link or the box itself is no Pay-like press."""
-    sup, refs, _controls = _on_review(REQUIRED_AGB)
-    assert surface.payment_click(sup, refs[BUY], owner_go=True)["error_type"] == boxes.REQUIRED_UNCHECKED
-    assert surface.payment_click(sup, refs[0])["success"] is True  # the AGB link: preparatory, not checked
+    """A fill-only card's owner_go press meets the same check, a terms box included: no card covered Pay, so none
+    named the tick (D-2371 a) and nothing is ticked; a link or the box itself is no Pay-like press."""
+    sup, refs, _controls = _on_review(REQUIRED_AGB, approved=False)
+    out = surface.payment_click(sup, refs[BUY], owner_go=True)
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"][0]["text"] == AGB, out
+    assert not _mouse_presses(sup) and "ticked_terms" not in out
+    assert surface.payment_click(sup, refs[0], owner_go=True)["success"] is True  # the AGB link: preparatory
 
 
 @pytest.mark.parametrize("case", list(BOXES))

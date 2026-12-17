@@ -83,6 +83,9 @@ RETURNED_CONFIRMS = "Approve confirms you have not already paid this purchase."
 RETURNED_NO_GO = (", and after a return your go in chat covers no press on this checkout (where the page shows no "
                   "total, Sera opens a new checkout, whose card you answer again)")  # D-2156 b, D-2320 c
 RETURNED_APPROVE = RETURNED_CONFIRMS + " Sera {does} for {total} {currency}{note}."
+# D-2371 a: a card that covers Pay names the one box Hermes ticks before that press (``browser_payment_checkboxes``)
+TERMS_LINE = ("On the order review Hermes ticks the shop's terms checkbox (AGB / terms) if there is one, and no other "
+              "box.")
 
 PAGE_MATCH_LINES = {
     "matched": "Page check: the page shows this total (text check only).",
@@ -480,7 +483,7 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
               "through its steps); any other payment needs a new approval."
               if pays_once(facts) else
               f"One tap covers one fill only: pressing Pay needs {go}. Any other payment needs a new approval.")
-    lines += ["", f"{covers} Expires in {facts.expires_in_s} s.",
+    lines += ["", *([TERMS_LINE] if pays_once(facts) else []), f"{covers} Expires in {facts.expires_in_s} s.",
               "Hermes cannot verify what will be charged. HTTPS does not mean the seller is legitimate.",
               f"Ref: {code(facts.ref)}"]
     return lines

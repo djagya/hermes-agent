@@ -39,6 +39,7 @@ from typing import Any, NamedTuple, Optional
 
 from tools.browser_payment_surface_after_pay import (  # build C r4: site rules
     _DIALOG_SEL,
+    _origin_of,
     _provider_site,
     cross_site,
 )
@@ -736,8 +737,9 @@ def supervisor_route_refusal(supervisor: Any, frame_id: str, method: str, params
 
 # Runs in a fresh isolated world of one protected document. Lists clickable controls and never an
 # editable field: text inputs, selects, textareas and contenteditable are skipped, and so is any
-# control that contains one or labels one. Returns the elements array (by reference) so the caller
-# describes or clicks by index without the page seeing the call.
+# control that contains one or labels one. A checkbox or radio whose input is hidden (none, invisible, transparent or
+# off-screen) is listed by its shown label (the ref clicks the label). Returns the elements array (by reference) so
+# the caller describes or clicks by index without the page seeing the call.
 _EDIT = ('input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]),select,textarea,'
          '[contenteditable=""],[contenteditable=true]')
 _LISTER_SRC = r"""(() => {
@@ -745,11 +747,17 @@ _LISTER_SRC = r"""(() => {
   const SEL = 'button,a[href],[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],summary,'
     + 'input[type=checkbox],input[type=radio],input[type=submit],input[type=button]';
   const out = [];
-  for (const el of document.querySelectorAll(SEL)) {
+  const shown = el => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
+    return r.width >= 1 && r.height >= 1 && st.visibility === 'visible' && st.display !== 'none'; };
+  for (let el of document.querySelectorAll(SEL)) {
     if (el.matches(EDIT) || el.querySelector(EDIT)) continue;
     if (el.tagName === 'LABEL' && el.control && el.control.matches(EDIT)) continue;
-    const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
-    if (r.width < 1 || r.height < 1 || st.visibility !== 'visible' || st.display === 'none') continue;
+    const r = el.getBoundingClientRect();
+    if (el.matches('input[type=checkbox],input[type=radio]') && (!shown(el) || +getComputedStyle(el).opacity === 0
+        || r.right + scrollX <= 0 || r.bottom + scrollY <= 0)) {
+      el = [...(el.labels || []), el.closest('label')].find(l => l && shown(l) && !l.querySelector(EDIT));
+      if (!el || out.includes(el)) continue;
+    } else if (!shown(el)) continue;
     out.push(el);
     if (out.length >= %d) break;
   }
@@ -759,10 +767,12 @@ _LISTER = _LISTER_SRC.replace("%d", str(_MAX_CONTROLS))
 _TOP_LISTER = _LISTER_SRC.replace("%d", str(_MAX_TOP_CONTROLS))
 
 # A checkbox or radio without a caption of its own takes its associated label's text (el.labels, a wrapping label,
-# aria-labelledby; never a label that holds an editable field) and reports its checked and required state.
+# aria-labelledby; else its nearest ancestor's text up to 300 characters, 3 levels up; never a label or row that holds
+# an editable field) and reports its checked and required state (a label listed for a hidden box: its input's).
 _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
   const named = n => (n && !n.matches(EDIT) && !n.querySelector(EDIT) && n.innerText) || '';
-  return this.map((el, i) => {
+  return this.map((label, i) => {
+  const el = label.tagName === 'LABEL' && label.control ? label.control : label;  // a hidden box listed by its label
   const t = (el.type || '').toLowerCase(); const role = (el.getAttribute('role') || '').toLowerCase();
   const kind = (t === 'checkbox' || role === 'checkbox') ? 'checkbox' : (t === 'radio' || role === 'radio') ? 'radio'
     : (el.tagName === 'A' || role === 'link') ? 'link' : 'button';
@@ -774,6 +784,9 @@ _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
       const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
       const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
       raw = [...(el.labels || []), el.closest('label'), ...ids.map(byId)].map(named).find(s => s.trim()) || '';
+    }
+    for (let n = el.parentElement, k = 0; !raw.trim() && n && k < 3; n = n.parentElement, k++) {
+      if (named(n).length <= 300) raw = named(n);  // no label: the text of its row (no field in it)
     }
     row.checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
     row.required = !!el.required || el.getAttribute('aria-required') === 'true';
@@ -1089,7 +1102,9 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
                    state: bool = False) -> tuple:
     """(array object id, [control dicts]) for one listed document. The isolated world is checked to belong
     to the document that was judged (its loader read again after the listing). A checkbox or radio carries its
-    ``checked`` and ``required`` state only with ``state`` (``browser_payment_checkboxes``), else null for both."""
+    ``checked`` and ``required`` state only with ``state`` (``browser_payment_checkboxes``), else null for both, and
+    then whether its whole caption (before the bound) names the shop's terms (``_terms``)."""
+    from tools.browser_payment_checkboxes import terms_box
     ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-controls"},
                           session_id=sid))["result"]["executionContextId"]
     arr = (await sup._cdp("Runtime.evaluate", {"expression": _TOP_LISTER if top else _LISTER, "contextId": ctx,
@@ -1113,10 +1128,10 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
                    "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text)}
         if role in ("checkbox", "radio"):
             control.update(checked=row.get("checked") is True if state else None,
-                           required=row.get("required") is True if state else None)
+                           required=row.get("required") is True if state else None,
+                           _terms=state and role == "checkbox" and terms_box(str(row.get("text") or "")))
         controls.append(control)
     return arr, controls
-
 
 
 async def _list_all(sup: Any, nonce: str = "") -> tuple:
@@ -1209,20 +1224,27 @@ async def _target_point(sup: Any, sid: str, element: str, page_sid: str, tree: t
     return x, y, outer
 
 
-async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _Gate) -> dict:
-    """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
-    from tools import browser_payment_checkboxes as boxes
-    from tools import browser_payment_detect as detect
+def admission_refusal(gate: _Gate) -> Optional[dict]:
+    """What refuses a click before anything is read (None: nothing)."""
     from tools import browser_payment_return as ret
-
     if gate.approved is UNBOUND:  # r4 C8: the card covered Pay but its total is not bound: never the owner_go path
         return _refusal(TOTAL_UNBOUND, _TOTAL_UNBOUND_TEXT)
     # D-0922 a, D-2156 b: after a return only a card that covers Pay counts, owner_go never (nothing is read first)
     if gate.gen is not None and (nxt := ret.pending(gate.gen, gate.approved)):
         return _refusal(GO_REQUIRED, "Nothing was pressed. " + nxt)
-    checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
-    if not checked and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
+    if not isinstance(gate.approved, tuple) and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
         return _refusal(GO_REQUIRED, _GO_REQUIRED_TEXT)
+    return None
+
+
+async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _Gate) -> dict:
+    """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
+    from tools import browser_payment_detect as detect
+    from tools import browser_payment_return as ret
+
+    if refused := admission_refusal(gate):
+        return refused
+    checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
     page_sid, tree, child_sessions, listed, checkout = await _list_all(sup)
     element = None
     sid = ""
@@ -1239,10 +1261,6 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
             return spent  # nothing was read on the page
-        # A box Pay's own document marks required and that is not ticked: the shop would only show its review again,
-        # and whether it may be ticked is the owner's decision, so nothing is pressed.
-        if pay_like and (unticked := boxes.unticked(next(cs for f, _s, _a, cs, _l in listed if f == fid))):
-            return boxes.unticked_refusal(sup, unticked)
         row = next((r for r in tree if r[0] == fid), None)
         clicked = (fid, loader, row[2] if row else "", fid == tree[0][0])
         element = await _element(sup, sid, arr, control["_i"])
@@ -1638,12 +1656,6 @@ def mark_unbound(supervisor: Any) -> None:
             gen.approved = UNBOUND
 
 
-def _origin_of(url: Any) -> str:
-    from tools.browser_payment_done import _url_origin
-
-    return _url_origin(url)
-
-
 def approved_total(supervisor: Any) -> Optional[tuple]:
     """``(cents, currency)`` bound to this supervisor's current lock, or None."""
     with _LOCK:
@@ -1964,10 +1976,11 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
     if spec is None:
         return _refusal("payment_control_unknown", "ref must be one returned by the latest payment_controls and "
                                                    "not used for a press yet; call payment_controls again.")
+    from tools import browser_payment_checkboxes as boxes
     progress: list = []
     try:
         out = _with_dialog(supervisor, _run(
-            supervisor, lambda deadline: _click(supervisor, spec, progress, deadline, gate), progress))
+            supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate), progress))
         if out.get("error_type") == TOTAL_CHANGED:  # D-0961: after a return the way out is not the owner
             from tools.browser_payment_return import way_out
 
