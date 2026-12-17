@@ -246,7 +246,7 @@ class _HtmlText(HTMLParser):
     With `links`, a link shows as `text (href)`, its href as written (once when its text is the href)."""
 
     HIDDEN = {"script", "style", "title"}
-    VOID = {"br", "hr"}  # no end tag: only `<br/>` ends it
+    VOID = {"br", "hr"}  # `<br/>` is the start tag alone; a stray `</br>` still breaks, as browsers do
     BREAKS = {"br", "p", "div", "li", "table", "ul", "ol", "dl", "dd", "dt", "blockquote", "pre", "hr", "address",
               "section", "article", "aside", "nav", "header", "footer", "main", "center", "figure", "figcaption",
               "details", "summary", "h1", "h2", "h3", "h4", "h5", "h6"}
@@ -285,10 +285,15 @@ class _HtmlText(HTMLParser):
             href = dict(attrs).get("href")
             self._link = None if href is None else (re.sub(r"\s+", " ", _one_line(href)).strip(), len(self.parts))
 
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.handle_endtag(tag)
+
     def handle_endtag(self, tag):
         self._hidden -= tag in self.HIDDEN and self._hidden > 0
         self._pre -= tag == "pre" and self._pre > 0
-        if tag in self.BREAKS and tag not in self.VOID:  # `<br/>` is one break
+        if tag in self.BREAKS:
             self._break()
         elif tag == "tr":
             self._break(once=True)
@@ -323,7 +328,7 @@ class _HtmlText(HTMLParser):
 
 
 _URL = r"(?i:https?://|mailto:|www\.)\S+"
-_DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−"})  # hyphen, non-breaking, figure, en, em, minus
+_DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−﹣－"})  # hyphen, non-breaking, figure, en, em, minus, small, fullwidth
 
 
 def _joined(texts: list[tuple[str, str, bool]]) -> str:

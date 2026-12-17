@@ -95,6 +95,7 @@ def _alternative(plain: str, html: str) -> list[str]:
     pytest.param("Balance: +$500 today.", "<p>Balance: $500 today.</p>", True, id="plus-sign-dropped"),
     pytest.param("Balance: $500 today.", "<p>Balance: \u20ac500 today.</p>", True, id="dollar-vs-euro"),
     pytest.param("Balance: -\u00a5500 today.", "<p>Balance: \u00a5500 today.</p>", True, id="yen-sign-dropped"),
+    pytest.param("Pay \uff0d500 EUR now.", "<p>Pay 500 EUR now.</p>", True, id="fullwidth-minus-dropped"),
     pytest.param("Balance: \u00a5500 today.", "<p>Balance: \u20b9500 today.</p>", True, id="yen-vs-rupee"),
     pytest.param("Balance: -$500 today.", "<p>Balance: \u2212$500 today.</p>", False, id="minus-sign-u2212-same"),
     pytest.param("Balance: \u2212$500 today.", "<p>Balance: $500 today.</p>", True, id="minus-sign-u2212-dropped"),
@@ -188,6 +189,10 @@ def test_a_cell_count_does_not_leak_from_one_table_into_the_next():
 @pytest.mark.parametrize("write", ["<{0}>", "<{0}/>", "<{0} />"])
 def test_a_line_break_tag_breaks_the_line_once(tag, write):
     assert _html_lines(f"<p>Line 1{write.format(tag)}Line 2</p>") == ["│ Line 1", "│ Line 2"]
+
+
+def test_a_stray_br_end_tag_breaks_the_line_as_browsers_show_it():
+    assert _html_lines("<p>Total 1</br>200 EUR</p>") == ["│ Total 1", "│ 200 EUR"]
 
 
 @pytest.mark.parametrize("tag", ["section", "article", "header", "footer", "center", "dd", "dt", "address", "dl",
