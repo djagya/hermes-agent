@@ -151,8 +151,9 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     Pay is pressed once and the answer names it (``ticked_terms``). ``payment_terms_not_ticked`` (Pay not pressed,
     ``terms_not_ticked`` names the boxes): more than one such box, or the tick refused, failed or not read back.
     ``ticking`` gets an item once a tick may be on the wire: the caller's own timeout then says so (not "nothing was
-    clicked"). Buy is found again after the tick by its role and caption, and its form when several read so (never
-    its list index, which a handler may shift), and pressed at its new place; none or several: not ticked."""
+    clicked"). Buy is found again after the tick by its own listing (``_spec``), else, a handler having shifted its
+    index, by its role and caption (and its form when several read so), and pressed at its new place; none or
+    several: Pay is not pressed and the answer says the box is ticked."""
     from tools.browser_payment_detect import _shop_page, spent_refusal
 
     if not _pay_press(spec[2], spec[3]) or surface.admission_refusal(gate) or spent_refusal(gate.gen):
