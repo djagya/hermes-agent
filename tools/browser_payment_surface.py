@@ -738,8 +738,10 @@ def supervisor_route_refusal(supervisor: Any, frame_id: str, method: str, params
 # editable field: text inputs, selects, textareas and contenteditable are skipped, and so is any
 # control that contains one or labels one. Returns the elements array (by reference) so the caller
 # describes or clicks by index without the page seeing the call.
+_EDIT = ('input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]),select,textarea,'
+         '[contenteditable=""],[contenteditable=true]')
 _LISTER_SRC = r"""(() => {
-  const EDIT = 'input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]),select,textarea,[contenteditable=""],[contenteditable=true]';
+  const EDIT = '__EDIT__';
   const SEL = 'button,a[href],[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],summary,'
     + 'input[type=checkbox],input[type=radio],input[type=submit],input[type=button]';
   const out = [];
@@ -752,19 +754,33 @@ _LISTER_SRC = r"""(() => {
     if (out.length >= %d) break;
   }
   return out;
-})()"""
+})()""".replace("__EDIT__", _EDIT)
 _LISTER = _LISTER_SRC.replace("%d", str(_MAX_CONTROLS))
 _TOP_LISTER = _LISTER_SRC.replace("%d", str(_MAX_TOP_CONTROLS))
 
-_DESCRIBE = r"""function(){ return this.map((el, i) => {
+# A checkbox or radio without a caption of its own takes its associated label's text (el.labels, a wrapping label,
+# aria-labelledby; never a label that holds an editable field) and reports its checked and required state.
+_DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
+  const named = n => (n && !n.matches(EDIT) && !n.querySelector(EDIT) && n.innerText) || '';
+  return this.map((el, i) => {
   const t = (el.type || '').toLowerCase(); const role = (el.getAttribute('role') || '').toLowerCase();
   const kind = (t === 'checkbox' || role === 'checkbox') ? 'checkbox' : (t === 'radio' || role === 'radio') ? 'radio'
     : (el.tagName === 'A' || role === 'link') ? 'link' : 'button';
   const input = el.tagName === 'INPUT' && (t === 'submit' || t === 'button' || t === 'reset');
-  const raw = el.getAttribute('aria-label') || (input ? el.value : el.innerText) || el.title || '';
-  return {i, role: kind, text: String(raw).replace(/\s+/g, ' ').trim(),
-          disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true')};
-}); }"""
+  let raw = String(el.getAttribute('aria-label') || (input ? el.value : el.innerText) || el.title || '');
+  const row = {i, role: kind, disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true')};
+  if (kind === 'checkbox' || kind === 'radio') {
+    if (!raw.trim()) {
+      const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
+      const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+      raw = [...(el.labels || []), el.closest('label'), ...ids.map(byId)].map(named).find(s => s.trim()) || '';
+    }
+    row.checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
+    row.required = !!el.required || el.getAttribute('aria-required') === 'true';
+  }
+  row.text = raw.replace(/\s+/g, ' ').trim();
+  return row;
+}); }""".replace("__EDIT__", _EDIT)
 
 _HIT = r"""function(){ this.scrollIntoView({block: 'center', inline: 'center'});
   const r = this.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -1069,9 +1085,11 @@ async def _documents(sup: Any) -> tuple:
     return page_sid, tree, child_sessions, docs, checkout
 
 
-async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: bool, nonce: str) -> tuple:
+async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: bool, nonce: str,
+                   state: bool = False) -> tuple:
     """(array object id, [control dicts]) for one listed document. The isolated world is checked to belong
-    to the document that was judged (its loader read again after the listing)."""
+    to the document that was judged (its loader read again after the listing). A checkbox or radio carries its
+    ``checked`` and ``required`` state only with ``state`` (:func:`_state_readable`), else null for both."""
     ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-controls"},
                           session_id=sid))["result"]["executionContextId"]
     arr = (await sup._cdp("Runtime.evaluate", {"expression": _TOP_LISTER if top else _LISTER, "contextId": ctx,
@@ -1091,9 +1109,25 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         text = _caption(str(row.get("text") or ""), sup)
         role = row.get("role") if row.get("role") in {"button", "link", "checkbox", "radio"} else "button"
         index = int(row.get("i") or 0)
-        controls.append({"ref": _ref(key, index, role, text, nonce), "role": role, "text": text,
-                         "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text)})
+        control = {"ref": _ref(key, index, role, text, nonce), "role": role, "text": text,
+                   "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text)}
+        if role in ("checkbox", "radio"):
+            control.update(checked=row.get("checked") is True if state else None,
+                           required=row.get("required") is True if state else None)
+        controls.append(control)
     return arr, controls
+
+
+def _state_readable(sup: Any, tree: tuple, fid: str) -> bool:
+    """Whether the checked / required state of document ``fid``'s boxes may leave the payment tab: only on its top
+    document and only when no document in the lock can read the filled card (:func:`detail_safe`). Elsewhere a page
+    that can read the card could encode it in which boxes it ticks or marks required."""
+    return bool(tree) and fid == tree[0][0] and detail_safe(sup, [(r[0], r[2], r[3]) for r in tree])
+
+
+def _unticked(controls: list) -> list:
+    """The checkboxes the page marks required that are not ticked (their state read: :func:`_state_readable`)."""
+    return [c for c in controls if c["role"] == "checkbox" and c.get("required") is True and c.get("checked") is False]
 
 
 async def _list_all(sup: Any, nonce: str = "") -> tuple:
@@ -1102,7 +1136,7 @@ async def _list_all(sup: Any, nonce: str = "") -> tuple:
     listed = []
     try:
         for fid, sid, key, loader, top in docs:
-            arr, controls = await _listing(sup, fid, sid, key, loader, top, nonce)
+            arr, controls = await _listing(sup, fid, sid, key, loader, top, nonce, _state_readable(sup, tree, fid))
             listed.append((fid, sid, arr, controls, loader))
     except BaseException:
         await _release(sup, child_sessions, listed)
@@ -1213,6 +1247,10 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
             return spent  # nothing was read on the page
+        # A checkbox the page marks required and that is not ticked, in Pay's own document: the shop would only show
+        # its review again. Whether it may be ticked is the owner's decision (D-2371), so nothing is pressed.
+        if pay_like and (unticked := _unticked(next(cs for f, _s, _a, cs, _l in listed if f == fid))):
+            return _unticked_refusal(sup, unticked)
         row = next((r for r in tree if r[0] == fid), None)
         clicked = (fid, loader, row[2] if row else "", fid == tree[0][0])
         element = await _element(sup, sid, arr, control["_i"])
@@ -1360,6 +1398,14 @@ async def _target_holds(sup: Any, sid: str, element: str, page_sid: str, tree: t
     return None, x, y, outer
 
 
+def _unticked_refusal(sup: Any, boxes: list) -> dict:
+    """``payment_required_unchecked``: each blocking box's ref in the latest listing (None: not in it) and caption."""
+    with _LOCK:
+        refs = {spec: ref for ref, spec in (_ISSUED.get(sup) or {}).items()}
+    return {**_refusal(REQUIRED_UNCHECKED, _REQUIRED_UNCHECKED_TEXT),
+            "required_unchecked": [{"ref": refs.get(c["_spec"]), "text": c["text"]} for c in boxes]}
+
+
 def _changed() -> dict:
     return _refusal("payment_control_changed", "The control moved or changed just before the click; nothing was "
                                                "pressed. Call payment_controls again.")
@@ -1437,6 +1483,11 @@ TOTAL_CHANGED = "payment_total_changed"
 GO_REQUIRED = "payment_go_required"
 TOTAL_UNBOUND = "payment_total_unbound"
 APPROVAL_CHANGED = "payment_approval_changed"
+REQUIRED_UNCHECKED = "payment_required_unchecked"
+_REQUIRED_UNCHECKED_TEXT = (
+    "The page marks a checkbox as required and it is not ticked (required_unchecked: its ref and caption), so nothing "
+    "was pressed. Do not tick it yourself: tell the owner (Danil) which box blocks and what its caption says; whether "
+    "it may be ticked is his decision.")
 _TOTAL_CHANGED_TEXT = (
     "Hermes could not confirm that the merchant's checkout page still shows the total the owner approved (it changed, "
     "is no longer clear, or the checkout page is not the one that was filled), so nothing was pressed and the lock "

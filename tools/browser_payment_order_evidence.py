@@ -197,6 +197,25 @@ async def _purchase_button_listed(sup: Any, sid: str, row: tuple) -> bool:
     return any(purchase_button(c) for c in controls)
 
 
+async def review_back(sup: Any, sid: str, tree: tuple, pay: Optional[dict]) -> Optional[dict]:
+    """After a Pay press on the payment tab's top document that navigated (the top document is another one now), a
+    document that lists an enabled purchase button again (the shop showed its review once more): ``{"required_unchecked":
+    [captions]}``, the checkboxes it marks required and not ticked (None: their state may not be read there). None
+    otherwise. The caller judged the document checkout-like with no order evidence and no failure wording."""
+    from tools.browser_payment_press_kind import purchase_button
+    from tools.browser_payment_surface import _listing, _state_readable, _unticked
+
+    row = tree[0]
+    if pay is None or pay.get("frame") != row[0] or pay.get("loader") == row[1]:
+        return None
+    state = _state_readable(sup, tree, row[0])
+    arr, controls = await _listing(sup, row[0], sid, f"{row[0]}|{row[1]}", row[1], True, "", state)
+    await sup._release_payment_object(sid, arr)
+    if not any(purchase_button(c) for c in controls):
+        return None
+    return {"required_unchecked": [c["text"] for c in _unticked(controls)] if state else None}
+
+
 async def scan_document(sup: Any, sid: str, row: tuple) -> Optional[dict]:
     """The value-free wording scan of the document ``row`` (``(frame id, loader, ...)``): ``{"order", "failure",
     "strong", "thanks"}`` booleans, or None (unread)."""

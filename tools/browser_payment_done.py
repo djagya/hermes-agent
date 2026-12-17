@@ -52,7 +52,7 @@ from tools.browser_payment_card_values import (
     register_dialog_card_values,
     slot_of,
 )
-from tools.browser_payment_order_evidence import order_evidence
+from tools.browser_payment_order_evidence import order_evidence, review_back
 # parse_lock_status is re-exported: the one lock-state reader lives in browser_payment_surface.
 from tools.browser_payment_surface import _wait, lock_status, parse_lock_status, pay_press
 from tools.browser_supervisor_payment_admission import wrapper_frames, wrapper_origin_frames
@@ -460,6 +460,16 @@ _NOT_REACHED = ("No order confirmation was reached on the payment tab within the
                 "shows the payment failed or was declined. "
                 "url shows the site the tab is on (origin only while locked). If a bank check is waiting, ask the "
                 "user to finish it, then call payment_done again; otherwise ")
+_ORDER_UNKNOWN = ("No order confirmation was reached on the payment tab within the wait, and the order status is "
+                  "unknown (order_status): after the Pay press the page changed and now shows the checkout's purchase "
+                  "button again, with no order wording and no failure or decline. The order may or may not have been "
+                  "placed, so do not press Pay or Buy again and do not start a new checkout. required_unchecked lists "
+                  "the captions of checkboxes the page marks required that are not ticked (null: not readable here); "
+                  "tell the owner (Danil) which box it is and never tick it yourself. The browser stays locked; "
+                  "nothing was clicked, closed or retried. url shows the site the tab is on (origin only while "
+                  "locked). Ask the owner to check the shop's confirmation e-mail or order history and his bank "
+                  "before anything else (payment_close closes the payment tab and ends the lock, without a "
+                  "confirmation snapshot).")
 _NOT_REACHED_ASK = "ask the user (payment_close closes the payment tab and ends the lock, without a confirmation snapshot)."
 _TAB_GONE = ("The payment tab is no longer open, so there is no confirmation page to read. Nothing was done. "
              "lock_released says whether browser control has unlocked the browser; check the order with the "
@@ -622,10 +632,15 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
         # A provider returns to the sender after a cancel or a decline too, often to its checkout page, which carries
         # ordinary order wording: there only a thank-you sentence counts (an order number proves nothing), and the
         # sender's own page is a checkout.
-        evidence, reason = await order_evidence(sup, sid, tree[0], _checkout_like(tree[0], payment, page, pay, sender),
-                                                pay, strong_only=bool(sender))
+        checkout = _checkout_like(tree[0], payment, page, pay, sender)
+        evidence, reason = await order_evidence(sup, sid, tree[0], checkout, pay, strong_only=bool(sender))
         if evidence is None:  # build F: no order evidence on this document yet: look again
-            return "settling", {**seen, "reason": reason}, key
+            info = {**seen, "reason": reason}
+            if checkout and reason in ("no_order_wording", "purchase_button_shown"):
+                back = await review_back(sup, sid, tree, pay)
+                if back is not None:  # Pay navigated and the shop's purchase button is back: the order is unknown
+                    info["review_back"] = back
+            return "settling", info, key
         if await sup._payment_tree(sid, child_sessions) != tree:  # build G2: the document scanned is still this one
             return "wait", {**seen, "reason": "loading"}, None
         page["browser_context"] = tab.get("browserContextId")
@@ -1050,6 +1065,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     previous: Optional[tuple] = None
     seen: dict = {}
     reason = "not_shop_page"  # build F r2: what the tab showed last (a fixed code)
+    back: Optional[dict] = None  # with it: Pay navigated and the checkout's purchase button is back (review_back)
     other_key: Optional[tuple] = None
     page: Optional[dict] = None
     while page is None:
@@ -1070,7 +1086,8 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
             _forget(supervisor, payment.tab)
             return _refusal("payment_tab_gone", _TAB_GONE, lock_released=_released(supervisor))
         seen = {k: info[k] for k in ("url", "title") if k in info} or seen
-        reason = info.get("reason") or reason
+        if info.get("reason"):
+            reason, back = info["reason"], info.get("review_back")
         report = _dialog_report(supervisor)
         if "dialog_pending" in report:  # a held dialog blocks the payment tab: hand it over now, not after the wait
             return _refusal("payment_dialog_pending", _DIALOG_PENDING, url=_shown_origin(seen.get("url", "")),
@@ -1083,10 +1100,11 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     if page is None:
         # The tab is still locked: like browser-control for every agent connection, report its site only
         # (a locked page's title and path could carry what a planted script copied there).
+        unknown = {"order_status": "unknown", **back} if back is not None else {}
         return _refusal("payment_confirmation_not_reached",  # D-0961, D-2156 b: the way on; D-0984 a: ask
-                        _NOT_REACHED + (way_on(supervisor) or _NOT_REACHED_ASK),
+                        _ORDER_UNKNOWN if unknown else _NOT_REACHED + (way_on(supervisor) or _NOT_REACHED_ASK),
                         url=_shown_origin(seen.get("url", "")), title="", reason=reason, lock_released=False, **told,
-                        **_dialog_report(supervisor))
+                        **unknown, **_dialog_report(supervisor))
     settled_at = settle(supervisor)  # D-0878: the purchase is finished; the task's next lock is no returned one
     context = page.pop("browser_context", None)
     raw_url = page["url"]  # the tab must open exactly this; only what is returned to the model is scrubbed
