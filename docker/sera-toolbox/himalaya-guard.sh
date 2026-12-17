@@ -12,6 +12,8 @@ Public command policy:
   reads and draft writes at once, with arguments only from the broker's closed
   grammar (stdio passed along, --attach files as fds, downloads and -o/--output
   written back here as Sera), a send only after the owner approved it on the card;
+- `himalaya batch-send <file.json>` hands 2 to 20 such sends to the broker under
+  one card (each entry: account, draft_id, from, sha256 and its reviewed file);
 - destructive/provider-settings operations are absent from the permitted surface.
 
 The guard intentionally fails closed on unknown commands.
@@ -324,22 +326,78 @@ def broker_send(args: list[str]) -> int:
         "from": sender,
         "sha256": expected_hash,
         "raw_b64": base64.b64encode(raw_message_bytes(tail)[0]).decode(),
+        **turn_topic(),
     }
+    reply = broker_wait(request)
+    if "exit" not in reply:
+        die("mail send broker returned no result; the outcome is uncertain, check Sent before any retry", code=75)
+    write_result(reply)
+    return int(reply["exit"])
+
+
+BATCH_USAGE = "batch-send takes one JSON file: a list of {account, draft_id, from, sha256, file} (2 to 20)"
+
+
+def broker_send_batch(args: list[str]) -> int:
+    """Hand 2 to 20 sends to the broker under one approval card and wait for its one reply.
+
+    Each entry is what one send takes: its account, verified remote draft id, approved From
+    and sha256, and the path of its reviewed RFC 5322 file (read here, as Sera). The broker
+    makes every check; this only reads the files.
+    """
+    if len(args) != 2:
+        die(BATCH_USAGE)
+    try:
+        entries = json.loads(Path(args[1]).read_text())
+    except (OSError, ValueError) as exc:
+        die(f"cannot read the batch file {args[1]!r}: {exc}")
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        die(BATCH_USAGE)
+    messages = []
+    for entry in entries:
+        try:
+            raw = Path(str(entry.get("file") or "")).read_bytes()
+        except OSError as exc:
+            die(f"cannot read the message file {entry.get('file')!r}: {exc.strerror}; nothing was sent")
+        fields = {name: entry.get(name) for name in ("account", "draft_id", "from", "sha256")}
+        messages.append({**fields, "raw_b64": base64.b64encode(raw).decode()})
+    reply = broker_wait({"op": "send-batch", "messages": messages, **turn_topic()})
+    results = reply.get("results")
+    if "exit" not in reply or not isinstance(results, list) or len(results) != len(messages):
+        die("mail send broker returned no result; the outcome is uncertain, check Sent before any retry", code=75)
+    for n, (entry, result) in enumerate(zip(entries, results), 1):
+        code = result.get("exit")
+        state = "sent" if code == 0 else f"failed (exit {code})"
+        print(f"himalaya: email {n} of {len(results)} (draft {entry.get('draft_id')}): {state}", file=sys.stderr)
+        sys.stderr.flush()
+        write_result(result)
+    return int(reply["exit"])
+
+
+def turn_topic() -> dict:
+    """The asking turn's Telegram chat and topic, when there is one: the broker posts the card there only when that
+    chat is its group (a private-chat topic id means nothing there)."""
     topic = os.environ.get("HERMES_SESSION_THREAD_ID", "")  # the gateway's Telegram topic of this turn
     chat = os.environ.get("HERMES_SESSION_CHAT_ID", "")
     if (os.environ.get("HERMES_SESSION_PLATFORM") == "telegram" and topic.isascii() and topic.isdigit()
             and re.fullmatch(r"-?[0-9]+", chat)):
-        # the broker uses the topic only when that chat is its group (a private-chat topic id means nothing there)
-        request["chat"], request["thread"] = int(chat), int(topic)
+        return {"chat": int(chat), "thread": int(topic)}
+    return {}
+
+
+def broker_wait(request: dict) -> dict:
+    """A send request to the broker; its reply comes once the owner answered the card."""
     print("himalaya: waiting for the owner's tap on the mail approval card (up to 9 minutes)", file=sys.stderr)
     sys.stderr.flush()
-    reply = broker_call(request, [], "nothing was sent")
-    if "exit" not in reply:
-        die("mail send broker returned no result; the outcome is uncertain, check Sent before any retry", code=75)
-    sys.stdout.buffer.write(base64.b64decode(reply.get("stdout") or ""))
+    return broker_call(request, [], "nothing was sent")
+
+
+def write_result(result: dict) -> None:
+    """One send's stdout and stderr, as the guard run as mailsend wrote them."""
+    sys.stdout.buffer.write(base64.b64decode(result.get("stdout") or ""))
     sys.stdout.buffer.flush()
-    sys.stderr.buffer.write(base64.b64decode(reply.get("stderr") or ""))
-    return int(reply["exit"])
+    sys.stderr.buffer.write(base64.b64decode(result.get("stderr") or ""))
+    sys.stderr.buffer.flush()
 
 
 def broker_call(request: dict, fds: list[int], unavailable: str) -> dict:
@@ -1182,6 +1240,10 @@ def main() -> None:
         print(f"himalaya: real binary missing or not executable: {REAL}", file=sys.stderr)
         raise SystemExit(127)
     clean = strip_globals(args)
+    if clean and normalize(clean[0]) == "batch-send":
+        if is_broker():  # as mailsend the guard sends one approved email per run, the broker's own
+            die("batch-send runs only as Sera, through the mail broker's approval card")
+        raise SystemExit(broker_send_batch(args))
     batch = bool(clean) and normalize(clean[0]) == "batch-read"
     kind = "read" if batch else validate_policy(args)
     require_authority(kind)
