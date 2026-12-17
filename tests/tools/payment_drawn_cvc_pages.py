@@ -108,7 +108,11 @@ def _drawn_page(path, origins):
             + _drawn_cvc(variant) + frame + "</div>"
             + (_drawn_box("cvc2", "tel", "cc-csc", "Prüfnummer", 231) if variant == "two" else "")
             + '<button type="button" id="pay" onclick="fetch(\'/drawn-pay\').then(()=>{location.href=\'/shop-thanks\'})">'
-            'Pay 22,66 €</button></div>'
+            'Pay 22,66 €</button>'
+            # dlz (12-17): a wallet button whose checkout opens in a popup window (window.open from the click)
+            + (f'<button type="button" id="wallet" onclick="window.open(\'{origins["psp"]}/drawn-beacon?wallet\','
+               '\'wallet\',\'popup,width=450,height=600\')">PayPal</button>' if variant == "wallet_popup" else "")
+            + '</div>'
             + '<iframe src="about:blank" style="display:none"></iframe>'
             + "".join(f'<iframe src="{origins["psp"]}/drawn-beacon?{n}" width="0" height="0" style="border:0">'
                       "</iframe>" for n in range(2))

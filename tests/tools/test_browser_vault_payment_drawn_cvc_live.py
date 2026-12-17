@@ -289,7 +289,7 @@ def test_a_cashier_total_labelled_in_its_own_box_binds_the_approved_total(paymen
     on two lines) and the amount again on the Pay button. Before the fix the check found the amount twice and no
     label (``ambiguous``, ``unlabelled``, one tap not covered); the label now names the amount alone on the next line:
     matched, and the one Pay press is covered."""
-    out, asked, _sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, variant)
+    out, asked, _sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, variant, claim=True)
     assert out["success"] and out["page_match"] == "matched", out
     assert out["one_tap"]["covered"] is True and out["one_tap"]["why"] == ["matched"], out["one_tap"]
     assert out["one_tap"]["labelled"] == 1 and out["one_tap"]["stated"] == 2, out["one_tap"]
@@ -297,7 +297,7 @@ def test_a_cashier_total_labelled_in_its_own_box_binds_the_approved_total(paymen
 
 
 def test_a_cashier_with_a_second_differing_labelled_total_stays_ambiguous(payment_browser, tmp_path, monkeypatch):
-    out, _asked, _sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "total_other")
+    out, _asked, _sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "total_other", claim=True)
     assert out["page_match"] == "ambiguous", out
     assert out["one_tap"]["covered"] is False and out["one_tap"]["why"] == ["other_total"], out["one_tap"]
 
@@ -310,3 +310,23 @@ def test_a_cashier_total_in_its_own_box_that_changed_after_the_approval_writes_n
     out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "total_beside", on_consent=raise_total)
     assert out["success"] is False and out["error_type"] == "payment_cart_changed" and not out.get("filled_fields"), out
     assert len(asked) == 1 and not any(v for _id, v in _drawn_values(sup)), _drawn_values(sup)
+
+
+def test_a_wallet_button_that_opens_its_checkout_in_a_popup_names_the_window(payment_browser, tmp_path, monkeypatch):
+    """dlz (12-17): a PayPal-style button opens its checkout with window.open from the trusted click. Before the fix
+    the press answered only "read the page" (pay_pressed, nothing detected), and the page had not changed: the popup
+    was never named. The answer now lists the window's origin and says the next step is there; the Pay button was
+    never pressed, and the wallet press is one press."""
+    from tools import browser_payment_surface as surface
+
+    pages.PAYS.clear()
+    out, _asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "wallet_popup", claim=True)
+    _sup, origins = payment_browser
+    assert out["success"], out
+    listing = surface.payment_controls(sup)
+    wallet = [c for c in listing["controls"] if c["text"] == "PayPal"]
+    assert len(wallet) == 1, listing
+    pressed = surface.payment_click(sup, wallet[0]["ref"])
+    assert pressed["success"] is True and pressed["opened_windows"] == [origins["psp"].replace("127", "•••")], pressed  # digits shown masked
+    assert "opened a new window" in pressed["next"] and pressed["payment_detected"] is False, pressed
+    assert pages.PAYS == [], pages.PAYS
