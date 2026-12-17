@@ -243,14 +243,16 @@ def _files(part, nested: bool = False) -> list[str]:
 
 class _HtmlText(HTMLParser):
     """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out.
-    With `links`, a link shows as `text (href)`, its href as written (once when its text is the href)."""
+    With `links` (the card's text), a link shows as `text (href)`, its href as written (once when its text is the
+    href), and every tag is a boundary (`_settle`): CSS is not read, so no two pieces of text the email may show apart
+    are joined. Without `links` (the words two versions are compared by), a tag joins nothing."""
 
     HIDDEN = {"script", "style", "title"}
     VOID = {"br", "hr"}  # `<br/>` is the start tag alone; a stray `</br>` still breaks, as browsers do
     BREAKS = {"br", "p", "div", "li", "table", "ul", "ol", "dl", "dd", "dt", "blockquote", "pre", "hr", "address",
               "section", "article", "aside", "nav", "header", "footer", "main", "center", "figure", "figcaption",
               "details", "summary", "h1", "h2", "h3", "h4", "h5", "h6"}
-    BLOCK_STYLE = re.compile(r"(?i)(?:^|;)\s*display\s*:\s*(?:block|flex|grid|list-item|table)(?![-\w])")  # a span laid out as a line
+    EDGE = "\0"  # where a tag was; a NUL in the text itself reads as one (the card shows it as a space either way)
 
     def __init__(self, links: bool) -> None:
         super().__init__(convert_charrefs=True)
@@ -261,7 +263,6 @@ class _HtmlText(HTMLParser):
         self._cells = [0]  # the cells so far of each open row, innermost last
         self._fresh = True  # the text so far ends in a line break
         self._link: tuple[str, int] | None = None  # the open link's href and where its text starts in `parts`
-        self._open: list[tuple[str, bool]] = []  # open tags outside BREAKS and VOID, innermost last: (tag, styled as a block)
 
     def _break(self, once: bool = False) -> None:
         if not (once and self._fresh):
@@ -269,15 +270,14 @@ class _HtmlText(HTMLParser):
             self._fresh = True
 
     def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self._close_link()  # a link ends where the next one starts, its edge outside it
+        self.parts.append(self.EDGE)
         self._hidden += tag in self.HIDDEN
         self._pre += tag == "pre"
         if tag == "table":  # its own cell count, so a cell outside a row or an earlier table does not leak in
             self._cells.append(0)
-        styled = False
-        if tag not in self.BREAKS and tag not in self.VOID:
-            styled = bool(self.BLOCK_STYLE.search(dict(attrs).get("style") or ""))
-            self._open.append((tag, styled))
-        if styled or tag in self.BREAKS:
+        if tag in self.BREAKS:
             self._break()
         elif tag == "tr":  # a row is a line, never a blank line; its cells are told apart by " | "
             self._break(once=True)
@@ -287,7 +287,6 @@ class _HtmlText(HTMLParser):
             self._cells[-1] += 1
             self._fresh = False
         if tag == "a" and self.links:
-            self._close_link()
             href = dict(attrs).get("href")
             self._link = None if href is None else (re.sub(r"\s+", " ", _one_line(href)).strip(), len(self.parts))
 
@@ -297,16 +296,12 @@ class _HtmlText(HTMLParser):
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
+        if tag == "a":
+            self._close_link()
+        self.parts.append(self.EDGE)
         self._hidden -= tag in self.HIDDEN and self._hidden > 0
         self._pre -= tag == "pre" and self._pre > 0
-        if tag == "a":
-            self._close_link()  # before any break, so a block-styled link still ends its line
-        styled = False
-        for i in range(len(self._open) - 1, -1, -1):  # the innermost open tag of this name ends here
-            if self._open[i][0] == tag:
-                styled = self._open.pop(i)[1]
-                break
-        if styled or tag in self.BREAKS:
+        if tag in self.BREAKS:
             self._break()
         elif tag == "tr":
             self._break(once=True)
@@ -317,7 +312,8 @@ class _HtmlText(HTMLParser):
         if self._link is None:
             return
         (href, start), self._link = self._link, None
-        text = re.sub(r"\s+", " ", "".join(self.parts[start:]))
+        # one line: its edges settled as if its line breaks were spaces, so two blocks' "1" and "500" stay apart
+        text = re.sub(r"\s+", " ", _settle("".join(self.parts[start:]), flat=True))
         if text.strip() != href:
             shown = f"{text.strip()} ({href})".lstrip()
             self.parts[start:] = [" " * text.startswith(" ") + shown + " " * text.endswith(" ")]
@@ -334,12 +330,35 @@ class _HtmlText(HTMLParser):
         parser.feed(html)
         parser.close()
         parser._close_link()
-        lines = [line.strip() for line in "".join(parser.parts).split("\n")]
+        text = "".join(parser.parts)
+        text = _settle(text, flat=False) if links else text.replace(cls.EDGE, "")
+        lines = [line.strip() for line in text.split("\n")]
         return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
 _URL = r"(?i:https?://|mailto:|www\.)\S+"
 _DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−﹣－"})  # hyphen, non-breaking, figure, en, em, minus, small, fullwidth
+MARK = " ¦ "  # between two number characters a tag separates: the email may show them apart
+
+
+def _number(char: str) -> bool:
+    """A character an amount is written with: a digit, a sign or a currency symbol."""
+    return char.isdigit() or char in "+-" or ord(char) in _DASHES or _money(char)
+
+
+def _settle(text: str, flat: bool) -> str:
+    """`_HtmlText`'s edges as the card shows them. Each run of edges and white space that holds an edge becomes
+    MARK between two number characters (unless it holds a line break, and `flat` is off), a space between two other
+    characters with no white space between, else its white space."""
+    def gap(match: re.Match) -> str:
+        run = match.group()
+        if _HtmlText.EDGE not in run:
+            return run
+        before, after = text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
+        if before and after and _number(before) and _number(after) and (flat or "\n" not in run):
+            return MARK
+        return run.replace(_HtmlText.EDGE, "") or (" " if before and after else "")
+    return re.sub(r"[\s\0]+", gap, text)
 
 
 def _joined(texts: list[tuple[str, str, bool]]) -> str:

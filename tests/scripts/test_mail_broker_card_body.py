@@ -3,6 +3,9 @@ cut to the room the headers leave, on a single send's card (a batch card shows n
 from __future__ import annotations
 
 import base64
+import os
+import random
+import re
 from email.message import EmailMessage
 
 import pytest
@@ -195,30 +198,73 @@ def test_a_stray_br_end_tag_breaks_the_line_as_browsers_show_it():
     assert _html_lines("<p>Total 1</br>200 EUR</p>") == ["│ Total 1", "│ 200 EUR"]
 
 
+def _apart(html: str) -> str:
+    """The card's text of an HTML body that holds "Total 1" and "500 EUR", checked never to read 1500 or 1 500."""
+    text = broker._HtmlText.text(html, True)
+    assert not re.search(r"1[ \t ]*500", text), text
+    return text
+
+
 @pytest.mark.parametrize("html", [
+    '<style>.b{display:block}</style><span class="b">Total 1</span><span class="b">500 EUR</span>',
+    '<span style="padding-right:12px">Total 1</span><span>500 EUR</span>',
+    '<span style="display:inline-block">Total 1</span><span style="display:inline-block">500 EUR</span>',
+    '<span style="display:table-cell">Total 1</span><span style="display:table-cell">500 EUR</span>',
+    '<span style="float:left">Total 1</span><span style="float:right">500 EUR</span>',
+    '<span style="position:absolute;left:0">Total 1</span><span style="position:absolute;left:90px">500 EUR</span>',
+    'Total 1<img src="spacer.gif" width="40">500 EUR',
+    '<div style="display:flex"><span>Total 1</span><span>500 EUR</span></div>',
+    '<div style="display:grid;grid-template-columns:1fr 1fr"><span>Total 1</span><span>500 EUR</span></div>',
     '<span style="display:block">Total 1</span><span style="display:block">500 EUR</span>',
-    '<span style="color:red; display: block">Total 1</span>500 EUR',
-    '<font style="DISPLAY:flex">Total 1</font><span>500 EUR</span>',
     '<span style="display:block"><span style="font-weight:bold">Total</span> 1</span>500 EUR',
-    '<div><span style="display:block"><span>Total</span> 1</span><span>500 EUR</span></div>',
-], ids=["two-block-spans", "block-span-then-text", "flex-font", "inner-span-of-the-same-name", "inner-span-in-a-div"])
-def test_a_span_styled_as_a_block_is_its_own_line(html):
-    assert [line for line in _html_lines(html) if line != "│"] == ["│ Total 1", "│ 500 EUR"]
+    '<span style="display:block">Total 1<span style="display:block">500 EUR',
+    '<b><span style="display:block">Total 1</b>500 EUR</span>',
+    '<span style="display:block">Total 1</span>\n<span style="display:block">500 EUR</span>',
+], ids=["class-styled-block", "padding", "inline-block", "table-cell", "float", "position-absolute", "img-between",
+        "flex-div", "grid-div", "block-spans", "inner-span-of-the-same-name", "unclosed-block-spans", "misnested",
+        "spans-on-two-lines"])
+def test_text_on_two_sides_of_a_tag_never_reads_as_one_amount(html):
+    assert _apart(html) in {"Total 1 ¦ 500 EUR", "Total 1\n500 EUR"}
 
 
-def test_an_unclosed_block_span_does_not_split_an_inner_amount():
-    html = '<span style="display:block">Header<p>Total <span>1</span>500 EUR</p>'
-    assert [line for line in _html_lines(html) if line != "│"] == ["│ Header", "│ Total 1500 EUR"]
+def test_a_link_wrapping_two_blocks_keeps_their_numbers_apart():
+    html = '<a href="https://x.example/pay"><div>Total 1</div><div>500 EUR</div></a>'
+    assert _apart(html) == "Total 1 ¦ 500 EUR (https://x.example/pay)"
 
 
-def test_table_cells_styled_as_cells_stay_on_one_line():
-    html = '<span style="display:table-cell">Total</span><span style="display:table-cell">500 EUR</span>'
-    assert _html_lines(html) == ["│ Total500 EUR"]
+def test_an_amount_written_across_an_inline_tag_shows_the_mark():
+    """The accepted cost of reading no CSS: the card cannot tell an inline tag from one the email lays out apart."""
+    assert _html_lines('<p>Total <b>1</b>500 EUR</p>') == ["│ Total 1 ¦ 500 EUR"]
 
 
-def test_a_block_styled_link_ends_its_line():
-    html = '<a style="display:block" href="https://x.example/pay">Total 1</a>500 EUR'
-    assert [line for line in _html_lines(html) if line != "│"][-1] == "│ 500 EUR"
+def test_words_on_two_sides_of_a_tag_are_spaced_and_a_tag_inside_spacing_adds_nothing():
+    assert _html_lines('<p>Total<span>500</span> EUR, <b>paid</b>.</p>') == ["│ Total 500 EUR, paid ."]
+
+
+def test_random_tags_between_two_numbers_never_join_them():
+    """A generator, as this is the money line of the card: four review rounds each found a new way (CSS display,
+    nesting, unclosed tags, table cells) for a layout guess to join "1" and "500"; named cases only reach the ones
+    found. Nightly: MAIL_BROKER_HTML_CASES=100000."""
+    tags = ["span", "b", "i", "a", "div", "td", "img", "font", "p", "br"]
+    styles = ["display:block", "display:inline", "display:inline-block", "display:table-cell", "display:flex",
+              "display:grid", "display:none", "float:left", "position:absolute", "padding-right:9px", "margin:0 4px",
+              "white-space:pre", "font-weight:bold", ""]
+    rng = random.Random(1500)
+
+    def tag() -> str:
+        name = rng.choice(tags)
+        if rng.random() < 0.3:
+            return f"</{name}>"
+        attrs = "".join(rng.sample([f' style="{rng.choice(styles)}"', f' class="c{rng.randrange(3)}"',
+                                    ' href="https://x.example/"'], rng.randrange(4)))
+        return f"<{name}{attrs}{'/' * (rng.random() < 0.1)}>"
+
+    def soup(least: int) -> str:
+        return "".join(tag() + rng.choice(["", " ", "\n"]) for _ in range(rng.randrange(least, 5)))
+
+    sheet = "<style>.c0{display:block}.c1{display:inline}.c2{float:left}</style>"
+    for _ in range(int(os.environ.get("MAIL_BROKER_HTML_CASES", "200"))):
+        _apart(sheet + soup(0) + "Total 1" + rng.choice(["", " "]) + soup(1) + "500 EUR" + soup(0))
 
 
 def test_an_inline_styled_span_stays_on_its_line():
