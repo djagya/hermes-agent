@@ -15,6 +15,7 @@ import pytest
 
 from hermes_constants import hermes_home_key
 from tools import browser_cdp_tool as cdp_tool
+from tools import browser_payment_checkboxes as boxes
 from tools import browser_payment_surface as surface
 from tools import browser_use_cli
 from tools import browser_vault_payment as bvp
@@ -123,6 +124,8 @@ class FakeSup:
                 return {"result": {"value": ROWS}}
             if fn == surface._HIT:
                 return {"result": {"value": self.hit}}
+            if fn == boxes._AIM:  # the centre is clear of nested links
+                return {"result": {"value": True}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}

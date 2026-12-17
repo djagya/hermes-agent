@@ -18,8 +18,9 @@ _REQUIRED_UNCHECKED_TEXT = (
     "it may be ticked is his decision.")
 TERMS_NOT_TICKED = "payment_terms_not_ticked"
 _TERMS_NOT_TICKED_TEXT = (
-    "Hermes clicked the shop's terms checkbox (terms_not_ticked: its ref and caption) but it does not read as ticked, "
-    "so Pay was not pressed. Do not tick it or press Pay yourself: tell the owner (Danil) which box it is.")
+    "Hermes could not tick the shop's terms checkbox (terms_not_ticked: its ref and caption), or it does not read as "
+    "ticked after the click, so Pay was not pressed. Do not tick it or press Pay yourself: tell the owner (Danil) "
+    "which box it is.")
 
 # D-2371 a: a box whose caption names the shop's terms (AGB, withdrawal, conditions of sale) and nothing else the owner
 # would agree to with it. Datenschutz needs no entry: it counts only beside terms wording, which matches by itself.
@@ -27,6 +28,39 @@ _TERMS = re.compile(r"\b(?:AGBs?|(?:Allgemeinen? )?Geschäftsbedingungen|Widerru
                     re.IGNORECASE)
 _NOT_TERMS = re.compile(r"newsletter|\bwerb|marketing|\boffers?\b|\bangebot|partner|\bdritt|third[- ]part|\bshar(?:e|ing)\b"
                         r"|weitergabe|kundenkonto|\bkonto\b|\baccount\b", re.IGNORECASE)
+
+
+# The point a click on an element lands on, when the element's centre is not free: ``true`` (the centre is the element
+# or something in it that is no link), ``{x, y}`` (another point of the element that is no link nested in it, in its
+# document's viewport), ``null`` (none). A link nested in a wrapping label (the AGB link) would open, not tick.
+_AIM = r"""function(){ const r = this.getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const free = (x, y) => { const h = document.elementFromPoint(x, y);
+    if (!h || !(h === this || this.contains(h))) return false;
+    const a = h.closest('a, [role=link]'); return !(a && a !== this && this.contains(a)); };
+  if (free(cx, cy)) return true;
+  for (const fy of [0.5, 0.2, 0.8, 0.35, 0.65]) for (const fx of [0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95]) {
+    const x = r.left + r.width * fx, y = r.top + r.height * fy; if (free(x, y)) return {x, y}; }
+  return null; }"""
+
+
+class NoClearPoint(surface.SurfaceRefused):
+    """Every point of the element is on a link nested in it: a click there would open the link."""
+
+
+async def aim_point(sup: Any, sid: str, element: str) -> tuple:
+    """Where a click on ``element`` lands, in its document's viewport: the centre of its first quad, or, when a link
+    nested in it sits at its centre, a point of it that is no link. ``NoClearPoint``: there is none."""
+    quads = (await sup._cdp("DOM.getContentQuads", {"objectId": element}, session_id=sid))["result"]["quads"]
+    if not quads:
+        raise surface.SurfaceRefused("control not rendered")
+    aim = (await sup._cdp("Runtime.callFunctionOn", {"objectId": element, "functionDeclaration": _AIM,
+                                                     "returnByValue": True}, session_id=sid))["result"]["result"]
+    if aim.get("value") is True:
+        q = quads[0]
+        return sum(q[0::2]) / 4, sum(q[1::2]) / 4
+    if isinstance(aim.get("value"), dict):
+        return aim["value"]["x"], aim["value"]["y"]
+    raise NoClearPoint("no point of the control is clear of a link in it")
 
 
 def terms_box(caption: str) -> bool:
@@ -70,22 +104,27 @@ async def _listed(sup: Any) -> list:
 async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: Any) -> dict:
     """payment_click's click of the listed control ``spec``. Before a Pay-like press ``surface._click`` would admit,
     Pay's own document is read: a box it marks required and that is not ticked refuses the press
-    (``payment_required_unchecked``), except, on a press the owner's card approved (an approved total: the card said
-    so, D-2371 a), a box whose caption names the shop's terms. Each such box that is not ticked is ticked first, by
-    one trusted click through the same click path (its refusal is the answer, with ``terms_not_ticked``), and must
-    read back ticked (else ``payment_terms_not_ticked``); then Pay is pressed once. The answer lists the ticked boxes'
-    captions (``ticked_terms``)."""
+    (``payment_required_unchecked``), except, on a press the owner's card covered (D-2371 a: an approved total, or a
+    fill-only card's approval with the owner's go; every card names the tick), a box whose caption names the shop's
+    terms. Each such box that is not ticked is ticked first, by one trusted click through the same click path (its
+    refusal is the answer, with ``terms_not_ticked``), and must read back ticked (else ``payment_terms_not_ticked``);
+    then Pay is pressed once. The answer lists the ticked boxes' captions (``ticked_terms``)."""
     from tools.browser_payment_detect import spent_refusal
 
     if not _pay_press(spec[2], spec[3]) or surface.admission_refusal(gate) or spent_refusal(gate.gen):
         return await surface._click(sup, spec, progress, deadline, gate)  # it answers the refusal itself
     doc = [c for c in await _listed(sup) if c["_spec"][0] == spec[0]]
-    approved = isinstance(gate.approved, tuple)
+    # an approved total, or (the owner's go in chat) a fill-only card's approval: every card names the tick
+    approved = isinstance(gate.approved, tuple) or gate.approved is surface.FILL_ONLY
     terms = [c for c in doc if approved and c["role"] == "checkbox" and c["checked"] is False and c["_terms"]]
     if any(c["_spec"] == spec for c in doc) and (blocking := [c for c in unticked(doc) if c not in terms]):
         return unticked_refusal(sup, blocking)
     for box in terms:  # a refused tick: that refusal is the answer (nothing was pressed for it)
-        if not (out := await surface._click(sup, box["_spec"], progress, deadline, gate)).get("success"):
+        try:
+            out = await surface._click(sup, box["_spec"], progress, deadline, gate)
+        except NoClearPoint:
+            out = surface._refusal(TERMS_NOT_TICKED, _TERMS_NOT_TICKED_TEXT)
+        if not out.get("success"):
             return {**out, "terms_not_ticked": _named(sup, [box])}
     now = {c["_spec"]: c for c in (await _listed(sup) if terms else [])}
     if missed := [c for c in terms if (now.get(c["_spec"]) or {}).get("checked") is not True]:

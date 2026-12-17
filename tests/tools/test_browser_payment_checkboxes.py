@@ -28,10 +28,11 @@ class TickSup(PaySup):
     frame's; ``frame_rows``: what the card frame lists (None: the top's rows)."""
 
     sticks, frame_rows = True, None
+    aim = True  # what the aim script answers: True (the centre is clear), {"x", "y"} (another point) or None (none)
 
     def __init__(self):
         super().__init__([CHECKOUT], status=dict(LOCKED_TAB))
-        self.pressed, self.picked = [], None
+        self.pressed, self.picked, self.points = [], None, []
 
     def answer(self, method, params, session_id=None):
         fn = params.get("functionDeclaration")
@@ -44,8 +45,11 @@ class TickSup(PaySup):
             return {"result": {"value": self.frame_rows}}
         if method == "Runtime.callFunctionOn" and fn == _PICK:
             self.picked = (params["objectId"], params["arguments"][0]["value"])
+        if method == "Runtime.callFunctionOn" and fn == boxes._AIM and self.picked == ("arr", BOX):
+            return {"result": {"value": self.aim}}
         if method == "Input.dispatchMouseEvent" and params["type"] == "mousePressed":
             self.pressed.append(self.picked)
+            self.points.append((params["x"], params["y"]))
         if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and self.sticks:
             self.rows = [{**r, "checked": True} if ("arr", r["i"]) == self.picked and r["role"] == "checkbox" else r
                          for r in self.rows]
@@ -108,6 +112,48 @@ def test_a_tick_the_click_path_refuses_answers_that_refusal_and_buy_is_not_press
     out = surface.payment_click(sup, refs[BUY])
     assert out["error_type"] == "payment_control_disabled" and out["terms_not_ticked"] == [
         {"ref": refs[4], "text": AGB}], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def _fill_only(sup, **kwargs):
+    """The review of a lock whose card-fill approval was a fill-only card (no total bound; the card named the tick)."""
+    sup, refs, controls = _on_review(sup=sup, approved=False, **kwargs)
+    surface.record_fill_only(sup)
+    return sup, refs, controls
+
+
+def test_with_the_owners_go_after_a_fill_only_card_the_terms_box_is_ticked_then_buy_is_pressed_once():
+    """The incident's own path: the card page showed no total, the owner tapped a fill-only card (which names the
+    tick) and gave the Buy go in chat."""
+    sup, refs, _controls = _fill_only(sup=TickSup(), box=(AGB, False, True))
+    out = surface.payment_click(sup, refs[BUY], owner_go=True)
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def test_a_fill_only_card_without_the_owners_go_ticks_nothing():
+    sup, refs, _controls = _fill_only(sup=TickSup(), box=(AGB, False, True))
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == "payment_go_required" and "ticked_terms" not in out, out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_a_label_whose_centre_is_a_link_is_clicked_at_another_point():
+    sup = TickSup()
+    sup.aim = {"x": 123.5, "y": 44.0}
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.points[0] == (123.5, 44.0) and sup.points[1] == (20.0, 20.0)  # the box off the link; Buy at its centre
+
+
+def test_a_box_with_no_point_clear_of_a_link_is_never_clicked_and_buy_is_not_pressed():
+    sup = TickSup()
+    sup.aim = None
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}]
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 

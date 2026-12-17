@@ -359,10 +359,11 @@ async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state,
     assert ("does not cover pressing Pay: Pay needs your go in chat" in scope_line(facts)) is not pays
     assert ("One tap covers one fill and one purchase" in text) is pays
     assert ("One tap covers one fill only" in text) is not pays
-    # D-2371 a: a card that covers Pay names the terms box the tool ticks before it, in fixed words
+    # D-2371 a: every card-fill approval card (a fill-only one too: the owner's go in chat then covers the Buy press
+    # that ticks) names the terms box the tool ticks, in fixed words
     assert TERMS_LINE == ("On the order review Hermes ticks the shop's terms checkbox (AGB / terms) if there is one, "
                           "and no other box.")
-    assert (TERMS_LINE in text) is pays
+    assert TERMS_LINE in text
     adapter = _adapter()
     entry = _pending(exact_request=True, approver=OWNER)
     result = await adapter.send_payment_approval(chat_id=str(OWNER_ID), facts=facts,
@@ -370,7 +371,7 @@ async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state,
                                                  approver=OWNER)
     buttons = [b for row in adapter._bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
     assert buttons[0].text == (APPROVE_LABEL if pays else APPROVE_LABEL_FILL_ONLY)
-    assert (TERMS_LINE in adapter._bot.send_message.call_args.kwargs["text"]) is pays
+    assert TERMS_LINE in adapter._bot.send_message.call_args.kwargs["text"]
     assert ("Pay needs your go in chat" in next(iter(adapter._approval_cards.values()))["approved"]) is not pays
     coro, query = _tap(adapter, buttons[0].callback_data, chat_id=OWNER_ID, message_id=int(result.message_id))
     await coro

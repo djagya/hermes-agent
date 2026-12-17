@@ -13,6 +13,7 @@ import pytest
 
 from hermes_constants import hermes_home_key
 from tools import browser_payment_done as done
+from tools import browser_payment_checkboxes as boxes
 from tools import browser_payment_order_evidence as evidence
 from tools import browser_payment_surface as surface
 
@@ -95,7 +96,7 @@ class FakeSup:
             if fn == surface._DESCRIBE:
                 return {"result": {"value": getattr(self, "rows", None)
                                    or [{"i": 0, "role": "button", "text": "Pay 22.66 EUR", "disabled": False}]}}
-            if fn in (surface._HIT, surface._pay_js("caption")):  # r4 C1: the caption check
+            if fn in (surface._HIT, boxes._AIM, surface._pay_js("caption")):  # r4 C1: the caption check; the aim
                 return {"result": {"value": True}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":

@@ -1185,12 +1185,10 @@ def _owner_target(sid: str, page_sid: str, child_sessions: dict, iframes: set) -
 
 async def _page_point(sup: Any, sid: str, element: str, page_sid: str, tree: tuple,
                       child_sessions: dict) -> tuple:
-    """The element's centre in page coordinates, plus the outermost OOPIF owner node (or None)."""
-    quads = (await sup._cdp("DOM.getContentQuads", {"objectId": element}, session_id=sid))["result"]["quads"]
-    if not quads:
-        raise SurfaceRefused("control not rendered")
-    q = quads[0]
-    x, y = sum(q[0::2]) / 4, sum(q[1::2]) / 4
+    """The point a click on the element lands on, in page coordinates, plus the outermost OOPIF owner node (or None)."""
+    from tools.browser_payment_checkboxes import aim_point
+
+    x, y = await aim_point(sup, sid, element)
     infos = (await sup._cdp("Target.getTargets"))["result"]["targetInfos"]
     iframes = {t["targetId"] for t in infos if t.get("type") == "iframe"}
     parents = {f[0]: f[4] for f in tree}

@@ -6,6 +6,7 @@ The lister and describer run in an isolated world as in production; the page is 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -45,6 +46,25 @@ REVIEW_TICK = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen<
   <span>Ich habe die <a href="#agb">AGB</a> und die <a href="#widerruf">Widerrufsbelehrung</a> gelesen.</span></div>
 <div><input type="checkbox" name="nl" id="nl"><label for="nl">Newsletter abonnieren</label></div>
 <button type="submit">JETZT KAUFEN</button></form>"""
+
+
+# The hidden terms input's label wraps the AGB link, which fills the label's centre; the label's padding is no link.
+REVIEW_LINK = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
+<form onsubmit="event.preventDefault()">
+<label for="agb" style="display:block;width:240px;padding:10px 60px;border:1px solid #333">
+  <input type="checkbox" name="agb" id="agb" style="opacity:0;position:absolute;left:-9999px">
+  <a href="#agb-seite" target="_blank" style="display:block">Ich akzeptiere die AGB</a></label>
+<button type="submit">JETZT KAUFEN</button></form>"""
+
+
+class _Page:
+    """``sup._cdp`` of the production click path, answered by the live page (one page session)."""
+
+    def __init__(self, page):
+        self.page = page
+
+    async def _cdp(self, method, params=None, *, session_id=None, timeout=10.0):
+        return {"result": self.page(method, **(params or {}))}
 
 
 @pytest.fixture
@@ -141,3 +161,24 @@ def test_the_terms_box_without_a_label_is_ticked_through_its_shown_label_and_buy
     _click(page, arr, 4)
     wait_until(lambda: page("Runtime.evaluate", expression="document.title")["result"]["value"] == "bestellt",
                timeout=10)
+
+
+def test_a_label_whose_centre_is_the_agb_link_is_ticked_at_a_point_off_the_link_and_the_link_is_not_followed(page):
+    """A hidden box is clicked through its label; here the label's centre is the link. The aim leaves the centre for a
+    point of the label that is no link: the box is ticked, nothing navigates and no tab opens."""
+    arr, rows = _listed(page, REVIEW_LINK)
+    assert [(r["role"], r["text"], r.get("checked")) for r in rows[:2]] == [
+        ("checkbox", "Ich akzeptiere die AGB", False), ("link", "Ich akzeptiere die AGB", None)]
+    el = page("Runtime.callFunctionOn", objectId=arr, functionDeclaration="function(i){return this[i]}",
+              arguments=[{"value": 0}])["result"]["objectId"]
+    tabs = len(page("Target.getTargets")["targetInfos"])
+    assert page("Runtime.callFunctionOn", objectId=el, functionDeclaration=surface._HIT,
+                returnByValue=True)["result"]["value"] is True
+    x, y = asyncio.run(boxes.aim_point(_Page(page), "page", el))
+    centre = page("DOM.getContentQuads", objectId=el)["quads"][0]
+    assert (x, y) != (sum(centre[0::2]) / 4, sum(centre[1::2]) / 4)  # the centre is the link: another point
+    for kind in ("mousePressed", "mouseReleased"):
+        page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+    assert [r.get("checked") for r in _rows(page, arr) if r["role"] == "checkbox"] == [True]
+    assert page("Runtime.evaluate", expression="location.hash")["result"]["value"] == ""
+    assert len(page("Target.getTargets")["targetInfos"]) == tabs
