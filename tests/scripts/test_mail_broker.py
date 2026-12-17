@@ -7,6 +7,7 @@ run the real guard against a real broker socket.
 """
 from __future__ import annotations
 
+import array
 import base64
 import hashlib
 import importlib.machinery
@@ -821,12 +822,13 @@ def test_a_batch_over_the_request_size_limit_is_not_read_whole(monkeypatch):
     big = _email(1, _raw(To="person@example.com", Subject="Big") + b"x" * 300_000 + b"\n")
     line = json.dumps({"op": "send-batch", "messages": [big, _email(2)]}).encode() + b"\n"
 
-    class Conn:  # hands the line out in the given reads
-        def __init__(self, reads):
-            self.reads = list(reads)
+    class Conn:  # hands the line out in the given reads, an fd with the first
+        def __init__(self, reads, fd=None):
+            self.reads, self.fd = list(reads), fd
 
         def recvmsg(self, *_):
-            return self.reads.pop(0), [], 0, None
+            rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [self.fd]).tobytes())] if self.fd else []
+            return self.reads.pop(0), rights, 0, None
 
         def recv(self, _):
             return self.reads.pop(0) if self.reads else b""
@@ -835,6 +837,12 @@ def test_a_batch_over_the_request_size_limit_is_not_read_whole(monkeypatch):
         with pytest.raises(ValueError, match="over the size limit"):
             broker.read_request(Conn(reads))
     assert broker.read_request(Conn([b'{"op": "x"}\n']))[0] == b'{"op": "x"}'  # a small line still reads
+    read_end, write_end = os.pipe()
+    os.close(write_end)
+    with pytest.raises(ValueError, match="over the size limit"):
+        broker.read_request(Conn([line[:1000], line[1000:]], read_end))
+    with pytest.raises(OSError):  # the refused request's fd is closed, not leaked
+        os.fstat(read_end)
 
 
 def test_a_guard_that_cannot_start_ends_that_send_and_not_the_batch(monkeypatch, tmp_path):

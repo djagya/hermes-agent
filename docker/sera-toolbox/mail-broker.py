@@ -763,6 +763,8 @@ def read_request(conn: socket.socket) -> tuple[bytes, list[int]]:
             break
     line = b"".join(chunks).split(b"\n", 1)[0]
     if len(line) > MAX_REQUEST_BYTES:  # a read can end past the limit with the whole line in it
+        for fd in fds:  # the handler never gets them to close
+            os.close(fd)
         raise ValueError("the request is over the size limit")
     return line, fds
 
