@@ -23,6 +23,7 @@ import os
 import pytest
 
 from tests.tools import test_browser_vault_payment_live as live
+from tests.tools.browser_control_record_fake import managed_seams
 from tests.tools.test_browser_vault_payment_live import CARD, _fa_fill, _fa_setup, navigate
 from tests.waiting import wait_until
 
@@ -208,12 +209,7 @@ def _setup(payment_browser, tmp_path, monkeypatch, wait=10.0):
     sup, origins, card = _fa_setup(payment_browser, tmp_path, monkeypatch, wait=wait)
     original = live._provider_page
     monkeypatch.setattr(live, "_provider_page", lambda path, o: _pages(path, o) or original(path, o))
-    monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
-    monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
-    monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
-    monkeypatch.setattr("tools.browser_use_cli.vault_route", lambda task_id: {"lease": "live", "token": "t"})
-    monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
-    monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: None)
+    managed_seams(sup, monkeypatch)
     monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", False))
     navigate(sup, origins["merchant"] + "/pr-checkout")
     return sup, origins, card
@@ -301,7 +297,7 @@ def test_a_payrails_form_that_does_not_come_back_stops_with_its_stage_and_window
                                 "admission": "strict"}, again  # r8: the strict pass chose the (then visible) form
     window = again["window"]
     assert window["codes"] == {"incomplete": window["polls"]} and window["polls"] >= 2 and window["ms"] >= 2500, window
-    assert set(again) == {"count", "repairs", "refused", "seen", "stopped", "window"}, out
+    assert set(again) == {"count", "repairs", "refused", "seen", "stopped", "window", "found"}, out
     assert 0 < window["inspected_ms_ago"] < 60000, window  # the window ended seconds after the inspection
     raw = json.dumps(again)
     assert not any(part in raw for part in ("127.0.0.1", "localhost", "http", "/pr/", "CARD_FORM", "Card holder")), raw
@@ -332,7 +328,8 @@ def test_a_first_inspection_of_a_collapsed_payrails_frame_refuses_as_before(paym
                                                                             caplog):
     """The retry record of 11-12/13 (payment_fields_unsupported, one unreviewed frame inspected): the card frame is
     collapsed and the one frame looked into is the observer. No approval is asked, nothing is read or written, and the
-    refusal is exactly what it was: no re-inspection record (the first inspection has none)."""
+    refusal is what it was: no re-inspection record (the first inspection has none), and the inspection's own
+    summary (11-18: counts and card field tokens, here none)."""
     sup, origins, card = _setup(payment_browser, tmp_path, monkeypatch)
     _choose_card(sup, True)
     sup.evaluate_runtime("window.moved()")
@@ -341,7 +338,7 @@ def test_a_first_inspection_of_a_collapsed_payrails_frame_refuses_as_before(paym
     out = _fa_fill(sup, origins, card, caplog)
     print("RECEIPT payrails-real first-refusal", json.dumps(out, sort_keys=True))
     assert out["error_type"] == "payment_fields_unsupported" and out["unreviewed_frames_inspected"] == 1, out
-    assert "fill_reinspect" not in out and "inspection" not in out, out
+    assert "fill_reinspect" not in out and out["inspection"]["tokens"] == [], out  # dlz (11-18): what it saw
 
 
 @pytest.mark.parametrize("strict", [False, True])

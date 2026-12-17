@@ -14,6 +14,17 @@ line each way per connection on a unix socket:
   sha256, the From header and the server-side draft before it sends. Decline, no
   tap, a tap from anyone else or on another card sends nothing. The reply comes on
   the same connection, so the caller blocks until the owner answers.
+- send-batch {messages: [2 to 20 of send's {account, draft_id, from, sha256, raw_b64}][, chat, thread]}: the guard's
+  `himalaya batch-send <file.json>`. Every email passes every check `send` makes before its card, or the whole batch
+  is refused with no card (a duplicate draft or message too). One card lists them all, numbered, each with its
+  body; the bodies share the room the headers leave, each cut to its share, and a card whose headers do not fit
+  Telegram's 4096 characters is refused before it is shown (when every email shares Account and From, the card
+  shows them once in its header). Approve sends each once, in order, through the same guard run as `send`;
+  one failing stops none of the others. The reply holds each email's {exit, stdout, stderr} under `results` and the
+  closed card a line per email. Decline or no tap sends none. The card's lock and `sending` are held for the
+  whole run, as for one send. The card waits as long as a send's card, and each send has a send's bound: a batch
+  can outlast the caller's 600 s terminal limit, so Sera runs batch-send in the background; a caller that ends
+  first stops nothing approved, and the closed card still lists each outcome.
 - run {command, argv, attachments, output, write_approved} with the caller's stdin,
   stdout and stderr (and one fd per attachment) passed as SCM_RIGHTS: every read and
   draft write. The broker builds himalaya's argv from its closed grammar (GRAMMAR):
@@ -65,9 +76,10 @@ BOT_CHAT = f"{HOME}/.config/approval-telegram-chat"  # `<chat id>` or `<chat id>
 THREAD_MAX = 2**31 - 1  # a Telegram message_thread_id is a 32-bit message id; 1 is the General topic
 TELEGRAM_API = "https://api.telegram.org"
 TTL_SECONDS = 540  # under the terminal tool's 600 s limit, so Sera reads EXPIRED, not a killed call
-CARD_LIMIT = 4096  # Telegram's message text limit (UTF-16 units); the body is cut to fit, the headers never are
+CARD_LIMIT = 4096  # Telegram's message text limit (UTF-16 units); the bodies are cut to fit, the headers never are
 # Telegram would fetch a link in the body for its preview: an unsent mail's one-time link must not be opened
 NO_PREVIEW = {"link_preview_options": {"is_disabled": True}}
+BATCH_MAX = 20  # emails under one card; a batch is at least 2 (one is a send)
 POLL_SECONDS = 25  # getUpdates long poll
 CALL_SECONDS = 15  # every Bot API call is bounded by this plus its long poll
 RETRY_SECONDS = 5
@@ -95,12 +107,18 @@ ADDRESS_HEADERS = ("From", "To", "Cc", "Bcc", "Reply-To")
 Key = tuple[str, str, str, str]
 
 
+def _text(request: dict, name: str) -> str:
+    """A request value that is a JSON string; anything else reads as empty, so the check on it refuses it."""
+    value = request.get(name)
+    return value if isinstance(value, str) else ""
+
+
 def message_key(request: dict) -> tuple[Key | None, str]:
     """(account, draft id, From, sha256) of a request, or an error."""
-    account = str(request.get("account") or "")
-    draft_id = str(request.get("draft_id") or "")
-    sender = str(request.get("from") or "").strip()
-    sha256 = str(request.get("sha256") or "").strip().lower()
+    account = _text(request, "account")
+    draft_id = _text(request, "draft_id")
+    sender = _text(request, "from").strip()
+    sha256 = _text(request, "sha256").strip().lower()
     if not _ACCOUNT.fullmatch(account):
         return None, "invalid account"
     if not _DRAFT_ID.fullmatch(draft_id):
@@ -350,7 +368,9 @@ def _texts(part, links: bool = True) -> list[tuple[str, str, bool]]:
     return [(kind, _HtmlText.text(text, links) if kind == "text/html" else text, False)]
 
 
-OUTCOME_ROOM = 100  # the outcome line added when the card closes ("Approved, but the send failed (exit N).")
+OUTCOME_ROOM = 100  # the outcome line added when one email's card closes ("Approved, but the send failed (exit N).")
+NO_BODY = "Body: (no text body)"
+Text = tuple[str, str, bool]  # (type, text, differs) of a body text part, as `_texts` reads it
 
 
 def _fit(line: str, room: int) -> str:
@@ -368,39 +388,67 @@ def _fit(line: str, room: int) -> str:
     return head.rstrip()
 
 
-def _body_block(texts: list[tuple[str, str, bool]], room: int) -> list[str] | None:
+def _row(line: str) -> str:
+    """A body line on the card: control and format characters made spaces, one for one (the counts are the body's)."""
+    return f"│ {_one_line(line)}" if line else "│"
+
+
+def _cut(hidden: int) -> str:
+    return f"Cut: {hidden} more characters of the body are not shown."
+
+
+def _block_units(block: list[str]) -> int:
+    """What a body block adds to the card: the blank line before it, and each line with its line break."""
+    return 1 + sum(_units(line) + 1 for line in block)
+
+
+def _body_block(texts: list[Text], room: int) -> list[str]:
     """The body as card lines, every one prefixed `│` so no body line can pass for a card line, in `room` UTF-16 units
-    (the blank line before the block and every line break included): the whole body and `End of body.`, or whole lines
-    while they fit, the first that does not cut at a word boundary, and a line counting the characters not shown.
-    None when even the first and the last line do not fit."""
-    room -= 1  # the blank line before the block
+    (`_block_units`): the whole body and `End of body.`, or whole lines while they fit, the first that does not cut at a
+    word boundary, and a line counting the characters not shown. With less room than its first line and its Cut line,
+    those two: a card holding them is over its limit and refused."""
     if not texts:
-        return ["Body: (no text body)"] if _units("Body: (no text body)") + 1 <= room else None
+        return [NO_BODY]
     html = all(kind == "text/html" for kind, _, _ in texts)
     first = "Body (HTML shown as text):" if html else "Body:"
     body = "\n\n".join(text.rstrip("\n") for _, text, _ in texts)
-    rows = [_one_line(line) for line in body.split("\n")]  # one character each: the counts are the body's
-    cards = [f"│ {line}" if line else "│" for line in rows]
-    room -= _units(first) + 1
-    if sum(_units(card) + 1 for card in cards) + _units("End of body.") + 1 <= room:
-        return [first, *cards, "End of body."]
-    room -= _units(f"Cut: {len(body)} more characters of the body are not shown.") + 1  # the longest the line can be
-    if room < 0:
-        return None
+    rows = body.split("\n")
+    if len(body) < room:  # every character takes a unit at least: a longer body cannot fit whole
+        whole = [first, *map(_row, rows), "End of body."]
+        if _block_units(whole) <= room:
+            return whole
+    room -= _block_units([first, _cut(len(body))])  # the Cut line at its longest
     lines, shown, head = [first], 0, ""
-    for line, card in zip(rows, cards):
-        if _units(card) + 1 > room:
-            head = _fit(line, room)
+    for line in rows:
+        row = _row(line)
+        if _units(row) + 1 > room:
+            head = _fit(_one_line(line), room)
             lines += [f"│ {head}"] if head else []
             break
-        lines.append(card)
-        room -= _units(card) + 1
+        lines.append(row)
+        room -= _units(row) + 1
         shown += len(line) + 1
-    return lines + [f"Cut: {len(body) - shown - len(head)} more characters of the body are not shown."]
+    return lines + [_cut(len(body) - shown - len(head))]
 
 
-def card_text(key: Key, raw: bytes) -> str:
-    """What the owner approves: the message as the provider will get it (ValueError: unreadable headers)."""
+def _body_blocks(bodies: list[list[Text]], room: int) -> list[list[str]]:
+    """Each email's body block, the `room` shared between them: each gets its least block (first and Cut line), then an
+    equal share of the rest; a share one does not need goes to the others."""
+    least = [_block_units(_body_block(texts, 0)) for texts in bodies]
+    # what each needs beyond its least block (never more than the whole card holds)
+    want = [_block_units(_body_block(texts, CARD_LIMIT)) - low for texts, low in zip(bodies, least)]
+    shares, rest = list(least), room - sum(least)
+    order = sorted(range(len(bodies)), key=want.__getitem__)
+    for n, i in enumerate(order):
+        give = max(0, min(want[i], rest // (len(order) - n)))
+        shares[i] += give
+        rest -= give
+    return [_body_block(texts, share) for texts, share in zip(bodies, shares)]
+
+
+def card_email(key: Key, raw: bytes) -> tuple[list[str], list[Text]]:
+    """One email as the card shows it, as the provider will get it: its header lines and its body texts (ValueError:
+    unreadable headers)."""
     account, draft_id, _, sha256 = key
     try:
         message = BytesParser(policy=email_policy).parsebytes(raw)
@@ -421,19 +469,45 @@ def card_text(key: Key, raw: bytes) -> str:
         raise ValueError(f"the {unclear[0]} header is not an address list the card can show whole; nothing was sent")
     if repeated:  # the card would show only the first of them
         raise ValueError(f"the message has more than one {repeated[0]} header; nothing was sent")
-    lines = ["Sera asks to send this email. Approve sends it once; the card lapses in 9 minutes.", "",
-             f"Account: {account}"]
+    lines = [f"Account: {account}"]
     lines += [f"{name}: {value}" for name, value in headers.items() if value or name in {"To", "Subject"}]
     # one file a line: a name with a comma or a size in it cannot pass for two files
     lines += ["Attachments:", *(f"• {name}" for name in attachments)] if attachments else ["Attachments: none"]
     lines += [f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
     if any(differs for *_, differs in texts):  # the body below is the version most mail apps show, not every one
         lines.append("Another version of this email (some mail apps show it) reads differently.")
-    block = _body_block(texts, CARD_LIMIT - OUTCOME_ROOM - _units("\n".join(lines)))
-    if block is None:  # the body is cut to fit; the headers and attachment names never are
+    return lines, texts
+
+
+def card(emails: list[tuple[list[str], list[Text]]]) -> str:
+    """The whole card: one email, or a batch numbered under one header; each email's header lines, then its body block
+    (no body text stands above a header of its email). The headers are never cut: the bodies share the room they leave
+    and are cut to fit it. A card whose headers and least body blocks do not fit CARD_LIMIT is refused."""
+    # closing: what closing the card adds, one outcome line and, for a batch, one line per email
+    minutes, count = TTL_SECONDS // 60, len(emails)
+    heads = [lines for lines, _ in emails]
+    if count == 1:
+        parts = [f"Sera asks to send this email. Approve sends it once; the card lapses in {minutes} minutes."]
+        closing = OUTCOME_ROOM
+    else:
+        parts = [f"Sera asks to send {count} emails, one approval. Approve sends each once, in order; the "
+                 f"card lapses in {minutes} minutes."]
+        # the Account and From lines every email has alike are shown once, so more emails fit one card
+        shared = [line for line in heads[0] if line.startswith(("Account: ", "From: ")) and all(line in h for h in heads)]
+        if shared:
+            parts.append("\n".join(["Every email:", *shared]))
+        heads = [[f"Email {n} of {count}", *(line for line in head if line not in shared)]
+                 for n, head in enumerate(heads, 1)]
+        # the summary line and each email's line, at their longest
+        closing = len(f"\n\nApproved: {count} of {count} sent.") + max(
+            len(f"\nEmail {BATCH_MAX}: {outcome(code)}") for code in (75, -15)) * count
+    room = CARD_LIMIT - closing - _units("\n\n".join([*parts, *("\n".join(head) for head in heads)]))
+    blocks = _body_blocks([texts for _, texts in emails], room)
+    text = "\n\n".join([*parts, *("\n".join([*head, "", *block]) for head, block in zip(heads, blocks))])
+    if _units(text) > CARD_LIMIT - closing:
         raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "
                          "do not fit one card). Nothing was sent.")
-    return "\n".join([*lines, "", *block])  # the body last: no body text stands above a header
+    return text
 
 
 class Approver:
@@ -453,9 +527,11 @@ class Approver:
         self._offset = 0  # the next Bot API update id; older updates are never read twice
 
     def send(
-        self, text: str, run: Callable[[], tuple[int, bytes, bytes]], thread: int | None = None, asked_chat: int | None = None
+        self, text: str, run: Callable[[], tuple[dict, str]], thread: int | None = None, asked_chat: int | None = None,
     ) -> dict:
-        """Show the card in the configured chat, wait for the tap, run the send on Approve; the reply for the caller.
+        """Show the card in the configured chat, wait TTL_SECONDS for the tap, run the send(s) on Approve; the reply.
+        `run` returns the reply and the outcome the closed card shows; it runs holding both locks, the card's and
+        `sending`, so a batch's emails go out with no other card and no draft write between them.
         The topic is `thread` only when the asking turn's `asked_chat` is the configured chat (a private-chat topic id
         means nothing in the group), else the default topic. Topic 1 is the General topic: no thread id."""
         if not self._lock.acquire(blocking=False):
@@ -479,10 +555,7 @@ class Approver:
             choice, problem = self._wait(telegram, user, nonce, self._now() + TTL_SECONDS)
             if choice == "approve":
                 with self.sending:
-                    code, out, err = run()
-                reply = {"ok": code == 0, "exit": code,
-                         "stdout": base64.b64encode(out).decode(), "stderr": base64.b64encode(err).decode()}
-                outcome = "Approved: sent." if code == 0 else f"Approved, but the send failed (exit {code})."
+                    reply, outcome = run()
             else:
                 reply = _refuse(DECLINED if choice == "decline" else EXPIRED + problem)
                 outcome = "Declined: not sent." if choice == "decline" else "No tap in 9 minutes: not sent."
@@ -539,8 +612,9 @@ def child_env(**extra: str) -> dict[str, str]:
 
 
 
-def run_guard(key: Key, raw: bytes) -> tuple[int, bytes, bytes]:
-    """Send through the image guard as mailsend; HIMALAYA_BROKER_SEND marks the owner's approval."""
+def run_guard(key: Key, raw: bytes, timeout: float) -> tuple[int, bytes, bytes]:
+    """Send through the image guard as mailsend, cut after `timeout` seconds; HIMALAYA_BROKER_SEND marks the owner's
+    approval. Not sent only when the guard never started; anything after that is uncertain (75), never sent again."""
     account, draft_id, sender, sha256 = key
     env = child_env(
         HIMALAYA_APPROVED_DRAFT_ID=draft_id,
@@ -549,13 +623,21 @@ def run_guard(key: Key, raw: bytes) -> tuple[int, bytes, bytes]:
         HIMALAYA_BROKER_SEND="1",
     )
     try:
-        done = subprocess.run(
+        child = subprocess.Popen(
             [GUARD, "-a", account, "message", "send"],
-            input=raw, capture_output=True, env=env, cwd=HOME, timeout=SEND_TIMEOUT_SECONDS, check=False,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=HOME,
         )
-    except subprocess.TimeoutExpired:
-        return 75, b"", b"himalaya: mail send broker: the send timed out; the outcome is uncertain, check Sent before any retry\n"
-    return done.returncode, done.stdout, done.stderr
+    except OSError as exc:  # the guard did not start: this email is not sent, and a batch goes on to the next
+        return 70, b"", f"himalaya: mail send broker could not start the send ({exc.strerror}); it was not sent\n".encode()
+    with child:  # waits for it and closes its pipes
+        try:
+            out, err = child.communicate(raw, timeout=timeout)
+        except (subprocess.TimeoutExpired, OSError) as exc:  # it started: the send may have gone out
+            child.kill()
+            why = "timed out" if isinstance(exc, subprocess.TimeoutExpired) else f"broke off ({exc.strerror})"
+            return 75, b"", (f"himalaya: mail send broker: the send {why}; the outcome is uncertain, check Sent "
+                             "before any retry\n").encode()
+    return child.returncode, out, err
 
 
 def run_child(argv: list[str], stdio: list[int], cwd: Path, write_approved: bool, program: str = GUARD) -> int:
@@ -808,20 +890,63 @@ def handle_run(
     return {"ok": code == 0, "exit": code, "files": written}
 
 
+def checked_message(message: object) -> tuple[Key, bytes, tuple[list[str], list[Text]]]:
+    """(key, bytes, `card_email`) of one email to send, after every check made before a card; ValueError refuses it."""
+    if not isinstance(message, dict):
+        raise ValueError("each email must be a JSON object")
+    key, error = message_key(message)
+    if key is None:
+        raise ValueError(error)
+    try:
+        raw = base64.b64decode(_text(message, "raw_b64"), validate=True)
+    except ValueError:
+        raise ValueError("send needs the message bytes as base64") from None
+    if not raw:
+        raise ValueError("send needs the message bytes as base64")
+    if re.search(rb"\r(?!\n)", raw):  # a bare CR ends a header block for some readers, not for the card's parser
+        raise ValueError("the message has a carriage return without a line feed. Nothing was sent.")
+    if canonical_sha256(raw) != key[3]:
+        raise ValueError("the message bytes do not match HIMALAYA_APPROVED_MESSAGE_SHA256. Nothing was sent.")
+    return key, raw, card_email(key, raw)
+
+
+def _result(code: int, out: bytes, err: bytes) -> dict:
+    return {"ok": code == 0, "exit": code, "stdout": base64.b64encode(out).decode(), "stderr": base64.b64encode(err).decode()}
+
+
+Send = Callable[[Key, bytes, float], tuple[int, bytes, bytes]]  # key, bytes, seconds it may run
+
+
+def outcome(code: object) -> str:
+    """One email's outcome in a batch: exit 75 means it may have gone out."""
+    return "sent" if code == 0 else "uncertain, check Sent" if code == 75 else f"failed (exit {code})"
+
+
+def send_each(send: Send, messages: list[tuple[Key, bytes]]) -> tuple[dict, str]:
+    """Each approved email once, in order (one failing stops none of the others); the reply and the card's outcome."""
+    results = [_result(*send(key, raw, SEND_TIMEOUT_SECONDS)) for key, raw in messages]
+    if len(results) == 1:
+        code = results[0]["exit"]
+        return results[0], "Approved: sent." if code == 0 else f"Approved, but the send failed (exit {code})."
+    failed = [r["exit"] for r in results if not r["ok"]]
+    lines = [f"Email {n}: {outcome(r['exit'])}" for n, r in enumerate(results, 1)]
+    exit_code = 75 if 75 in failed else failed[0] if failed else 0  # an uncertain send outranks a failed one
+    reply = {"ok": not failed, "exit": exit_code, "results": results}
+    return reply, "\n".join([f"Approved: {len(results) - len(failed)} of {len(results)} sent.", *lines])
+
+
 def handle_request(
     request: object,
     approver: Approver,
-    send: Callable[[Key, bytes], tuple[int, bytes, bytes]],
+    send: Send,
 ) -> dict:
-    """A send: checked here, then shown to the owner on the broker's card; it runs only on his Approve."""
+    """A send, or a batch of 2 to BATCH_MAX sends (`send-batch`, each email as `send` takes it, under `messages`):
+    every email checked here, then all shown to the owner on one card of the broker's; they run only on his Approve."""
     if not isinstance(request, dict):
         return _refuse("request must be a JSON object")
     op = request.get("op")
-    if op != "send":
+    if op not in {"send", "send-batch"}:
         return _refuse(f"unknown op {op!r}")
-    key, error = message_key(request)
-    if key is None:
-        return _refuse(error)
     thread = request.get("thread")
     if thread is not None and not valid_thread(thread):
         return _refuse(f"thread must be an integer topic id from 1 to {THREAD_MAX}")
@@ -829,20 +954,26 @@ def handle_request(
     if asked_chat is not None and type(asked_chat) is not int:
         return _refuse("chat must be an integer Telegram chat id")
     try:
-        raw = base64.b64decode(str(request.get("raw_b64") or ""), validate=True)
-    except ValueError:
-        return _refuse("send needs the message bytes as base64")
-    if not raw:
-        return _refuse("send needs the message bytes as base64")
-    if re.search(rb"\r(?!\n)", raw):  # a bare CR ends a header block for some readers, not for the card's parser
-        return _refuse("the message has a carriage return without a line feed. Nothing was sent.")
-    if canonical_sha256(raw) != key[3]:
-        return _refuse("the message bytes do not match HIMALAYA_APPROVED_MESSAGE_SHA256. Nothing was sent.")
-    try:
-        text = card_text(key, raw)
+        if op == "send":
+            checked = [checked_message(request)]
+        else:
+            batch = request.get("messages")
+            if not isinstance(batch, list) or not 2 <= len(batch) <= BATCH_MAX:
+                raise ValueError(f"send-batch takes 2 to {BATCH_MAX} emails under messages (one is a send). "
+                                 "Nothing was sent.")
+            checked = []
+            for n, message in enumerate(batch, 1):
+                try:
+                    checked.append(checked_message(message))
+                except ValueError as exc:
+                    raise ValueError(f"the batch is refused, none of it sent (email {n} of {len(batch)}): {exc}") from None
+            keys = [key for key, _, _ in checked]
+            if len({k[:2] for k in keys}) < len(keys) or len({k[3] for k in keys}) < len(keys):
+                raise ValueError("the batch names the same draft or the same message twice. Nothing was sent.")
+        text = card([email for _, _, email in checked])
     except ValueError as exc:
         return _refuse(str(exc))
-    return approver.send(text, lambda: send(key, raw), thread, asked_chat)
+    return approver.send(text, lambda: send_each(send, [(key, raw) for key, raw, _ in checked]), thread, asked_chat)
 
 
 class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -852,7 +983,7 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self,
         path: str,
         approver: Approver,
-        send: Callable[[Key, bytes], tuple[int, bytes, bytes]],
+        send: Send,
         run: Callable[[list[str], list[int], Path, bool], int] = run_child,
     ):
         self.approver, self.send, self.run = approver, send, run
@@ -860,7 +991,7 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 def read_request(conn: socket.socket) -> tuple[bytes, list[int]]:
-    """One JSON line and the fds sent with its first bytes."""
+    """One JSON line and the fds sent with its first bytes; a line over MAX_REQUEST_BYTES is refused whole."""
     data, fds, _flags, _addr = socket.recv_fds(conn, 1 << 16, 3 + MAX_RUN_FILES)
     chunks, size = [data], len(data)
     while data and b"\n" not in data:
@@ -869,7 +1000,12 @@ def read_request(conn: socket.socket) -> tuple[bytes, list[int]]:
         size += len(data)
         if size > MAX_REQUEST_BYTES:
             break
-    return b"".join(chunks).split(b"\n", 1)[0], fds
+    line = b"".join(chunks).split(b"\n", 1)[0]
+    if len(line) > MAX_REQUEST_BYTES:  # a read can end past the limit with the whole line in it
+        for fd in fds:  # the handler never gets them to close
+            os.close(fd)
+        raise ValueError("the request is over the size limit")
+    return line, fds
 
 
 class _Handler(socketserver.BaseRequestHandler):

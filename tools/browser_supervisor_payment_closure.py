@@ -1,15 +1,43 @@
 """The inspect-and-commit closure that ``tools.browser_supervisor_payment`` pins in each card document.
 
 JavaScript only, run in an isolated world of the card document; no Python logic lives here. The facade fills
-``__LIMITS__`` / ``__EXPOSED__`` for the reviewed and the discovery inspection.
+``__LIMITS__`` (null on the reviewed path) and ``__EXPOSED__`` for the reviewed and the discovery inspection.
 """
 
 from __future__ import annotations
 
+# dlz (12-16): a field the page draws itself. The input is transparent by its own opacity alone (no ancestor is), a
+# shown <label> with text names it, and in the viewport it is the element hit at its centre; a page layer shows what
+# is typed (a masked security code). The user's click and keys reach it, so it counts as shown. Every other
+# transparent field stays hidden: a click-through focus trap, an unlabelled autofill trap, a transparent form copy.
+# A centre outside the viewport is left to the per-setter hit test, as in ``_EXPOSED``. The label is shown the way the
+# field is (``exposed``: ``_EXPOSED`` itself, a descendant may take the hit) and its text is its rendered text.
+# ``ours`` (only ever the literal true): the commit wrote this field and it still holds that value. Then the label only
+# needs its rendered text: a page's layer of typed digits paints over the label it floated up (seen live).
+_DRAWN = r"""((e, exposed, ours) => {
+  try {
+    const doc = e.ownerDocument, win = doc && doc.defaultView;
+    if (!win || !e.labels || !e.labels.length || Number(win.getComputedStyle(e).opacity) > 0) return false;
+    for (let n = e, k = 0; (n = n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null); k++)
+      if (k > 256 || !(Number(win.getComputedStyle(n).opacity) > 0)) return false;
+    const r = e.getBoundingClientRect(), cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const top = doc.documentElement, body = doc.body, sx = win.scrollX || 0, sy = win.scrollY || 0;
+    const w = Math.max(top ? top.scrollWidth : 0, body ? body.scrollWidth : 0);
+    const h = Math.max(top ? top.scrollHeight : 0, body ? body.scrollHeight : 0);
+    if (r.right + sx <= 0 || r.bottom + sy <= 0 || r.left + sx >= w || r.top + sy >= h) return false;  // off the page
+    if (cx >= 0 && cy >= 0 && cx < win.innerWidth && cy < win.innerHeight) {
+      const root = e.getRootNode ? e.getRootNode() : doc;
+      if ((root && typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(cx, cy) !== e) return false;
+    }
+    return Array.from(e.labels).some(l => (ours === true || exposed(l, true) === true) &&
+                                          String(l.innerText || '').trim() !== '');
+  } catch (_) { return false; }
+})"""
+
 _INSPECT_TEMPLATE = r"""(() => {
   // dlz (B2, B3): null on the reviewed path; the discovery inspection's limits and exposure test otherwise.
   const LIM = __LIMITS__;
-  const exposedFn = LIM ? __EXPOSED__ : null;
+  const exposedBy = __EXPOSED__, exposedFn = LIM ? exposedBy : null;
   // dlz: the document's monotonic clock at creation; commit deadlines count from here (_renderer_deadline_ms).
   const born = performance.now();
   // dlz: and its wall clock. Commit requires BOTH elapsed times inside the deadline: the monotonic one
@@ -74,14 +102,21 @@ _INSPECT_TEMPLATE = r"""(() => {
   const visible = e => !(e.disabled || e.readOnly || !e.isConnected || e.ownerDocument !== doc ||
       e.getAttribute('aria-hidden') === 'true' || e.tabIndex < 0 || e.hasAttribute('data-honeypot-field')) &&
     shown(e);
+  // One value in two spellings: providers re-format as they mask ("07/35" -> "07 / 35" or "0735",
+  // grouped card numbers, upper-cased names). Anything else is a different value.
+  const same = (a,b) => a.replace(/[\s\/.-]/g,'').toUpperCase() === b.replace(/[\s\/.-]/g,'').toUpperCase();
+  // dlz (12-16): each field the commit wrote and the value it wrote there (``put``). Empty at inspection: a value the
+  // page put in a field itself never counts as ours.
+  const ours = new Map();
   // Laid out and visible to the user; also what the settled retention check requires of a written field.
+  const drawnByPage = e => (__DRAWN__)(e, exposedBy, ours.has(e) && same(e.value, ours.get(e)));
   const shown = e => {
-    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e), drawn = drawnByPage(e);
     // Mollie keeps a transparent, click-through focus-trap input beside each real field.
     return e.getClientRects().length>0 && r.width > 2 && r.height > 2 && s.visibility !== 'hidden' &&
-      Number(s.opacity) > 0 && s.pointerEvents !== 'none' &&
+      (Number(s.opacity) > 0 || drawn) && s.pointerEvents !== 'none' &&
       (typeof e.checkVisibility !== 'function' ||
-       e.checkVisibility({opacityProperty: true, visibilityProperty: true}));  // a transparent ancestor too
+       e.checkVisibility({opacityProperty: !drawn, visibilityProperty: true}));  // a transparent ancestor too
   };
   const skipped = ['hidden','submit','button','reset','file','image','checkbox','radio','select-multiple'];
   // dlz (B2): discovery also drops a field the user is not actually shown (clipped, covered, offscreen,
@@ -145,9 +180,18 @@ _INSPECT_TEMPLATE = r"""(() => {
   // A select fill names the value of exactly one enabled option, chosen on the inspected options.
   const oneOption = (el,v) => Array.from(el.options).filter(o=>o.value === v && !o.disabled).length === 1 &&
     Array.from(el.options).filter(o=>o.value === v).length === 1;
-  // One value in two spellings: providers re-format as they mask ("07/35" -> "07 / 35" or "0735",
-  // grouped card numbers, upper-cased names). Anything else is a different value.
-  const same = (a,b) => a.replace(/[\s\/.-]/g,'').toUpperCase() === b.replace(/[\s\/.-]/g,'').toUpperCase();
+  // The write: the native setter and the events of a user's input. Our value is recorded before page code runs.
+  const put = (el, v) => {
+    ours.set(el, v);
+    if (isSelect(el)) {
+      selectSetter.call(el,v);
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    } else {
+      setter.call(el,v);
+      el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
+    }
+    el.dispatchEvent(new Event('change',{bubbles:true}));
+  };
   const live = el => el.isConnected && el.ownerDocument === doc && allInputs().includes(el);
   // dlz: strict mode (unreviewed destinations): the focused field is what the user would hit at its centre.
   const hits = el => {
@@ -481,14 +525,7 @@ _INSPECT_TEMPLATE = r"""(() => {
           if (late())  // the checks above run page-visible code too (layout, style): the window again, last
             return expired();
           attempted += 1;
-          if (isSelect(el)) {
-            selectSetter.call(el,f.value);
-            el.dispatchEvent(new Event('input',{bubbles:true}));
-          } else {
-            setter.call(el,f.value);
-            el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
-          }
-          el.dispatchEvent(new Event('change',{bubbles:true}));
+          put(el, f.value);
           el.dispatchEvent(new FocusEvent('blur'));
           el.blur();
         }
@@ -549,14 +586,7 @@ _INSPECT_TEMPLATE = r"""(() => {
             queue.shift();
             attempted += 1;
             f.done = true;
-            if (isSelect(el)) {
-              selectSetter.call(el,f.value);
-              el.dispatchEvent(new Event('input',{bubbles:true}));
-            } else {
-              setter.call(el,f.value);
-              el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
-            }
-            el.dispatchEvent(new Event('change',{bubbles:true}));
+            put(el, f.value);
             el.dispatchEvent(new FocusEvent('blur'));
             el.blur();
             if (f.token === 'cc-number') queue.push(...later.splice(0).map(x => Object.assign(x, {requeued: true})));
@@ -638,14 +668,7 @@ _INSPECT_TEMPLATE = r"""(() => {
           if (late())  // the checks above run page-visible code too (layout, style): the window again, last
             return expired();
           attempted += 1;
-          if (isSelect(el)) {
-            selectSetter.call(el,f.value);
-            el.dispatchEvent(new Event('input',{bubbles:true}));
-          } else {
-            setter.call(el,f.value);
-            el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
-          }
-          el.dispatchEvent(new Event('change',{bubbles:true}));
+          put(el, f.value);
           const seen = notified();
           if (seen) seen.set(el, f.token);
           el.dispatchEvent(new FocusEvent('blur'));
@@ -661,4 +684,4 @@ _INSPECT_TEMPLATE = r"""(() => {
     },
     resume: answer => advance(answer)
   };
-})()"""
+})()""".replace("__DRAWN__", _DRAWN)
