@@ -242,7 +242,7 @@ def _number(char: str) -> bool:
 
 
 # white space the email may show as more than a gap: not a space, a tab (HTML shows it as a space) or a space separator
-_ASIDE = r"[^\S \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
+_ASIDE = re.compile(r"[^\S \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
 
 
 def _units(text: str) -> int:
@@ -319,11 +319,11 @@ class _HtmlText(HTMLParser):
             self._cells[-1] += 1
             self._fresh = False
         if tag == "a" and self.links:
-            href = dict(attrs).get("href")
+            href = dict(reversed(attrs)).get("href")  # the first of a repeated attribute is the one a browser reads
             self._link = None if href is None else (re.sub(r"\s+", " ", _one_line(href)).strip(), len(self.parts))
             self.hrefs += [] if href is None else [href]
         if self.links and not self._hidden and tag in {"img", "input"}:  # what a reader sees with images off, a field's text
-            attributes = dict(attrs)
+            attributes = dict(reversed(attrs))
             shown = attributes.get("alt" if tag == "img" else "value") or ""
             shown = re.sub(r"\s+", " ", _one_line(shown)).strip()
             if shown and (attributes.get("type") or "").lower() not in {"hidden", "checkbox", "radio", "password"}:
@@ -366,7 +366,7 @@ class _HtmlText(HTMLParser):
         data = "".join(f" {self.EDGE}" if _blank(c) and (not c.isspace() or self._pre and c != "\n") else c for c in data) \
             if _has_blank(data) else data
         if not self._pre:  # a run holding a line break or the like is an edge too: CSS (white-space: pre-line) may show it apart
-            data = re.sub(r"\s+", " ", re.sub(rf"\s*{_ASIDE}\s*", f" {self.EDGE}", data))
+            data = re.sub(r"\s+", lambda run: f" {self.EDGE}" if _ASIDE.search(run.group()) else " ", data)
         self.parts.append(data)
         self._fresh = self._fresh and not data.replace(self.EDGE, "").strip()
 
@@ -399,6 +399,8 @@ class _HtmlText(HTMLParser):
         else its spaces."""
         def gap(match: re.Match) -> str:
             run, before, after = match.group(), text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
+            if cls.EDGE not in run:
+                return run
             if before and after:
                 if (flat or "\n" not in run) and _number(before) and _number(after):
                     return " ¦ "
@@ -406,7 +408,7 @@ class _HtmlText(HTMLParser):
                 # a tag between a word and the mark that follows it (`paid</b>.`) adds no space
                 return "" if not bare and after in ".,;:!?)" and not _number(before) else bare or " "
             return run.replace(cls.EDGE, "")
-        return re.sub(r"[\s\0]*\0[\s\0]*", gap, text)
+        return re.sub(r"[\s\0]+", gap, text)  # a run is matched once: a pattern that backtracks over it is quadratic
 
 
 _URL = r"(?i:https?://|mailto:|www\.)\S+"
@@ -426,15 +428,17 @@ class _Leaf(NamedTuple):
 
 def _words(leaves: list[_Leaf]) -> list[str]:
     """What two versions of one email must share to read the same, in order: words, numbers (`1.000` is one, `1 500` is
-    two), currency symbols, `% < > :`, and a sign right before a digit or a currency symbol (not a range dash after a
-    digit, not a bullet). URLs and quote marks (`> ` at a line start) are left out, dashes are alike."""
+    two), currency symbols, `% < > :`, and a sign right before a digit or a currency symbol (not a bullet). A dash
+    between digits (`10 - 17`, `10…17`) is written `10-17`, a range any spelling shows alike and `10 17` is not. URLs and
+    quote marks (`> ` at a line start) are left out, dashes are alike."""
     text = re.sub(r"<?" + _URL, " ", "\n".join(leaf.flat for leaf in leaves)).translate(_DASHES)
+    text = re.sub(r"(?<=\d)\s*[-…]\s*(?=\d)", "-", text)
     text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", text)
     words = []
     for found in _ATOM.finditer(text):
         word, after = found.group(), text[found.end():found.end() + 1]
         if word in "+-":
-            if after and (after.isdigit() or _money(after)) and not text[found.start() - 1:found.start()].isalnum():
+            if after and (after.isdigit() or _money(after)):
                 words.append(word)
         elif word[0].isalnum() or word in "%<>:" or _money(word):
             words.append(word)
@@ -457,35 +461,39 @@ def _read(part) -> str:
     """A text part's characters as mail apps read them: a transfer encoding no app decodes (uuencode) as written,
     iso-8859-1 as windows-1252 (browsers and apps do), a charset Python does not know as UTF-8, bad bytes replaced."""
     if str(part.get("content-transfer-encoding", "")).strip().lower() in _UUENCODED:
-        data = part.get_payload().encode("ascii", "surrogateescape")
+        text = part.get_payload()  # as written: `email` has already read any 8-bit bytes by the part's charset
     else:
         data = part.get_payload(decode=True) or b""
-    charset = part.get_content_charset() or "us-ascii"
-    try:
-        text = data.decode("cp1252" if codecs.lookup(charset).name == "iso8859-1" else charset, "replace")
-    except LookupError:
-        text = data.decode("utf-8", "replace")
+        charset = part.get_content_charset() or "us-ascii"
+        try:
+            text = data.decode("cp1252" if codecs.lookup(charset).name == "iso8859-1" else charset, "replace")
+        except LookupError:
+            text = data.decode("utf-8", "replace")
     return text.replace("\r\n", "\n").replace("\r", "\n")  # a bare CR breaks the line too
 
 
 def _flowed(text: str, delsp: bool) -> str:
     """Text as a mail app shows format=flowed (RFC 3676): a line ending in a space, the signature mark `-- ` aside, runs
-    on into the next line of the same quote depth (the space dropped with delsp=yes); one space at a line start is
-    stuffing."""
-    lines: list[str] = []
+    on into the next line of the same quote depth (the space dropped with delsp=yes, an edge left where it joins two
+    number characters, which an app without flowed support shows apart: `_settle`); one space at a line start is
+    stuffing. The pieces of a line are joined once."""
+    lines: list[list[str]] = []
     running = None  # the quote depth of the line above when it runs on
     for raw in text.split("\n"):
         line = raw.lstrip(">")
         depth, line = len(raw) - len(line), line.removeprefix(" ")
         if running == depth:
-            lines[-1] += line
+            before = next((piece[-1] for piece in reversed(lines[-1]) if piece), "")
+            if delsp and before and line and _number(before) and _number(line[0]):
+                lines[-1].append(_HtmlText.EDGE)
+            lines[-1].append(line)
         else:
-            lines.append(">" * depth + " " * (depth > 0 and bool(line)) + line)
+            lines.append([">" * depth + " " * (depth > 0 and bool(line)) + line])
         flows = line.endswith(" ") and line != "-- "
         if flows and delsp:
-            lines[-1] = lines[-1][:-1]
+            lines[-1][-1] = lines[-1][-1][:-1]
         running = depth if flows else None
-    return "\n".join(lines)
+    return "\n".join("".join(pieces) for pieces in lines)
 
 
 def _plain(text: str) -> str:

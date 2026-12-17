@@ -7,6 +7,7 @@ import binascii
 import os
 import random
 import re
+import time
 from email.message import EmailMessage
 
 import pytest
@@ -108,6 +109,11 @@ def _alternative(plain: str, html: str) -> list[str]:
     pytest.param("Open on 10-17 today.", "<p>Open on 10\u201317 today.</p>", False, id="en-dash-range"),
     pytest.param("Open on 10 - 17 today.", "<p>Open on 10-17 today.</p>", False, id="spaced-range"),
     pytest.param("Open on 10-17 today.", "<p>Open on 1017 today.</p>", True, id="range-dash-dropped"),
+    pytest.param("Open on 10-17 today.", "<p>Open on 10 17 today.</p>", True, id="range-dash-replaced-by-a-space"),
+    pytest.param("Amount: 1-500 EUR", "<p>Amount: 1 500 EUR</p>", True, id="sign-after-a-digit-dropped"),
+    pytest.param("Refund EUR-500", "<p>Refund EUR 500</p>", True, id="sign-after-a-code-dropped"),
+    pytest.param("Refund EUR-500", "<p>Refund EUR500</p>", True, id="sign-after-a-code-dropped-and-joined"),
+    pytest.param("Total 2+500 EUR", "<p>Total 2 500 EUR</p>", True, id="plus-after-a-digit-dropped"),
     pytest.param("Balance: \u00a3500 today.", "<p>Balance: \u20ac500 today.</p>", True, id="pound-vs-euro"),
     pytest.param("Fee: 5% today.", "<p>Fee: 5 today.</p>", True, id="percent-dropped"),
     pytest.param("Meet at 10:30 today.", "<p>Meet at 1:030 today.</p>", True, id="colon-moved"),
@@ -591,7 +597,10 @@ def test_a_gap_the_email_shows_apart_between_number_characters_shows_the_mark_in
 
 
 @pytest.mark.parametrize("flowed,text,shown", [
-    pytest.param("flowed; delsp=yes", "Pay 1 \n500 EUR", ["Pay 1500 EUR"], id="delsp-joins-without-the-space"),
+    pytest.param("flowed; delsp=yes", "Pay a \nb EUR", ["Pay ab EUR"], id="delsp-joins-without-the-space"),
+    pytest.param("flowed; delsp=yes", "Pay 1 \n500 EUR", ["Pay 1 ¦ 500 EUR"], id="delsp-join-between-numbers-shows-the-mark"),
+    pytest.param("flowed; delsp=yes", "Pay \u20ac \n500", ["Pay \u20ac ¦ 500"], id="delsp-join-after-a-currency-symbol"),
+    pytest.param("flowed; delsp=yes", "Pay 1 \n a", ["Pay 1a"], id="delsp-join-of-a-number-and-a-letter"),
     pytest.param("flowed", "Pay 1 \n500 EUR", ["Pay 1 500 EUR"], id="joins-keeping-the-space"),
     pytest.param("flowed", "a \nb \nc\nd", ["a b c", "d"], id="three-lines-one-paragraph"),
     pytest.param("flowed", "> a \n> b\nc", ["> a b", "c"], id="a-quote-and-the-line-after-it"),
@@ -712,6 +721,7 @@ def test_another_version_that_groups_the_digits_differently_reads_differently(pl
     pytest.param("Total 1\t500 EUR", "<p>Total 1 500 EUR</p>", id="tab-in-plain"),
     pytest.param("Total: 1.500,00 EUR", "<p>Total: 1.500,00 EUR</p>", id="decimal-marks"),
     pytest.param("Open 10 - 17 or 10-17.", "<p>Open 10–17 or 10 — 17.</p>", id="ranges"),
+    pytest.param("Open 10-17 or 10 - 17.", "<p>Open 10…17 or 10 \u2212 17.</p>", id="ranges-with-an-ellipsis"),
 ])
 def test_another_version_with_the_same_numbers_apart_the_same_way_reads_the_same(plain, html):
     assert DIFFERS not in _alternative(plain, html)
@@ -735,3 +745,53 @@ def test_a_batch_card_shows_no_body_and_twenty_emails_fit_it():
     card = bot.calls[0][1]["text"]
     assert "Email 20 of 20" in card and _units(card) <= 4096
     assert not any(word in card for word in ("Body", "│", "Pay 120", "End of body", "Cut:", "Another version"))
+
+
+# --- review round 2 --------------------------------------------------------------------------------------
+
+
+def _cpu(work) -> float:
+    """CPU seconds `work` takes. About real time itself: a regex that backtracks over a run of white space costs time
+    inside `re` and no seam counts it. Every input below took 1 to 6 s quadratically before and takes milliseconds
+    linearly, so the bound sits far from both."""
+    start = time.process_time()
+    work()
+    return time.process_time() - start
+
+
+@pytest.mark.parametrize("kind,html", [
+    pytest.param("html", "<p>a" + " " * 40_000 + "b</p>", id="spaces-between-tags"),
+    pytest.param("html", "<p>" + "&nbsp;" * 40_000 + "</p>", id="no-break-spaces-in-one-text-node"),
+    pytest.param("html", "<pre>1" + "\n" * 100_000 + "2</pre>", id="pre-line-breaks"),
+    pytest.param("plain", "a\u00a0" + " " * 80_000, id="plain-after-a-no-break-space"),
+])
+def test_a_long_run_of_white_space_is_read_in_linear_time(kind, html):
+    read = (lambda: broker._HtmlText.read(html, True)) if kind == "html" else (lambda: broker._plain(html))
+    assert _cpu(read) < 2.0
+
+
+def test_a_long_flowed_paragraph_is_joined_in_linear_time():
+    text = "ab \n" * 400_000 + "c"
+    assert _cpu(lambda: broker._flowed(text, False)) < 2.0 and broker._flowed("a \nb", False) == "a b"
+
+
+@pytest.mark.parametrize("html,shown", [
+    pytest.param('<a href="https://evil.example/" href="https://good.example/">pay</a>', "pay (https://evil.example/)", id="a-href"),
+    pytest.param('<p>Pay <img alt="500 EUR" alt="1 EUR"></p>', "Pay [500 EUR]", id="img-alt"),
+    pytest.param('<p>Pay <input value="500" value="1"></p>', "Pay [500]", id="input-value"),
+    pytest.param('<p>Pay <input type="hidden" type="text" value="500"></p>', "Pay", id="input-type"),
+])
+def test_a_repeated_attribute_reads_as_the_first_one_as_browsers_read_it(html, shown):
+    assert _html_lines(html) == [f"│\u200e {shown}"]
+
+
+def test_a_second_href_of_a_link_does_not_hide_the_first_from_the_comparison():
+    html = '<p>Pay at <a href="https://evil.example/pay" href="https://good.example/pay">our site</a></p>'
+    assert DIFFERS in _card(_mixed(("text/html", html), ("text/plain", "Pay at our site https://good.example/pay")))
+
+
+def test_a_uuencoded_text_with_8_bit_bytes_still_gets_a_card_shown_as_written():
+    for charset, shown in [("utf-8", "café"), ("us-ascii", "caf\ufffd\ufffd")]:
+        body = b"begin 644 caf\xc3\xa9\n" + binascii.b2a_uu(b"x") + b"`\nend"
+        lines = _body(_card(_plain(f'text/plain; charset="{charset}"', "x-uuencode", body)))
+        assert lines[1] == f"│\u200e begin 644 {shown}" and lines[-1] == "End of body."
