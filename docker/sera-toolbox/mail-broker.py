@@ -276,7 +276,7 @@ class _HtmlText(HTMLParser):
     """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out.
     With `links` (the card), a link shows as `text (href)`, its href as written (once when its text is the href), and
     every tag is an edge (`_settle`): no CSS is read, so nothing the email may show apart is joined. Without `links`
-    (the words two versions are compared by), a tag joins nothing."""
+    (the words two versions are compared by), a tag joins nothing; an image's alt text and a field's value are text in both."""
 
     HIDDEN = {"script", "style", "title"}
     VOID = {"br", "hr"}  # `<br/>` is the start tag alone; a stray `</br>` still breaks, as browsers do
@@ -322,7 +322,7 @@ class _HtmlText(HTMLParser):
             href = dict(reversed(attrs)).get("href")  # the first of a repeated attribute is the one a browser reads
             self._link = None if href is None else (re.sub(r"\s+", " ", _one_line(href)).strip(), len(self.parts))
             self.hrefs += [] if href is None else [href]
-        if self.links and not self._hidden and tag in {"img", "input"}:  # what a reader sees with images off, a field's text
+        if not self._hidden and tag in {"img", "input"}:  # what a reader sees with images off, a field's text
             attributes = dict(reversed(attrs))
             shown = attributes.get("alt" if tag == "img" else "value") or ""
             shown = re.sub(r"\s+", " ", _one_line(shown)).strip()
