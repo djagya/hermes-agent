@@ -1030,3 +1030,22 @@ def test_a_cleanup_waits_once_for_all_busy_releases_at_most_ten_seconds(monkeypa
         route.release_all_held_leases()
     assert pauses == [10.0] and sorted(posts) == ["lease-1", "lease-1", "lease-2", "lease-2"]
     assert [h[MANAGED_LEASE_ENV] for h in route.held_leases_for_task("t1")] == ["lease-2"]
+
+
+@pytest.mark.parametrize("failure", [KeyError("lease"), TypeError("reply"), OSError("socket"), RuntimeError("retire")])
+def test_a_cleanup_release_that_fails_any_way_does_not_stop_the_other_leases(monkeypatch, failure):
+    """J-4155: a cleanup (task end, gateway stop, exit) releases every lease it took out of the held set; a lease whose
+    release fails with anything at all (control's sweep ends it) never keeps the rest of them held."""
+    route, _, posts, pauses = _release_control(monkeypatch, [])
+    route._held_leases["t1|work|isolated"] = {MANAGED_LEASE_ENV: "lease-2", MANAGED_TOKEN_ENV: "tok-2",
+                                              "BU_NAME": "bu-2"}
+
+    def post(control, path, body):
+        posts.append(body["lease_id"])
+        if body["lease_id"] == "lease-1":
+            raise failure
+        return {"released": True}
+
+    monkeypatch.setattr(route, "_post", post)
+    assert release_task_leases({"t1"}) == 2
+    assert sorted(posts) == ["lease-1", "lease-2"] and pauses == [] and route.held_leases_for_task("t1") == []
