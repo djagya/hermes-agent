@@ -139,6 +139,13 @@ def _control_refused(exc: BaseException) -> bool:
     return isinstance(exc, RuntimeError) and str(exc).startswith("CDP error on id=") and UNAVAILABLE in str(exc)
 
 
+def _cdp_reason(exc: BaseException) -> str:
+    """The ``message`` of a CDP error reply (Chromium's own phrase, e.g. "No node found at given location"; at most 100
+    characters, digit runs masked), else "": the log line names why an action failed, never page or card text."""
+    found = re.search(r"'message': '([^']{0,100})", str(exc)) if str(exc).startswith("CDP error on id=") else None
+    return re.sub(r"\d{3,}", "#", found.group(1)) if found else ""
+
+
 def parse_claim_result(result: Any, tabs: list) -> bool:
     """Control confirmed the claim: exactly ``{claimed: true, locked: true, tabs, claimed_at}`` with every claimed
     tab among the slot's owning tabs and the lock's key (``claimed_at``, a positive number: the claim sent ``notes``).
@@ -1763,7 +1770,7 @@ def _run(supervisor: Any, coro_factory, progress: list | None = None, ticking: l
             return _uncertain_click() if progress else _tick_unfinished()
         return _refusal(UNAVAILABLE, f"The payment page could not be used ({exc}); nothing was clicked.")
     except Exception as exc:  # health: allow BLE001 -- CDP text can quote the page; fixed type only
-        logger.info("payment surface action failed: %s", type(exc).__name__)
+        logger.info("payment surface action failed: %s: %s", type(exc).__name__, _cdp_reason(exc))
         if progress or ticking:
             return _uncertain_click() if progress else _tick_unfinished()
         return _refusal(UNAVAILABLE, "The payment page could not be read by the native action; nothing "

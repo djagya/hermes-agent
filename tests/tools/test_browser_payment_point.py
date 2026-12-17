@@ -115,3 +115,30 @@ def test_a_press_whose_page_scrolled_during_the_hit_check_is_refused_and_nothing
     out = _click(sup)
     assert out["error_type"] == "payment_surface_unavailable" and "the control changed" in out["error"], out
     assert not _presses(sup)
+
+
+@pytest.mark.parametrize("error, reason", [
+    (NO_NODE, "No node found at given location"),
+    (RuntimeError("CDP error on id=9: {'code': -32000, 'message': 'Card 4242424242424242 not found'}"), "Card # not found"),
+    (RuntimeError("CDP error on id=9: {'code': -32000, 'message': '" + "x" * 300 + "'}"), "x" * 100),
+    (RuntimeError("the 'message': 'quoted page text' is no CDP reply"), ""),
+    (KeyError("cssVisualViewport"), ""),
+])
+def test_the_log_names_the_cdp_message_of_a_failed_action_and_nothing_else(error, reason):
+    assert surface._cdp_reason(error) == reason
+
+
+def test_a_failed_payment_action_logs_why_next_to_the_exception_type(caplog):
+    sup = _claimed()
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "DOM.getNodeForLocation":
+            raise RuntimeError("CDP error on id=9: {'code': -32000, 'message': 'Session with given id not found'}")
+        return base(method, params, session)
+
+    sup.on = on
+    with caplog.at_level("INFO"):
+        out = _click(sup)
+    assert out["error_type"] == "payment_surface_unavailable" and not _presses(sup), out
+    assert "payment surface action failed: RuntimeError: Session with given id not found" in caplog.text

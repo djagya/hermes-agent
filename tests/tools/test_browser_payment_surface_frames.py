@@ -47,3 +47,13 @@ def test_the_tool_text_lets_sera_tick_a_box_the_owner_asks_for_and_never_one_of_
     assert "a lock whose Hermes connection is gone (a restart or a lost socket)" in text.replace("A lock", "a lock")
     for refusal in (boxes._REQUIRED_UNCHECKED_TEXT, boxes._REQUIRED_AFTER_TICK_TEXT, boxes._TERMS_NOT_TICKED_TEXT):
         assert "only if he asks you to in chat" in refusal and "yourself" not in refusal
+
+
+def test_the_schema_says_what_payment_surface_unavailable_means_in_a_fill_and_in_a_click():
+    """The code answers it from payment_click too (the page could not be read, the control not in view): the text no
+    longer says it always means that browser control could not lock the browser."""
+    from tools.browser_vault_tool import BROWSER_VAULT_SCHEMA
+
+    text = " ".join(BROWSER_VAULT_SCHEMA["description"].split())
+    assert "payment_surface_unavailable: from a fill, browser control could not lock the browser" in text
+    assert "from payment_controls or payment_click, the page could not be read or the control was not in view" in text
