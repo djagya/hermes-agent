@@ -696,3 +696,66 @@ def test_a_row_of_a_lock_sera_closed_herself_is_not_put_to_the_owner_again(env):
     rt._reopen(flow)
     out, card = flow.card_fill()
     assert out["success"] is True and rt.PRESSED % "1 time" in card and flow.ctl.ended == [], (out, card)
+
+
+def _rec(**facts):
+    return {"locked": True, "native_connected": False, "claimed_at": 5.0, "ended": [], "own": True, "presses": 0,
+            "known": True, "ordered": False, "settled": False, "human_had": False, "asks": False, "closes": 0, **facts}
+
+
+@pytest.mark.parametrize("reply, facts, closed", [
+    ({"closed": []}, {}, 0),  # nothing closed, none closed before: control refused (a person has the browser)
+    ({"closed": []}, {"closes": 1}, None),  # its tabs were closed before: it only waits for its release
+    ({"closed": []}, {"closes": 1, "human_had": True}, 0),  # J-4225: a human-held slot closed before: still a refusal
+    ("old", {"closes": 1}, 0),  # an error reply is control's refusal whatever was closed before
+    (None, {}, None),  # no answer: retry
+])
+def test_a_close_that_closed_nothing_is_a_refusal_or_a_retry_by_what_control_said(monkeypatch, reply, facts, closed):
+    monkeypatch.setattr(orphan, "_call", lambda sup, method, params=None: reply)
+    assert orphan._close(object(), _rec(**facts)) == (closed, False)
+
+
+@pytest.mark.parametrize("found, error_type, asks", [("ask", orphan.ORPHANED, True), ("clean", orphan.UNANSWERED, False),
+                                                    ("settled", orphan.UNANSWERED, False)])
+def test_a_refused_close_asks_the_owner_about_an_order_only_when_one_may_exist(found, error_type, asks):
+    out = orphan._not_closed(0, found)
+    assert out["error_type"] == error_type and ("went through" in out["error"]) is asks, out
+
+
+@pytest.mark.parametrize("pressed, known, marked", [(True, True, True), (None, False, True), (False, True, False)])
+def test_payment_close_marks_a_lock_asked_only_when_its_note_asks_the_owner(monkeypatch, pressed, known, marked):
+    """J-4225: the note after a close names the owner question when something was pressed or it is unknown; "Hermes
+    pressed nothing in this lock" asks nothing, so its row is still put to him if control's record asks."""
+    class Sup:
+        """A supervisor, weakly referenced by the lock records."""
+
+    sup = Sup()
+    gen = surface._LockGen(known=known)
+    gen.pressed, gen.claimed_at = bool(pressed), 5.0
+    monkeypatch.setattr(orphan, "_ASKED", set())
+    with surface._LOCK:
+        surface._HELD.add(sup)
+        surface._GENS[sup] = gen
+    try:
+        assert surface.admit_close(sup) == (True, pressed)
+    finally:
+        surface.end_close()
+        with surface._LOCK:
+            surface._HELD.discard(sup)
+            surface._GENS.pop(sup, None)
+    assert (("s1", 5.0) in orphan._ASKED) is marked
+
+
+def test_an_ended_row_asked_on_one_slot_is_still_asked_on_another_with_the_same_lock_key(monkeypatch):
+    """J-4225: the lock key (``claimed_at``) is control's per slot; two slots (or two unreadable rows, key 0) can hold the same
+    number. The question put for one slot's row is not taken as put for another's."""
+    slots = {}
+    monkeypatch.setattr(orphan, "window_key", lambda sup: slots[sup])
+    monkeypatch.setattr(orphan, "_ASKED", set())
+    monkeypatch.setattr(orphan, "answer", lambda sup, claimed_at: True)
+    a, b = object(), object()
+    slots.update({a: "slot-a", b: "slot-b"})
+    rec = _rec(ended=[{**_rec(asks=True), "claimed_at": 7.0, "ended_by": "watcher", "ended_at": 8.0}])
+    assert orphan._ended(a, rec, ask=True)["error_type"] == orphan.ORPHANED
+    assert orphan._ended(a, rec, ask=True) is None  # asked once
+    assert orphan._ended(b, rec, ask=True)["error_type"] == orphan.ORPHANED  # the other slot's row is its own question

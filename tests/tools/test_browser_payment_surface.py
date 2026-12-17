@@ -2012,3 +2012,17 @@ def test_the_tool_text_allows_preparatory_clicks_and_no_press_limit():
         assert code in text
     for code in ("payment_approval_changed", "payment_total_unbound", "payment_go_required", "payment_total_changed"):
         assert code in text
+
+
+def test_the_tool_text_lets_sera_tick_a_box_the_owner_asks_for_and_never_one_of_her_own():
+    """D-2381 a: the tool ticks the shop's terms box itself; any other box she ticks with payment_click only when the owner
+    asks her in chat. A text only: no code gates a checkbox click."""
+    from tools.browser_vault_tool import BROWSER_VAULT_SCHEMA
+    from tools import browser_payment_checkboxes as boxes
+
+    text = " ".join(BROWSER_VAULT_SCHEMA["description"].split())
+    assert "Never tick a box yourself" not in text
+    assert "tick any other box with payment_click only if he asks you to in chat" in text
+    assert "a lock whose Hermes connection is gone (a restart or a lost socket)" in text.replace("A lock", "a lock")
+    for refusal in (boxes._REQUIRED_UNCHECKED_TEXT, boxes._REQUIRED_AFTER_TICK_TEXT, boxes._TERMS_NOT_TICKED_TEXT):
+        assert "only if he asks you to in chat" in refusal and "yourself" not in refusal

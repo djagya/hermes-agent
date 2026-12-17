@@ -407,6 +407,9 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     ("I accept the Terms and Conditions; my withdrawal period ends with the download", False),
     ("I agree to the Terms and Conditions and the Cancellation Policy", True),
     ("I accept the Terms and Conditions and the withdrawal policy", True),
+    # J-4300: the policy names go out first, so a terms phrase between a policy word and its noun is no policy name
+    ("I agree to the withdrawal Terms and Conditions rights", False),
+    ("I agree to the Terms and Conditions and the cancellation Terms of Sale policy", False),
     ("I agree to the Terms and Conditions and have read my rights of withdrawal", True),
 ])
 def test_which_captions_are_the_shops_terms_box(caption, terms):
@@ -557,7 +560,8 @@ _HARNESS = r"""
 const EDIT_FIELD = {};
 const node = (innerText, parentElement = null, holdsEdit = false) => ({innerText, parentElement,
   matches: () => false, querySelector: () => (holdsEdit ? EDIT_FIELD : null)});
-const byName = {legal: node('I agree to the Terms and Conditions'), promo: node('and to receive promotional emails')};
+const byName = {legal: node('I agree to the Terms and Conditions'), promo: node('and to receive promotional emails'),
+  field: node('Gutschein SECRET-CODE', null, true)};
 const document = {forms: [], getElementById: id => byName[id] ?? null};
 const E = o => Object.assign({tagName: 'INPUT', type: 'checkbox', checked: false, required: false, disabled: false,
   value: 'on', innerText: '', title: '', attrs: {}, labels: [], closest: () => null, getRootNode: () => document,
@@ -576,6 +580,9 @@ const els = [
   E({attrs: {'aria-labelledby': 'legal promo'}}),  // two naming fragments: both are the caption
   E({attrs: {'aria-label': 'AGB akzeptieren'}, labels: [node('AGB akzeptieren und Newsletter erhalten')]}),  // both
   E({attrs: {'aria-label': 'AGB akzeptieren'}, labels: [node('AGB akzeptieren')], closest: () => node('AGB akzeptieren')}),
+  E({attrs: {'aria-labelledby': 'legal field'}}),  // J-4251: a naming source holding a field is dropped: dropped
+  E({attrs: {'aria-labelledby': 'legal', 'aria-describedby': 'promo'}}),  // a description is part of the caption
+  E({labels: [node('AGB akzeptieren', null, true)]}),  // its only label holds a field: no caption, dropped
 ];
 process.stdout.write(JSON.stringify((DESCRIBE).call(els)));
 """
@@ -595,5 +602,105 @@ def test_a_label_less_box_reads_its_rows_text_and_a_hidden_box_reads_through_its
         ("checkbox", "Ich akzeptiere die AGB.", False, True),
         ("checkbox", "I agree to the Terms and Conditions and to receive promotional emails", False, False),
         ("checkbox", "AGB akzeptieren AGB akzeptieren und Newsletter erhalten", False, False),
-        ("checkbox", "AGB akzeptieren", False, False)]  # the same text from three sources: once
+        ("checkbox", "AGB akzeptieren", False, False),  # the same text from three sources: once
+        ("checkbox", "I agree to the Terms and Conditions", False, False),
+        ("checkbox", "I agree to the Terms and Conditions and to receive promotional emails", False, False),
+        ("checkbox", "", False, False)]
+    assert [r["dropped"] for r in rows] == [False] * 8 + [True, False, True]  # J-4251: the listing says no terms box
     assert "SECRET-CODE" not in run.stdout
+
+
+@pytest.mark.parametrize("buy_form, forms, kept", [
+    (None, [None, 0, 1], [None]),  # J-4288: a Buy in no form: the boxes of no form, never a footer form's required box
+    (0, [None, 0, 1], [None, 0]),  # a Buy in form 0: the boxes of no form and of form 0
+    (1, [None, 0, 1], [None, 1]),
+])
+def test_the_boxes_of_buys_press_are_those_in_no_form_and_in_its_own(buy_form, forms, kept):
+    controls = [{"_form": f} for f in forms]
+    assert [c["_form"] for c in boxes.scoped(controls, {"_form": buy_form})] == kept
+
+
+def test_a_formless_buy_is_not_stopped_by_a_footer_forms_required_box():
+    rows = _in_forms(_review(None) + [_box(PRIVACY, 4, required=True)], i4=1)  # Buy in no form, the box in form 1
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and sup.pressed == [("arr", BUY)], out
+
+
+def test_buy_is_found_again_after_the_tick_when_a_handler_lists_a_control_before_it():
+    """J-4294b: the tick's handler inserts a link before Buy (Buy's list index moves up by one). The box is ticked, Buy is
+    the same control by its role and caption: it is pressed at its new index, not answered as gone."""
+
+    class Insert(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and len(self.rows) == 4:
+                self.rows = [*self.rows[:BUY], _row("Gutschein einlösen", role="link", i=BUY),
+                             {**self.rows[BUY], "i": BUY + 1}]
+            return out
+
+    sup, refs, _controls = _on_review((AGB, False, True), sup=Insert())
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY + 1)]
+
+
+def test_a_buy_that_two_controls_read_as_after_the_tick_is_not_pressed():
+    """Fail closed: after the tick two buttons with Buy's caption in other forms: which one is Buy is not known."""
+
+    class Twin(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and len(self.rows) == 4:
+                self.rows = [*self.rows, {**self.rows[BUY], "i": BUY + 1, "form": 5}, {**self.rows[BUY], "i": BUY + 2,
+                                                                                         "form": 6}]
+                self.rows[BUY]["form"] = 7
+            return out
+
+    sup, refs, _controls = _on_review((AGB, False, True), sup=Twin(), rows=None)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and sup.pressed == [("arr", BOX)], out
+
+
+def test_a_tick_cut_short_by_the_callers_timeout_says_the_box_may_be_ticked_and_pay_was_not_pressed(monkeypatch):
+    """J-4284: the timeout of payment_click's wait came after the tick went out (while the page was read again): the
+    answer is not "nothing was clicked"; the stubbed wait gives up at that moment, with no real timer."""
+    import asyncio
+    import threading
+
+    reached = threading.Event()
+    listed = boxes._listed
+    calls = []
+
+    async def listed_then_hang(sup):
+        calls.append(1)
+        if len(calls) < 2:  # the listing before the tick, then the read-back after it
+            return await listed(sup)
+        reached.set()
+        await asyncio.Event().wait()  # the read-back never answers
+
+    def give_up(coro, loop, *, timeout):
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        assert reached.wait(10)
+        future.cancel()
+        raise TimeoutError
+
+    sup, refs, _controls = _on_review((AGB, False, True), sup=TickSup())
+    calls.clear()
+    monkeypatch.setattr(boxes, "_listed", listed_then_hang)
+    monkeypatch.setattr(surface, "_wait", give_up)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == surface.UNAVAILABLE and "may be ticked" in out["error"], out
+    assert "Pay was not pressed" in out["error"] and "nothing was clicked" not in out["error"]
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1
+
+
+def test_a_box_whose_naming_source_held_a_field_is_no_terms_box_and_nothing_is_ticked():
+    """J-4251: the listing drops a label that holds a text field and says so (``dropped``): the box is never read as the
+    shop's terms from the other sources, so it is required and unticked: Buy is refused."""
+    rows = _review(None) + [{**_box(AGB, 4, required=True), "dropped": True}]
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"] == [
+        {"ref": refs[4], "text": AGB}], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0

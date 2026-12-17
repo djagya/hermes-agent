@@ -346,3 +346,45 @@ def test_checkbox_rows_never_push_buy_out_of_the_listing(page):
     _arr, rows = _listed(page, REVIEW_CROWDED)
     assert [r["text"] for r in rows if r["role"] == "button"] == ["JETZT KAUFEN"]
     assert len([r for r in rows if r["role"] == "checkbox"]) == surface._MAX_TOP_CONTROLS
+
+
+# J-4288: a Buy in no form beside a footer newsletter form with a required box; a Buy that names a form id the page
+# does not have (the browser gives it no form, whatever it sits in); a role=checkbox inside a form (its ancestor form).
+REVIEW_FORMLESS = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
+<label><input type="checkbox" required> AGB akzeptieren</label>
+<button type="button">JETZT KAUFEN</button>
+<form onsubmit="return false"><label><input type="checkbox" required> Newsletter Datenschutz</label>
+<button type="submit">Anmelden</button>
+<button type="submit" form="missing-id">Gutschein kaufen</button>
+<div role="checkbox" aria-checked="false" aria-required="true" tabindex="0" style="width:16px;height:16px"
+  aria-label="Rolle im Formular"></div></form>"""
+
+
+def test_a_buy_in_no_form_keeps_the_boxes_of_no_form_and_drops_those_of_the_footer_form(page):
+    _arr, rows = _listed(page, REVIEW_FORMLESS)
+    assert [(r["text"], r["form"]) for r in rows if r["role"] != "link"] == [
+        ("AGB akzeptieren", None), ("JETZT KAUFEN", None), ("Newsletter Datenschutz", 0), ("Anmelden", 0),
+        ("Gutschein kaufen", None),  # form="missing-id": no form owner, though it sits in the form (el.form is null)
+        ("Rolle im Formular", 0)]  # a role control has no .form: its ancestor form
+    buy = next(r for r in rows if r["text"] == "JETZT KAUFEN")
+    controls = [{"text": r["text"], "_form": r["form"]} for r in rows if r["role"] == "checkbox"]
+    assert [c["text"] for c in boxes.scoped(controls, {"_form": buy["form"]})] == ["AGB akzeptieren"]
+
+
+# J-4251: a label that holds a text field is dropped from the caption, and the box is then no terms box whatever its other
+# sources say; a description is part of the caption.
+REVIEW_DROPPED = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title><form onsubmit="return false">
+<p><input type="checkbox" id="c1" aria-labelledby="t f"><span id="t">AGB akzeptieren</span>
+  <span id="f">Gutschein <input type="text"></span></p>
+<p><input type="checkbox" id="c2" aria-describedby="hint"><label for="c2">AGB akzeptieren</label>
+  <span id="hint">und Newsletter erhalten</span></p>
+<p><input type="checkbox" id="c3"><label for="c3">AGB akzeptieren</label></p>
+<button type="submit">JETZT KAUFEN</button></form>"""
+
+
+def test_a_box_with_a_dropped_naming_source_is_never_a_terms_box_and_a_description_counts(page):
+    _arr, rows = _listed(page, REVIEW_DROPPED)
+    got = [(r["text"], r["dropped"]) for r in rows if r["role"] == "checkbox"]
+    assert got == [("AGB akzeptieren", True), ("AGB akzeptieren und Newsletter erhalten", False),
+                   ("AGB akzeptieren", False)]
+    assert [boxes.terms_box(t) and not d for t, d in got] == [False, False, True]
