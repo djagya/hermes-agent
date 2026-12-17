@@ -37,7 +37,7 @@ from tools.browser_supervisor_payment_amount import (  # re-exported: callers im
     _valid_pin,
 )
 from tools.browser_supervisor_payment_auto import AUTO_BUDGET_SECONDS, PaymentAutoMixin
-from tools.browser_supervisor_payment_closure import _INSPECT_TEMPLATE
+from tools.browser_supervisor_payment_closure import _DRAWN, _INSPECT_TEMPLATE
 from tools.browser_supervisor_payment_repin import MAX_REPINS, located, repin_pins, valid_check, valid_pause
 from tools import browser_supervisor_payment_results as _results
 from tools.browser_supervisor_payment_stop import admission_strict as _admission_strict
@@ -1744,18 +1744,23 @@ _OWNER_RENDERED = ("function(){const r=this.getBoundingClientRect();return this.
 # (document coordinates inside the scroll size: a fixed-position offscreen copy fails); 5. when its centre is in the
 # viewport, the hit test there returns the element itself (an overlay fails; hit testing honours every clip);
 # a centre outside the viewport is left to the per-setter hit test.
+# dlz (12-16): a field the page draws itself (``_DRAWN``: transparent by its own opacity alone, named by a shown label)
+# passes rule 2's opacity on its own box; every ancestor still needs it.
 # dlz (Codex B r1 #4/#7, B r2 #4): true, false or null. null = unknown: a clip-path other than a plain rectangular
 # inset() (a rounded one included) or a legacy clip on an
 # ancestor (it can only hide more, so a rectangle already too small stays false) with the centre outside the
 # viewport, a tree deeper than 256 or any exception. Callers never read null as hidden.
-_EXPOSED = r"""(e => {
+# dlz (12-16): ``inner`` (only ever the literal true: a map passes an index) lets a descendant take the hit, for the
+# label ``_DRAWN`` asks about.
+_EXPOSED = r"""(function exposed(e, inner) {
   try {
     if (!e || !e.isConnected) return false;
     const doc = e.ownerDocument, win = doc && doc.defaultView;
     if (!win) return false;
     const r = e.getBoundingClientRect();
     if (!e.getClientRects().length || !(r.width > 2 && r.height > 2)) return false;
-    if (typeof e.checkVisibility === 'function' && !e.checkVisibility({opacityProperty: true,
+    const drawn = (__DRAWN__)(e, exposed);
+    if (typeof e.checkVisibility === 'function' && !e.checkVisibility({opacityProperty: !drawn,
         visibilityProperty: true, contentVisibilityAuto: true})) return false;
     const own = win.getComputedStyle(e);
     if (own.visibility !== 'visible' || (own.clip && own.clip !== 'auto')) return false;
@@ -1796,7 +1801,7 @@ _EXPOSED = r"""(e => {
     const cut = c => { x0 = Math.max(x0, c[0]); y0 = Math.max(y0, c[1]); x1 = Math.min(x1, c[2]); y1 = Math.min(y1, c[3]); };
     for (; n && k < 256; k++) {
       const st = n === e ? own : win.getComputedStyle(n);
-      if (!(Number(st.opacity) > 0)) return false;
+      if (!(Number(st.opacity) > 0) && !(n === e && drawn)) return false;
       const a = n.getBoundingClientRect();
       const chain = n !== e && block(n, st, esc);
       if (chain) esc = st.position;
@@ -1818,11 +1823,12 @@ _EXPOSED = r"""(e => {
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
     if (cx >= 0 && cy >= 0 && cx < win.innerWidth && cy < win.innerHeight) {
       const root = e.getRootNode ? e.getRootNode() : doc;
-      return (root && typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(cx, cy) === e;
+      const hit = (root && typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(cx, cy);
+      return hit === e || (inner === true && !!hit && e.contains(hit));
     }
     return unknown ? null : true;
   } catch (_) { return null; }
-})"""
+})""".replace("__DRAWN__", _DRAWN)
 _OWNERS_EXPOSED = "function(...els){return els.map(" + _EXPOSED + ")}"
 _OWNERS_SCOPE_EXPOSED = ("function(href,origin,...els){" + _PARENT_AT + "return els.map(e=>!!e&&e.ownerDocument===document&&("
                          + _EXPOSED + ")(e))}")
@@ -1931,6 +1937,6 @@ def _partial(result: dict, filled_before: int) -> dict:
     return {**result, "filled_fields": filled_before + result.get("filled_fields", 0), "partially_filled": True}
 
 
-_INSPECT = _INSPECT_TEMPLATE.replace("__LIMITS__", "null").replace("__EXPOSED__", "null")
+_INSPECT = _INSPECT_TEMPLATE.replace("__LIMITS__", "null").replace("__EXPOSED__", _EXPOSED)
 _INSPECT_DISCOVERY = (_INSPECT_TEMPLATE.replace("__LIMITS__", json.dumps(_DISCOVERY_LIMITS))
                       .replace("__EXPOSED__", _EXPOSED))
