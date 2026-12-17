@@ -243,9 +243,9 @@ def _files(part, nested: bool = False) -> list[str]:
 
 class _HtmlText(HTMLParser):
     """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out.
-    With `links` (the card's text), a link shows as `text (href)`, its href as written (once when its text is the
-    href), and every tag is a boundary (`_settle`): CSS is not read, so no two pieces of text the email may show apart
-    are joined. Without `links` (the words two versions are compared by), a tag joins nothing."""
+    With `links` (the card), a link shows as `text (href)`, its href as written (once when its text is the href), and
+    every tag is an edge (`_settle`): no CSS is read, so nothing the email may show apart is joined. Without `links`
+    (the words two versions are compared by), a tag joins nothing."""
 
     HIDDEN = {"script", "style", "title"}
     VOID = {"br", "hr"}  # `<br/>` is the start tag alone; a stray `</br>` still breaks, as browsers do
@@ -313,7 +313,7 @@ class _HtmlText(HTMLParser):
             return
         (href, start), self._link = self._link, None
         # one line: its edges settled as if its line breaks were spaces, so two blocks' "1" and "500" stay apart
-        text = re.sub(r"\s+", " ", _settle("".join(self.parts[start:]), flat=True))
+        text = re.sub(r"\s+", " ", self._settle("".join(self.parts[start:]), flat=True))
         if text.strip() != href:
             shown = f"{text.strip()} ({href})".lstrip()
             self.parts[start:] = [" " * text.startswith(" ") + shown + " " * text.endswith(" ")]
@@ -331,34 +331,27 @@ class _HtmlText(HTMLParser):
         parser.close()
         parser._close_link()
         text = "".join(parser.parts)
-        text = _settle(text, flat=False) if links else text.replace(cls.EDGE, "")
+        text = cls._settle(text, flat=False) if links else text.replace(cls.EDGE, "")
         lines = [line.strip() for line in text.split("\n")]
         return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+    @classmethod
+    def _settle(cls, text: str, flat: bool) -> str:
+        """A run of white space holding an edge: " ¦ " between number characters (digit, sign, currency), which the email
+        may show apart, unless it breaks the line (`flat`: never); a space between others if bare; else its spaces."""
+        def gap(match: re.Match) -> str:
+            run, before, after = match.group(), text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
+            if cls.EDGE in run and before and after:
+                if (flat or "\n" not in run) and all(c.isdigit() or c in "+-" or ord(c) in _DASHES or _money(c)
+                                                    for c in before + after):
+                    return " ¦ "
+                return run.replace(cls.EDGE, "") or " "
+            return run.replace(cls.EDGE, "")
+        return re.sub(r"[\s\0]+", gap, text)
 
 
 _URL = r"(?i:https?://|mailto:|www\.)\S+"
 _DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−﹣－"})  # hyphen, non-breaking, figure, en, em, minus, small, fullwidth
-MARK = " ¦ "  # between two number characters a tag separates: the email may show them apart
-
-
-def _number(char: str) -> bool:
-    """A character an amount is written with: a digit, a sign or a currency symbol."""
-    return char.isdigit() or char in "+-" or ord(char) in _DASHES or _money(char)
-
-
-def _settle(text: str, flat: bool) -> str:
-    """`_HtmlText`'s edges as the card shows them. Each run of edges and white space that holds an edge becomes
-    MARK between two number characters (unless it holds a line break, and `flat` is off), a space between two other
-    characters with no white space between, else its white space."""
-    def gap(match: re.Match) -> str:
-        run = match.group()
-        if _HtmlText.EDGE not in run:
-            return run
-        before, after = text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
-        if before and after and _number(before) and _number(after) and (flat or "\n" not in run):
-            return MARK
-        return run.replace(_HtmlText.EDGE, "") or (" " if before and after else "")
-    return re.sub(r"[\s\0]+", gap, text)
 
 
 def _joined(texts: list[tuple[str, str, bool]]) -> str:
