@@ -815,29 +815,26 @@ def test_a_batch_holds_the_cards_lock_and_the_sending_lock_for_its_whole_run():
 
 
 def test_a_batch_over_the_request_size_limit_is_not_read_whole(monkeypatch):
-    """The socket reader stops at MAX_REQUEST_BYTES (made small here): the cut line is no request, so no card."""
+    """The reader refuses a line over MAX_REQUEST_BYTES (made small here), cut short or read whole: a read can end
+    past the limit with the whole line in it, as one large read on Linux does."""
     monkeypatch.setattr(broker, "MAX_REQUEST_BYTES", 200_000)
     big = _email(1, _raw(To="person@example.com", Subject="Big") + b"x" * 300_000 + b"\n")
     line = json.dumps({"op": "send-batch", "messages": [big, _email(2)]}).encode() + b"\n"
-    reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
 
-    def write():
-        try:
-            writer.sendall(line)
-        except OSError:
-            pass  # the reader stopped reading and closed
+    class Conn:  # hands the line out in the given reads
+        def __init__(self, reads):
+            self.reads = list(reads)
 
-    thread = threading.Thread(target=write)
-    thread.start()
-    try:
-        got, _ = broker.read_request(reader)
-    finally:
-        reader.close()
-        thread.join(timeout=10)
-        writer.close()
-    assert 200_000 < len(got) < len(line) - 1
-    with pytest.raises(ValueError):
-        json.loads(got)
+        def recvmsg(self, *_):
+            return self.reads.pop(0), [], 0, None
+
+        def recv(self, _):
+            return self.reads.pop(0) if self.reads else b""
+
+    for reads in ([line[:1000], line[1000:]], [line[:1000], line[1000:150_000], line[150_000:250_000]]):
+        with pytest.raises(ValueError, match="over the size limit"):
+            broker.read_request(Conn(reads))
+    assert broker.read_request(Conn([b'{"op": "x"}\n']))[0] == b'{"op": "x"}'  # a small line still reads
 
 
 def test_a_guard_that_cannot_start_ends_that_send_and_not_the_batch(monkeypatch, tmp_path):
@@ -915,7 +912,7 @@ def test_a_guard_that_cannot_start_is_not_sent(monkeypatch):
 
 def test_a_batch_names_a_draft_id_once_per_account():
     """Draft ids are the provider's, so the same id under two accounts is two drafts; the same account twice is one."""
-    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    _, _, approver, sender = _setup([(3, [("approve", USER, "card")])])
     messages = _emails(2)
     messages[1] = {**messages[1], "account": "azoth", "draft_id": messages[0]["draft_id"]}
     assert _batch(approver, sender, messages)["ok"]

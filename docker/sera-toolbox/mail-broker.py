@@ -752,7 +752,7 @@ class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 def read_request(conn: socket.socket) -> tuple[bytes, list[int]]:
-    """One JSON line and the fds sent with its first bytes."""
+    """One JSON line and the fds sent with its first bytes; a line over MAX_REQUEST_BYTES is refused whole."""
     data, fds, _flags, _addr = socket.recv_fds(conn, 1 << 16, 3 + MAX_RUN_FILES)
     chunks, size = [data], len(data)
     while data and b"\n" not in data:
@@ -761,7 +761,10 @@ def read_request(conn: socket.socket) -> tuple[bytes, list[int]]:
         size += len(data)
         if size > MAX_REQUEST_BYTES:
             break
-    return b"".join(chunks).split(b"\n", 1)[0], fds
+    line = b"".join(chunks).split(b"\n", 1)[0]
+    if len(line) > MAX_REQUEST_BYTES:  # a read can end past the limit with the whole line in it
+        raise ValueError("the request is over the size limit")
+    return line, fds
 
 
 class _Handler(socketserver.BaseRequestHandler):
