@@ -135,13 +135,17 @@ class FakeSup:
         if method == "DOM.getBoxModel":  # a frame owner's content box; the aimed document's root box (not shifted)
             return {"model": {"content": [100, 200, 400, 200, 400, 300, 100, 300],
                               "border": [0, 0, 800, 0, 800, 600, 0, 600]}}
-        if method == "DOM.getNodeForLocation":
-            return {"backendNodeId": self.at_point}
-        if method == "Page.getLayoutMetrics":
-            return {"cssVisualViewport": {"pageX": 0, "pageY": self.scrolls.pop(0) if len(self.scrolls) > 1 else self.scrolls[0]}}
+        if method in ("DOM.getNodeForLocation", "Page.getLayoutMetrics"):
+            return self.point_read(method)
         if method == "Page.getFrameTree":
             return frame_tree(self.tree)
         return {}
+
+    def point_read(self, method):
+        """The node at a point, or the page's scroll (one answer per read; the last one repeats)."""
+        if method == "DOM.getNodeForLocation":
+            return {"backendNodeId": self.at_point}
+        return {"cssVisualViewport": {"pageX": 0, "pageY": self.scrolls.pop(0) if len(self.scrolls) > 1 else self.scrolls[0]}}
 
     async def _cdp(self, method, params=None, *, session_id=None, timeout=10.0):
         if method in getattr(self, "pre_delays", {}):  # r4 C2: a slow send (the call reaches Chrome late)
