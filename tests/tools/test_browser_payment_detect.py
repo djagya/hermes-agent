@@ -335,6 +335,18 @@ def test_the_unknown_order_reads_the_form_of_the_button_that_was_pressed_not_the
     assert out["order_status"] == "unknown" and out["required_unchecked"] == [AGB], out
 
 
+def test_the_unknown_order_finds_the_pressed_button_by_a_caption_longer_than_the_bound():
+    """The pressed button's caption is kept at 60 characters: a longer one on the page still reads as the pressed one."""
+    long = "Zahlungspflichtig bestellen und die Bestellung verbindlich abschließen (Kauf)"
+    sup = _pressed(pay=long)
+    rows = [_row("Jetzt kaufen", i=0), {**_row(AGB, role="checkbox", i=1), "checked": False, "required": True, "form": 0},
+            {**_row(long, i=2), "form": 0}]
+    sup.trees, sup.rows = [REVIEW_AGAIN], rows
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["order_status"] == "unknown" and out["required_unchecked"] == [AGB], out
+
+
 @pytest.mark.parametrize("tree, rows, text, reason", [
     (REVIEW_AGAIN, _review(REQUIRED_AGB), "Zahlung fehlgeschlagen. Bitte erneut versuchen.", "failure_wording"),
     (REVIEW_AGAIN, [_row("Weiter einkaufen", role="link")], REVIEW["text"], "no_order_wording"),  # no Buy back
@@ -361,6 +373,18 @@ def test_the_order_is_unknown_when_buy_is_back_in_the_same_document_or_beside_it
     assert out["order_status"] == "unknown" and out["required_unchecked"] == [AGB], out
     assert "do not press Pay or Buy again" in out["error"]
     assert not sup.sent("Target.createTarget") and not sup.sent("Target.closeTarget")
+
+
+def test_a_bank_frame_open_over_the_review_in_place_keeps_the_wait_for_the_bank_not_an_unknown_order():
+    """J-4248 read an AJAX checkout that answered in place as an unknown order; with a bank's 3-D Secure frame open over
+    that page the bank's approval is still awaited: payment_done says so (call it again), as #241 did."""
+    sup = _pressed()
+    bank = ("BANK", "LB", "https://acs.bank.test/challenge", "https://acs.bank.test", "TOP")
+    sup.trees, sup.rows = [(*SAME_DOC, bank)], _review(REQUIRED_AGB)
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["error_type"] == "payment_confirmation_not_reached" and "order_status" not in out, out
+    assert "bank check is waiting" in out["error"] and "required_unchecked" not in out, out
 
 
 # ------------------------------------------------------------------ the wording (Python and the page script)

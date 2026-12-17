@@ -202,21 +202,23 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
 
 
 async def review_back(sup: Any, sid: str, tree: tuple, pay: Optional[dict]) -> Optional[dict]:
-    """After a Pay press on the payment tab's top document (it navigated, or an AJAX checkout answered in place), a
-    document that lists an enabled purchase button again (the shop showed its review once more):
-    ``{"required_unchecked": [captions]}``, the boxes of the form of the button that reads as the one pressed (else the
-    first) that it marks required and not ticked (None: their state may not be read there). None otherwise. The caller judged the document checkout-like, with no order evidence, no failure
-    wording and no detected payment."""
+    """After a Pay press on the payment tab's top document (it navigated, or an AJAX checkout answered in place with no
+    other site's frame open), a document that lists an enabled purchase button again (the shop showed its review once
+    more): ``{"required_unchecked": [captions]}``, the boxes of the form of the button that reads as the one pressed
+    (else the first) that it marks required and not ticked (None: their state may not be read there). None otherwise.
+    The caller judged the document checkout-like, with no order evidence, no failure wording and no detected payment."""
     from tools.browser_payment_press_kind import purchase_button
 
     row = tree[0]
     if pay is None or pay.get("frame") != row[0]:
         return None
+    if pay.get("loader") == row[1] and any(r[3] != row[3] for r in tree[1:]):
+        return None  # answered in place with another site's frame open (a bank's 3-D Secure): its approval is awaited
     state = state_readable(sup, tree, row[0])
     arr, controls = await surface._listing(sup, row[0], sid, f"{row[0]}|{row[1]}", row[1], True, "", state)
     await sup._release_payment_object(sid, arr)
     buys = [c for c in controls if purchase_button(c)]
-    buy = next((c for c in buys if c["text"][:60] == pay.get("caption")), buys[0] if buys else None)  # the pressed one
+    buy = next((c for c in buys if c["text"] == pay.get("caption")), buys[0] if buys else None)  # the pressed one
     if buy is None:
         return None
     return {"required_unchecked": [c["text"] for c in unticked(scoped(controls, buy))] if state else None}
