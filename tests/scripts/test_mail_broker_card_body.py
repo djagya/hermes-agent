@@ -199,9 +199,26 @@ def test_a_stray_br_end_tag_breaks_the_line_as_browsers_show_it():
     '<span style="display:block">Total 1</span><span style="display:block">500 EUR</span>',
     '<span style="color:red; display: block">Total 1</span>500 EUR',
     '<font style="DISPLAY:flex">Total 1</font><span>500 EUR</span>',
-], ids=["two-block-spans", "block-span-then-text", "flex-font"])
+    '<span style="display:block"><span style="font-weight:bold">Total</span> 1</span>500 EUR',
+    '<div><span style="display:block"><span>Total</span> 1</span><span>500 EUR</span></div>',
+], ids=["two-block-spans", "block-span-then-text", "flex-font", "inner-span-of-the-same-name", "inner-span-in-a-div"])
 def test_a_span_styled_as_a_block_is_its_own_line(html):
     assert [line for line in _html_lines(html) if line != "│"] == ["│ Total 1", "│ 500 EUR"]
+
+
+def test_an_unclosed_block_span_does_not_split_an_inner_amount():
+    html = '<span style="display:block">Header<p>Total <span>1</span>500 EUR</p>'
+    assert [line for line in _html_lines(html) if line != "│"] == ["│ Header", "│ Total 1500 EUR"]
+
+
+def test_table_cells_styled_as_cells_stay_on_one_line():
+    html = '<span style="display:table-cell">Total</span><span style="display:table-cell">500 EUR</span>'
+    assert _html_lines(html) == ["│ Total500 EUR"]
+
+
+def test_a_block_styled_link_ends_its_line():
+    html = '<a style="display:block" href="https://x.example/pay">Total 1</a>500 EUR'
+    assert [line for line in _html_lines(html) if line != "│"][-1] == "│ 500 EUR"
 
 
 def test_an_inline_styled_span_stays_on_its_line():
