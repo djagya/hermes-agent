@@ -652,6 +652,19 @@ def _alternative(plain: str, html: str) -> list[str]:
     pytest.param("Pay 1.000 EUR today.", "<p>Pay 10.00 EUR today.</p>", True, id="decimal-point-moved"),
     pytest.param("Pay 1,000 EUR today.", "<p>Pay 100,0 EUR today.</p>", True, id="decimal-comma-moved"),
     pytest.param("Pay 1.000 EUR today.", "<p>Pay 1.000 EUR today.</p>", False, id="same-decimal"),
+    pytest.param("Balance: -$500 today.", "<p>Balance: $500 today.</p>", True, id="minus-sign-dropped"),
+    pytest.param("Balance: +$500 today.", "<p>Balance: $500 today.</p>", True, id="plus-sign-dropped"),
+    pytest.param("Balance: $500 today.", "<p>Balance: \u20ac500 today.</p>", True, id="dollar-vs-euro"),
+    pytest.param("Balance: \u00a3500 today.", "<p>Balance: \u20ac500 today.</p>", True, id="pound-vs-euro"),
+    pytest.param("Fee: 5% today.", "<p>Fee: 5 today.</p>", True, id="percent-dropped"),
+    pytest.param("Meet at 10:30 today.", "<p>Meet at 1:030 today.</p>", True, id="colon-moved"),
+    pytest.param("If x < 5 then pay.", "<p>If x &gt; 5 then pay.</p>", True, id="less-vs-greater"),
+    pytest.param("If x < 5 then pay.", "<p>If x &lt; 5 then pay.</p>", False, id="same-less-than"),
+    pytest.param("Balance: -$500 today.", "<p>Balance: -$500 today.</p>", False, id="same-minus-sign"),
+    pytest.param("On Tue Alex wrote:\n> Lunch on Thursday?\n>> Earlier note\nSounds good.",
+                 "<p>On Tue Alex wrote:</p><blockquote>Lunch on Thursday?<blockquote>Earlier note</blockquote></blockquote>"
+                 "<p>Sounds good.</p>", False, id="quote-marks-vs-blockquote"),
+    pytest.param("Buy:\n- apples\n- pears", "<p>Buy:</p><ul><li>apples</li><li>pears</li></ul>", False, id="bullets-vs-list"),
     pytest.param("Pay at our site https://evil.example/",
                  '<p>Pay at <a href="https://bank.example/">our site</a></p>', True, id="plain-url-not-linked"),
     pytest.param("Pay at our site https://bank.example/",
@@ -695,6 +708,38 @@ def test_an_html_link_shows_where_it_goes(html, shown):
     msg = _mail()
     msg.set_content(f"<p>{html}</p>", subtype="html")
     assert _body(_card(msg)) == ["Body (HTML shown as text):", f"│ {shown}", "End of body."]
+
+
+def _html_lines(html: str) -> list[str]:
+    msg = _mail()
+    msg.set_content(html, subtype="html")
+    return _body(_card(msg))[1:-1]
+
+
+def test_table_cells_of_a_row_are_told_apart_and_each_row_is_a_line():
+    html = "<table><tr><th>Qty</th><th>Price</th></tr><tr><td>1</td><td>500 EUR</td></tr></table>"
+    assert _html_lines(html) == ["│ Qty | Price", "│ 1 | 500 EUR"]
+
+
+def test_table_rows_written_on_lines_and_an_empty_first_cell_keep_their_columns():
+    html = "<table>\n <tr>\n  <td></td>\n  <td>Total</td>\n </tr>\n <tr>\n  <td>a</td><td>b</td><td>c</td>\n </tr>\n</table>"
+    assert _html_lines(html) == ["│ | Total", "│ a | b | c"]
+
+
+def test_a_table_inside_a_cell_does_not_hide_the_outer_separator():
+    html = "<table><tr><td>Pay</td><td><table><tr><td>1</td><td>2</td></tr></table></td><td>EUR</td></tr></table>"
+    assert _html_lines(html) == ["│ Pay |", "│ 1 | 2", "│", "│ | EUR"]
+
+
+@pytest.mark.parametrize("tag", ["section", "article", "header", "footer", "center", "dd", "dt", "address", "dl",
+                                 "figure", "figcaption", "main", "nav", "aside", "details", "summary"])
+def test_block_tags_start_a_new_line(tag):
+    assert _html_lines(f"<{tag}>Total 1</{tag}><{tag}>500 EUR</{tag}>") == ["│ Total 1", "│", "│ 500 EUR"]
+
+
+def test_text_in_a_pre_keeps_its_line_breaks_and_spacing():
+    html = "<p>Invoice</p><pre>Item     Price\nTea       3.50\nCoffee    4.00</pre><p>Thanks</p>"
+    assert _html_lines(html) == ["│ Invoice", "│", "│ Item     Price", "│ Tea       3.50", "│ Coffee    4.00", "│", "│ Thanks"]
 
 
 def test_a_reply_shows_its_quoted_history():
@@ -758,6 +803,34 @@ def test_a_single_word_longer_than_the_card_is_cut_at_the_room():
     body = _body(_card(msg))
     assert len(body) == 3 and set(body[1].removeprefix("│ ")) == {"x"}
     assert body[2] == f"Cut: {6000 - len(body[1].removeprefix('│ '))} more characters of the body are not shown."
+
+
+def _crowded(recipients: int, body: str) -> bytes:
+    msg = _mail(Subject="Meeting")
+    del msg["To"]
+    msg["To"] = ", ".join(f"person{n:03}@department.example.com" for n in range(recipients))
+    msg.set_content(body)
+    return msg.as_bytes()
+
+
+@pytest.mark.parametrize("recipients", [109, 111])  # 111: the card and the outcome line fill the limit exactly
+def test_a_header_set_that_leaves_room_for_the_body_block_still_gets_a_card(recipients):
+    # no fixed body reserve: the headers take what they need, the body block the rest
+    lines = _card(_crowded(recipients, "Hello"))
+    assert _body(lines) == ["Body:", "│ Hello", "End of body."]
+    assert _units("\n".join(lines)) + broker.OUTCOME_ROOM <= broker.CARD_LIMIT
+
+
+def test_a_long_body_fills_the_room_the_headers_leave():
+    lines = _card(_crowded(100, "Hello\n" * 500))
+    assert _body(lines)[-1].startswith("Cut: ")
+    assert broker.CARD_LIMIT - broker.OUTCOME_ROOM - 50 < _units("\n".join(lines)) <= broker.CARD_LIMIT - broker.OUTCOME_ROOM
+
+
+@pytest.mark.parametrize("recipients,body", [(111, "Hello\n" * 500), (112, "Hello")])
+def test_headers_that_leave_no_room_for_the_last_body_line_are_refused(recipients, body):
+    with pytest.raises(ValueError, match="could not be shown"):
+        _card(_crowded(recipients, body))
 
 
 def test_telegram_never_previews_a_link_in_the_body():
