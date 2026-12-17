@@ -85,7 +85,7 @@ def _payment_provider_origin(url: str) -> bool:
 def consequential(dialog: Any, *, slot_marked: bool, identity: str) -> bool:
     """Whether a confirm/prompt must be held for an explicit answer."""
     ident = (identity or "").strip().lower()
-    if slot_marked or ident.split(":", 1)[0] in _CONSEQUENTIAL_IDENTITIES:
+    if slot_marked or ident.split(":", 1)[0].strip() in _CONSEQUENTIAL_IDENTITIES:
         return True
     urls = [str(getattr(dialog, "url", "") or ""), str(getattr(dialog, "top_url", "") or "")]
     if any(_payment_provider_origin(url) for url in urls):

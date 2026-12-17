@@ -38,7 +38,7 @@ def test_consequential_confirms_are_held_even_when_the_call_says_accept(dialog, 
 
 @pytest.mark.parametrize("identity,expected", [
     ("shopping", "hold"), ("shopping:shop.example", "hold"), ("accounts", "hold"), ("Accounts ", "hold"),
-    ("sensitive", "hold"), ("work:default", "hold"),
+    ("sensitive", "hold"), ("work:default", "hold"), ("shopping :x", "hold"), ("work\t:org", "hold"),
     ("", "dismiss"), ("research", "dismiss"), ("shoppingmall:x", "dismiss"),
 ])
 def test_a_plain_confirm_is_held_on_a_consequential_identity_and_dismissed_elsewhere(identity, expected):
