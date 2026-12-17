@@ -323,6 +323,18 @@ def test_the_unknown_order_names_only_the_required_boxes_of_buys_own_form(box_fo
     assert out["order_status"] == "unknown" and out["required_unchecked"] == named, out
 
 
+def test_the_unknown_order_reads_the_form_of_the_button_that_was_pressed_not_the_first_purchase_button():
+    """J-4288: a header's "Jetzt kaufen" (in no form) comes before the pressed "Zahlungspflichtig bestellen" in the
+    checkout's form: the required box of that form is the one named."""
+    sup = _pressed(pay="Zahlungspflichtig bestellen")
+    rows = [_row("Jetzt kaufen", i=0), {**_row(AGB, role="checkbox", i=1), "checked": False, "required": True, "form": 0},
+            {**_row("Zahlungspflichtig bestellen", i=2), "form": 0}]
+    sup.trees, sup.rows = [REVIEW_AGAIN], [{**r, "form": r.get("form")} for r in rows]
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["order_status"] == "unknown" and out["required_unchecked"] == [AGB], out
+
+
 @pytest.mark.parametrize("tree, rows, text, reason", [
     (REVIEW_AGAIN, _review(REQUIRED_AGB), "Zahlung fehlgeschlagen. Bitte erneut versuchen.", "failure_wording"),
     (REVIEW_AGAIN, [_row("Weiter einkaufen", role="link")], REVIEW["text"], "no_order_wording"),  # no Buy back
