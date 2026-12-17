@@ -647,6 +647,7 @@ def _alternative(plain: str, html: str) -> list[str]:
     pytest.param("Lunch on\nThursday at 12:30.", "<p>Lunch on  Thursday</p><p>at 12:30.</p>", False, id="same-words"),
     pytest.param("See the menu https://example.com/menu today.",
                  '<p>See the <a href="https://example.com/menu">menu</a> today.</p>', False, id="url-written-vs-linked"),
+    pytest.param("Open the menu.", '<p>Open the <a href="/menu-2025">menu</a>.</p>', False, id="link-target-not-compared"),
     pytest.param("Pay 120 EUR by Friday.", "<p>Pay 920 EUR by Friday.</p>", True, id="one-number-changed"),
     pytest.param("Lunch on Thursday.", "<p>Lunch on <b>Thursday</b>.</p>", False, id="same-with-markup"),
     pytest.param("Lunch on Thursday.", "<p>Lunch on Friday.</p>", True, id="changed-sentence"),
