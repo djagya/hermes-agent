@@ -77,10 +77,12 @@ class Sender:
 
     def __init__(self, fail=()) -> None:
         self.calls: list[tuple] = []
+        self.timeouts: list[float] = []  # the seconds each send was allowed
         self.fail = set(fail)
 
-    def __call__(self, key, raw):
+    def __call__(self, key, raw, timeout):
         self.calls.append((key, raw))
+        self.timeouts.append(timeout)
         if key[1] in self.fail:
             return 75, b"", b"the send timed out\n"
         return 0, b"sent M999\n", b""
@@ -662,14 +664,15 @@ def test_an_approved_batch_sends_each_email_once_in_order_on_one_card():
     card = bot.calls[0][1]["text"]
     lines = card.splitlines()
     assert lines[0] == ("Sera asks to send 3 emails, one approval. Approve sends each once, in order; the card "
-                        "lapses in 9 minutes.")
+                        "lapses in 8 minutes.")
     at = [lines.index(f"Email {n} of 3") for n in (1, 2, 3)]
     for n, m in enumerate(messages, 1):  # each email's lines sit under its own number
         block = lines[at[n - 1]:at[n] if n < 3 else None]
-        for line in ["Account: fastmail", "From: owner@example.com", "To: person@example.com",
+        for line in ["To: person@example.com",
                      f"Subject: Unsubscribe {n}", "Attachments: none", f"Draft: {m['draft_id']}",
                      f"sha256: {m['sha256'][:12]}"]:
             assert line in block
+    assert sender.timeouts == [broker.BATCH_SEND_SECONDS] * 3
     closed = bot.calls[-1][1]
     assert closed["text"] == card + "\n\nApproved: 3 of 3 sent.\nEmail 1: sent\nEmail 2: sent\nEmail 3: sent"
     assert "reply_markup" not in closed
@@ -693,9 +696,9 @@ def test_a_send_failing_after_approve_stops_none_of_the_others_and_is_reported()
     "taps,error,closed",
     [
         ([(3, [("decline", USER, "card")])], broker.DECLINED, "Declined: not sent."),
-        ([], broker.EXPIRED, "No tap in 9 minutes: not sent."),
-        ([(3, [("approve", 999, "card")])], broker.EXPIRED, "No tap in 9 minutes: not sent."),  # another user
-        ([(3, [("approve", USER, "nonce7")])], broker.EXPIRED, "No tap in 9 minutes: not sent."),  # another card
+        ([], broker.expired(8), "No tap in 8 minutes: not sent."),
+        ([(3, [("approve", 999, "card")])], broker.expired(8), "No tap in 8 minutes: not sent."),  # another user
+        ([(3, [("approve", USER, "nonce7")])], broker.expired(8), "No tap in 8 minutes: not sent."),  # another card
     ],
 )
 def test_a_batch_without_the_owners_approve_on_its_card_sends_none(taps, error, closed):
@@ -717,6 +720,11 @@ TWO_TO = b"From: owner@example.com\nTo: a@example.com\nTo: b@example.com\nSubjec
         ({"account": "-c /tmp/evil"}, "invalid account"),
         ({"raw_b64": "%%%"}, "message bytes"),
         ({"raw_b64": ""}, "message bytes"),
+        ({"account": 123}, "invalid account"),  # every value is a JSON string, as in a single send
+        ({"draft_id": 12345}, "invalid draft id"),
+        ({"from": ["owner@example.com"]}, "invalid From"),
+        ({"sha256": None}, "invalid sha256"),
+        ({"raw_b64": 1234}, "message bytes"),
         (_email(2, BARE_CR), "carriage return without a line feed"),
         (_email(2, TWO_TO), "more than one To header"),
         ("not an object", "JSON object"),
@@ -794,7 +802,7 @@ def test_a_batch_holds_the_cards_lock_and_the_sending_lock_for_its_whole_run():
     _, _, approver, _ = _setup([(3, [("approve", USER, "card")])])
     held: list[tuple[bool, bool]] = []
 
-    def send(key, raw):
+    def send(key, raw, timeout):
         held.append((approver._lock.locked(), approver.sending.locked()))
         return 0, b"", b""
 
@@ -833,8 +841,129 @@ def test_a_guard_that_cannot_start_ends_that_send_and_not_the_batch(monkeypatch,
     """A failed fork or exec (a PID cap, a missing guard) is that email's failure; the batch goes on to the next."""
     monkeypatch.setattr(broker, "GUARD", str(tmp_path / "absent-guard"))
     monkeypatch.setattr(broker, "HOME", str(tmp_path))
-    code, out, err = broker.run_guard(KEY, RAW)
+    code, out, err = broker.run_guard(KEY, RAW, 60)
     assert code == 70 and out == b"" and b"could not start the send" in err and b"not sent" in err
+
+
+@pytest.mark.parametrize("count,window", [(2, 480), (3, 480), (20, 240)])
+@pytest.mark.parametrize("late", [False, True])
+def test_a_batch_card_waits_less_by_the_sends_allowance_and_says_how_long(count, window, late):
+    """The window is TTL_SECONDS less BATCH_SEND_SECONDS per email, in whole minutes (written out by hand here)."""
+    _, bot, approver, sender = _setup([(window if late else window - 0.1, [("approve", USER, "card")])])
+    reply = _batch(approver, sender, _emails(count))
+    assert reply["ok"] is not late and len(sender.calls) == (0 if late else count)
+    assert f"the card lapses in {window // 60} minutes." in bot.calls[0][1]["text"]
+    if late:
+        assert reply["error"] == broker.expired(window // 60)
+        assert bot.calls[-1][1]["text"].endswith(f"No tap in {window // 60} minutes: not sent.")
+
+
+@pytest.mark.parametrize("count", [2, 7, 20])
+def test_a_tap_at_the_last_second_and_every_send_at_its_bound_end_before_the_callers_600_s(count):
+    clock = Clock()
+    window = broker.limits(count)[0]
+    bot = FakeBot(clock, [(window - 0.1, [("approve", USER, "card")])])
+    started = clock.t
+
+    def slowest(key, raw, timeout):  # a send that runs to the bound it was given, then is cut: uncertain
+        clock.t += timeout
+        return 75, b"", b"timed out\n"
+
+    reply = _batch(_approver(bot, clock), slowest, _emails(count))
+    assert [r["exit"] for r in reply["results"]] == [75] * count
+    assert clock.t - started < 600  # the terminal tool's limit, by hand
+
+
+def test_a_single_send_keeps_its_nine_minute_card_and_its_send_bound():
+    _, _, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    assert _send(approver, sender)["ok"]
+    assert sender.timeouts == [900] and broker.limits(1) == (540, 900)
+
+
+class Child:
+    """A started guard process, as subprocess.Popen returns it."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.error, self.killed, self.timeout = error, False, None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        pass
+
+    def communicate(self, raw, timeout):
+        self.timeout = timeout
+        raise self.error
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+@pytest.mark.parametrize("error", [subprocess.TimeoutExpired("guard", 15), OSError(5, "Input/output error")])
+def test_a_send_cut_or_broken_after_the_guard_started_is_uncertain_and_never_sent_again(monkeypatch, error):
+    child = Child(error)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: child)
+    code, out, err = broker.run_guard(KEY, RAW, 15)
+    assert code == 75 and out == b"" and b"outcome is uncertain, check Sent" in err and b"not sent" not in err
+    assert child.killed and child.timeout == 15  # the bound it was given
+
+
+def test_a_guard_that_cannot_start_is_not_sent(monkeypatch):
+    def fail(*a, **k):
+        raise OSError(11, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(subprocess, "Popen", fail)
+    code, _, err = broker.run_guard(KEY, RAW, 15)
+    assert code == 70 and b"it was not sent" in err and b"uncertain" not in err
+
+
+def test_a_batch_names_a_draft_id_once_per_account():
+    """Draft ids are the provider's, so the same id under two accounts is two drafts; the same account twice is one."""
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    messages = _emails(2)
+    messages[1] = {**messages[1], "account": "azoth", "draft_id": messages[0]["draft_id"]}
+    assert _batch(approver, sender, messages)["ok"]
+    assert [call[0][:2] for call in sender.calls] == [("fastmail", "M001abc"), ("azoth", "M001abc")]
+
+
+def test_a_batch_shares_account_and_from_in_the_header_and_not_in_each_block():
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    assert _batch(approver, sender, _emails(3))["ok"]
+    card = bot.calls[0][1]["text"]
+    assert card.count("Account: fastmail") == 1 and card.count("From: owner@example.com") == 1
+    assert "Every email:\nAccount: fastmail\nFrom: owner@example.com\n\nEmail 1 of 3\nTo: person@example.com" in card
+
+
+def test_a_batch_whose_emails_differ_in_account_shows_each_account_and_shares_only_from():
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    messages = _emails(3)
+    messages[1] = {**messages[1], "account": "azoth"}
+    assert _batch(approver, sender, messages)["ok"]
+    card = bot.calls[0][1]["text"]
+    assert card.count("Account: ") == 3 and "Every email:\nFrom: owner@example.com\n\nEmail 1 of 3\nAccount: fastmail" in card
+
+
+def test_a_batch_whose_emails_differ_in_from_shows_each_from_and_shares_only_the_account():
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    messages = _emails(3)
+    raw = _raw(To="person@example.com", Subject="Unsubscribe 2").replace(b"owner@example.com", b"other@example.com")
+    messages[1] = {**_email(2, raw), "from": "other@example.com"}
+    assert _batch(approver, sender, messages)["ok"]
+    card = bot.calls[0][1]["text"]
+    assert card.count("Account: ") == 1 and card.count("\nFrom: ") == 3  # the 3 blocks' own lines
+    assert "Every email:\nAccount: fastmail\n\nEmail 1 of 3\nFrom: owner@example.com" in card
+
+
+def test_twenty_realistic_unsubscribe_emails_fit_one_card():
+    """About 150 characters an email once Account and From are shown once; the closing lines are in the room kept."""
+    messages = []
+    for n in range(1, 21):
+        raw = _raw(To=f"unsubscribe@news{n}.example-newsletter.com", Subject="Unsubscribe")
+        messages.append({**_email(n, raw), "draft_id": f"r-68491837492837447{n:02d}"})
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    assert _batch(approver, sender, messages)["ok"] and len(sender.calls) == 20
+    assert len(bot.calls[0][1]["text"]) < 4096 - 600  # leaves the room for 20 closing lines of 30
 
 
 # --- end to end: the real guard as client of a real broker socket -----------------------------------
@@ -1186,7 +1315,7 @@ def test_a_draft_write_waits_for_an_approved_send_in_flight():
     _, _, approver, _ = _setup([(3, [("approve", USER, "card")])])
     inside, release, order = threading.Event(), threading.Event(), []
 
-    def slow_send(key, raw):
+    def slow_send(key, raw, timeout):
         order.append("send start")
         inside.set()
         assert release.wait(5)
@@ -1574,17 +1703,22 @@ def test_a_batch_reply_without_a_result_for_each_email_is_uncertain(monkeypatch,
     assert done.value.code == 75 and "the outcome is uncertain" in capsys.readouterr().err
 
 
+FIELDS = {"account": "fastmail", "draft_id": "M001abc", "from": "owner@example.com", "sha256": SHA, "file": "m.eml"}
+
+
 @pytest.mark.parametrize(
     "argv,content,error",
     [
         (["batch-send"], None, "batch-send takes one JSON file"),
-        (["-a", "fastmail", "batch-send", "{path}"], "[]", "batch-send takes one JSON file"),
         (["batch-send", "{path}", "extra"], "[]", "batch-send takes one JSON file"),
         (["batch-send", "{path}"], None, "cannot read the batch file"),
         (["batch-send", "{path}"], "not json", "cannot read the batch file"),
         (["batch-send", "{path}"], '{"account": "fastmail"}', "batch-send takes one JSON file"),
         (["batch-send", "{path}"], '["entry"]', "batch-send takes one JSON file"),
-        (["batch-send", "{path}"], '[{"account": "fastmail", "file": "absent.eml"}]', "cannot read the message file"),
+        (["batch-send", "{path}"], json.dumps([{**FIELDS, "file": "absent.eml"}]), "cannot read the message file"),
+        *[(["batch-send", "{path}"], json.dumps([{**FIELDS, name: value}]), "each value a JSON string")
+          for name in ("account", "draft_id", "from", "sha256", "file") for value in (7, None, ["x"], True)],
+        (["batch-send", "{path}"], json.dumps([{"account": "fastmail"}]), "each value a JSON string"),  # a field missing
     ],
 )
 def test_a_batch_the_guard_cannot_read_is_refused_before_the_broker(monkeypatch, tmp_path, capsys, argv, content, error):
@@ -1610,3 +1744,19 @@ def test_the_guard_as_mailsend_refuses_a_batch_send(monkeypatch, tmp_path, capsy
     with pytest.raises(SystemExit) as done:
         guard.main()
     assert done.value.code == 64 and "batch-send runs only as Sera" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("globals_", [["-a", "fastmail"], ["--account=fastmail"], ["--json", "-a", "fastmail"]])
+def test_a_batch_send_with_global_options_is_the_same_command(monkeypatch, tmp_path, capsys, globals_):
+    """`himalaya -a <account> batch-send f.json`: the global options are not arguments of batch-send."""
+    guard = _guard_module(monkeypatch, broker_user=False)
+    path, messages = _batch_file(tmp_path, 2)
+    seen: list[dict] = []
+    ok = {"ok": True, "exit": 0, "stdout": "", "stderr": ""}
+    monkeypatch.setattr(guard, "broker_call", lambda request, fds, unavailable: seen.append(request) or
+                        {"ok": True, "exit": 0, "results": [ok, ok]})
+    monkeypatch.setattr(sys, "argv", ["himalaya", *globals_, "batch-send", str(path)])
+    with pytest.raises(SystemExit) as done:
+        guard.main()
+    assert done.value.code == 0
+    assert seen == [{"op": "send-batch", "messages": messages}]

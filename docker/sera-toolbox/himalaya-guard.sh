@@ -335,7 +335,9 @@ def broker_send(args: list[str]) -> int:
     return int(reply["exit"])
 
 
-BATCH_USAGE = "batch-send takes one JSON file: a list of {account, draft_id, from, sha256, file} (2 to 20)"
+BATCH_FIELDS = ("account", "draft_id", "from", "sha256", "file")
+BATCH_USAGE = ("batch-send takes one JSON file: a list of {account, draft_id, from, sha256, file} (2 to 20), "
+               "each value a JSON string")
 
 
 def broker_send_batch(args: list[str]) -> int:
@@ -345,21 +347,24 @@ def broker_send_batch(args: list[str]) -> int:
     and sha256, and the path of its reviewed RFC 5322 file (read here, as Sera). The broker
     makes every check; this only reads the files.
     """
-    if len(args) != 2:
+    clean = strip_globals(args)  # `himalaya -a <account> batch-send <file>` is the same command
+    if len(clean) != 2:
         die(BATCH_USAGE)
     try:
-        entries = json.loads(Path(args[1]).read_text())
+        entries = json.loads(Path(clean[1]).read_text())
     except (OSError, ValueError) as exc:
-        die(f"cannot read the batch file {args[1]!r}: {exc}")
-    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        die(f"cannot read the batch file {clean[1]!r}: {exc}")
+    if not isinstance(entries, list) or not all(
+        isinstance(e, dict) and all(isinstance(e.get(name), str) for name in BATCH_FIELDS) for e in entries
+    ):
         die(BATCH_USAGE)
     messages = []
     for entry in entries:
         try:
-            raw = Path(str(entry.get("file") or "")).read_bytes()
+            raw = Path(entry["file"]).read_bytes()
         except OSError as exc:
             die(f"cannot read the message file {entry.get('file')!r}: {exc.strerror}; nothing was sent")
-        fields = {name: entry.get(name) for name in ("account", "draft_id", "from", "sha256")}
+        fields = {name: entry[name] for name in BATCH_FIELDS[:4]}
         messages.append({**fields, "raw_b64": base64.b64encode(raw).decode()})
     reply = broker_wait({"op": "send-batch", "messages": messages, **turn_topic()})
     results = reply.get("results")
@@ -368,7 +373,7 @@ def broker_send_batch(args: list[str]) -> int:
     for n, (entry, result) in enumerate(zip(entries, results), 1):
         code = result.get("exit")
         state = "sent" if code == 0 else f"failed (exit {code})"
-        print(f"himalaya: email {n} of {len(results)} (draft {entry.get('draft_id')}): {state}", file=sys.stderr)
+        print(f"himalaya: email {n} of {len(results)} (draft {entry['draft_id']}): {state}", file=sys.stderr)
         sys.stderr.flush()
         write_result(result)
     return int(reply["exit"])
