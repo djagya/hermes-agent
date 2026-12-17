@@ -372,7 +372,7 @@ def broker_send_batch(args: list[str]) -> int:
         die("mail send broker returned no result; the outcome is uncertain, check Sent before any retry", code=75)
     for n, (entry, result) in enumerate(zip(entries, results), 1):
         code = result.get("exit")
-        state = "sent" if code == 0 else "uncertain (exit 75), check Sent" if code == 75 else f"failed (exit {code})"
+        state = "sent" if code == 0 else "uncertain, check Sent" if code == 75 else f"failed (exit {code})"
         print(f"himalaya: email {n} of {len(results)} (draft {entry['draft_id']}): {state}", file=sys.stderr)
         sys.stderr.flush()
         write_result(result)
@@ -392,7 +392,7 @@ def turn_topic() -> dict:
 
 def broker_wait(request: dict) -> dict:
     """A send request to the broker; its reply comes once the owner answered the card."""
-    print("himalaya: waiting for the owner's tap on the mail approval card (at most 9 minutes; a batch card says how long)", file=sys.stderr)
+    print("himalaya: waiting for the owner's tap on the mail approval card (up to 9 minutes)", file=sys.stderr)
     sys.stderr.flush()
     return broker_call(request, [], "nothing was sent")
 

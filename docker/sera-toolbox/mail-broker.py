@@ -21,9 +21,9 @@ line each way per connection on a unix socket:
   card shows them once in its header). Approve sends each once, in order, through the same guard run as `send`;
   one failing stops none of the others. The reply holds each email's {exit, stdout, stderr} under `results` and the
   closed card a line per email. Decline or no tap sends none. The card's lock and `sending` are held for the
-  whole run, as for one send. To end before the caller's 600 s limit, the card waits TTL_SECONDS less
-  BATCH_SEND_SECONDS per email (whole minutes, the card says how many) and each send is cut after
-  BATCH_SEND_SECONDS: exit 75, uncertain, never sent again.
+  whole run, as for one send. The card waits as long as a send's card, and each send has a send's bound: a batch
+  can outlast the caller's 600 s terminal limit, so Sera runs batch-send in the background; a caller that ends
+  first stops nothing approved, and the closed card still lists each outcome.
 - run {command, argv, attachments, output, write_approved} with the caller's stdin,
   stdout and stderr (and one fd per attachment) passed as SCM_RIGHTS: every read and
   draft write. The broker builds himalaya's argv from its closed grammar (GRAMMAR):
@@ -75,13 +75,7 @@ THREAD_MAX = 2**31 - 1  # a Telegram message_thread_id is a 32-bit message id; 1
 TELEGRAM_API = "https://api.telegram.org"
 TTL_SECONDS = 540  # under the terminal tool's 600 s limit, so Sera reads EXPIRED, not a killed call
 CARD_LIMIT = 4096  # Telegram's message text limit; a longer card is refused, never cut
-OUTCOME_LINE = 30  # the longest per-email line closing a batch card adds: "Email 20: failed (exit -15)"
 BATCH_MAX = 20  # emails under one card; a batch is at least 2 (one is a send)
-# Each email of a batch gets this long for its send. A healthy send is a handful of API calls (seconds); the guard
-# bounds each call at 60 s, so a stuck one would run for minutes. The caller's terminal call ends at 600 s, so a
-# batch's card waits TTL_SECONDS less this per email: a tap at the last second, then every send at its bound,
-# still ends by TTL_SECONDS. A send that outruns it is cut and reported uncertain (exit 75), never sent again.
-BATCH_SEND_SECONDS = 15
 POLL_SECONDS = 25  # getUpdates long poll
 CALL_SECONDS = 15  # every Bot API call is bounded by this plus its long poll
 RETRY_SECONDS = 5
@@ -90,12 +84,10 @@ MAX_REQUEST_BYTES = 80 * 1024 * 1024
 MAX_RUN_FILES = 32
 WRITE_ENV = "HIMALAYA_WRITE_APPROVED"
 DECLINED = "The owner declined this email on the approval card. Nothing was sent."
-def expired(minutes: int) -> str:
-    return (f"no tap on the mail approval card within {minutes} minutes. Nothing was sent; a new send "
-            "shows a new card.")
-
-
-EXPIRED = expired(TTL_SECONDS // 60)
+EXPIRED = (
+    "no tap on the mail approval card within 9 minutes. Nothing was sent; a new send "
+    "shows a new card."
+)
 SENDING = "an approved email is being sent; try again once it is out. Nothing was changed."
 BUSY = (
     "another email is waiting for the owner's tap on the mail approval card; send this one "
@@ -256,20 +248,10 @@ def card_text(key: Key, raw: bytes) -> str:
     return "\n".join(lines)
 
 
-def limits(count: int) -> tuple[int, float]:
-    """(seconds the card waits for the tap, seconds each send may run) for `count` emails: a send as before, or a batch
-    whole minutes shorter by at least BATCH_SEND_SECONDS per email, each send getting its share of what the whole minutes
-    leave, so the last tap and every send end within TTL_SECONDS."""
-    if count == 1:
-        return TTL_SECONDS, SEND_TIMEOUT_SECONDS
-    window = (TTL_SECONDS - BATCH_SEND_SECONDS * count) // 60 * 60
-    return window, (TTL_SECONDS - window) // count
-
-
 def card(messages: list[str]) -> str:
     """The whole card: one message, or a batch numbered under one header; over CARD_LIMIT it is refused, never cut."""
     # room: what closing the card adds, one outcome line and, for a batch, one line per email
-    minutes = limits(len(messages))[0] // 60
+    minutes = TTL_SECONDS // 60
     if len(messages) == 1:
         parts, room = [f"Sera asks to send this email. Approve sends it once; the card lapses in {minutes} minutes.",
                        *messages], 100
@@ -283,7 +265,7 @@ def card(messages: list[str]) -> str:
             parts.append("\n".join(["Every email:", *shared]))
         parts += [f"Email {n} of {len(blocks)}\n" + "\n".join(line for line in block if line not in shared)
                   for n, block in enumerate(blocks, 1)]
-        room = 100 + OUTCOME_LINE * len(messages)
+        room = 100 + max(len(f"\nEmail {BATCH_MAX}: {outcome(code)}") for code in (75, -15)) * len(messages)
     text = "\n\n".join(parts)
     if len(text) > CARD_LIMIT - room:
         raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "
@@ -292,8 +274,7 @@ def card(messages: list[str]) -> str:
 
 
 class Approver:
-    """One card at a time; only the owner's tap on its buttons, within its window (9 minutes for one email, less for a
-    batch), lets the send run."""
+    """One card at a time; only the owner's tap on its buttons, within 9 minutes, lets the send run."""
 
     def __init__(
         self,
@@ -310,9 +291,8 @@ class Approver:
 
     def send(
         self, text: str, run: Callable[[], tuple[dict, str]], thread: int | None = None, asked_chat: int | None = None,
-        window: int = TTL_SECONDS,
     ) -> dict:
-        """Show the card in the configured chat, wait `window` seconds for the tap, run the send(s) on Approve; the reply.
+        """Show the card in the configured chat, wait TTL_SECONDS for the tap, run the send(s) on Approve; the reply.
         `run` returns the reply and the outcome the closed card shows; it runs holding both locks, the card's and
         `sending`, so a batch's emails go out with no other card and no draft write between them.
         The topic is `thread` only when the asking turn's `asked_chat` is the configured chat (a private-chat topic id
@@ -334,13 +314,13 @@ class Approver:
                 card_id = card["message_id"]  # type: ignore[index]
             except (TelegramError, TypeError, KeyError) as exc:
                 return _refuse(f"the mail approval card could not be shown ({exc}). Nothing was sent.")
-            choice, problem = self._wait(telegram, user, nonce, self._now() + window)
+            choice, problem = self._wait(telegram, user, nonce, self._now() + TTL_SECONDS)
             if choice == "approve":
                 with self.sending:
                     reply, outcome = run()
             else:
-                reply = _refuse(DECLINED if choice == "decline" else expired(window // 60) + problem)
-                outcome = "Declined: not sent." if choice == "decline" else f"No tap in {window // 60} minutes: not sent."
+                reply = _refuse(DECLINED if choice == "decline" else EXPIRED + problem)
+                outcome = "Declined: not sent." if choice == "decline" else "No tap in 9 minutes: not sent."
             try:  # close the card (no buttons left); the reply does not depend on it
                 telegram.call("editMessageText", {"chat_id": chat, "message_id": card_id, "text": f"{text}\n\n{outcome}"})
             except TelegramError:
@@ -700,19 +680,19 @@ Send = Callable[[Key, bytes, float], tuple[int, bytes, bytes]]  # key, bytes, se
 
 def outcome(code: object) -> str:
     """One email's outcome in a batch: exit 75 means it may have gone out."""
-    return "sent" if code == 0 else "uncertain (exit 75), check Sent" if code == 75 else f"failed (exit {code})"
+    return "sent" if code == 0 else "uncertain, check Sent" if code == 75 else f"failed (exit {code})"
 
 
 def send_each(send: Send, messages: list[tuple[Key, bytes]]) -> tuple[dict, str]:
     """Each approved email once, in order (one failing stops none of the others); the reply and the card's outcome."""
-    timeout = limits(len(messages))[1]
-    results = [_result(*send(key, raw, timeout)) for key, raw in messages]
+    results = [_result(*send(key, raw, SEND_TIMEOUT_SECONDS)) for key, raw in messages]
     if len(results) == 1:
         code = results[0]["exit"]
         return results[0], "Approved: sent." if code == 0 else f"Approved, but the send failed (exit {code})."
     failed = [r["exit"] for r in results if not r["ok"]]
     lines = [f"Email {n}: {outcome(r['exit'])}" for n, r in enumerate(results, 1)]
-    reply = {"ok": not failed, "exit": failed[0] if failed else 0, "results": results}
+    exit_code = 75 if 75 in failed else failed[0] if failed else 0  # an uncertain send outranks a failed one
+    reply = {"ok": not failed, "exit": exit_code, "results": results}
     return reply, "\n".join([f"Approved: {len(results) - len(failed)} of {len(results)} sent.", *lines])
 
 
@@ -754,8 +734,7 @@ def handle_request(
         text = card([lines for _, _, lines in checked])
     except ValueError as exc:
         return _refuse(str(exc))
-    return approver.send(text, lambda: send_each(send, [(key, raw) for key, raw, _ in checked]), thread, asked_chat,
-                         limits(len(checked))[0])
+    return approver.send(text, lambda: send_each(send, [(key, raw) for key, raw, _ in checked]), thread, asked_chat)
 
 
 class Broker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

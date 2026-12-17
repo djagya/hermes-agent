@@ -664,7 +664,7 @@ def test_an_approved_batch_sends_each_email_once_in_order_on_one_card():
     card = bot.calls[0][1]["text"]
     lines = card.splitlines()
     assert lines[0] == ("Sera asks to send 3 emails, one approval. Approve sends each once, in order; the card "
-                        "lapses in 8 minutes.")
+                        "lapses in 9 minutes.")
     at = [lines.index(f"Email {n} of 3") for n in (1, 2, 3)]
     for n, m in enumerate(messages, 1):  # each email's lines sit under its own number
         block = lines[at[n - 1]:at[n] if n < 3 else None]
@@ -672,7 +672,7 @@ def test_an_approved_batch_sends_each_email_once_in_order_on_one_card():
                      f"Subject: Unsubscribe {n}", "Attachments: none", f"Draft: {m['draft_id']}",
                      f"sha256: {m['sha256'][:12]}"]:
             assert line in block
-    assert sender.timeouts == [20] * 3  # (540 - 480) // 3, by hand
+    assert sender.timeouts == [900] * 3  # each send has a single send's bound
     closed = bot.calls[-1][1]
     assert closed["text"] == card + "\n\nApproved: 3 of 3 sent.\nEmail 1: sent\nEmail 2: sent\nEmail 3: sent"
     assert "reply_markup" not in closed
@@ -689,16 +689,16 @@ def test_a_send_failing_after_approve_stops_none_of_the_others_and_is_reported()
     assert [r["exit"] for r in reply["results"]] == [0, 75, 0]
     assert base64.b64decode(reply["results"][1]["stderr"]) == b"the send timed out\n"
     assert bot.calls[-1][1]["text"].endswith(
-        "\n\nApproved: 2 of 3 sent.\nEmail 1: sent\nEmail 2: uncertain (exit 75), check Sent\nEmail 3: sent")
+        "\n\nApproved: 2 of 3 sent.\nEmail 1: sent\nEmail 2: uncertain, check Sent\nEmail 3: sent")
 
 
 @pytest.mark.parametrize(
     "taps,error,closed",
     [
         ([(3, [("decline", USER, "card")])], broker.DECLINED, "Declined: not sent."),
-        ([], broker.expired(8), "No tap in 8 minutes: not sent."),
-        ([(3, [("approve", 999, "card")])], broker.expired(8), "No tap in 8 minutes: not sent."),  # another user
-        ([(3, [("approve", USER, "nonce7")])], broker.expired(8), "No tap in 8 minutes: not sent."),  # another card
+        ([], broker.EXPIRED, "No tap in 9 minutes: not sent."),
+        ([(3, [("approve", 999, "card")])], broker.EXPIRED, "No tap in 9 minutes: not sent."),  # another user
+        ([(3, [("approve", USER, "nonce7")])], broker.EXPIRED, "No tap in 9 minutes: not sent."),  # another card
     ],
 )
 def test_a_batch_without_the_owners_approve_on_its_card_sends_none(taps, error, closed):
@@ -786,7 +786,7 @@ def test_a_batch_card_over_telegrams_limit_is_refused_and_nothing_is_sent():
 
 @pytest.mark.parametrize("count", [2, 20])
 def test_a_batch_card_that_is_shown_has_room_for_its_closing_lines(count):
-    """The longest card accepted, closed with every email failed on the longest exit code, still fits Telegram."""
+    """The longest card accepted, closed with every email on its longest outcome line, still fits Telegram."""
     longest = ""
     for size in range(1, 4000):
         try:
@@ -794,8 +794,9 @@ def test_a_batch_card_that_is_shown_has_room_for_its_closing_lines(count):
         except ValueError:
             break
     assert longest  # the loop found the limit
-    closing = f"\n\nApproved: 0 of {count} sent." + "".join(f"\nEmail {n}: failed (exit -15)" for n in range(1, count + 1))
-    assert len(longest + closing) <= 4096
+    for line in ("uncertain, check Sent", "failed (exit -15)"):  # written out, not from outcome()
+        closing = f"\n\nApproved: 0 of {count} sent." + "".join(f"\nEmail {n}: {line}" for n in range(1, count + 1))
+        assert len(longest + closing) <= 4096
 
 
 def test_a_batch_holds_the_cards_lock_and_the_sending_lock_for_its_whole_run():
@@ -845,38 +846,21 @@ def test_a_guard_that_cannot_start_ends_that_send_and_not_the_batch(monkeypatch,
     assert code == 70 and out == b"" and b"could not start the send" in err and b"not sent" in err
 
 
-@pytest.mark.parametrize("count,window", [(2, 480), (3, 480), (20, 240)])
 @pytest.mark.parametrize("late", [False, True])
-def test_a_batch_card_waits_less_by_the_sends_allowance_and_says_how_long(count, window, late):
-    """The window is TTL_SECONDS less BATCH_SEND_SECONDS per email, in whole minutes (written out by hand here)."""
-    _, bot, approver, sender = _setup([(window if late else window - 0.1, [("approve", USER, "card")])])
-    reply = _batch(approver, sender, _emails(count))
-    assert reply["ok"] is not late and len(sender.calls) == (0 if late else count)
-    assert f"the card lapses in {window // 60} minutes." in bot.calls[0][1]["text"]
+def test_a_batch_card_waits_as_long_as_a_send_card_and_each_send_has_a_send_bound(late):
+    _, bot, approver, sender = _setup([(540 if late else 539.9, [("approve", USER, "card")])])
+    reply = _batch(approver, sender, _emails(20))
+    assert reply["ok"] is not late and sender.timeouts == ([] if late else [900] * 20)
+    assert "the card lapses in 9 minutes." in bot.calls[0][1]["text"]
     if late:
-        assert reply["error"] == broker.expired(window // 60)
-        assert bot.calls[-1][1]["text"].endswith(f"No tap in {window // 60} minutes: not sent.")
+        assert reply["error"] == broker.EXPIRED and bot.calls[-1][1]["text"].endswith("No tap in 9 minutes: not sent.")
 
 
-@pytest.mark.parametrize("count", [2, 7, 20])
-def test_a_tap_at_the_last_second_and_every_send_at_its_bound_end_before_the_callers_600_s(count):
-    clock = Clock()
-    window = broker.limits(count)[0]
-    bot = FakeBot(clock, [(window - 0.1, [("approve", USER, "card")])])
-    started = clock.t
-
-    def slowest(key, raw, timeout):  # a send that runs to the bound it was given, then is cut: uncertain
-        clock.t += timeout
-        return 75, b"", b"timed out\n"
-
-    reply = _batch(_approver(bot, clock), slowest, _emails(count))
-    assert [r["exit"] for r in reply["results"]] == [75] * count
-    assert clock.t - started < 600  # the terminal tool's limit, by hand
-
-
-@pytest.mark.parametrize("count,window,each", [(2, 480, 30), (3, 480, 20), (10, 360, 18), (20, 240, 15)])
-def test_each_batch_send_gets_its_share_of_what_the_whole_minutes_leave(count, window, each):
-    assert broker.limits(count) == (window, each)  # by hand: (540 - window) // count, never under 15
+def test_an_uncertain_send_outranks_a_failed_one_in_the_batch_exit():
+    _, _, approver, _ = _setup([(3, [("approve", USER, "card")])])
+    codes = iter([64, 75, 0])
+    reply = _batch(approver, lambda key, raw, timeout: (next(codes), b"", b""), _emails(3))
+    assert reply["exit"] == 75 and [r["exit"] for r in reply["results"]] == [64, 75, 0]
 
 
 def test_a_failed_send_that_is_not_uncertain_still_reads_failed():
@@ -886,7 +870,7 @@ def test_a_failed_send_that_is_not_uncertain_still_reads_failed():
 def test_a_single_send_keeps_its_nine_minute_card_and_its_send_bound():
     _, _, approver, sender = _setup([(3, [("approve", USER, "card")])])
     assert _send(approver, sender)["ok"]
-    assert sender.timeouts == [900] and broker.limits(1) == (540, 900)
+    assert sender.timeouts == [900]
 
 
 class Child:
@@ -972,7 +956,8 @@ def test_twenty_realistic_unsubscribe_emails_fit_one_card():
         messages.append({**_email(n, raw), "draft_id": f"r-68491837492837447{n:02d}"})
     _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
     assert _batch(approver, sender, messages)["ok"] and len(sender.calls) == 20
-    assert len(bot.calls[0][1]["text"]) < 4096 - 600  # leaves the room for 20 closing lines of 30
+    closing = "\n\nApproved: 0 of 20 sent." + "".join(f"\nEmail {n}: uncertain, check Sent" for n in range(1, 21))
+    assert len(bot.calls[0][1]["text"] + closing) <= 4096  # the closed card, every send uncertain, still fits
 
 
 # --- end to end: the real guard as client of a real broker socket -----------------------------------
@@ -1695,7 +1680,7 @@ def test_a_batch_send_reports_each_email_and_exits_with_the_first_failure(monkey
     out = capsys.readouterr()
     assert out.out == "sent\nsent\n"
     assert "email 1 of 3 (draft M001abc): sent\n" in out.err
-    assert "email 2 of 3 (draft M002abc): uncertain (exit 75), check Sent\ntimed out\n" in out.err
+    assert "email 2 of 3 (draft M002abc): uncertain, check Sent\ntimed out\n" in out.err
     assert "email 3 of 3 (draft M003abc): sent\n" in out.err
 
 
