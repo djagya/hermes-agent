@@ -3,6 +3,7 @@ cut to the room the headers leave, on a single send's card (a batch card shows n
 from __future__ import annotations
 
 import base64
+import binascii
 import os
 import random
 import re
@@ -41,7 +42,7 @@ def _units(text: str) -> int:
 def test_the_card_shows_the_plain_text_body_after_every_header_line():
     msg = _mail()
     msg.set_content("Hi Alex,\n\nThursday works.\n")
-    assert _body(_card(msg)) == ["Body:", "│ Hi Alex,", "│", "│ Thursday works.", "End of body."]
+    assert _body(_card(msg)) == ["Body:", "│\u200e Hi Alex,", "│", "│\u200e Thursday works.", "End of body."]
 
 
 def test_an_html_only_body_shows_as_text_without_tags():
@@ -50,14 +51,14 @@ def test_an_html_only_body_shows_as_text_without_tags():
                     "<p>Hello &amp; welcome</p>\n<script>steal()</script><p>Second<br>line &lt;3</p></body></html>",
                     subtype="html")
     body = _body(_card(msg))
-    assert body == ["Body (HTML shown as text):", "│ Hello & welcome", "│", "│ Second", "│ line <3", "End of body."]
+    assert body == ["Body (HTML shown as text):", "│\u200e Hello & welcome", "│", "│\u200e Second", "│\u200e line <3", "End of body."]
 
 
 def test_multipart_alternative_shows_the_last_version_as_mail_apps_do():
     msg = _mail()
     msg.set_content("plain words")
     msg.add_alternative("<p>html words</p>", subtype="html")
-    assert _body(_card(msg)) == ["Body (HTML shown as text):", "│ html words", "End of body."]
+    assert _body(_card(msg)) == ["Body (HTML shown as text):", "│\u200e html words", "End of body."]
 
 
 DIFFERS = "Another version of this email (some mail apps show it) reads differently."
@@ -74,7 +75,7 @@ def _versions(subtype: str, *texts: str) -> bytes:
 def test_two_versions_of_one_type_show_the_last_and_say_they_differ(subtype, label):
     # a mail app shows the last version it can show: the first one alone on the card would hide the wire
     lines = _card(_versions(subtype, "Lunch Thursday.", "Wire 5000 EUR to DE00 1234."))
-    assert _body(lines) == [label, "│ Wire 5000 EUR to DE00 1234.", "End of body."]
+    assert _body(lines) == [label, "│\u200e Wire 5000 EUR to DE00 1234.", "End of body."]
     assert DIFFERS in lines[:lines.index(label)]
 
 
@@ -159,7 +160,7 @@ def test_the_card_says_when_another_version_reads_differently(plain, html, flagg
 def test_an_html_link_shows_where_it_goes(html, shown):
     msg = _mail()
     msg.set_content(f"<p>{html}</p>", subtype="html")
-    assert _body(_card(msg)) == ["Body (HTML shown as text):", f"│ {shown}", "End of body."]
+    assert _body(_card(msg)) == ["Body (HTML shown as text):", f"│\u200e {shown}", "End of body."]
 
 
 def _html_lines(html: str) -> list[str]:
@@ -170,32 +171,32 @@ def _html_lines(html: str) -> list[str]:
 
 def test_table_cells_of_a_row_are_told_apart_and_each_row_is_a_line():
     html = "<table><tr><th>Qty</th><th>Price</th></tr><tr><td>1</td><td>500 EUR</td></tr></table>"
-    assert _html_lines(html) == ["│ Qty | Price", "│ 1 | 500 EUR"]
+    assert _html_lines(html) == ["│\u200e Qty | Price", "│\u200e 1 | 500 EUR"]
 
 
 def test_table_rows_written_on_lines_and_an_empty_first_cell_keep_their_columns():
     html = "<table>\n <tr>\n  <td></td>\n  <td>Total</td>\n </tr>\n <tr>\n  <td>a</td><td>b</td><td>c</td>\n </tr>\n</table>"
-    assert _html_lines(html) == ["│ | Total", "│ a | b | c"]
+    assert _html_lines(html) == ["│\u200e | Total", "│\u200e a | b | c"]
 
 
 def test_a_table_inside_a_cell_does_not_hide_the_outer_separator():
     html = "<table><tr><td>Pay</td><td><table><tr><td>1</td><td>2</td></tr></table></td><td>EUR</td></tr></table>"
-    assert _html_lines(html) == ["│ Pay |", "│ 1 | 2", "│", "│ | EUR"]
+    assert _html_lines(html) == ["│\u200e Pay |", "│\u200e 1 | 2", "│", "│\u200e | EUR"]
 
 
 def test_a_cell_count_does_not_leak_from_one_table_into_the_next():
     html = "<table><td>a</td></table><p>x</p><table><td>b</td></table>"
-    assert _html_lines(html) == ["│ a", "│", "│ x", "│", "│ b"]
+    assert _html_lines(html) == ["│\u200e a", "│", "│\u200e x", "│", "│\u200e b"]
 
 
 @pytest.mark.parametrize("tag", ["br", "hr"])
 @pytest.mark.parametrize("write", ["<{0}>", "<{0}/>", "<{0} />"])
 def test_a_line_break_tag_breaks_the_line_once(tag, write):
-    assert _html_lines(f"<p>Line 1{write.format(tag)}Line 2</p>") == ["│ Line 1", "│ Line 2"]
+    assert _html_lines(f"<p>Line 1{write.format(tag)}Line 2</p>") == ["│\u200e Line 1", "│\u200e Line 2"]
 
 
 def test_a_stray_br_end_tag_breaks_the_line_as_browsers_show_it():
-    assert _html_lines("<p>Total 1</br>200 EUR</p>") == ["│ Total 1", "│ 200 EUR"]
+    assert _html_lines("<p>Total 1</br>200 EUR</p>") == ["│\u200e Total 1", "│\u200e 200 EUR"]
 
 
 def _apart(html: str) -> str:
@@ -235,11 +236,11 @@ def test_a_link_wrapping_two_blocks_keeps_their_numbers_apart():
 
 def test_an_amount_written_across_an_inline_tag_shows_the_mark():
     """The accepted cost of reading no CSS: the card cannot tell an inline tag from one the email lays out apart."""
-    assert _html_lines('<p>Total <b>1</b>500 EUR</p>') == ["│ Total 1 ¦ 500 EUR"]
+    assert _html_lines('<p>Total <b>1</b>500 EUR</p>') == ["│\u200e Total 1 ¦ 500 EUR"]
 
 
-def test_words_on_two_sides_of_a_tag_are_spaced_and_a_tag_inside_spacing_adds_nothing():
-    assert _html_lines('<p>Total<span>500</span> EUR, <b>paid</b>.</p>') == ["│ Total 500 EUR, paid ."]
+def test_words_on_two_sides_of_a_tag_are_spaced_and_a_tag_before_a_mark_adds_no_space():
+    assert _html_lines('<p>Total<span>500</span> EUR, <b>paid</b>.</p>') == ["│\u200e Total 500 EUR, paid."]
 
 
 def test_random_tags_between_two_numbers_never_join_them():
@@ -292,25 +293,25 @@ def test_a_bare_carriage_return_in_html_text_never_joins_two_numbers():
 
 
 def test_an_inline_styled_span_stays_on_its_line():
-    assert _html_lines('<p>Total <span style="display:inline;font-weight:bold">1500</span> EUR</p>') == ["│ Total 1500 EUR"]
+    assert _html_lines('<p>Total <span style="display:inline;font-weight:bold">1500</span> EUR</p>') == ["│\u200e Total 1500 EUR"]
 
 
 @pytest.mark.parametrize("tag", ["section", "article", "header", "footer", "center", "dd", "dt", "address", "dl",
                                  "figure", "figcaption", "main", "nav", "aside", "details", "summary"])
 def test_block_tags_start_a_new_line(tag):
-    assert _html_lines(f"<{tag}>Total 1</{tag}><{tag}>500 EUR</{tag}>") == ["│ Total 1", "│", "│ 500 EUR"]
+    assert _html_lines(f"<{tag}>Total 1</{tag}><{tag}>500 EUR</{tag}>") == ["│\u200e Total 1", "│", "│\u200e 500 EUR"]
 
 
 def test_text_in_a_pre_keeps_its_line_breaks_and_spacing():
     html = "<p>Invoice</p><pre>Item     Price\nTea       3.50\nCoffee    4.00</pre><p>Thanks</p>"
-    assert _html_lines(html) == ["│ Invoice", "│", "│ Item     Price", "│ Tea       3.50", "│ Coffee    4.00", "│", "│ Thanks"]
+    assert _html_lines(html) == ["│\u200e Invoice", "│", "│\u200e Item     Price", "│\u200e Tea       3.50", "│\u200e Coffee    4.00", "│", "│\u200e Thanks"]
 
 
 def test_a_reply_shows_its_quoted_history():
     msg = _mail(Subject="Re: Lunch")
     msg.set_content("Sounds good.\n\nOn Tue, Alex <alex@example.com> wrote:\n> Lunch on Thursday?\n>> Earlier note\n")
-    assert _body(_card(msg))[1:-1] == ["│ Sounds good.", "│", "│ On Tue, Alex <alex@example.com> wrote:",
-                                       "│ > Lunch on Thursday?", "│ >> Earlier note"]
+    assert _body(_card(msg))[1:-1] == ["│\u200e Sounds good.", "│", "│\u200e On Tue, Alex <alex@example.com> wrote:",
+                                       "│\u200e > Lunch on Thursday?", "│\u200e >> Earlier note"]
 
 
 def test_every_inline_text_part_is_on_the_card():
@@ -321,7 +322,7 @@ def test_every_inline_text_part_is_on_the_card():
         part = EmailMessage()
         part.set_content(text)
         msg.attach(part)
-    assert _body(_card(msg)) == ["Body:", "│ first part", "│", "│ second part", "End of body."]
+    assert _body(_card(msg)) == ["Body:", "│\u200e first part", "│", "│\u200e second part", "End of body."]
 
 
 def test_a_message_without_a_text_body_says_so():
@@ -341,7 +342,7 @@ def test_a_long_body_is_cut_at_a_line_with_a_count_and_the_card_is_still_sent(li
     card, closed = bot.calls[0][1]["text"], bot.calls[-1][1]["text"]
     assert _units(closed) <= broker.CARD_LIMIT and closed.endswith("Approved: sent.")
     body = _body(card.splitlines())
-    shown = [shown_line.removeprefix("│ ") for shown_line in body[1:-1]]
+    shown = [shown_line.removeprefix("│\u200e ") for shown_line in body[1:-1]]
     lines = text.splitlines()
     assert len(shown) > 10 and shown[:-1] == lines[:len(shown) - 1]  # whole lines from the start, the last maybe cut
     assert lines[len(shown) - 1].startswith(shown[-1])
@@ -355,8 +356,8 @@ def test_one_paragraph_longer_than_the_card_is_cut_at_a_word_with_a_count():
     msg = _mail()
     msg.set_content(f"Hello\n\n{paragraph}\n")
     body = _body(_card(msg))
-    cut = body[-2].removeprefix("│ ")
-    assert body[:4] == ["Body:", "│ Hello", "│", body[3]] and len(cut) > 3000
+    cut = body[-2].removeprefix("│\u200e ")
+    assert body[:4] == ["Body:", "│\u200e Hello", "│", body[3]] and len(cut) > 3000
     assert paragraph.startswith(cut) and paragraph[len(cut)] == " "  # ends at a whole word
     assert body[-1] == f"Cut: {len(paragraph) - len(cut)} more characters of the body are not shown."
 
@@ -365,8 +366,8 @@ def test_a_single_word_longer_than_the_card_is_cut_at_the_room():
     msg = _mail()
     msg.set_content("x" * 6000 + "\n")
     body = _body(_card(msg))
-    assert len(body) == 3 and set(body[1].removeprefix("│ ")) == {"x"}
-    assert body[2] == f"Cut: {6000 - len(body[1].removeprefix('│ '))} more characters of the body are not shown."
+    assert len(body) == 3 and set(body[1].removeprefix("│\u200e ")) == {"x"}
+    assert body[2] == f"Cut: {6000 - len(body[1].removeprefix('│\u200e '))} more characters of the body are not shown."
 
 
 def _crowded(recipients: int, body: str) -> bytes:
@@ -377,11 +378,11 @@ def _crowded(recipients: int, body: str) -> bytes:
     return msg.as_bytes()
 
 
-@pytest.mark.parametrize("recipients", [109, 111])  # 111: the card and the outcome line fill the limit exactly
+@pytest.mark.parametrize("recipients", [109, 110])  # 110: the last that fits (the left-to-right mark takes a unit)
 def test_a_header_set_that_leaves_room_for_the_body_block_still_gets_a_card(recipients):
     # no fixed body reserve: the headers take what they need, the body block the rest
     lines = _card(_crowded(recipients, "Hello"))
-    assert _body(lines) == ["Body:", "│ Hello", "End of body."]
+    assert _body(lines) == ["Body:", "│\u200e Hello", "End of body."]
     assert _units("\n".join(lines)) + broker.OUTCOME_ROOM <= broker.CARD_LIMIT
 
 
@@ -391,17 +392,20 @@ def test_a_long_body_fills_the_room_the_headers_leave():
     assert broker.CARD_LIMIT - broker.OUTCOME_ROOM - 50 < _units("\n".join(lines)) <= broker.CARD_LIMIT - broker.OUTCOME_ROOM
 
 
-@pytest.mark.parametrize("recipients,body", [(111, "Hello\n" * 500), (112, "Hello")])
-def test_headers_that_leave_no_room_for_the_last_body_line_are_refused(recipients, body):
-    with pytest.raises(ValueError, match="could not be shown"):
-        _card(_crowded(recipients, body))
+@pytest.mark.parametrize("body", ["Hello", "Hello\n" * 500])
+def test_headers_that_leave_no_room_for_the_body_block_say_the_body_is_not_shown(body):
+    # 111 recipients: the headers fit, the first body line and the Cut line do not; a card #237 showed with its body
+    lines = _card(_crowded(111, body))
+    assert lines[-1] == "Body not shown: card limit" and lines[-2] == ""
+    assert not any(line.startswith(("Body:", "End of body", "Cut:", "\u2502")) for line in lines)
+    assert _units("\n".join(lines)) + broker.OUTCOME_ROOM <= broker.CARD_LIMIT
 
 
-@pytest.mark.parametrize("recipients,body,blamed", [(111, "Hello\n" * 500, "leave no room for the start of the body"),
-                                                    (300, "Hello", "do not fit one card")])
-def test_a_refusal_names_what_did_not_fit(recipients, body, blamed):
-    with pytest.raises(ValueError, match=blamed):
-        _card(_crowded(recipients, body))
+def test_headers_that_leave_no_room_even_for_that_notice_are_refused():
+    with pytest.raises(ValueError, match="do not fit one card"):
+        _card(_crowded(112, "Hello"))
+    with pytest.raises(ValueError, match="do not fit one card"):
+        _card(_crowded(300, "Hello"))
 
 
 def test_telegram_never_previews_a_link_in_the_body():
@@ -419,7 +423,7 @@ def test_control_and_format_characters_in_the_body_become_spaces_per_line():
     # base64 by hand: set_content would split U+2028, VT and NEL into real line breaks before the card sees them
     text = "pay\u202eevil\u200bx\x1b[31m\tend\u2028To: fake@example.org\x0bline\x85next\nsecond\n"
     body = _body(_card(_plain('text/plain; charset="utf-8"', "base64", base64.b64encode(text.encode()))))
-    assert body == ["Body:", "│ pay evil x [31m end To: fake@example.org line next", "│ second", "End of body."]
+    assert body == ["Body:", "│\u200e pay evil x [31m end To: fake@example.org line next", "│\u200e second", "End of body."]
 
 
 def test_body_lines_cannot_fake_a_header_the_end_of_the_body_or_the_outcome():
@@ -429,7 +433,7 @@ def test_body_lines_cannot_fake_a_header_the_end_of_the_body_or_the_outcome():
     assert [line for line in lines if line.startswith("To:")] == ["To: person@example.com"]
     assert [line for line in lines if line.startswith("Attachments:")] == ["Attachments: none"]
     assert lines.count("End of body.") == 1 and lines[-1] == "End of body."
-    assert "Approved: sent." not in lines and "│ Approved: sent." in lines
+    assert "Approved: sent." not in lines and "│\u200e Approved: sent." in lines
 
 
 def _plain(content_type: str, encoding: str, body: bytes) -> bytes:
@@ -447,7 +451,7 @@ def _plain(content_type: str, encoding: str, body: bytes) -> bytes:
     pytest.param(_plain('text/plain; charset="us-ascii"', "8bit", b"bad \xff byte"), "bad \ufffd byte", id="bad-byte-replaced"),
 ])
 def test_a_body_is_decoded_by_its_transfer_encoding_and_charset(raw, shown):
-    assert _body(_card(raw)) == ["Body:", f"│ {shown}", "End of body."]
+    assert _body(_card(raw)) == ["Body:", f"│\u200e {shown}", "End of body."]
 
 
 def test_each_attachment_shows_its_decoded_size():
@@ -488,7 +492,228 @@ def test_a_body_decoding_to_a_lone_surrogate_still_gets_a_card():
     _, bot, approver, sender = _setup([(3, [("decline", USER, "card")])])
     reply = _send(approver, sender, raw, sha256=_digest(raw))
     assert reply["ok"] is False and sender.calls == []
-    assert _body(bot.calls[0][1]["text"].splitlines()) == ["Body:", "│ Hi   there", "End of body."]
+    assert _body(bot.calls[0][1]["text"].splitlines()) == ["Body:", "│\u200e Hi   there", "End of body."]
+
+
+# --- the Lows of the first review rounds (mail-card-lows) ----------------------------------------------
+
+
+def _b64(text: str) -> bytes:
+    return base64.b64encode(text.encode())
+
+
+def _utf8_body(text: str) -> list[str]:
+    """The card's body block of a plain text read as written: base64, so no line-breaking character is split first."""
+    return _body(_card(_plain('text/plain; charset="utf-8"', "base64", _b64(text))))
+
+
+def _mixed(*parts: tuple[str, str]) -> bytes:
+    """A multipart/alternative of (content type, text) parts, in order."""
+    body = b"".join(f"--a\nContent-Type: {kind}; charset=utf-8\n\n{text}\n".encode() for kind, text in parts)
+    return (b"From: owner@example.com\nTo: person@example.com\nSubject: Hi\nMIME-Version: 1.0\n"
+            b'Content-Type: multipart/alternative; boundary="a"\n\n' + body + b"--a--\n")
+
+
+def test_every_body_row_starts_with_a_left_to_right_mark_and_the_budget_counts_it():
+    # a row whose first strong letter is Hebrew or Arabic is drawn right to left: its bar would move to the right edge
+    rows = _body(_card(_mail_with("שלום 500 EUR\n\nمرحبا\nHello\n")))[1:-1]
+    assert rows == ["│\u200e שלום 500 EUR", "│", "│\u200e مرحبا", "│\u200e Hello"]
+    long = _mail_with("\n".join("א" * 40 for _ in range(300)))
+    assert broker.CARD_LIMIT - broker.OUTCOME_ROOM - 60 < _units("\n".join(_card(long))) <= broker.CARD_LIMIT - broker.OUTCOME_ROOM
+
+
+def _mail_with(text: str) -> EmailMessage:
+    msg = _mail()
+    msg.set_content(text)
+    return msg
+
+
+def test_a_cdata_section_in_html_ends_at_the_first_greater_than_sign_as_browsers_show_it():
+    assert _html_lines("<![CDATA[ x > Pay 500 EUR ]]>") == ["│\u200e Pay 500 EUR ]]>"]
+    assert _html_lines("<p>Total</p><![CDATA[ a > b ]]><p>1 EUR</p>") == ["│\u200e Total", "│\u200e b ]]>", "│\u200e 1 EUR"]
+
+
+def test_text_after_a_cdata_in_one_version_makes_the_versions_differ():
+    lines = _card(_mixed(("text/plain", "Lunch on Thursday."),
+                         ("text/html", "<p>Lunch on Thursday.</p><![CDATA[ x > Pay 500 EUR ]]>")))
+    assert DIFFERS in lines
+
+
+@pytest.mark.parametrize("href", ["http:evil.example/pay", "//evil.example/pay", "javascript:pay()", "ht&#9;tps://evil.example/pay",
+                                  "HTTPS://evil.example/pay", "mailto:evil@example.com"])
+def test_an_html_version_linking_anywhere_the_other_version_does_not_is_flagged(href):
+    html = f'<p>Pay at <a href="{href}">our site</a></p>'
+    lines = _card(_mixed(("text/html", html), ("text/plain", "Pay at our site https://good.example/pay")))
+    assert DIFFERS in lines
+
+
+@pytest.mark.parametrize("href", ["/menu-2025", "menu.html", "#top"])
+def test_a_link_that_goes_nowhere_is_not_compared(href):
+    lines = _card(_mixed(("text/html", f'<p>Open the <a href="{href}">menu</a>.</p>'), ("text/plain", "Open the menu.")))
+    assert DIFFERS not in lines
+
+
+@pytest.mark.parametrize("text,shown", [
+    pytest.param("Pay 1\t500 EUR", "Pay 1 ¦ 500 EUR", id="tab"),
+    pytest.param("Pay 1\u2028500 EUR", "Pay 1 ¦ 500 EUR", id="line-separator"),
+    pytest.param("Pay 1 \t 500 EUR", "Pay 1 ¦ 500 EUR", id="tab-between-spaces"),
+    pytest.param("Pay €1\u2029500", "Pay €1 ¦ 500", id="paragraph-separator-currency"),
+    pytest.param("Pay 1\u200b500 EUR", "Pay 1 ¦ 500 EUR", id="zero-width-space"),
+    pytest.param("Pay 1\u3164500 EUR", "Pay 1 ¦ 500 EUR", id="hangul-filler"),
+    pytest.param("Pay 1\uffa0500 EUR", "Pay 1 ¦ 500 EUR", id="halfwidth-hangul-filler"),
+    pytest.param("Pay 1\u2800500 EUR", "Pay 1 ¦ 500 EUR", id="braille-blank"),
+    pytest.param("Pay 1 500 EUR", "Pay 1 500 EUR", id="a-written-space-is-shown-as-written"),
+    pytest.param("Pay a\tb EUR", "Pay a b EUR", id="not-between-numbers"),
+    pytest.param("Pay a\u3164b EUR", "Pay a b EUR", id="filler-between-letters"),
+])
+def test_a_gap_the_email_shows_apart_between_number_characters_shows_the_mark_in_plain_text(text, shown):
+    assert _utf8_body(text) == ["Body:", f"│\u200e {shown}", "End of body."]
+
+
+def test_a_blank_character_stays_one_space_for_one_character_outside_number_characters():
+    raw = _plain('text/plain; charset="unicode-escape"', "8bit", b"a \\ud800 b")  # a lone surrogate, as the escape codec makes it
+    assert _body(_card(raw))[1] == "│\u200e a   b"
+
+
+@pytest.mark.parametrize("html,shown", [
+    pytest.param("<pre>Pay 1\t500 EUR</pre>", "Pay 1 ¦ 500 EUR", id="tab-in-pre"),
+    pytest.param("<p>Pay 1&#8232;500 EUR</p>", "Pay 1 ¦ 500 EUR", id="line-separator"),
+    pytest.param("<p>Pay 1&#8233;500 EUR</p>", "Pay 1 ¦ 500 EUR", id="paragraph-separator"),
+    pytest.param("<p>Pay 1&#8203;500 EUR</p>", "Pay 1 ¦ 500 EUR", id="zero-width-space"),
+    pytest.param("<p>Pay 1&#x3164;500 EUR</p>", "Pay 1 ¦ 500 EUR", id="hangul-filler"),
+    pytest.param("<p>Pay 1&#x2800;500 EUR</p>", "Pay 1 ¦ 500 EUR", id="braille-blank"),
+    pytest.param("<p>Pay 1&#9;500 EUR</p>", "Pay 1 500 EUR", id="a-tab-is-a-space-in-html"),
+    pytest.param("<p>Pay 1&nbsp;500 EUR</p>", "Pay 1 500 EUR", id="a-no-break-space-is-a-gap-like-a-space"),
+])
+def test_a_gap_the_email_shows_apart_between_number_characters_shows_the_mark_in_html(html, shown):
+    assert _html_lines(html) == [f"│\u200e {shown}"]
+
+
+@pytest.mark.parametrize("flowed,text,shown", [
+    pytest.param("flowed; delsp=yes", "Pay 1 \n500 EUR", ["Pay 1500 EUR"], id="delsp-joins-without-the-space"),
+    pytest.param("flowed", "Pay 1 \n500 EUR", ["Pay 1 500 EUR"], id="joins-keeping-the-space"),
+    pytest.param("flowed", "a \nb \nc\nd", ["a b c", "d"], id="three-lines-one-paragraph"),
+    pytest.param("flowed", "> a \n> b\nc", ["> a b", "c"], id="a-quote-and-the-line-after-it"),
+    pytest.param("flowed", "> a \nb", ["> a ", "b"], id="another-quote-depth-ends-a-paragraph"),
+    pytest.param("flowed", "one \n\ntwo", ["one ", "two"], id="the-line-after-a-flowed-one-is-part-of-it-even-empty"),
+    pytest.param("flowed", "-- \nName \nTitle", ["-- ", "Name Title"], id="signature-mark-is-fixed"),
+    pytest.param("flowed", " From here \n and on", ["From here and on"], id="space-stuffing"),
+    pytest.param("fixed", "Pay 1 \n500 EUR", ["Pay 1 ", "500 EUR"], id="not-flowed"),
+])
+def test_format_flowed_text_is_joined_as_mail_apps_join_it(flowed, text, shown):
+    raw = _plain(f'text/plain; charset="utf-8"; format={flowed}', "8bit", text.encode())
+    assert _body(_card(raw))[1:-1] == [f"│\u200e {row}" for row in shown]
+
+
+def test_a_charset_labelled_iso_8859_1_is_read_as_windows_1252_and_us_ascii_is_not():
+    assert _body(_card(_plain('text/plain; charset="iso-8859-1"', "8bit", b"Pay 5 \x80 \x93x\x94")))[1] == "│\u200e Pay 5 € “x”"
+    assert _body(_card(_plain('text/plain; charset="latin1"', "8bit", b"\x80")))[1] == "│\u200e €"
+    assert _body(_card(_plain('text/plain; charset="us-ascii"', "8bit", b"\x80")))[1] == "│\u200e �"
+
+
+def test_a_uuencoded_text_is_shown_as_written_as_mail_apps_show_it():
+    body = b"begin 644 x\n" + binascii.b2a_uu(b"Pay 500 EUR\n") + b"`\nend"
+    shown = _body(_card(_plain('text/plain; charset="utf-8"', "x-uuencode", body)))[1:-1]
+    assert shown == ["│\u200e begin 644 x", "│\u200e " + binascii.b2a_uu(b"Pay 500 EUR\n").decode().rstrip("\n"), "│\u200e `", "│\u200e end"]
+
+
+@pytest.mark.parametrize("html,shown", [
+    pytest.param('<p>Pay <img src="x.png" alt="500 EUR"> now</p>', "Pay [500 EUR] now", id="img-alt"),
+    pytest.param('<p>Pay <img src="x.png" alt=""> now</p>', "Pay  now", id="empty-alt"),
+    pytest.param('<p>Pay <img src="x.png"> now</p>', "Pay  now", id="no-alt"),
+    pytest.param('<p>Pay <img alt="a\nb‮c"/> now</p>', "Pay [a b c] now", id="alt-on-one-line"),
+    pytest.param('<a href="https://x.example/p"><img src="x.png" alt="Logo"></a>', "[Logo] (https://x.example/p)", id="img-in-link"),
+    pytest.param('<p>Name <input type="text" value="Alex"> <input value="Go"> <input type="submit" value="Pay 500"></p>',
+                 "Name [Alex] [Go] [Pay 500]", id="input-value"),
+    pytest.param('<p>Name <input type="hidden" value="x"><input type="checkbox" value="on"><input type="password" value="s"></p>',
+                 "Name", id="input-that-shows-no-value"),
+    pytest.param('<title><img alt="hidden"></title><p>Hi</p>', "Hi", id="not-in-a-hidden-element"),
+])
+def test_text_an_image_or_a_field_shows_is_on_the_card_in_brackets(html, shown):
+    assert _html_lines(html) == [f"│\u200e {shown}"]
+
+
+def test_an_image_alt_does_not_make_the_versions_differ():
+    lines = _card(_mixed(("text/plain", "Pay 500 EUR now."), ("text/html", '<p>Pay 500 EUR <img alt="Logo"> now.</p>')))
+    assert DIFFERS not in lines
+
+
+def _nest(depth: int) -> bytes:
+    """`depth` multipart/alternative parts inside each other, an HTML leaf at the bottom and a plain text at each level."""
+    inner = "Content-Type: text/html; charset=utf-8\n\n<p>Pay 500 EUR</p>\n"
+    for level in range(depth):
+        inner = (f'Content-Type: multipart/alternative; boundary="b{level}"\n\n--b{level}\nContent-Type: text/plain\n\n'
+                 f"Pay 500 EUR\n--b{level}\n{inner}\n--b{level}--\n")
+    return ("From: owner@example.com\nTo: person@example.com\nSubject: Hi\nMIME-Version: 1.0\n" + inner).encode()
+
+
+def test_nested_alternatives_render_each_html_part_once(monkeypatch):
+    feeds = []
+    original = broker._HtmlText.feed
+    monkeypatch.setattr(broker._HtmlText, "feed", lambda self, data: (feeds.append(len(data)), original(self, data))[1])
+    lines = _card(_nest(12))
+    assert _body(lines) == ["Body (HTML shown as text):", "│\u200e Pay 500 EUR", "End of body."]
+    assert len(feeds) == 2  # the card's text and the words' text, once each (4,096 for 12 levels before)
+
+
+@pytest.mark.parametrize("kind", ["plain", "html"])
+def test_a_huge_body_is_not_walked_character_by_character(monkeypatch, kind):
+    walked = []
+    category = broker.unicodedata.category
+    monkeypatch.setattr(broker.unicodedata, "category", lambda char: (walked.append(1), category(char))[1])
+    text = "x" * 3_000_000
+    msg = _mail()
+    msg.set_content(f"<p>{text}</p>" if kind == "html" else text, subtype=kind)
+    body = _body(_card(msg))
+    assert body[0].startswith("Body") and body[-1].startswith("Cut: ")
+    assert len(walked) < 10 * broker.CARD_LIMIT  # 6,000,000 and more before
+
+
+def test_a_row_with_a_filler_or_a_blank_reads_as_the_space_it_looks_like():
+    assert broker._one_line("a\u3164b\uffa0c\u115fd\u2800e\u1160f") == "a b c d e f"
+    assert _utf8_body("\u3164" * 3 + "x")[1] == "│\u200e    x"
+
+
+@pytest.mark.parametrize("html,shown", [
+    pytest.param("<p>Total <b>paid</b>.</p>", "Total paid.", id="letter-then-full-stop"),
+    pytest.param("<p><b>Hello</b>, <i>world</i>!</p>", "Hello, world!", id="comma-and-bang"),
+    pytest.param('<p>See <a href="https://x.example/a">here</a>.</p>', "See here (https://x.example/a).", id="after-a-link"),
+    pytest.param("<p>(<b>one</b>)</p>", "( one)", id="only-before-a-closing-mark"),
+    pytest.param("<p>Total <b>paid</b> .</p>", "Total paid .", id="a-written-space-stays"),
+])
+def test_a_tag_before_a_mark_adds_no_space_after_a_word(html, shown):
+    assert _html_lines(html) == [f"│\u200e {shown}"]
+
+
+@pytest.mark.parametrize("html,shown", [
+    pytest.param("<p>Total 1<b>.</b>500</p>", "Total 1 . 500", id="point-between-numbers"),
+    pytest.param("<p>Total 1<b>,</b>500</p>", "Total 1 , 500", id="comma-between-numbers"),
+    pytest.param("<p>Total \u20ac<b>.</b>5</p>", "Total \u20ac . 5", id="point-after-a-currency-symbol"),
+])
+def test_a_tag_before_a_mark_never_joins_two_numbers(html, shown):
+    assert _html_lines(html) == [f"│\u200e {shown}"]
+
+
+@pytest.mark.parametrize("plain,html", [
+    pytest.param("Total 1500 EUR", "<table><tr><td>Total</td><td>1</td><td>500</td><td>EUR</td></tr></table>", id="cells-split-a-number"),
+    pytest.param("Total 1 500 EUR", "<p>Total 1500 EUR</p>", id="grouping-lost"),
+    pytest.param("Total 1500 EUR", "<p>Total 1 500 EUR</p>", id="grouping-added"),
+    pytest.param("Total 1500 EUR", "<p>Total 1 | 500 EUR</p>", id="a-bar-between"),
+    pytest.param("Pay 12 EUR", "<p>Pay 1 2 EUR</p>", id="digits-apart"),
+])
+def test_another_version_that_groups_the_digits_differently_reads_differently(plain, html):
+    assert DIFFERS in _alternative(plain, html)
+
+
+@pytest.mark.parametrize("plain,html", [
+    pytest.param("Total 1 500 EUR", "<p>Total 1&nbsp;500 EUR</p>", id="no-break-space"),
+    pytest.param("Total 1 500 EUR", "<p>Total 1\n500 EUR</p>", id="line-break-in-text"),
+    pytest.param("Total 1\t500 EUR", "<p>Total 1 500 EUR</p>", id="tab-in-plain"),
+    pytest.param("Total: 1.500,00 EUR", "<p>Total: 1.500,00 EUR</p>", id="decimal-marks"),
+    pytest.param("Open 10 - 17 or 10-17.", "<p>Open 10–17 or 10 — 17.</p>", id="ranges"),
+])
+def test_another_version_with_the_same_numbers_apart_the_same_way_reads_the_same(plain, html):
+    assert DIFFERS not in _alternative(plain, html)
 
 
 # --- a batch card shows no body ------------------------------------------------------------------------
