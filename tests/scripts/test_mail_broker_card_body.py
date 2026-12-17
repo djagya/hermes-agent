@@ -201,7 +201,7 @@ def test_a_stray_br_end_tag_breaks_the_line_as_browsers_show_it():
 def _apart(html: str) -> str:
     """The card's text of an HTML body that holds "Total 1" and "500 EUR", checked never to read 1500 or 1 500."""
     text = broker._HtmlText.text(html, True)
-    assert not re.search(r"1[ \t ]*500", text), text
+    assert not re.search("1[ \\t\u00a0\u00ad\u200b-\u200d\u2060\ufeff]*500", text), text  # format characters show as spaces
     return text
 
 
@@ -264,7 +264,18 @@ def test_random_tags_between_two_numbers_never_join_them():
 
     sheet = "<style>.c0{display:block}.c1{display:inline}.c2{float:left}</style>"
     for _ in range(int(os.environ.get("MAIL_BROKER_HTML_CASES", "200"))):
-        _apart(sheet + soup(0) + "Total 1" + rng.choice(["", " "]) + soup(1) + "500 EUR" + soup(0))
+        between = soup(1) if rng.random() < 0.8 else rng.choice(["\n", " \n ", "&#8203;\n", "<span>&#8203;</span>"])
+        _apart(sheet + soup(0) + "Total 1" + rng.choice(["", " ", "&#8203;", "&shy;"]) + between + "500 EUR" + soup(0))
+
+
+@pytest.mark.parametrize("html", [
+    '<div style="white-space:pre-line">Deposit paid: 1\n500 EUR remaining</div>',
+    '<textarea>Total 1\n500 EUR</textarea>',
+    'Total \u20ac1<span>&#8203;</span>500 EUR',
+    'Total 1&#8203;<b>500 EUR</b>',
+], ids=["pre-line", "textarea", "zero-width-in-a-span", "zero-width-before-a-tag"])
+def test_a_line_break_or_a_format_character_never_joins_two_numbers(html):
+    _apart(html)
 
 
 def test_an_inline_styled_span_stays_on_its_line():

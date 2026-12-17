@@ -321,7 +321,8 @@ class _HtmlText(HTMLParser):
 
     def handle_data(self, data):
         if not self._hidden:
-            self.parts.append(data if self._pre else re.sub(r"\s+", " ", data))
+            # a line break in the text is an edge too: CSS (white-space: pre-line) may show the two sides apart
+            self.parts.append(data if self._pre else re.sub(r"\s+", lambda m: " \0" if "\n" in m.group() else " ", data))
             self._fresh = self._fresh and not data.strip()
 
     @classmethod
@@ -347,7 +348,7 @@ class _HtmlText(HTMLParser):
                     return " ¦ "
                 return run.replace(cls.EDGE, "") or " "
             return run.replace(cls.EDGE, "")
-        return re.sub(r"[\s\0]+", gap, text)
+        return re.sub("[\\s\0\u00ad\u200b-\u200d\u2060\ufeff]+", gap, text)  # format characters join no run
 
 
 _URL = r"(?i:https?://|mailto:|www\.)\S+"
