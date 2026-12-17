@@ -1100,8 +1100,8 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
             _forget(supervisor, payment.tab)
             return _refusal("payment_tab_gone", _TAB_GONE, lock_released=_released(supervisor))
         seen = {k: info[k] for k in ("url", "title") if k in info} or seen
-        if info.get("reason"):
-            reason, back = info["reason"], info.get("review_back")
+        reason = info.get("reason") or reason
+        back = info.get("review_back")  # only what the last look saw
         report = _dialog_report(supervisor)
         if "dialog_pending" in report:  # a held dialog blocks the payment tab: hand it over now, not after the wait
             return _refusal("payment_dialog_pending", _DIALOG_PENDING, url=_shown_origin(seen.get("url", "")),
