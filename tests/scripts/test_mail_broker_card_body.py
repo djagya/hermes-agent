@@ -643,6 +643,10 @@ def test_a_gap_the_email_shows_apart_between_number_characters_shows_the_mark_in
     pytest.param("flowed", "Pay 1 \n  500 EUR", ["Pay 1 ¦ 500 EUR"], id="spaces-on-both-sides-of-the-break-show-the-mark"),
     pytest.param("flowed; delsp=yes", "Pay 1\u00a0 \n500", ["Pay 1 ¦ 500"], id="a-no-break-space-before-the-break-shows-the-mark"),
     pytest.param("flowed; delsp=yes", "Pay 1' \n500", ["Pay 1' ¦ 500"], id="a-swiss-grouping-mark-shows-the-mark"),
+    pytest.param("flowed; delsp=yes", "1 \n500 EUR", ["1 ¦ 500 EUR"], id="a-join-at-the-first-character-of-the-part-shows-the-mark"),
+    pytest.param("flowed", "\u20ac \n500", ["\u20ac ¦ 500"], id="a-currency-sign-first-in-the-part-shows-the-mark"),
+    pytest.param("flowed; delsp=yes", "Pay 1 \n,-500", ["Pay 1 ¦ ,-500"], id="two-marks-before-the-number-show-the-mark"),
+    pytest.param("flowed; delsp=yes", "Pay 1-. \n1", ["Pay 1-. ¦ 1"], id="two-marks-after-the-number-show-the-mark"),
     pytest.param("flowed; delsp=yes", "Hello \n-- \nDanil", ["Hello", "-- ", "Danil"], id="a-signature-mark-after-a-flowed-line-starts-its-own"),
     pytest.param("flowed", "a \nb \nc\nd", ["a b c", "d"], id="three-lines-one-paragraph"),
     pytest.param("flowed", "> a \n> b\nc", ["> a b", "c"], id="a-quote-and-the-line-after-it"),
@@ -846,3 +850,12 @@ def test_the_outcome_reserve_holds_every_closing_line_a_single_card_gets():
     for code in [*range(-64, 256)]:
         closings.append(broker.send_each(lambda key, raw, seconds, code=code: (code, b"", b""), [(None, b"")])[1])
     assert max(len("\n\n" + line) for line in closings) <= broker.OUTCOME_ROOM == 44
+
+
+def test_a_tag_edge_at_the_first_character_of_a_part_still_shows_the_mark():
+    assert _html_lines("1<b>500</b> EUR") == ["│‎ 1 ¦ 500 EUR"]
+
+
+def test_a_tab_at_the_second_character_of_a_plain_part_still_shows_the_mark():
+    raw = _plain('text/plain; charset="utf-8"', "8bit", b"1\t500 EUR")
+    assert _body(_card(raw))[1:-1] == ["│‎ 1 ¦ 500 EUR"]

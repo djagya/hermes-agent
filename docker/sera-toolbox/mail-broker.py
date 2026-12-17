@@ -241,11 +241,19 @@ def _number(char: str) -> bool:
     return char.isdigit() or char in "+-" or ord(char) in _DASHES or _money(char)
 
 
-def _number_side(chars: str, end: bool) -> bool:
-    """`chars`, the two characters at the end (`end`) or start of a piece of text, belong to a number: a number
-    character (`_number`), or a decimal or grouping mark beside a digit (`1.` at an end, `.5` or `'500` at a start)."""
-    mark, beside = (chars[-1:], chars[-2:-1]) if end else (chars[:1], chars[1:2])
-    return bool(mark) and (_number(mark) or mark in ".,'\u2019" and beside.isdigit())
+def _number_side(text: str, end: bool) -> bool:
+    """The run of printed characters that are not letters at the end (`end`) or start of `text`, up to the nearest
+    letter or white space, holds a number character (`_number`): `1.`, `1-.`, `€,` at an end; `.5`, `,-500` at a start.
+    Callers pass at most `_SIDE` characters; a longer run of marks counts by its part nearest the break."""
+    for char in reversed(text) if end else text:
+        if char.isalpha() or char.isspace() or char == "\0":
+            return False
+        if _number(char):
+            return True
+    return False
+
+
+_SIDE = 16  # characters each side of a break that `_number_side` reads
 
 
 # white space the email may show as more than a gap: not a space, a tab (HTML shows it as a space) or a space separator
@@ -409,7 +417,8 @@ class _HtmlText(HTMLParser):
             if cls.EDGE not in run:
                 return run
             if before and after:
-                sides = _number_side(text[match.start() - 2:match.start()], True), _number_side(text[match.end():match.end() + 2], False)
+                start, stop = match.start(), match.end()
+                sides = _number_side(text[max(start - _SIDE, 0):start], True), _number_side(text[stop:stop + _SIDE], False)
                 if (flat or "\n" not in run) and all(sides):
                     return " ¦ "
                 bare = run.replace(cls.EDGE, "")
@@ -489,12 +498,12 @@ def _flowed(text: str, delsp: bool) -> str:
     joined once."""
     lines: list[list[str]] = []
     running = None  # the quote depth of the line above when it runs on
-    last = ""  # the last two printed characters of the line being built
+    last = ""  # the last printed characters of the line being built (`_SIDE`)
     for raw in text.split("\n"):
         line = raw.lstrip(">")
         depth, line = len(raw) - len(line), line.removeprefix(" ")
         if running == depth and line != "-- ":
-            if _number_side(last, True) and _number_side(line.lstrip()[:2], False):
+            if _number_side(last, True) and _number_side(line.lstrip()[:_SIDE], False):
                 lines[-1].append(_HtmlText.EDGE)
             lines[-1].append(line)
         else:
@@ -503,7 +512,7 @@ def _flowed(text: str, delsp: bool) -> str:
         flows = line.endswith(" ") and line != "-- "
         if flows and delsp:
             lines[-1][-1] = lines[-1][-1][:-1]
-        last = (last + lines[-1][-1].strip())[-2:]
+        last = (last + lines[-1][-1].strip())[-_SIDE:]
         running = depth if flows else None
     return "\n".join("".join(pieces) for pieces in lines)
 
