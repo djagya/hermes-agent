@@ -36,6 +36,15 @@ def test_consequential_confirms_are_held_even_when_the_call_says_accept(dialog, 
     assert _decide(dialog, on_dialog="accept", identity=identity) == "hold"
 
 
+@pytest.mark.parametrize("identity,expected", [
+    ("shopping", "hold"), ("shopping:shop.example", "hold"), ("accounts", "hold"), ("Accounts ", "hold"),
+    ("sensitive", "hold"), ("work:default", "hold"),
+    ("", "dismiss"), ("research", "dismiss"), ("shoppingmall:x", "dismiss"),
+])
+def test_a_plain_confirm_is_held_on_a_consequential_identity_and_dismissed_elsewhere(identity, expected):
+    assert _decide(_d("confirm", "Continue?"), identity=identity) == expected
+
+
 def test_a_widget_iframe_on_a_checkout_tab_is_consequential():
     widget = _d("confirm", "Add insurance?", url="https://widget.example/frame")
     widget.top_url = "https://shop.example/checkout/review"
