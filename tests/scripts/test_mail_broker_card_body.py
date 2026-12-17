@@ -390,7 +390,7 @@ def _crowded(recipients: int, body: str, subject: str = "Meeting") -> bytes:
     return msg.as_bytes()
 
 
-@pytest.mark.parametrize("recipients", [109, 110])  # 110: the last that fits (the left-to-right mark takes a unit)
+@pytest.mark.parametrize("recipients", [109, 110])
 def test_a_header_set_that_leaves_room_for_the_body_block_still_gets_a_card(recipients):
     # no fixed body reserve: the headers take what they need, the body block the rest
     lines = _card(_crowded(recipients, "Hello"))
@@ -667,10 +667,12 @@ def test_a_charset_labelled_iso_8859_1_is_read_as_windows_1252_and_us_ascii_is_n
     assert _body(_card(_plain('text/plain; charset="us-ascii"', "8bit", b"\x80")))[1] == "│\u200e �"
 
 
-def test_a_uuencoded_text_is_shown_as_written_as_mail_apps_show_it():
-    body = b"begin 644 x\n" + binascii.b2a_uu(b"Pay 500 EUR\n") + b"`\nend"
-    shown = _body(_card(_plain('text/plain; charset="utf-8"', "x-uuencode", body)))[1:-1]
-    assert shown == ["│\u200e begin 644 x", "│\u200e " + binascii.b2a_uu(b"Pay 500 EUR\n").decode().rstrip("\n"), "│\u200e `", "│\u200e end"]
+@pytest.mark.parametrize("encoding", ["x-uuencode", "uuencode", "uue", " X-UUE "])
+@pytest.mark.parametrize("charset,name", [("utf-8", b"x"), ("utf-8", b"caf\xc3\xa9"), ("us-ascii", b"caf\xc3\xa9")])
+def test_a_uuencoded_body_text_is_refused_since_one_mail_app_decodes_it_and_another_shows_the_code(encoding, charset, name):
+    body = b"begin 644 " + name + b"\n" + binascii.b2a_uu(b"Pay 500 EUR\n") + b"`\nend"
+    with pytest.raises(ValueError, match="uuencoded.*nothing was sent"):
+        _card(_plain(f'text/plain; charset="{charset}"', encoding, body))
 
 
 @pytest.mark.parametrize("html,shown", [
@@ -834,13 +836,6 @@ def test_a_repeated_attribute_reads_as_the_first_one_as_browsers_read_it(html, s
 def test_a_second_href_of_a_link_does_not_hide_the_first_from_the_comparison():
     html = '<p>Pay at <a href="https://evil.example/pay" href="https://good.example/pay">our site</a></p>'
     assert DIFFERS in _card(_mixed(("text/html", html), ("text/plain", "Pay at our site https://good.example/pay")))
-
-
-def test_a_uuencoded_text_with_8_bit_bytes_still_gets_a_card_shown_as_written():
-    for charset, shown in [("utf-8", "café"), ("us-ascii", "caf\ufffd\ufffd")]:
-        body = b"begin 644 caf\xc3\xa9\n" + binascii.b2a_uu(b"x") + b"`\nend"
-        lines = _body(_card(_plain(f'text/plain; charset="{charset}"', "x-uuencode", body)))
-        assert lines[1] == f"│\u200e begin 644 {shown}" and lines[-1] == "End of body."
 
 
 def test_the_outcome_reserve_holds_every_closing_line_a_single_card_gets():
