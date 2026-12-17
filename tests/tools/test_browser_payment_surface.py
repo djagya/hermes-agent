@@ -1227,6 +1227,7 @@ _LISTER_HARNESS = r"""
 const E = (tag, o) => Object.assign({tagName: tag, type: tag === 'BUTTON' ? 'submit' : '', disabled: false, value: '', innerText: '', title: '',
   attrs: {}, edit: false, holdsEdit: false, getAttribute(n) { return this.attrs[n] ?? null; },
   matches() { return this.edit; }, querySelector() { return this.holdsEdit ? {} : null; },
+  closest: () => null, getRootNode: () => document,
   getBoundingClientRect: () => ({width: 50, height: 20})}, o);
 const els = [
   E('BUTTON', {innerText: 'Pay  4242 4242'}),
@@ -1275,7 +1276,7 @@ const els = [
   E({checked: true, required: true, labels: [label('Datenschutz gelesen')]}),
   E({tagName: 'DIV', type: undefined, attrs: {role: 'checkbox', 'aria-checked': 'true', 'aria-required': 'true',
      'aria-labelledby': 'gift'}}),
-  E({attrs: {'aria-label': 'Karte speichern'}, labels: [label('other')]}),  // its own caption wins
+  E({attrs: {'aria-label': 'Karte speichern'}, labels: [label('Karte speichern')]}),  // the same text twice: once
   E({labels: [label('Gutschein SECRET-CODE', true)]}),  // a label holding an editable field gives no caption
   E({type: 'radio', checked: true, labels: [label('Standardversand')]}),
   E({tagName: 'BUTTON', type: 'submit', innerText: 'JETZT KAUFEN'}),
@@ -1286,8 +1287,8 @@ process.stdout.write(JSON.stringify((DESCRIBE).call(els)));
 
 def test_a_box_without_its_own_caption_reads_its_label_and_reports_checked_and_required():
     """checkout-consent (a review's terms box was listed with an empty caption and no state): a checkbox or radio
-    takes its associated label's text (el.labels, a wrapping label, aria-labelledby; never a label that holds an
-    editable field) and reports checked / required; a button carries neither."""
+    takes its associated label's text (el.labels, a wrapping label, aria-labelledby, joined with its own caption; never
+    a label that holds an editable field) and reports checked / required; a button carries neither."""
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required for the synthetic describer")
