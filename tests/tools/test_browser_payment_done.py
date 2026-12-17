@@ -13,8 +13,8 @@ import pytest
 
 from hermes_constants import hermes_home_key
 from tools import browser_payment_done as done
-from tools import browser_payment_checkboxes as boxes
 from tools import browser_payment_order_evidence as evidence
+from tools import browser_payment_point as point
 from tools import browser_payment_surface as surface
 
 SHOP = "https://shop.test"
@@ -96,7 +96,7 @@ class FakeSup:
             if fn == surface._DESCRIBE:
                 return {"result": {"value": getattr(self, "rows", None)
                                    or [{"i": 0, "role": "button", "text": "Pay 22.66 EUR", "disabled": False}]}}
-            if fn == boxes._AIM:  # the point a click lands on: the centre of the quad below
+            if fn == point._AIM:  # the point a click lands on: the centre of the quad below
                 return {"result": {"value": {"x": 20.0, "y": 20.0, "left": 0, "top": 0}}}
             if fn in (surface._HIT, surface._pay_js("caption")):  # r4 C1: the caption check
                 return {"result": {"value": True}}
@@ -170,7 +170,6 @@ def _fast(monkeypatch):
     monkeypatch.setattr(done, "_RELEASE_POLL_S", 0.01)
     monkeypatch.setattr(surface, "_SETTLE_S", 0.02)  # build C3: the post-click settle
     from agent import redact
-
     from tools import browser_payment_card_values as card_values
 
     redact.clear_vault_redaction_values()  # no card window or slot dialog values left by an earlier test file
@@ -999,7 +998,10 @@ def test_the_card_window_lasts_until_the_lock_release_is_confirmed(monkeypatch):
     from agent import redact
     from tools import browser_use_cli
     from tools import browser_vault_payment as bvp
-    from tools.browser_payment_privacy import clear_payment_surface, mark_payment_session
+    from tools.browser_payment_privacy import (
+        clear_payment_surface,
+        mark_payment_session,
+    )
 
     monkeypatch.setattr(browser_use_cli, "vault_route", lambda task_id: {"slot_id": "shopping"})
     sup = FakeSup([CHECKOUT])

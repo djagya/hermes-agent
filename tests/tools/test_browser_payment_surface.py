@@ -14,12 +14,12 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_constants import hermes_home_key
+from tests.waiting import wait_until
 from tools import browser_cdp_tool as cdp_tool
-from tools import browser_payment_checkboxes as boxes
+from tools import browser_payment_point as point
 from tools import browser_payment_surface as surface
 from tools import browser_use_cli
 from tools import browser_vault_payment as bvp
-from tests.waiting import wait_until
 
 TREE = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
         ("CARD", "L1", "https://psp.test/f", "https://psp.test", "PAGE"))
@@ -124,7 +124,7 @@ class FakeSup:
                 return {"result": {"value": ROWS}}
             if fn == surface._HIT:
                 return {"result": {"value": self.hit}}
-            if fn == boxes._AIM:  # the centre is clear of nested links
+            if fn == point._AIM:  # the centre is clear of nested links
                 return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0, "left": 0, "top": 0}}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
@@ -562,6 +562,7 @@ def test_presses_in_lock_counts_every_press_including_an_uncertain_one(outcome):
 
 def test_payment_done_reports_the_presses_read_before_it_ends_the_lock(monkeypatch):
     import json
+
     from tools import browser_payment_done, browser_vault_tool
 
     sup = _claimed()
@@ -1126,7 +1127,12 @@ def test_the_go_required_text_never_claims_the_card_said_fill_only():
 def test_pay_once_rests_on_the_merchant_page_alone(merchant, card):
     """r4 C6 (peer r3 P2-3): the page check matched across the merchant page and an unreviewed payment form, but Pay
     is gated on the merchant page only: unless that page alone matched, the card is fill-only (ambiguous)."""
-    from tools.payment_consent_prompt import CartItem, StatedCart, facts_for_inspection, pays_once
+    from tools.payment_consent_prompt import (
+        CartItem,
+        StatedCart,
+        facts_for_inspection,
+        pays_once,
+    )
 
     inspected = SimpleNamespace(
         operation_id="c" * 32, merchant_origin="https://shop.test", expires_at=time.monotonic() + 100,
@@ -1175,7 +1181,13 @@ def test_a_fill_binds_the_total_only_when_its_card_covered_pay(state, bound):
 def test_with_the_pay_once_switch_off_nothing_is_bound_and_pay_needs_the_owners_go(made, now, monkeypatch):
     """r4 S (owner fallback): ``vault.payment_pay_once`` off (when the card's facts were made, or now) binds no total,
     so every press needs ``owner_go`` exactly as for a fill-only card."""
-    from tools.payment_consent_prompt import CartItem, PageMatch, PaymentPromptFacts, ReceivingOrigin, StatedCart
+    from tools.payment_consent_prompt import (
+        CartItem,
+        PageMatch,
+        PaymentPromptFacts,
+        ReceivingOrigin,
+        StatedCart,
+    )
 
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"vault": {"payment_pay_once": made}})
     stated = bvp._stated_cart({"items": [{"description": "Ticket", "quantity": 1}], "total": "100.00",

@@ -19,6 +19,7 @@ import pytest
 
 from tests.waiting import wait_until
 from tools import browser_payment_checkboxes as boxes
+from tools import browser_payment_point as point
 from tools import browser_payment_surface as surface
 
 pytestmark = [
@@ -215,7 +216,7 @@ def test_a_label_whose_centre_is_the_agb_link_is_ticked_at_a_point_off_the_link_
     tabs = _pages(page)
     assert page("Runtime.callFunctionOn", objectId=el, functionDeclaration=surface._HIT,
                 returnByValue=True)["result"]["value"] is True
-    x, y = asyncio.run(boxes.aim_point(_Page(page), "page", el))
+    x, y = asyncio.run(point.aim_point(_Page(page), "page", el))
     centre = page("DOM.getContentQuads", objectId=el)["quads"][0]
     assert (x, y) != (sum(centre[0::2]) / 4, sum(centre[1::2]) / 4)  # the centre is the link: another point
     for kind in ("mousePressed", "mouseReleased"):
@@ -263,7 +264,7 @@ def test_a_wrapped_label_whose_first_line_is_the_agb_link_is_ticked_at_the_teste
     on_link = page("Runtime.evaluate", expression=f"document.elementFromPoint({first[0]}, {first[1]}).closest('a') !== null"
                    )["result"]["value"]
     assert on_link is True  # the page's shape: the first line's centre is the link
-    x, y = asyncio.run(boxes.aim_point(_Page(page), "page", el))
+    x, y = asyncio.run(point.aim_point(_Page(page), "page", el))
     assert (x, y) != first
     for kind in ("mousePressed", "mouseReleased"):
         page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
@@ -291,7 +292,7 @@ def test_a_pay_button_in_a_same_process_child_frame_is_clicked_where_it_is_on_th
                             ".querySelector('button')")["result"]["value"], timeout=30)
     el = page("Runtime.evaluate", expression="document.querySelector('iframe').contentDocument"
               ".querySelector('button')")["result"]["objectId"]
-    x, y = asyncio.run(boxes.aim_point(_Page(page), "page", el))
+    x, y = asyncio.run(point.aim_point(_Page(page), "page", el))
     assert (round(x), round(y)) == (300 + 60 + 60, 200 + 40 + 15)  # the button's centre on the page
     for kind in ("mousePressed", "mouseReleased"):
         page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)

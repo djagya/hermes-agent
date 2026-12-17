@@ -37,16 +37,16 @@ import time
 import weakref
 from typing import Any, NamedTuple, Optional
 
+from tools.browser_payment_press_kind import (  # build F/G1: which press is Pay-like
+    CAPTION_WITHHELD,
+    _pay_press,
+    pay_node,
+)
 from tools.browser_payment_surface_after_pay import (  # build C r4: site rules
     _DIALOG_SEL,
     _origin_of,
     _provider_site,
     cross_site,
-)
-from tools.browser_payment_press_kind import (  # build F/G1: which press is Pay-like
-    CAPTION_WITHHELD,
-    _pay_press,
-    pay_node,
 )
 
 logger = logging.getLogger(__name__)
@@ -925,6 +925,8 @@ async def _occluder(sup: Any, sid: str, element: str, page_sid: str, tree: tuple
                                                          "returnByValue": True}, session_id=sid))["result"]["result"]
         if hit.get("value") is not True or sid == page_sid:
             return own.get("value") if own.get("value") in _OCCLUDER_CLASSES else "other"
+        from tools.browser_payment_point import _page_point
+
         x, y, _outer = await _page_point(sup, sid, element, page_sid, tree, child_sessions)
         ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": tree[0][0], "worldName": "hermes-payment-effect"},
                               session_id=page_sid))["result"]["executionContextId"]
@@ -1073,7 +1075,11 @@ async def _documents(sup: Any) -> tuple:
         raise SurfaceRefused("supervised browser required")
     child_sessions: dict = {}
     tree = await sup._payment_tree(page_sid, child_sessions)
-    from tools.browser_payment_done import card_frame_ids, top_document, wrapper_documents
+    from tools.browser_payment_done import (
+        card_frame_ids,
+        top_document,
+        wrapper_documents,
+    )
     from tools.browser_supervisor_payment_admission import wrapper_origin_frames
 
     # The payment's card documents (claimed by this supervisor), the reviewed checkout frames recorded with them (Kustom
@@ -1177,45 +1183,12 @@ async def _controls(sup: Any) -> dict:
         await _release(sup, child_sessions, listed)
 
 
-def _owner_target(sid: str, page_sid: str, child_sessions: dict, iframes: set) -> Optional[str]:
-    if sid == page_sid:
-        return None
-    owners = [k for k, v in child_sessions.items() if v == sid and k in iframes]
-    if len(owners) != 1:
-        raise SurfaceRefused("payment document owner unknown")
-    return owners[0]
-
-
-async def _page_point(sup: Any, sid: str, element: str, page_sid: str, tree: tuple,
-                      child_sessions: dict) -> tuple:
-    """The point a click on the element lands on, in page coordinates, plus the outermost OOPIF owner node (or None)."""
-    from tools.browser_payment_checkboxes import aim_point
-
-    x, y = await aim_point(sup, sid, element)
-    infos = (await sup._cdp("Target.getTargets"))["result"]["targetInfos"]
-    iframes = {t["targetId"] for t in infos if t.get("type") == "iframe"}
-    parents = {f[0]: f[4] for f in tree}
-    outer = None
-    target = _owner_target(sid, page_sid, child_sessions, iframes)
-    while target is not None:
-        parent = parents.get(target)
-        if not parent:
-            raise SurfaceRefused("payment frame owner unknown")
-        parent_sid = child_sessions.get(parent, page_sid)
-        owner = (await sup._cdp("DOM.getFrameOwner", {"frameId": target}, session_id=parent_sid))["result"]
-        box = (await sup._cdp("DOM.getBoxModel", {"backendNodeId": owner["backendNodeId"]},
-                              session_id=parent_sid))["result"]["model"]["content"]
-        x, y = x + box[0], y + box[1]
-        if parent_sid == page_sid:
-            outer = owner["backendNodeId"]
-        target = _owner_target(parent_sid, page_sid, child_sessions, iframes)
-    return x, y, outer
-
-
 async def _target_point(sup: Any, sid: str, element: str, page_sid: str, tree: tuple,
                         child_sessions: dict) -> tuple:
     """The control's centre in page coordinates and its outermost OOPIF owner, or ``(None, None, None)`` when
     another element (inside the frame chain, read on the page) sits at that point."""
+    from tools.browser_payment_point import _page_point
+
     x, y, outer = await _page_point(sup, sid, element, page_sid, tree, child_sessions)
     if outer is not None:
         at = (await sup._cdp("DOM.getNodeForLocation", {"x": round(x), "y": round(y)},

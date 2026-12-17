@@ -13,10 +13,18 @@ import subprocess
 import pytest
 
 # _fast: that file's autouse fixture (short settle and waits), in force here too
-from tests.tools.test_browser_payment_detect import AGB, BOX, BUY, PaySup, _fast, _on_review, _review
+from tests.tools.test_browser_payment_detect import (
+    AGB,
+    BOX,
+    BUY,
+    PaySup,
+    _on_review,
+    _review,
+)
 from tests.tools.test_browser_payment_done import CHECKOUT, LOCKED_TAB
 from tests.tools.test_browser_payment_surface_honesty import _row
 from tools import browser_payment_checkboxes as boxes
+from tools import browser_payment_point as point
 from tools import browser_payment_surface as surface
 
 _PICK = "function(i){return this[i]}"  # surface._element: the listed control a click goes to
@@ -45,9 +53,9 @@ class TickSup(PaySup):
             return {"result": {"value": self.frame_rows}}
         if method == "Runtime.callFunctionOn" and fn == _PICK:
             self.picked = (params["objectId"], params["arguments"][0]["value"])
-        if method == "Runtime.callFunctionOn" and fn == boxes._AIM and self.picked == ("arr", BOX):
+        if method == "Runtime.callFunctionOn" and fn == point._AIM and self.picked == ("arr", BOX):
             return {"result": {"value": self.aim}}
-        if method == "Runtime.callFunctionOn" and fn == boxes._AIM and self.picked == ("arr", BUY) and self.buy_blocked:
+        if method == "Runtime.callFunctionOn" and fn == point._AIM and self.picked == ("arr", BUY) and self.buy_blocked:
             return {"result": {"value": None}}  # no point of Buy is clear of a link: its click is refused unsent
         if method == "Input.dispatchMouseEvent" and params["type"] == "mousePressed":
             self.pressed.append(self.picked)
