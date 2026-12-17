@@ -631,7 +631,7 @@ def handle_run(
 def checked_message(message: object) -> tuple[Key, bytes, str]:
     """(key, bytes, card lines) of one email to send, after every check made before a card; ValueError refuses it."""
     if not isinstance(message, dict):
-        raise ValueError("request must be a JSON object")
+        raise ValueError("each email must be a JSON object")
     key, error = message_key(message)
     if key is None:
         raise ValueError(error)
