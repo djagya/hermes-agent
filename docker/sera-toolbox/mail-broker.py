@@ -431,21 +431,6 @@ def _body_block(texts: list[Text], room: int) -> list[str]:
     return lines + [_cut(len(body) - shown - len(head))]
 
 
-def _body_blocks(bodies: list[list[Text]], room: int) -> list[list[str]]:
-    """Each email's body block, the `room` shared between them: each gets its least block (first and Cut line), then an
-    equal share of the rest; a share one does not need goes to the others."""
-    least = [_block_units(_body_block(texts, 0)) for texts in bodies]
-    # what each needs beyond its least block (never more than the whole card holds)
-    want = [_block_units(_body_block(texts, CARD_LIMIT)) - low for texts, low in zip(bodies, least)]
-    shares, rest = list(least), room - sum(least)
-    order = sorted(range(len(bodies)), key=want.__getitem__)
-    for n, i in enumerate(order):
-        give = max(0, min(want[i], rest // (len(order) - n)))
-        shares[i] += give
-        rest -= give
-    return [_body_block(texts, share) for texts, share in zip(bodies, shares)]
-
-
 def card_email(key: Key, raw: bytes) -> tuple[list[str], list[Text]]:
     """One email as the card shows it, as the provider will get it: its header lines and its body texts (ValueError:
     unreadable headers)."""
@@ -474,37 +459,38 @@ def card_email(key: Key, raw: bytes) -> tuple[list[str], list[Text]]:
     # one file a line: a name with a comma or a size in it cannot pass for two files
     lines += ["Attachments:", *(f"• {name}" for name in attachments)] if attachments else ["Attachments: none"]
     lines += [f"Draft: {draft_id}", f"sha256: {sha256[:12]}"]
-    if any(differs for *_, differs in texts):  # the body below is the version most mail apps show, not every one
-        lines.append("Another version of this email (some mail apps show it) reads differently.")
     return lines, texts
 
 
+DIFFERS = "Another version of this email (some mail apps show it) reads differently."
+
+
 def card(emails: list[tuple[list[str], list[Text]]]) -> str:
-    """The whole card: one email, or a batch numbered under one header; each email's header lines, then its body block
-    (no body text stands above a header of its email). The headers are never cut: the bodies share the room they leave
-    and are cut to fit it. A card whose headers and least body blocks do not fit CARD_LIMIT is refused."""
-    # closing: what closing the card adds, one outcome line and, for a batch, one line per email
-    minutes, count = TTL_SECONDS // 60, len(emails)
-    heads = [lines for lines, _ in emails]
-    if count == 1:
-        parts = [f"Sera asks to send this email. Approve sends it once; the card lapses in {minutes} minutes."]
-        closing = OUTCOME_ROOM
+    """The whole card: one email, with its body block after its header lines, or a batch numbered under one header,
+    which shows no bodies. Over CARD_LIMIT it is refused: the headers are never cut, the single email's body is cut to
+    the room they leave."""
+    # room: what closing the card adds, one outcome line and, for a batch, one line per email
+    minutes = TTL_SECONDS // 60
+    if len(emails) == 1:
+        (head, texts), = emails
+        if any(differs for *_, differs in texts):  # the body below is the version most mail apps show, not every one
+            head = [*head, DIFFERS]
+        parts, room = [f"Sera asks to send this email. Approve sends it once; the card lapses in {minutes} minutes.",
+                       "\n".join(head)], OUTCOME_ROOM
+        parts[-1] += "\n\n" + "\n".join(_body_block(texts, CARD_LIMIT - room - _units("\n\n".join(parts))))
     else:
-        parts = [f"Sera asks to send {count} emails, one approval. Approve sends each once, in order; the "
+        parts = [f"Sera asks to send {len(emails)} emails, one approval. Approve sends each once, in order; the "
                  f"card lapses in {minutes} minutes."]
+        blocks = [head for head, _ in emails]
         # the Account and From lines every email has alike are shown once, so more emails fit one card
-        shared = [line for line in heads[0] if line.startswith(("Account: ", "From: ")) and all(line in h for h in heads)]
+        shared = [line for line in blocks[0] if line.startswith(("Account: ", "From: ")) and all(line in b for b in blocks)]
         if shared:
             parts.append("\n".join(["Every email:", *shared]))
-        heads = [[f"Email {n} of {count}", *(line for line in head if line not in shared)]
-                 for n, head in enumerate(heads, 1)]
-        # the summary line and each email's line, at their longest
-        closing = len(f"\n\nApproved: {count} of {count} sent.") + max(
-            len(f"\nEmail {BATCH_MAX}: {outcome(code)}") for code in (75, -15)) * count
-    room = CARD_LIMIT - closing - _units("\n\n".join([*parts, *("\n".join(head) for head in heads)]))
-    blocks = _body_blocks([texts for _, texts in emails], room)
-    text = "\n\n".join([*parts, *("\n".join([*head, "", *block]) for head, block in zip(heads, blocks))])
-    if _units(text) > CARD_LIMIT - closing:
+        parts += [f"Email {n} of {len(blocks)}\n" + "\n".join(line for line in block if line not in shared)
+                  for n, block in enumerate(blocks, 1)]
+        room = OUTCOME_ROOM + max(len(f"\nEmail {BATCH_MAX}: {outcome(code)}") for code in (75, -15)) * len(emails)
+    text = "\n\n".join(parts)
+    if _units(text) > CARD_LIMIT - room:
         raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "
                          "do not fit one card). Nothing was sent.")
     return text

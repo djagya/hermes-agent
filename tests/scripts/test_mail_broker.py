@@ -63,7 +63,7 @@ def _card_text(key: tuple, raw: bytes) -> str:
 
 
 RAW = _message()
-MESSAGE ={"account": "fastmail", "draft_id": "M123abc", "from": "owner@example.com", "sha256": _digest(RAW)}
+MESSAGE = {"account": "fastmail", "draft_id": "M123abc", "from": "owner@example.com", "sha256": _digest(RAW)}
 KEY = ("fastmail", "M123abc", "owner@example.com", _digest(RAW))
 
 
@@ -963,19 +963,16 @@ def test_a_batch_whose_emails_differ_in_from_shows_each_from_and_shares_only_the
     assert "Every email:\nAccount: fastmail\n\nEmail 1 of 3\nFrom: owner@example.com" in card
 
 
-def test_eighteen_realistic_unsubscribe_emails_fit_one_card_with_their_bodies():
-    """About 150 characters an email once Account and From are shown once, and its body block (27 here); the closing
-    lines are in the room kept. With every email's body on the card, 18 such emails fit one card, not 20."""
+def test_twenty_realistic_unsubscribe_emails_fit_one_card():
+    """About 150 characters an email once Account and From are shown once; the closing lines are in the room kept."""
     messages = []
-    for n in range(1, 19):
+    for n in range(1, 21):
         raw = _raw(To=f"unsubscribe@news{n}.example-newsletter.com", Subject="Unsubscribe")
         messages.append({**_email(n, raw), "draft_id": f"r-68491837492837447{n:02d}"})
     _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
-    assert _batch(approver, sender, messages)["ok"] and len(sender.calls) == 18
-    card = bot.calls[0][1]["text"]
-    assert card.count("\n\nBody:\n│ body\nEnd of body.") == 18  # every body whole
-    closing = "\n\nApproved: 10 of 18 sent." + "".join(f"\nEmail {n}: uncertain, check Sent" for n in range(1, 19))
-    assert len(card + closing) <= 4096  # the closed card, at its longest, still fits
+    assert _batch(approver, sender, messages)["ok"] and len(sender.calls) == 20
+    closing = "\n\nApproved: 0 of 20 sent." + "".join(f"\nEmail {n}: uncertain, check Sent" for n in range(1, 21))
+    assert len(bot.calls[0][1]["text"] + closing) <= 4096  # the closed card, every send uncertain, still fits
 
 
 # --- end to end: the real guard as client of a real broker socket -----------------------------------

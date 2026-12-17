@@ -3,12 +3,11 @@ cut to the room the headers leave, and shared between the emails of a batch card
 from __future__ import annotations
 
 import base64
-import itertools
 from email.message import EmailMessage
 
 import pytest
 
-from tests.scripts.test_mail_broker import USER, FakeBot, Sender, _batch, _card_text, _digest, _email, _send, _setup, broker
+from tests.scripts.test_mail_broker import USER, _batch, _card_text, _digest, _email, _send, _setup, broker
 
 
 def _card(msg: EmailMessage | bytes) -> list[str]:
@@ -360,72 +359,21 @@ def test_a_body_decoding_to_a_lone_surrogate_still_gets_a_card():
     assert _body(bot.calls[0][1]["text"].splitlines()) == ["Body:", "│ Hi   there", "End of body."]
 
 
-# --- a batch card: the emails share the room for their bodies --------------------------------------
+# --- a batch card shows no body ------------------------------------------------------------------------
 
 
-LONG = " ".join(f"word{n}" for n in range(2000))  # one paragraph of 16,889 characters, longer than any card
-
-
-def _long_email(n: int, body: str, to: str = "a@example.com") -> dict:
-    msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = "owner@example.com", to, f"S{n}"
-    msg.set_content(body)
-    return _email(n, msg.as_bytes())
-
-
-def _blocks(card: str, count: int) -> list[list[str]]:
-    """Each email's lines on a batch card, from its `Email n of count` line to the blank line before the next."""
-    lines = card.splitlines()
-    at = [lines.index(f"Email {n} of {count}") for n in range(1, count + 1)] + [len(lines) + 1]
-    return [lines[start:end - 1] for start, end in itertools.pairwise(at)]
-
-
-def test_twenty_long_bodies_each_end_with_their_cut_line_and_the_closed_card_fits():
-    """Short headers, so that the twenty emails' least body blocks fit: each shows what of its body its share holds
-    and its own Cut line; the card closed with every send uncertain still fits Telegram's limit."""
-    messages = [_long_email(n, LONG) for n in range(1, 21)]
-    _, bot, approver, _ = _setup([(3, [("approve", USER, "card")])])
-    reply = _batch(approver, lambda key, raw, timeout: (75, b"", b""), messages)
-    assert len(reply["results"]) == 20
-    card, closed = bot.calls[0][1]["text"], bot.calls[-1][1]["text"]
-    for block in _blocks(card, 20):
-        body = block[block.index("Body:"):]
-        assert any(line.startswith("sha256: ") for line in block[:block.index("Body:")])  # the body after the headers
-        shown = " ".join(line[2:] for line in body[1:-1])
-        assert LONG.startswith(shown)
-        assert body[-1] == f"Cut: {len(LONG) - len(shown)} more characters of the body are not shown."
-    assert closed == card + "\n\nApproved: 0 of 20 sent." + "".join(
-        f"\nEmail {n}: uncertain, check Sent" for n in range(1, 21))
-    assert _units(closed) <= 4096
-
-
-def test_a_short_body_in_a_batch_leaves_its_share_to_the_others():
-    def shown(bodies: list[str]) -> list[list[str]]:
-        _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
-        assert _batch(approver, sender, [_long_email(n, body) for n, body in enumerate(bodies, 1)])["ok"]
-        return [block[block.index("Body:") + 1:] for block in _blocks(bot.calls[0][1]["text"], 3)]
-
-    short, even = shown(["See you Thursday.", LONG, LONG]), shown([LONG, LONG, LONG])
-    assert short[0] == ["│ See you Thursday.", "End of body."]
-    assert all(block[-1].startswith("Cut: ") and len(block) == 2 for block in [*short[1:], *even])
-    word = len(" word1999")  # equal shares, each cut at a word
-    assert abs(len(short[1][0]) - len(short[2][0])) <= word and abs(len(even[0][0]) - len(even[2][0])) <= word
-    # the two long bodies split what the short one leaves: about half the room each, not a third
-    assert len(short[1][0]) > 1.4 * len(even[1][0])
-
-
-def test_a_batch_whose_headers_leave_no_room_for_the_body_lines_is_refused():
-    """52 recipients an email: the card fits, each body cut. 53, 35 units more an email (70, less than the two body
-    blocks took): the headers alone still fit, their Body and Cut lines no longer do, and the batch is refused."""
-    def batch(recipients: int) -> tuple[dict, FakeBot, Sender]:
-        people = ", ".join(f"person{n:03}@department.example.com" for n in range(recipients))
-        _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
-        return _batch(approver, sender, [_long_email(n, LONG, to=people) for n in (1, 2)]), bot, sender
-
-    reply, bot, _ = batch(52)
-    blocks = [block[block.index("Body:"):] for block in _blocks(bot.calls[0][1]["text"], 2)]
-    assert reply["ok"] and all(block[-1].startswith("Cut: ") for block in blocks)
-    assert sum(1 + sum(_units(line) + 1 for line in block) for block in blocks) > 70
-    reply, bot, sender = batch(53)
-    assert reply["ok"] is False and "could not be shown" in reply["error"] and "Nothing was sent" in reply["error"]
-    assert bot.calls == [] and sender.calls == []
+def test_a_batch_card_shows_no_body_and_twenty_emails_fit_it():
+    """Bodies belong to the single-email card only: a batch of twenty emails with long bodies, one of them with another
+    version that reads differently, shows no body block, no Cut line and no warning about versions."""
+    messages = []
+    for n in range(1, 21):
+        msg = _mail(Subject=f"S{n}")
+        msg.set_content("Pay 120 EUR by Friday. " * 500)
+        if n == 1:
+            msg.add_alternative("<p>Pay 920 EUR by Friday.</p>", subtype="html")
+        messages.append(_email(n, msg.as_bytes()))
+    _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
+    assert _batch(approver, sender, messages)["ok"] and len(sender.calls) == 20
+    card = bot.calls[0][1]["text"]
+    assert "Email 20 of 20" in card and _units(card) <= 4096
+    assert not any(word in card for word in ("Body", "│", "Pay 120", "End of body", "Cut:", "Another version"))
