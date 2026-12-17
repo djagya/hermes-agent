@@ -34,7 +34,9 @@ _TERMS_NOT_TICKED_TEXT = (
 # is one of these (the shop's legal documents, reading or accepting them, the words that join them; no number), and
 # it names the shop's terms (_TERMS; "terms of service" and "conditions of sale" count only as that whole phrase, so
 # "the Terms and Conditions of the service" is an add-on's terms). Any other word (a consent, a contact, an upsell, a subscription, a waiver, a
-# payment provider) or a number: no terms box, Hermes ticks nothing and Sera asks the owner.
+# payment provider) or a number: no terms box, Hermes ticks nothing and Sera asks the owner. No word of it names a
+# consent, a contact, marketing, data sharing, a subscription, a waiver, a paid add-on or a provider on its own (each
+# word beyond the legal documents has a consent caption that still reads False: test_browser_payment_checkboxes).
 _TERMS_WORDS = frozenset("""
     agb agbs allgemeine allgemeinen geschäftsbedingungen widerrufsbelehrung datenschutzerklärung
     datenschutzbestimmungen datenschutzhinweise hinweise gewährleistungsrechte gewährleistungsrechten
@@ -44,6 +46,11 @@ _TERMS_WORDS = frozenset("""
     ich habe die den der und sie diese ihnen mich damit hiermit dass mit bin zu zur i have to the and of with
     website shop shops store our unsere unseren unserer ihres deren geltung sowie diesen widerrufsbestimmungen
     kundeninformationen
+    you your must continue purchase order understood acceptance cancellation rights apply checkbox
+    du deiner dich musst zustimmen um dem einkauf fortzufahren bestellung erklärst uneingeschränkt bestätigung annahme
+    bitte nehmen unser des es gelten
+    will adhere them unconditionally been informed about my right withdrawal wurde über mein widerrufsrecht
+    widerrufsrechts informiert
 """.split())
 _TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*conditions\b"
                     r"|\bterms\s+of\s+(?:sale|service)\b|\bconditions\s+of\s+sale\b", re.IGNORECASE)
@@ -78,6 +85,7 @@ async def aim_point(sup: Any, sid: str, element: str) -> tuple:
 
 def terms_box(caption: str) -> bool:
     """Whether a checkbox's caption names the shop's terms and every word (or number) of it is in ``_TERMS_WORDS``."""
+    caption = caption.replace("\u00ad", "")  # a soft hyphen a template sets inside a word (plentyShop) is no word break
     words = re.findall(r"[^\W_]+", _TERMS.sub(" ", caption).lower())
     return bool(_TERMS.search(caption)) and all(w in _TERMS_WORDS for w in words)
 

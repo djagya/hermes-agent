@@ -375,6 +375,148 @@ def test_which_captions_are_the_shops_terms_box(caption, terms):
     assert boxes.terms_box(caption) is terms
 
 
+# The shop systems' own default checkbox captions (each row: the system's source or translation file, read 2026-12-17;
+# the label's link texts filled in as the shop shows them). All of them are the shop's own terms (privacy and withdrawal
+# acknowledgements included): Hermes ticks them after the owner's card.
+SHOP_DEFAULTS = [
+    # WooCommerce, woocommerce/woocommerce trunk bf8c3df1654b: plugins/woocommerce/includes/wc-template-functions.php
+    # (wc_get_terms_and_conditions_checkbox_text, [terms] = "terms and conditions"); de: translate.wordpress.org
+    # wp-plugins/woocommerce/stable/de (PO of 2026-12-15): "I have read and agree to the website %s", "terms and conditions"
+    "I have read and agree to the website terms and conditions",
+    "Ich habe die Allgemeine Geschäftsbedingungen gelesen und stimme ihnen zu.",
+    # WooCommerce Blocks, same commit: plugins/woocommerce/client/blocks/assets/js/blocks/checkout/inner-blocks/
+    # checkout-terms-block/constants.js (termsCheckboxDefaultText); de: the same PO file
+    "You must accept our Terms and Conditions and Privacy Policy to continue with your purchase.",
+    "Du musst unseren Allgemeine Geschäftsbedingungen und unserer Datenschutzerklärung zustimmen, um mit dem Einkauf "
+    "fortzufahren.",
+    # Shopware 6, shopware/shopware trunk 16cd342caeeb: src/Storefront/Resources/snippet/storefront.{de,en}.json
+    # (checkout.confirmTermsText)
+    "Ich habe die AGB gelesen und bin mit ihnen einverstanden.",
+    "I have read and accepted the general terms and conditions.",
+    # Shopware 5, shopware5/shopware 5.7 63ff03085ce8: snippets/frontend/checkout/confirm.ini (ConfirmTerms)
+    "Ich habe die AGB Ihres Shops gelesen und bin mit deren Geltung einverstanden.",
+    "I have read and accepted the General terms and conditions of your shop.",
+    # PrestaShop 1.7 / 8, PrestaShop/PrestaShop develop 5c8ce1fbe184: classes/checkout/ConditionsToApproveFinder.php:33
+    # ("[terms of service]" is the link); de: i18n.prestashop.com translations/1.7.8.0/de-DE (ShopThemeCheckout.de-DE.xlf;
+    # 8.1.0 the same)
+    "I agree to the terms of service and will adhere to them unconditionally.",
+    "Ich habe die Allgemeinen Geschäftsbedingungen gelesen und stimme ihnen uneingeschränkt zu.",
+    # OXID eShop, OXID-eSales/oxideshop_ce b-7.1.x eb8d76a8a135: source/Setup/Sql/initial_data.sql (CMS snippet
+    # oxrighttocancellegend, in the checkbox label of OXID-eSales/wave-theme b-7.0.x 2fe2b87cea3b: tpl/page/checkout/inc/agb.tpl)
+    "Ich habe die AGB gelesen und erkläre mich mit ihnen einverstanden. Ich wurde über mein Widerrufsrecht informiert.",
+    "I agree to the Terms and Conditions. I have been informed about my Right of Withdrawal.",
+    # plentyShop, plentymarkets/plugin-ceres stable 01c70d011a8f: resources/views/Checkout/Components/AcceptGtcCheck.twig
+    # (the input's aria-label, then its label, "*" for required; "&shy;" soft hyphens) with resources/lang/{de,en}/
+    # Template.properties (checkoutGtcAgree, checkoutChooseOur, checkoutGtc, checkoutCancellationRight, checkoutPrivacyPolicy)
+    "Checkbox zur Bestätigung der Annahme der Geschäftsbedingungen, des Widerrufsrechts und der Datenschutzbestimmungen. "
+    "Es gelten unsere AGB. Bitte nehmen Sie unser Widerrufs\u00adrecht und unsere Daten\u00adschutz\u00aderklärung zur "
+    "Kenntnis. *",
+    "Checkbox to acknowledge acceptance of terms, conditions, cancellation rights, and privacy policy. Our Terms and "
+    "conditions, Cancellation rights and Privacy policy apply. *",
+    # Germanized for WooCommerce, vendidero/woocommerce-germanized master 3e5b2ae35d42:
+    # includes/class-wc-gzd-legal-checkbox-manager.php:213; de: translate.wordpress.org wp-plugins/woocommerce-germanized/
+    # stable/de (PO of 2026-12-15), which also holds the older three-document default
+    "With your order, you agree to have read and understood our Terms and Conditions and Cancellation Policy.",
+    "Mit deiner Bestellung erklärst du dich mit unseren Allgemeinen Geschäftsbedingungen und Widerrufsbestimmungen "
+    "einverstanden.",
+    "Mit deiner Bestellung erklärst du dich mit unseren Allgemeinen Geschäftsbedingungen, Widerrufsbestimmungen und "
+    "Datenschutzbestimmungen einverstanden.",
+]
+# Sources read that ship no terms checkbox text to pin: Magento 2 (magento/magento2 2.4-develop 8313beb85027,
+# Magento_CheckoutAgreements: the label is the merchant's own "Checkbox Text"), JTL-Shop 5 (jtl-software/jtl-shop/core
+# master ff1a06808c79: templates/NOVA/checkout/step5_confirmation.tpl shows a notice paragraph and shop-defined
+# checkboxes), Shopify (Shopify/dawn ff017e5e8e62: none). Not public, so no row: Gambio, German Market.
+
+
+@pytest.mark.parametrize("caption", SHOP_DEFAULTS)
+def test_the_default_terms_checkbox_of_each_major_shop_system_is_the_shops_terms_box(caption):
+    assert boxes.terms_box(caption) is True
+
+
+# Real defaults of the same systems that are NOT the shop's terms: a waiver of the withdrawal right, a shortened
+# warranty, a consent, a provider's mandate (beside the same sources as above; Germanized: the same PO file and manager).
+SHOP_DEFAULT_CONSENTS = [
+    "Ja, ich möchte sofort Zugang zu dem digitalen Inhalt und weiß, dass mein Widerrufsrecht mit dem Zugang erlischt.",
+    "I want immediate access to the digital content and I acknowledge that thereby I waive my right to cancel once the "
+    "service has begun.",
+    "I agree to the starting of the service and I acknowledge that I waive my right to cancel once the service has been "
+    "fully performed.",
+    "Ich verzichte auf mein Widerrufsrecht für Artikel, die mit der ausgewählten Eigenschaft verknüpft sind.",  # ceres
+    "For digital products: I strongly agree that the execution of the agreement starts before the revocation period has "
+    "expired. I am aware that my right of withdrawal ceases with the beginning of the agreement.",
+    "For used goods: I have taken note that my warranty period is shortened to 12 months.",
+    "Ja, ich möchte ein Kundenkonto eröffnen und akzeptiere die Datenschutzerklärung.",
+    "Ich bin damit einverstanden, dass meine E-Mail-Adresse bzw. meine Telefonnummer an den Paketdienstleister "
+    "weitergegeben wird.",
+    "Hiermit erteile ich das SEPA Lastschriftmandat.",
+]
+
+
+@pytest.mark.parametrize("caption", SHOP_DEFAULT_CONSENTS)
+def test_the_default_consent_and_waiver_checkboxes_of_the_same_systems_are_no_terms_box(caption):
+    assert boxes.terms_box(caption) is False
+
+
+# Every word beyond the legal documents that the table above needed, with a consent caption that uses it and still
+# reads False (each has the terms phrase, so only the consent words keep it from reading as the shop's terms).
+NEW_WORD_CONSENT = {
+    "you": "You must accept our Terms and Conditions and want special offers",
+    "your": "I accept the Terms and Conditions and your newsletter",
+    "must": "You must accept our Terms and Conditions and receive the newsletter",
+    "continue": "I accept the Terms and Conditions and continue my subscription",
+    "purchase": "I accept the Terms and Conditions and purchase the extended warranty",
+    "order": "I accept the Terms and Conditions and order the insurance",
+    "understood": "I have understood the Terms and Conditions and consent to promotional emails",
+    "acceptance": "Acceptance of the Terms and Conditions and of data sharing with partners",
+    "cancellation": "I accept the Terms and Conditions and waive the cancellation period",
+    "rights": "I accept the Terms and Conditions and give up my rights",
+    "apply": "I accept the Terms and Conditions and Plus membership terms apply",
+    "checkbox": "Checkbox to accept the Terms and Conditions and the newsletter",
+    "du": "Du akzeptierst die AGB und willst den Newsletter",
+    "deiner": "Ich akzeptiere die AGB und die Weitergabe deiner Daten an Partner",
+    "dich": "Ich akzeptiere die AGB und ihr dürft dich per E-Mail bewerben",
+    "musst": "Du musst die AGB akzeptieren und den Newsletter abonnieren",
+    "zustimmen": "AGB zustimmen und Datenweitergabe zustimmen",
+    "um": "Ich akzeptiere die AGB, um Werbung zu erhalten",
+    "dem": "Ich akzeptiere die AGB und stimme dem Newsletter zu",
+    "einkauf": "Ich akzeptiere die AGB und buche den Einkauf per Abo",
+    "fortzufahren": "Ich akzeptiere die AGB und die Datenweitergabe, um fortzufahren",
+    "bestellung": "Ich akzeptiere die AGB und die Bestellung der Garantieverlängerung",
+    "erklärst": "Du erklärst dich mit den AGB und mit Werbung per Post einverstanden",
+    "uneingeschränkt": "Ich akzeptiere die AGB und verzichte uneingeschränkt auf mein Widerrufsrecht",
+    "bestätigung": "Bestätigung der AGB und Anmeldung zum Newsletter",
+    "annahme": "Annahme der AGB und der Kundenclub-Mitgliedschaft",
+    "bitte": "Bitte AGB akzeptieren und Newsletter abonnieren",
+    "nehmen": "Wir nehmen die AGB und die Weitergabe der Adresse an Dritte an",
+    "unser": "Ich akzeptiere die AGB und unser Newsletter-Abo",
+    "des": "Ich akzeptiere die AGB und des Weiteren das Abo",
+    "es": "Es gelten die AGB, ich abonniere den Newsletter",
+    "gelten": "Es gelten die AGB und ich willige in Telefonwerbung ein",
+    "will": "I accept the Terms and Conditions and will subscribe to the newsletter",
+    "adhere": "I adhere to the Terms and Conditions and share my data with partners",
+    "them": "I accept the Terms and Conditions and agree that partners may contact them",
+    "unconditionally": "I accept the Terms and Conditions and authorise recurring charges unconditionally",
+    "been": "I accept the Terms and Conditions and have been enrolled in the loyalty club",
+    "informed": "I accept the Terms and Conditions and want to be informed about offers",
+    "about": "I accept the Terms and Conditions and want news about offers",
+    "my": "I accept the Terms and Conditions and share my email with partners",
+    "right": "I accept the Terms and Conditions and waive my right of withdrawal",
+    "withdrawal": "I accept the Terms and Conditions; my withdrawal period ends with the download",
+    "wurde": "Ich akzeptiere die AGB und wurde für den Newsletter angemeldet",
+    "über": "Ich akzeptiere die AGB und möchte über Angebote berichtet bekommen",
+    "mein": "Ich akzeptiere die AGB und mein Widerrufsrecht erlischt mit dem Download",
+    "widerrufsrecht": "Ich akzeptiere die AGB und verzichte auf mein Widerrufsrecht",
+    "widerrufsrechts": "Ich akzeptiere die AGB und stimme dem Verlust des Widerrufsrechts zu",
+    "informiert": "Ich akzeptiere die AGB und möchte per E-Mail informiert werden",
+}
+
+
+@pytest.mark.parametrize("word, caption", sorted(NEW_WORD_CONSENT.items()))
+def test_each_neutral_word_added_for_the_shop_defaults_still_leaves_a_consent_caption_no_terms_box(word, caption):
+    assert word in boxes._TERMS_WORDS and word in caption.lower().replace(",", " ").replace(";", " ").split()
+    assert boxes._TERMS.search(caption) and boxes.terms_box(caption) is False
+
+
 _HARNESS = r"""
 const EDIT_FIELD = {};
 const node = (innerText, parentElement = null, holdsEdit = false) => ({innerText, parentElement,
