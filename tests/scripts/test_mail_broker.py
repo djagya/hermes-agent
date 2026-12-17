@@ -57,6 +57,11 @@ def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")).hexdigest()
 
 
+def _card_text(key: tuple, raw: bytes) -> str:
+    """The card of a single send of `raw`, as the owner sees it."""
+    return broker.card([broker.card_email(key, raw)])
+
+
 RAW = _message()
 MESSAGE = {"account": "fastmail", "draft_id": "M123abc", "from": "owner@example.com", "sha256": _digest(RAW)}
 KEY = ("fastmail", "M123abc", "owner@example.com", _digest(RAW))
@@ -459,9 +464,9 @@ def test_the_card_names_the_exact_message():
     msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="invoice.pdf")
     raw = msg.as_bytes()
     digest = _digest(raw)
-    text = broker.card_text(("fastmail", "M123abc", "owner@example.com", digest), raw)
+    text = _card_text(("fastmail", "M123abc", "owner@example.com", digest), raw)
     for line in ["Account: fastmail", "From: owner@example.com", "To: person@example.com", "Cc: copy@example.com",
-                 "Bcc: hidden@example.com", "Subject: Invoice", "Attachments: invoice.pdf", "Draft: M123abc",
+                 "Bcc: hidden@example.com", "Subject: Invoice", "Attachments:", "• invoice.pdf (4 B)", "Draft: M123abc",
                  f"sha256: {digest[:12]}"]:
         assert line in text.splitlines()
 
@@ -478,11 +483,11 @@ def _raw(**headers: str) -> bytes:
 def test_the_card_shows_where_replies_go():
     # a Reply-To the card left out would send the recipient's answer somewhere the owner never saw
     raw = _raw(To="person@example.com", Subject="Hi", **{"Reply-To": "elsewhere@example.net"})
-    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    text = _card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
     assert "Reply-To: elsewhere@example.net" in text.splitlines()
     twice = raw.replace(b"Subject: Hi", b"Reply-To: other@example.org\nSubject: Hi")
     with pytest.raises(ValueError, match="more than one Reply-To"):
-        broker.card_text(("fastmail", "M1", "owner@example.com", _digest(twice)), twice)
+        _card_text(("fastmail", "M1", "owner@example.com", _digest(twice)), twice)
 
 
 def test_the_card_shows_twelve_recipients_in_full():
@@ -497,7 +502,7 @@ def test_the_card_shows_twelve_recipients_in_full():
 
 def test_a_line_break_inside_a_header_cannot_fake_another_card_line():
     raw = _raw(To="person@example.com", Subject="=?utf-8?q?Hi=0ATo=3A_other=40example.org?=")
-    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    text = _card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
     to_lines = [line for line in text.splitlines() if line.startswith("To:")]
     assert to_lines == ["To: person@example.com"]
     assert "Subject: Hi To: other@example.org" in text.splitlines()
@@ -523,7 +528,7 @@ def test_a_junk_line_in_the_headers_cannot_hide_the_bcc_from_the_card():
 def test_format_characters_in_a_display_name_become_spaces_on_the_card():
     raw = _raw(To="=?utf-8?b?" + base64.b64encode("Bob\u202eevil\u200bx".encode()).decode() + "?= <b@example.com>",
                Subject="Hi")
-    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    text = _card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
     assert "To: Bob evil x <b@example.com>" in text.splitlines()
     assert "\u202e" not in text and "\u200b" not in text
 
@@ -543,7 +548,7 @@ def test_card_refuses_a_malformed_address_list(header, to):
 
 def test_card_shows_a_group_address_and_every_member():
     raw = _raw(To="team: a@example.com, B <b@example.com>;", Subject="Hi")
-    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    text = _card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
     assert "To: team: a@example.com, B <b@example.com>;" in text.splitlines()
 
 
@@ -562,11 +567,12 @@ def test_card_lists_nested_and_unnamed_attachments():
     msg.attach(box)  # multipart/mixed inside the mixed
     msg.add_attachment(b"PK", maintype="application", subtype="zip")  # no name
     raw = msg.as_bytes()
-    text = broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
-    line = next(line for line in text.splitlines() if line.startswith("Attachments: "))
+    lines = _card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw).splitlines()
+    files = [line for line in lines if line.startswith("• ")]
+    assert lines[lines.index("Attachments:") + 1:lines.index("Draft: M1")] == files
     for shown in ["inside-forward.pdf", "nested.pdf", "(unnamed application/zip)", "(unnamed message/rfc822)"]:
-        assert shown in line
-    assert "Attachments: none" not in text
+        assert any(line.startswith(f"• {shown} (") for line in files)
+    assert "Attachments: none" not in lines
 
 
 def test_card_does_not_list_the_body_as_an_attachment():
@@ -575,7 +581,7 @@ def test_card_does_not_list_the_body_as_an_attachment():
     msg.set_content("plain")
     msg.add_alternative("<p>html</p>", subtype="html")
     raw = msg.as_bytes()
-    assert "Attachments: none" in broker.card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
+    assert "Attachments: none" in _card_text(("fastmail", "M1", "owner@example.com", _digest(raw)), raw)
 
 
 @pytest.mark.parametrize("raw", [b"From: owner@example.com\nTo: a@example.com\rBcc: hidden@example.com\nSubject: Hi\n\nbody\n",
@@ -620,12 +626,14 @@ def test_malformed_requests_are_refused(request_, error):
 
 
 def test_a_single_send_card_reply_and_closed_card_are_unchanged():
-    """Written out by hand: batches share the card and the reply with a single send, which must read as before."""
+    """Written out by hand: batches share the card and the reply with a single send, which must read as before (its
+    body block last)."""
     _, bot, approver, sender = _setup([(3, [("approve", USER, "card")])])
     reply = _send(approver, sender)
     card = ("Sera asks to send this email. Approve sends it once; the card lapses in 9 minutes.\n\n"
             "Account: fastmail\nFrom: owner@example.com\nTo: person@example.com\nSubject: Reviewed\n"
-            f"Attachments: none\nDraft: M123abc\nsha256: {_digest(RAW)[:12]}")
+            f"Attachments: none\nDraft: M123abc\nsha256: {_digest(RAW)[:12]}\n\n"
+            "Body:\n│ Reviewed body\nEnd of body.")
     assert bot.calls[0][1]["text"] == card
     assert bot.calls[-1][1]["text"] == card + "\n\nApproved: sent."
     assert reply == {"ok": True, "exit": 0, "stdout": base64.b64encode(b"sent M999\n").decode(), "stderr": ""}
