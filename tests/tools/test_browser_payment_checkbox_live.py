@@ -65,6 +65,9 @@ REVIEW_SPLIT = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen
   <span id="legal">I agree to the Terms and Conditions</span> <span id="marketing">and to receive promotional emails</span></p>
 <p><input type="checkbox" id="c2" aria-label="AGB akzeptieren"><label for="c2">AGB akzeptieren und Newsletter erhalten</label></p>
 <p><input type="checkbox" id="c3" aria-label="AGB akzeptieren"><label for="c3">AGB akzeptieren</label></p>
+<p><span role="checkbox" aria-checked="false" tabindex="0" aria-label="AGB akzeptieren">AGB akzeptieren und Newsletter erhalten</span></p>
+<p><input type="checkbox" id="c5" aria-label="AGB akzeptieren" title="und Werbung per E-Mail"></p>
+<p><label><input type="hidden" name="agb" value="0"><input type="checkbox" required> Ich akzeptiere die AGB</label></p>
 <button type="submit">JETZT KAUFEN</button></form>"""
 
 
@@ -204,5 +207,8 @@ def test_a_box_named_by_several_sources_reads_all_of_them_and_a_consent_word_in_
     _arr, rows = _listed(page, REVIEW_SPLIT)
     texts = [r["text"] for r in rows if r["role"] == "checkbox"]
     assert texts == ["I agree to the Terms and Conditions and to receive promotional emails",
-                     "AGB akzeptieren AGB akzeptieren und Newsletter erhalten", "AGB akzeptieren"]
-    assert [boxes.terms_box(t) for t in texts] == [False, False, True]
+                     "AGB akzeptieren AGB akzeptieren und Newsletter erhalten", "AGB akzeptieren",
+                     "AGB akzeptieren AGB akzeptieren und Newsletter erhalten",  # a role=checkbox: its own text too
+                     "AGB akzeptieren und Werbung per E-Mail",  # its title too
+                     "Ich akzeptiere die AGB"]  # a hidden input in the label is no field: the label still names it
+    assert [boxes.terms_box(t) for t in texts] == [False, False, True, False, False, True]

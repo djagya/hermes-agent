@@ -740,7 +740,7 @@ def supervisor_route_refusal(supervisor: Any, frame_id: str, method: str, params
 # control that contains one or labels one. A checkbox or radio whose input is hidden (none, invisible, transparent or
 # off-screen) is listed by its shown label (the ref clicks the label). Returns the elements array (by reference) so
 # the caller describes or clicks by index without the page seeing the call.
-_EDIT = ('input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]),select,textarea,'
+_EDIT = ('input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=hidden]),select,textarea,'
          '[contenteditable=""],[contenteditable=true]')
 _LISTER_SRC = r"""(() => {
   const EDIT = '__EDIT__';
@@ -783,7 +783,7 @@ _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
   if (kind === 'checkbox' || kind === 'radio') {
     const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-    const src = [raw, ...ids.map(byId), ...(el.labels || []), el.closest('label')];  // every naming source, once each
+    const src = [el.getAttribute('aria-label'), el.innerText, el.title, ...ids.map(byId), ...(el.labels || []), el.closest('label')];
     raw = [...new Set(src.map(n => (typeof n === 'string' ? n : named(n)).replace(/\s+/g, ' ').trim()))].join(' ');
     for (let n = el.parentElement, k = 0; !raw.trim() && n && k < 3; n = n.parentElement, k++) {
       if (named(n).length <= 300) raw = named(n);  // no label: the text of its row (no field in it)
