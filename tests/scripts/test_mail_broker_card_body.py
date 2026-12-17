@@ -94,6 +94,15 @@ def _alternative(plain: str, html: str) -> list[str]:
     pytest.param("Balance: -$500 today.", "<p>Balance: $500 today.</p>", True, id="minus-sign-dropped"),
     pytest.param("Balance: +$500 today.", "<p>Balance: $500 today.</p>", True, id="plus-sign-dropped"),
     pytest.param("Balance: $500 today.", "<p>Balance: \u20ac500 today.</p>", True, id="dollar-vs-euro"),
+    pytest.param("Balance: -\u00a5500 today.", "<p>Balance: \u00a5500 today.</p>", True, id="yen-sign-dropped"),
+    pytest.param("Balance: \u00a5500 today.", "<p>Balance: \u20b9500 today.</p>", True, id="yen-vs-rupee"),
+    pytest.param("Balance: -$500 today.", "<p>Balance: \u2212$500 today.</p>", False, id="minus-sign-u2212-same"),
+    pytest.param("Balance: \u2212$500 today.", "<p>Balance: $500 today.</p>", True, id="minus-sign-u2212-dropped"),
+    pytest.param("Open <https://example.com/x> today.", '<p>Open <a href="https://example.com/x">https://example.com/x</a> today.</p>',
+                 False, id="markdown-autolink"),
+    pytest.param("Open on 10-17 today.", "<p>Open on 10\u201317 today.</p>", False, id="en-dash-range"),
+    pytest.param("Open on 10 - 17 today.", "<p>Open on 10-17 today.</p>", False, id="spaced-range"),
+    pytest.param("Open on 10-17 today.", "<p>Open on 1017 today.</p>", True, id="range-dash-dropped"),
     pytest.param("Balance: \u00a3500 today.", "<p>Balance: \u20ac500 today.</p>", True, id="pound-vs-euro"),
     pytest.param("Fee: 5% today.", "<p>Fee: 5 today.</p>", True, id="percent-dropped"),
     pytest.param("Meet at 10:30 today.", "<p>Meet at 1:030 today.</p>", True, id="colon-moved"),
@@ -168,6 +177,17 @@ def test_table_rows_written_on_lines_and_an_empty_first_cell_keep_their_columns(
 def test_a_table_inside_a_cell_does_not_hide_the_outer_separator():
     html = "<table><tr><td>Pay</td><td><table><tr><td>1</td><td>2</td></tr></table></td><td>EUR</td></tr></table>"
     assert _html_lines(html) == ["│ Pay |", "│ 1 | 2", "│", "│ | EUR"]
+
+
+def test_a_cell_count_does_not_leak_from_one_table_into_the_next():
+    html = "<table><td>a</td></table><p>x</p><table><td>b</td></table>"
+    assert _html_lines(html) == ["│ a", "│", "│ x", "│", "│ b"]
+
+
+@pytest.mark.parametrize("tag", ["br", "hr"])
+@pytest.mark.parametrize("write", ["<{0}>", "<{0}/>", "<{0} />"])
+def test_a_line_break_tag_breaks_the_line_once(tag, write):
+    assert _html_lines(f"<p>Line 1{write.format(tag)}Line 2</p>") == ["│ Line 1", "│ Line 2"]
 
 
 @pytest.mark.parametrize("tag", ["section", "article", "header", "footer", "center", "dd", "dt", "address", "dl",
@@ -269,6 +289,13 @@ def test_a_long_body_fills_the_room_the_headers_leave():
 @pytest.mark.parametrize("recipients,body", [(111, "Hello\n" * 500), (112, "Hello")])
 def test_headers_that_leave_no_room_for_the_last_body_line_are_refused(recipients, body):
     with pytest.raises(ValueError, match="could not be shown"):
+        _card(_crowded(recipients, body))
+
+
+@pytest.mark.parametrize("recipients,body,blamed", [(111, "Hello\n" * 500, "leave no room for the start of the body"),
+                                                    (300, "Hello", "do not fit one card")])
+def test_a_refusal_names_what_did_not_fit(recipients, body, blamed):
+    with pytest.raises(ValueError, match=blamed):
         _card(_crowded(recipients, body))
 
 

@@ -246,6 +246,7 @@ class _HtmlText(HTMLParser):
     With `links`, a link shows as `text (href)`, its href as written (once when its text is the href)."""
 
     HIDDEN = {"script", "style", "title"}
+    VOID = {"br", "hr"}  # no end tag: only `<br/>` ends it
     BREAKS = {"br", "p", "div", "li", "table", "ul", "ol", "dl", "dd", "dt", "blockquote", "pre", "hr", "address",
               "section", "article", "aside", "nav", "header", "footer", "main", "center", "figure", "figcaption",
               "details", "summary", "h1", "h2", "h3", "h4", "h5", "h6"}
@@ -268,11 +269,13 @@ class _HtmlText(HTMLParser):
     def handle_starttag(self, tag, attrs):
         self._hidden += tag in self.HIDDEN
         self._pre += tag == "pre"
+        if tag == "table":  # its own cell count, so a cell outside a row or an earlier table does not leak in
+            self._cells.append(0)
         if tag in self.BREAKS:
             self._break()
         elif tag == "tr":  # a row is a line, never a blank line; its cells are told apart by " | "
             self._break(once=True)
-            self._cells.append(0)
+            self._cells[-1] = 0
         elif tag in {"td", "th"}:
             self.parts += [" | "] if self._cells[-1] else []
             self._cells[-1] += 1
@@ -285,11 +288,12 @@ class _HtmlText(HTMLParser):
     def handle_endtag(self, tag):
         self._hidden -= tag in self.HIDDEN and self._hidden > 0
         self._pre -= tag == "pre" and self._pre > 0
-        if tag in self.BREAKS:
+        if tag in self.BREAKS and tag not in self.VOID:  # `<br/>` is one break
             self._break()
         elif tag == "tr":
             self._break(once=True)
-            self._cells = self._cells[:-1] or [0]
+        if tag == "table" and len(self._cells) > 1:
+            self._cells.pop()
         if tag == "a":
             self._close_link()
 
@@ -318,21 +322,29 @@ class _HtmlText(HTMLParser):
         return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
-_URL = r"(?i)(?:https?://|mailto:|www\.)\S+"
+_URL = r"(?i:https?://|mailto:|www\.)\S+"
+_DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−"})  # hyphen, non-breaking, figure, en, em, minus
 
 
 def _joined(texts: list[tuple[str, str, bool]]) -> str:
     return "\n".join(text for _, text, _ in texts)
 
 
+def _money(char: str) -> bool:
+    return unicodedata.category(char) == "Sc"
+
+
 def _words(texts: list[tuple[str, str, bool]]) -> str:
     """What two versions of one email must share to read the same, URLs and quote marks (`> ` at a line start) left
-    out: letters and digits, `$ € £ % < > :`, a `.` or `,` between two digits, a `-` or `+` before a digit or a
-    currency sign (a sign, not a bullet or a hyphen)."""
-    text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", re.sub(_URL, "", _joined(texts)))
+    out (a URL's own `<` too), dashes alike, a range's spaces dropped (`10 - 17`): letters and digits, currency
+    symbols, `% < > :`, a `.` or `,` between two digits, a `-` or `+` before a digit or a currency symbol (a sign, not a
+    bullet or a hyphen)."""
+    text = re.sub(r"<?" + _URL, "", _joined(texts))
+    text = re.sub(r"(?<=\d)[ \t]*-[ \t]*(?=\d)", "-", text.translate(_DASHES))
+    text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", text)
     return "".join(c for i, c in enumerate(text)
-                   if c.isalnum() or c in "$€£%<>:"
-                   or c in "-+" and text[i + 1:i + 2] and (text[i + 1].isdigit() or text[i + 1] in "$€£")
+                   if c.isalnum() or c in "%<>:" or _money(c)
+                   or c in "-+" and text[i + 1:i + 2] and (text[i + 1].isdigit() or _money(text[i + 1]))
                    or c in ".," and 0 < i < len(text) - 1 and text[i - 1].isdigit() and text[i + 1].isdigit())
 
 
@@ -477,6 +489,7 @@ def card(emails: list[tuple[list[str], list[Text]]]) -> str:
             head = [*head, DIFFERS]
         parts, room = [f"Sera asks to send this email. Approve sends it once; the card lapses in {minutes} minutes.",
                        "\n".join(head)], OUTCOME_ROOM
+        body_short = _units("\n\n".join(parts)) <= CARD_LIMIT - room  # the headers fit, the body's start does not
         parts[-1] += "\n\n" + "\n".join(_body_block(texts, CARD_LIMIT - room - _units("\n\n".join(parts))))
     else:
         parts = [f"Sera asks to send {len(emails)} emails, one approval. Approve sends each once, in order; the "
@@ -488,11 +501,13 @@ def card(emails: list[tuple[list[str], list[Text]]]) -> str:
             parts.append("\n".join(["Every email:", *shared]))
         parts += [f"Email {n} of {len(blocks)}\n" + "\n".join(line for line in block if line not in shared)
                   for n, block in enumerate(blocks, 1)]
+        body_short = False
         room = OUTCOME_ROOM + max(len(f"\nEmail {BATCH_MAX}: {outcome(code)}") for code in (75, -15)) * len(emails)
     text = "\n\n".join(parts)
     if _units(text) > CARD_LIMIT - room:
-        raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names "
-                         "do not fit one card). Nothing was sent.")
+        what = ("the recipients, subject and attachment names leave no room for the start of the body"
+                if body_short else "the recipients, subject and attachment names do not fit one card")
+        raise ValueError(f"the mail approval card could not be shown ({what}). Nothing was sent.")
     return text
 
 
