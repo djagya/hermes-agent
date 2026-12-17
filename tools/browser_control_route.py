@@ -1134,7 +1134,7 @@ def _busy_release(key: str, snapshot: dict[str, str]) -> Optional[float]:
     ``busy``, else None (released, or failed: control's sweep ends it)."""
     try:
         error = release_lease(snapshot)
-    except (OSError, ValueError, RuntimeError) as exc:  # a reply or a daemon retire that failed: control's sweep ends it
+    except Exception as exc:  # health: allow BLE001 -- any failure: control's sweep ends the lease; one lease never stops the rest
         logger.warning("browser control: cleanup release of %s failed: %s", key.split("|", 1)[0], type(exc).__name__)
         return None
     if not (error and str(error).startswith("busy")):
