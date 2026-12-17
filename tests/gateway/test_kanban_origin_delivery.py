@@ -12,6 +12,8 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
 
+DRAIN_TIMEOUT_S = 10  # a wake is handled in milliseconds; only a hung background task reaches this
+
 
 def _route():
     adapter = WireAdapter(PlatformConfig(enabled=True, typing_indicator=False), Platform.TELEGRAM)
@@ -57,8 +59,14 @@ async def _tick(runner, failures):
 
 
 async def _drain(adapter):
+    """Wait for the adapter's background work; one that outlives DRAIN_TIMEOUT_S fails here by timeout."""
     while adapter._background_tasks:
-        await asyncio.gather(*list(adapter._background_tasks))
+        await asyncio.wait_for(asyncio.gather(*list(adapter._background_tasks)), timeout=DRAIN_TIMEOUT_S)
+        # gather() over tasks that are ALL already done completes without yielding (3.12+), so a
+        # finished task whose queued _background_tasks.discard callback has not run yet would spin
+        # this loop forever (the event loop starved: a 600 s CI hang); yield once so those
+        # done-callbacks run before re-checking.
+        await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
