@@ -241,6 +241,13 @@ def _number(char: str) -> bool:
     return char.isdigit() or char in "+-" or ord(char) in _DASHES or _money(char)
 
 
+def _number_side(chars: str, end: bool) -> bool:
+    """`chars`, the two characters at the end (`end`) or start of a piece of text, belong to a number: a number
+    character (`_number`), or a decimal mark beside a digit (`1.` at an end, `.5` at a start)."""
+    mark, beside = (chars[-1:], chars[-2:-1]) if end else (chars[:1], chars[1:2])
+    return bool(mark) and (_number(mark) or mark in ".," and beside.isdigit())
+
+
 # white space the email may show as more than a gap: not a space, a tab (HTML shows it as a space) or a space separator
 _ASIDE = re.compile(r"[^\S \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
 
@@ -394,16 +401,16 @@ class _HtmlText(HTMLParser):
 
     @classmethod
     def _settle(cls, text: str, flat: bool) -> str:
-        """A run of white space holding an edge: " ¦ " between number characters (`_number`, also a decimal mark after a
-        digit), which the email may show apart, unless it breaks the line (`flat`: never); a space between others if
+        """A run of white space holding an edge: " ¦ " between two sides of numbers (`_number_side`), which the email may
+        show apart, unless it breaks the line (`flat`: never); a space between others if
         bare, none before a closing mark; else its spaces."""
         def gap(match: re.Match) -> str:
             run, before, after = match.group(), text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
             if cls.EDGE not in run:
                 return run
             if before and after:
-                decimal = before in ".," and text[match.start() - 2:match.start() - 1].isdigit()
-                if (flat or "\n" not in run) and (_number(before) or decimal) and _number(after):
+                sides = _number_side(text[match.start() - 2:match.start()], True), _number_side(text[match.end():match.end() + 2], False)
+                if (flat or "\n" not in run) and all(sides):
                     return " ¦ "
                 bare = run.replace(cls.EDGE, "")
                 # a tag between a word and the mark that follows it (`paid</b>.`) adds no space
@@ -486,7 +493,7 @@ def _flowed(text: str, delsp: bool) -> str:
         line = raw.lstrip(">")
         depth, line = len(raw) - len(line), line.removeprefix(" ")
         if running == depth and line != "-- ":
-            if line and _number(line[0]) and last and (_number(last[-1]) or last[-1] in ".," and last[:1].isdigit()):
+            if _number_side(last, True) and _number_side(line, False):
                 lines[-1].append(_HtmlText.EDGE)
             lines[-1].append(line)
         else:
@@ -495,7 +502,7 @@ def _flowed(text: str, delsp: bool) -> str:
         flows = line.endswith(" ") and line != "-- "
         if flows and delsp:
             lines[-1][-1] = lines[-1][-1][:-1]
-        last = lines[-1][-1].rstrip(" ")[-2:] or last
+        last = (last + lines[-1][-1].rstrip(" "))[-2:]
         running = depth if flows else None
     return "\n".join("".join(pieces) for pieces in lines)
 
