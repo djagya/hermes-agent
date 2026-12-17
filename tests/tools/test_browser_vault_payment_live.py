@@ -1404,8 +1404,8 @@ def test_kps_like_unreviewed_form_fills_once_after_owner_approval(payment_browse
     out = json.loads(raw)
     assert out["success"] and out["retention_verified"] is True and out["destination_reviewed"] is False, out
     assert out["page_match"] == "matched" and out["submitted"] is False
-    # control's record was read (meet's real path ran) and the fill pressed nothing, so noted nothing
-    assert set(control.methods) == {"Hermes.paymentSurfaceOwner"} and control.notes == []
+    # control's record was read; nothing else was asked of control (no close, answer or note)
+    assert set(control.methods) == {"Hermes.paymentSurfaceOwner"}
     assert len(asked) == 1 and asked[0]["payment"]["unreviewed"] is True
     assert asked[0]["payment"]["page_match"]["state"] == "matched"
     values, seen = state["x"]
@@ -1912,7 +1912,7 @@ def test_fill_auto_unreviewed_form_re_rendered_during_the_approval(payment_brows
                    approve_origins=[origins["psp"]])
     if variant == "slow":
         wait_until(lambda: sup.evaluate_runtime("window.rerendered===true")["result"] is True, what="the form came back")
-    assert set(control.methods) == {"Hermes.paymentSurfaceOwner"} and control.notes == []
+    assert set(control.methods) == {"Hermes.paymentSurfaceOwner"}
     states, writes = _fa_frame(sup)
     print("RECEIPT fill-auto payrails", variant, json.dumps({k: out.get(k) for k in (
         "success", "error_type", "filled_fields", "fill_reinspect", "destination_reviewed")}, sort_keys=True))

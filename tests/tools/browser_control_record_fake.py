@@ -1,33 +1,30 @@
 """Browser control's lock record for the live payment tests, answered the way live control does (control-v1
-``Hermes.paymentSurfaceOwner`` and ``Hermes.notePayment``): a real Chromium refuses those methods, so a managed-mode
+``Hermes.paymentSurfaceOwner``): a real Chromium refuses those methods, so a managed-mode
 fill on it fails closed as ``payment_lock_orphaned``."""
 
 from __future__ import annotations
 
 
 class ControlRecord:
-    """Browser control's lock record, answered the way live control does (control-v1 ``Hermes.paymentSurfaceOwner``
-    and ``Hermes.notePayment``) on the real supervisor's socket: bare Chromium refuses those methods. The slot is
-    unlocked (so ``browser_payment_orphan.meet`` goes on); a note is acknowledged and kept in ``notes`` (the "no
-    acknowledgement, no press" rule: a press is noted here before it goes out). ``refuse``: an older control, which
-    answers every Hermes.* method with an error. Everything else goes to Chromium."""
+    """Browser control's lock record, answered at the supervisor's ``_cdp`` seam the way live control answers
+    ``Hermes.paymentSurfaceOwner`` for an unlocked slot (so ``browser_payment_orphan.meet`` goes on). These tests
+    claim no lock and press nothing, so no other ``Hermes.*`` method is answered (a note on an unlocked slot is
+    refused by live control too). ``refuse``: an older control, which refuses every ``Hermes.*`` method. Everything
+    else goes to Chromium."""
 
-    UNLOCKED = {"locked": False, "native_connected": False, "claimed_at": 0, "own": False, "presses": 0, "known": True,
+    UNLOCKED = {"locked": False, "native_connected": False, "claimed_at": 0.0, "own": False, "presses": 0, "known": True,
                 "ordered": False, "settled": False, "human_had": False, "asks": False, "closes": 0, "ended": []}
 
     def __init__(self, sup, refuse=False):
-        self.refuse, self.methods, self.notes, self._cdp = refuse, [], [], sup._cdp
+        self.refuse, self.methods, self._cdp = refuse, [], sup._cdp
 
     async def __call__(self, method, params=None, **kwargs):
         if not method.startswith("Hermes."):
             return await self._cdp(method, params, **kwargs)
         self.methods.append(method)
-        if self.refuse or method not in ("Hermes.paymentSurfaceOwner", "Hermes.notePayment"):
+        if self.refuse or method != "Hermes.paymentSurfaceOwner":
             raise RuntimeError("CDP error on id=0: {'message': 'cdp_method_blocked'}")
-        if method == "Hermes.paymentSurfaceOwner":
-            return {"result": dict(self.UNLOCKED)}
-        self.notes.append(params["kind"])
-        return {"result": {"noted": params["kind"], "claimed_at": params["claimed_at"]}}
+        return {"result": dict(self.UNLOCKED)}
 
 
 def managed_seams(sup, monkeypatch, refuse=False):

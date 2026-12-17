@@ -32,5 +32,5 @@ def test_an_older_control_that_refuses_the_record_fails_closed(payment_browser, 
     out = _fa_fill(sup, origins, card, caplog)
     assert out["success"] is False and out["error_type"] == "payment_lock_orphaned", out
     assert "older browser control" in out["error"], out
-    assert set(_fa_top(sup)[0].values()) == {"empty"} and control.notes == []
+    assert set(_fa_top(sup)[0].values()) == {"empty"}
     assert set(control.methods) == {"Hermes.paymentSurfaceOwner"}  # refused there; nothing was closed or answered
