@@ -733,7 +733,8 @@ class _RowsSup(FakeSup):
 
 
 def _row(text, role="button", i=0):
-    return {"i": i, "role": role, "text": text, "disabled": False}
+    """A listed control as the page script reports it (``label``: its caption without the descriptions)."""
+    return {"i": i, "role": role, "text": text, "label": text, "disabled": False}
 
 
 def _pay_then(rows_after, tree, listed=None):

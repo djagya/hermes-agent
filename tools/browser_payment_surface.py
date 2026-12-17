@@ -778,8 +778,8 @@ _TOP_LISTER = _LISTER_SRC.replace("%d", str(_MAX_TOP_CONTROLS))
 # A checkbox or radio's caption is all its naming text joined, each once (its aria-label, own text and title, every
 # aria-labelledby and aria-describedby element, every el.labels label, a wrapping label; one that holds an editable
 # field is dropped and the row says ``dropped``: never a terms box), so a word of any source reaches terms_box; with
-# none: its nearest ancestor's text up to 300 characters, 3 levels up (no field in it).
-# It reports its checked and required state (a label listed for a hidden box: its input's).
+# none: its nearest ancestor's text up to 300 characters, 3 levels up (no field in it). ``label`` is the caption
+# without the descriptions. It reports its checked and required state (a label listed for a hidden box: its input's).
 _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
   const named = n => (n && !n.matches(EDIT) && !n.querySelector(EDIT) && n.innerText) || '';
   return this.map((label, i) => {
@@ -795,14 +795,15 @@ _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
   if (kind === 'checkbox' || kind === 'radio') {
     const root = el.getRootNode(); const byId = id => (root.getElementById ? root : document).getElementById(id);
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
-    const more = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
-    const nodes = [...ids.map(byId), ...(el.labels || []), el.closest('label'), ...more.map(byId)];
-    const src = [el.getAttribute('aria-label'), el.innerText, el.title, ...nodes];
-    raw = [...new Set(src.map(n => (typeof n === 'string' ? n : named(n)).replace(/\s+/g, ' ').trim()))].join(' ');
-    row.dropped = nodes.some(n => n && (n.matches(EDIT) || n.querySelector(EDIT)));  // a naming source dropped for its field
+    const more = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean).map(byId);
+    const nodes = [...ids.map(byId), ...(el.labels || []), el.closest('label')];
+    const join = l => [...new Set(l.map(n => (typeof n === 'string' ? n : named(n)).replace(/\s+/g, ' ').trim()))].join(' ');
+    raw = join([el.getAttribute('aria-label'), el.innerText, el.title, ...nodes]);
+    row.dropped = [...nodes, ...more].some(n => n && (n.matches(EDIT) || n.querySelector(EDIT)));  // a source dropped for its field
     for (let n = el.parentElement, k = 0; !raw.trim() && n && k < 3; n = n.parentElement, k++) {
       if (named(n).length <= 300) raw = named(n);  // no label: the text of its row (no field in it)
     }
+    row.label = raw; raw = join([raw, ...more]);  // a description never makes a terms box: both must read as terms
     row.checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
     row.required = !!el.required || el.getAttribute('aria-required') === 'true';
   }
@@ -1126,7 +1127,7 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
     ``checked`` and ``required`` state only with ``state`` (``browser_payment_checkboxes``), else null for both, and
     then whether its whole caption (before the bound) names the shop's terms (``_terms``). With ``state``, every control
     carries the index of its form in the document (``_form``; None: none, or not read)."""
-    from tools.browser_payment_checkboxes import terms_box
+    from tools.browser_payment_checkboxes import terms_row
     ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-controls"},
                           session_id=sid))["result"]["executionContextId"]
     arr = (await sup._cdp("Runtime.evaluate", {"expression": _TOP_LISTER if top else _LISTER, "contextId": ctx,
@@ -1152,8 +1153,7 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         if role in ("checkbox", "radio"):
             control.update(checked=row.get("checked") is True if state else None,
                            required=row.get("required") is True if state else None,
-                           _terms=state and role == "checkbox" and row.get("dropped") is not True
-                           and terms_box(str(row.get("text") or "")))
+                           _terms=state and role == "checkbox" and terms_row(row))
         controls.append(control)
     return arr, controls
 

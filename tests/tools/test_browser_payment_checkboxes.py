@@ -583,6 +583,7 @@ const els = [
   E({attrs: {'aria-labelledby': 'legal field'}}),  // J-4251: a naming source holding a field is dropped: dropped
   E({attrs: {'aria-labelledby': 'legal', 'aria-describedby': 'promo'}}),  // a description is part of the caption
   E({labels: [node('AGB akzeptieren', null, true)]}),  // its only label holds a field: no caption, dropped
+  E({attrs: {'aria-label': 'Ich akzeptiere', 'aria-describedby': 'legal'}}),  // the terms are only its description
 ];
 process.stdout.write(JSON.stringify((DESCRIBE).call(els)));
 """
@@ -605,8 +606,12 @@ def test_a_label_less_box_reads_its_rows_text_and_a_hidden_box_reads_through_its
         ("checkbox", "AGB akzeptieren", False, False),  # the same text from three sources: once
         ("checkbox", "I agree to the Terms and Conditions", False, False),
         ("checkbox", "I agree to the Terms and Conditions and to receive promotional emails", False, False),
-        ("checkbox", "", False, False)]
-    assert [r["dropped"] for r in rows] == [False] * 8 + [True, False, True]  # J-4251: the listing says no terms box
+        ("checkbox", "", False, False),
+        ("checkbox", "Ich akzeptiere I agree to the Terms and Conditions", False, False)]
+    assert [r["dropped"] for r in rows] == [False] * 8 + [True, False, True, False]  # J-4251: the listing says no terms box
+    # a description joins the caption (it may refuse a box) and is no part of the box's own label (it never makes one)
+    assert [rows[i]["label"] for i in (9, 11)] == ["I agree to the Terms and Conditions", "Ich akzeptiere"]
+    assert [boxes.terms_row(rows[i]) for i in (9, 11)] == [False, False]
     assert "SECRET-CODE" not in run.stdout
 
 
@@ -645,21 +650,57 @@ def test_buy_is_found_again_after_the_tick_when_a_handler_lists_a_control_before
     assert sup.pressed == [("arr", BOX), ("arr", BUY + 1)]
 
 
-def test_a_buy_that_two_controls_read_as_after_the_tick_is_not_pressed():
-    """Fail closed: after the tick two buttons with Buy's caption in other forms: which one is Buy is not known."""
+def test_a_buy_that_two_controls_read_as_after_the_tick_is_not_pressed_and_the_answer_says_the_box_is_ticked():
+    """Fail closed: the tick's handler moves Buy (its list index is taken by a link) and two buttons with Buy's caption
+    show up in other forms: which one is Buy is not known. The box did read back ticked: the answer says so."""
 
     class Twin(TickSup):
         def answer(self, method, params, session_id=None):
             out = super().answer(method, params, session_id)
             if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and len(self.rows) == 4:
-                self.rows = [*self.rows, {**self.rows[BUY], "i": BUY + 1, "form": 5}, {**self.rows[BUY], "i": BUY + 2,
-                                                                                         "form": 6}]
-                self.rows[BUY]["form"] = 7
+                self.rows = [*self.rows[:BUY], _row("Gutschein einlösen", role="link", i=BUY),
+                             {**self.rows[BUY], "i": BUY + 1, "form": 5}, {**self.rows[BUY], "i": BUY + 2, "form": 6}]
             return out
 
     sup, refs, _controls = _on_review((AGB, False, True), sup=Twin(), rows=None)
     out = surface.payment_click(sup, refs[BUY])
-    assert out["error_type"] == boxes.TERMS_NOT_TICKED and sup.pressed == [("arr", BOX)], out
+    assert out["error_type"] == surface.UNAVAILABLE and out["ticked_terms"] == [AGB], out
+    assert "ticked the shop's terms checkbox" in out["error"] and "Pay was not pressed" in out["error"], out
+    assert sup.pressed == [("arr", BOX)]
+
+
+@pytest.mark.parametrize("form", [None, BUY_FORM], ids=["no_form", "one_form"])
+def test_a_page_with_the_same_buy_caption_twice_presses_the_listed_one_after_the_tick(form):
+    """Main matched Buy by its exact spec: a top and a bottom Buy with one caption (in one form, or in none) are not
+    ambiguous while Buy has not moved; the one the owner's call named is pressed, once."""
+    rows = _in_forms(_review((AGB, False, True)) + [_row("JETZT KAUFEN", i=4)], **{f"i{BOX}": form, f"i{BUY}": form,
+                                                                                    "i4": form})
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def test_a_terms_box_in_a_form_is_ticked_when_buy_is_a_script_button_in_no_form():
+    """#241 kept every listed box when Buy sat in no form: a review whose AGB box is in a form and whose Buy button (a
+    script submits it) is in none ticks the box, then presses Buy; the box in another form that is required stays no
+    blocker of a Buy in no form."""
+    rows = _in_forms(_review((AGB, False, True)) + [_box(PRIVACY, 4, required=True)], **{f"i{BOX}": 0, "i4": 1})
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def test_a_box_that_only_its_description_names_as_the_shops_terms_is_not_ticked():
+    """"Ich akzeptiere" described by "die AGB": the label alone names no terms (#241 read the label only), so the box is
+    a required unticked box that blocks Buy, and nothing is ticked."""
+    rows = _review(None) + [{**_box("Ich akzeptiere die AGB", 4, required=True), "label": "Ich akzeptiere"}]
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"] == [
+        {"ref": refs[4], "text": "Ich akzeptiere die AGB"}], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
 def test_a_tick_cut_short_by_the_callers_timeout_says_the_box_may_be_ticked_and_pay_was_not_pressed(monkeypatch):
