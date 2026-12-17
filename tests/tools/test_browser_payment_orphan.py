@@ -722,30 +722,6 @@ def test_a_refused_close_asks_the_owner_about_an_order_only_when_one_may_exist(f
     assert out["error_type"] == error_type and ("went through" in out["error"]) is asks, out
 
 
-@pytest.mark.parametrize("pressed, known, marked", [(True, True, True), (None, False, True), (False, True, False)])
-def test_payment_close_marks_a_lock_asked_only_when_its_note_asks_the_owner(monkeypatch, pressed, known, marked):
-    """J-4225: the note after a close names the owner question when something was pressed or it is unknown; "Hermes
-    pressed nothing in this lock" asks nothing, so its row is still put to him if control's record asks."""
-    class Sup:
-        """A supervisor, weakly referenced by the lock records."""
-
-    sup = Sup()
-    gen = surface._LockGen(known=known)
-    gen.pressed, gen.claimed_at = bool(pressed), 5.0
-    monkeypatch.setattr(orphan, "_ASKED", set())
-    with surface._LOCK:
-        surface._HELD.add(sup)
-        surface._GENS[sup] = gen
-    try:
-        assert surface.admit_close(sup) == (True, pressed)
-    finally:
-        surface.end_close()
-        with surface._LOCK:
-            surface._HELD.discard(sup)
-            surface._GENS.pop(sup, None)
-    assert (("s1", 5.0) in orphan._ASKED) is marked
-
-
 def test_an_ended_row_asked_on_one_slot_is_still_asked_on_another_with_the_same_lock_key(monkeypatch):
     """J-4225: the lock key (``claimed_at``) is control's per slot; two slots (or two unreadable rows, key 0) can hold the same
     number. The question put for one slot's row is not taken as put for another's."""

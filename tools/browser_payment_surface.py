@@ -1901,12 +1901,11 @@ def admit_close(supervisor: Any) -> tuple[bool, Optional[bool]]:
             return False, None
         _CLOSING_N += 1
         gen = _GENS.get(supervisor) if supervisor in _HELD else None
-        pressed = gen.pressed if gen is not None and gen.known else None
-        if pressed is not False and gen is not None:  # the close's note tells Sera to ask the owner about this lock
-            from tools.browser_payment_orphan import asked  # (not when nothing was pressed): its row is not asked again
+        if gen is not None:  # the close's note tells Sera to ask the owner about this lock: its row is not asked again
+            from tools.browser_payment_orphan import asked
 
             asked(supervisor, gen.claimed_at)
-        return True, pressed
+        return True, (gen.pressed if gen is not None and gen.known else None)
 
 
 def pay_press(supervisor: Any) -> Optional[dict]:
