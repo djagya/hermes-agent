@@ -243,9 +243,9 @@ def _number(char: str) -> bool:
 
 def _number_side(chars: str, end: bool) -> bool:
     """`chars`, the two characters at the end (`end`) or start of a piece of text, belong to a number: a number
-    character (`_number`), or a decimal mark beside a digit (`1.` at an end, `.5` at a start)."""
+    character (`_number`), or a decimal or grouping mark beside a digit (`1.` at an end, `.5` or `'500` at a start)."""
     mark, beside = (chars[-1:], chars[-2:-1]) if end else (chars[:1], chars[1:2])
-    return bool(mark) and (_number(mark) or mark in ".," and beside.isdigit())
+    return bool(mark) and (_number(mark) or mark in ".,'\u2019" and beside.isdigit())
 
 
 # white space the email may show as more than a gap: not a space, a tab (HTML shows it as a space) or a space separator
@@ -482,18 +482,19 @@ def _read(part) -> str:
 
 def _flowed(text: str, delsp: bool) -> str:
     """Text as a mail app shows format=flowed (RFC 3676): a line ending in a space, the signature mark `-- ` aside, runs
-    on into the next line of the same quote depth (the space dropped with delsp=yes); where it joins two numbers, also
-    across a space or a decimal mark, an edge is left, since an app without flowed support shows them apart (`_settle`).
+    on into the next line of the same quote depth (the space dropped with delsp=yes). A join whose nearest printed
+    characters on both sides belong to numbers (`_number_side`, white space of any kind aside) leaves an edge, since an
+    app without flowed support shows the two lines apart (`_settle`).
     A signature mark `-- ` always starts its own line; one space at a line start is stuffing. The pieces of a line are
     joined once."""
     lines: list[list[str]] = []
     running = None  # the quote depth of the line above when it runs on
-    last = ""  # the last two characters of the line being built, its trailing spaces aside
+    last = ""  # the last two printed characters of the line being built
     for raw in text.split("\n"):
         line = raw.lstrip(">")
         depth, line = len(raw) - len(line), line.removeprefix(" ")
         if running == depth and line != "-- ":
-            if _number_side(last, True) and _number_side(line, False):
+            if _number_side(last, True) and _number_side(line.lstrip()[:2], False):
                 lines[-1].append(_HtmlText.EDGE)
             lines[-1].append(line)
         else:
@@ -502,7 +503,7 @@ def _flowed(text: str, delsp: bool) -> str:
         flows = line.endswith(" ") and line != "-- "
         if flows and delsp:
             lines[-1][-1] = lines[-1][-1][:-1]
-        last = (last + lines[-1][-1].rstrip(" "))[-2:]
+        last = (last + lines[-1][-1].strip())[-2:]
         running = depth if flows else None
     return "\n".join("".join(pieces) for pieces in lines)
 
