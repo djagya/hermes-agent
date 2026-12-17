@@ -273,6 +273,18 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     ("Ich akzeptiere die AGB des Zahlungsdienstes.", False),
     # a number in the caption
     ("Ich akzeptiere die AGB 2", False),
+    # common acceptance wordings (r5 middle review): an unmarked box that does not match is left unticked
+    ("Ich habe die AGB gelesen und akzeptiert.", True),
+    ("Ich habe die AGB gelesen und bin mit ihnen einverstanden.", True),
+    ("Ich erkläre mich mit den AGB einverstanden.", True),
+    ("Ich bestätige, dass ich die AGB gelesen habe.", True),
+    ("I have read and accepted the general terms and conditions", True),
+    ("I agree with the terms and conditions", True),
+    # "service" and "sale" count only inside "terms of service" / "conditions of sale"
+    ("I accept the Terms and Conditions of the service", False),
+    ("I agree to the Terms and Conditions and to the service", False),
+    ("I agree to the Terms of Service and to the sale", False),
+    ("Ich bestätige, dass Sie mich zu den AGB kontaktieren dürfen.", False),
 ])
 def test_which_captions_are_the_shops_terms_box(caption, terms):
     assert boxes.terms_box(caption) is terms

@@ -25,14 +25,16 @@ _TERMS_NOT_TICKED_TEXT = (
 
 # D-2371 a: the shop's terms box is a box whose whole caption is the shop's terms and nothing else. Every word of it
 # is one of these (the shop's legal documents, reading or accepting them, the words that join them; no number), and
-# it names the shop's terms (_TERMS). Any other word (a consent, a contact, an upsell, a subscription, a waiver, a
+# it names the shop's terms (_TERMS; "terms of service" and "conditions of sale" count only as that whole phrase, so
+# "the Terms and Conditions of the service" is an add-on's terms). Any other word (a consent, a contact, an upsell, a subscription, a waiver, a
 # payment provider) or a number: no terms box, Hermes ticks nothing and Sera asks the owner.
 _TERMS_WORDS = frozenset("""
     agb agbs allgemeine allgemeinen geschäftsbedingungen widerrufsbelehrung datenschutzerklärung
     datenschutzbestimmungen datenschutzhinweise hinweise gewährleistungsrechte gewährleistungsrechten
-    terms conditions sale service privacy policy
-    gelesen akzeptiere akzeptieren stimme einverstanden kenntnis genommen read agree accept acknowledge
-    ich habe die den der und sie diese mit bin zu zur i have to the and of
+    terms conditions privacy policy general
+    gelesen akzeptiere akzeptieren akzeptiert stimme einverstanden erkläre bestätige kenntnis genommen
+    read agree accept accepted acknowledge
+    ich habe die den der und sie diese ihnen mich damit hiermit dass mit bin zu zur i have to the and of with
 """.split())
 _TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*conditions\b"
                     r"|\bterms\s+of\s+(?:sale|service)\b|\bconditions\s+of\s+sale\b", re.IGNORECASE)
@@ -70,7 +72,7 @@ async def aim_point(sup: Any, sid: str, element: str) -> tuple:
 
 def terms_box(caption: str) -> bool:
     """Whether a checkbox's caption names the shop's terms and every word (or number) of it is in ``_TERMS_WORDS``."""
-    words = re.findall(r"[^\W_]+", caption.lower())
+    words = re.findall(r"[^\W_]+", _TERMS.sub(" ", caption).lower())
     return bool(_TERMS.search(caption)) and all(w in _TERMS_WORDS for w in words)
 
 
