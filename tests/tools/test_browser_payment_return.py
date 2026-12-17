@@ -193,7 +193,7 @@ class Control:
 
     def _facts(self, facts):
         return {"own": self.own, **{k: facts[k] for k in ("presses", "known", "ordered", "settled", "human_had")},
-                "asks": self.asks(facts), "closes": 0}
+                "asks": self.asks(facts), "closes": facts.get("closes", 0)}
 
     def owner(self):
         locked = bool(self.lock)
@@ -223,6 +223,8 @@ class Control:
         that are still open closed; its watcher sees them destroyed and releases the lock (later when ``slow``)."""
         targets = sorted(self.lock - self.gone)
         self.gone |= set(targets)
+        if targets:  # control's close row of the lock
+            self.facts["closes"] = self.facts.get("closes", 0) + 1
         if not self.slow:
             self.release("auto:tab-destroyed")
         return targets
@@ -371,6 +373,7 @@ def env(monkeypatch):
     monkeypatch.setattr(bvp, "_document_fills", lambda i, s: [{"index": 0, "token": "cc-number", "document": 0}])
     monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda *a, **k: None)
+    monkeypatch.setattr(record, "_ASKED", set())  # the locks this process already put to the owner: memory per test
     yield env
     for task in env.tasks:
         bs.SUPERVISOR_REGISTRY.stop(task)
