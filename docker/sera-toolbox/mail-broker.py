@@ -244,7 +244,7 @@ class _HtmlText(HTMLParser):
         if tag == "a" and self.links:
             self._close_link()
             href = dict(attrs).get("href")
-            self._link = None if href is None else (_one_line(href).strip(), len(self.parts))
+            self._link = None if href is None else (re.sub(r"\s+", " ", _one_line(href)).strip(), len(self.parts))
 
     def handle_endtag(self, tag):
         self._hidden -= tag in self.HIDDEN and self._hidden > 0
@@ -274,23 +274,39 @@ class _HtmlText(HTMLParser):
         return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
+_URL = r"(?i)(?:https?://|mailto:|www\.)\S+"
+
+
+def _joined(texts: list[tuple[str, str, bool]]) -> str:
+    return " ".join(text for _, text, _ in texts)
+
+
 def _words(texts: list[tuple[str, str, bool]]) -> str:
-    """The letters and digits of texts, URLs left out: what two versions of one email must share to read the same."""
-    text = re.sub(r"(?i)(https?://|mailto:|www\.)\S+", "", " ".join(text for _, text, _ in texts))
-    return "".join(char for char in text if char.isalnum())
+    """The letters and digits of texts (a `.` or `,` between two digits too), URLs left out: what two versions of one
+    email must share to read the same."""
+    text = re.sub(_URL, "", _joined(texts))
+    return "".join(c for i, c in enumerate(text)
+                   if c.isalnum() or c in ".," and 0 < i < len(text) - 1 and text[i - 1].isdigit() and text[i + 1].isdigit())
+
+
+def _urls(texts: list[tuple[str, str, bool]]) -> set[str]:
+    """The URLs written in texts, link targets included (a link shows as `text (href)`)."""
+    return {url.rstrip(".,;:!?)]>'\"") for url in re.findall(_URL, _joined(texts))}
 
 
 def _texts(part, links: bool = True) -> list[tuple[str, str, bool]]:
     """(type, text, differs) of every body text part in order; of a multipart/alternative only its last variant with
     text, as mail apps show it (RFC 2046 5.1.4), `differs` when another variant's words (`_words`, link targets left
-    out) are not the same. Each part decoded by its charset, bad bytes replaced."""
+    out) are not the same or it has a URL (`_urls`) the shown one lacks. Each part decoded by its charset, bad bytes
+    replaced."""
     kind = part.get_content_type()
     if kind == "multipart/alternative":
-        variants = [(found, _words(_texts(sub, False))) for sub in part.iter_parts() if (found := _texts(sub, links))]
+        variants = [(found, _words(_texts(sub, False)), _urls(found))
+                    for sub in part.iter_parts() if (found := _texts(sub, links))]
         if not variants:
             return []
-        shown, words = variants[-1]
-        differs = any(other != words for _, other in variants)
+        shown, words, urls = variants[-1]
+        differs = any(other != words or not other_urls <= urls for _, other, other_urls in variants)
         return [(k, text, was or differs) for k, text, was in shown]
     if kind.startswith("multipart/"):
         return [found for sub in part.iter_parts() for found in _texts(sub, links)]
