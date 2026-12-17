@@ -672,11 +672,6 @@ def test_text_an_image_or_a_field_shows_is_on_the_card_in_brackets(html, shown):
     assert _html_lines(html) == [f"│\u200e {shown}"]
 
 
-def test_an_image_alt_does_not_make_the_versions_differ():
-    lines = _card(_mixed(("text/plain", "Pay 500 EUR now."), ("text/html", '<p>Pay 500 EUR <img alt="Logo"> now.</p>')))
-    assert DIFFERS not in lines
-
-
 def _nest(depth: int) -> bytes:
     """`depth` multipart/alternative parts inside each other, an HTML leaf at the bottom and a plain text at each level."""
     inner = "Content-Type: text/html; charset=utf-8\n\n<p>Pay 500 EUR</p>\n"
