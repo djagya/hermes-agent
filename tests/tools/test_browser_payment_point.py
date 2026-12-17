@@ -1,0 +1,117 @@
+"""The pre-press hit check reads the point a press hits (a PayPal checkout): ``DOM.getNodeForLocation`` takes
+document coordinates, a press takes viewport coordinates, so the page's scroll is added at every check."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from tests.tools.test_browser_payment_surface import FakeSup, _claimed, _presses
+from tools import browser_payment_point as point
+from tools import browser_payment_surface as surface
+
+NO_NODE = RuntimeError("CDP error on id=9: {'code': -32000, 'message': 'No node found at given location'}")
+
+
+def _hits(sup, session):
+    return [c[1] for c in sup.sent("DOM.getNodeForLocation") if c[2] == session]
+
+
+def _sup(scrolls=(0,), miss=None):
+    """A supervisor whose page scrolls as ``scrolls`` (one answer per layout read) and whose node lookup raises ``miss``."""
+    sup = FakeSup()
+    sup.scrolls = list(scrolls)
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "DOM.getNodeForLocation" and miss is not None:
+            raise miss
+        return base(method, params, session)
+
+    sup.on = on
+    return sup
+
+
+def _node_at(sup, x=120, y=220):
+    return asyncio.run_coroutine_threadsafe(point.node_at(sup, "S-page", x, y), sup._loop).result(5)
+
+
+@pytest.mark.parametrize("scroll, asked_y", [(0, 220), (1000, 1220), (211.4, 431)])
+def test_the_hit_check_asks_at_the_scrolled_document_point(scroll, asked_y):
+    sup = _sup([scroll])
+    assert _node_at(sup) == 77
+    assert [(p["x"], p["y"]) for p in _hits(sup, "S-page")] == [(120, asked_y)]
+
+
+@pytest.mark.parametrize("miss, outcome", [
+    (NO_NODE, "the control is not in view"),
+    (RuntimeError("CDP error on id=9: {'code': -32000, 'message': 'Session with given id not found'}"), "RuntimeError"),
+])
+def test_the_hit_check_refuses_a_point_with_no_node_and_raises_any_other_error(miss, outcome):
+    with pytest.raises(RuntimeError) as seen:
+        _node_at(_sup([0], miss))
+    assert (str(seen.value) if isinstance(seen.value, surface.SurfaceRefused) else type(seen.value).__name__) == outcome
+
+
+def test_the_hit_check_refuses_when_the_scroll_moved_while_it_ran():
+    with pytest.raises(surface.SurfaceRefused, match="the control changed"):
+        _node_at(_sup([0, 40]))
+
+
+def _raising(base):
+    def on(method, params, session):
+        if method == "DOM.getNodeForLocation":
+            raise NO_NODE
+        return base(method, params, session)
+
+    return on
+
+
+def _click(sup):
+    ref = surface.payment_controls(sup)["controls"][0]["ref"]
+    return surface.payment_click(sup, ref)
+
+
+def test_the_hit_check_of_a_control_in_a_provider_frame_adds_the_page_scroll():
+    """The owner check on the page session (``_target_point``): a Pay in an OOPIF owner below the fold."""
+    sup = _claimed()
+    sup.scrolls = [1000]
+    assert "error_type" not in _click(sup) and len(_presses(sup)) == 1
+    assert {p["y"] for p in _hits(sup, "S-page")} == {1220}
+
+
+def test_the_hit_check_of_a_control_in_a_child_frame_adds_its_own_scroll():
+    """The frame check (``aim_point``): a nested document's control, tested on the frame's own session."""
+    sup = _claimed()
+    sup.scrolls = [1000]
+    base = sup.on
+
+    def on(method, params, session):
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == point._AIM:
+            return {"result": {"value": {**base(method, params, session)["result"]["value"], "nested": True}}}
+        if method == "DOM.describeNode":
+            return {"node": {"backendNodeId": 5}}
+        if method == "DOM.getNodeForLocation" and session == "S-card":
+            return {"backendNodeId": 5}
+        return base(method, params, session)
+
+    sup.on = on
+    assert "error_type" not in _click(sup) and len(_presses(sup)) == 1
+    assert {p["y"] for p in _hits(sup, "S-card")} == {1020}
+
+
+def test_a_press_whose_point_has_no_node_is_refused_and_nothing_is_pressed():
+    sup = _claimed()
+    sup.on = _raising(sup.on)
+    out = _click(sup)
+    assert out["error_type"] == "payment_surface_unavailable" and "not in view" in out["error"], out
+    assert not _presses(sup) and not sup.sent("Input.dispatchMouseEvent")
+
+
+def test_a_press_whose_page_scrolled_during_the_hit_check_is_refused_and_nothing_is_pressed():
+    sup = _claimed()
+    sup.scrolls = [0, 30]
+    out = _click(sup)
+    assert out["error_type"] == "payment_surface_unavailable" and "the control changed" in out["error"], out
+    assert not _presses(sup)

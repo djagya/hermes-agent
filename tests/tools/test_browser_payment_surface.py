@@ -85,6 +85,7 @@ class FakeSup:
         self.task_id, self.home = None, hermes_home_key()  # no task; the home of the tool call that made it
         self.calls, self.status = [], {"locked": False, "native": False, "tabs": [], "unverified": False}
         self.hit, self.at_point = True, 77
+        self.scrolls = [0]  # the page's scrollY, one answer per Page.getLayoutMetrics (the last one repeats)
         self.on = on or self.default
         self.delays = {}  # method -> seconds before its reply (a slow Chrome)
         self.tree = TREE  # what Page.getFrameTree answers (the document check before a listing and a press)
@@ -136,6 +137,8 @@ class FakeSup:
                               "border": [0, 0, 800, 0, 800, 600, 0, 600]}}
         if method == "DOM.getNodeForLocation":
             return {"backendNodeId": self.at_point}
+        if method == "Page.getLayoutMetrics":
+            return {"cssVisualViewport": {"pageX": 0, "pageY": self.scrolls.pop(0) if len(self.scrolls) > 1 else self.scrolls[0]}}
         if method == "Page.getFrameTree":
             return frame_tree(self.tree)
         return {}

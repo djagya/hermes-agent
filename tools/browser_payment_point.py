@@ -28,11 +28,33 @@ class Covered(SurfaceRefused):
     """The point a click on the control would land on is not the control's (another element covers it)."""
 
 
+async def node_at(sup: Any, sid: str, x: float, y: float, **params: Any) -> Optional[int]:
+    """The backend node a click at ``(x, y)`` of ``sid``'s viewport hits. ``DOM.getNodeForLocation`` reads document
+    coordinates (Chromium subtracts the scroll), so the viewport's scroll is added; the scroll is read again after the
+    check and any movement means the point it tested is not the one a press hits. ``SurfaceRefused``: nothing is at
+    the point (outside the document, the control is not in view) or the scroll moved. Nothing is pressed here."""
+
+    async def scroll() -> tuple:
+        view = (await sup._cdp("Page.getLayoutMetrics", session_id=sid))["result"]["cssVisualViewport"]
+        return view["pageX"], view["pageY"]
+
+    page_x, page_y = await scroll()
+    try:
+        hit = (await sup._cdp("DOM.getNodeForLocation", {"x": round(x + page_x), "y": round(y + page_y), **params},
+                              session_id=sid))["result"].get("backendNodeId")
+    except RuntimeError as exc:
+        if "No node found" in str(exc):
+            raise SurfaceRefused("the control is not in view") from None
+        raise
+    if await scroll() != (page_x, page_y):
+        raise SurfaceRefused("the control changed")
+    return hit
+
+
 async def _clear(sup: Any, sid: str, element: str, x: float, y: float) -> bool:
     """Whether the node a click at ``(x, y)`` of ``sid``'s frame hits is the element or one inside it (a same-process
     child frame's content can sit under an element of its parent page)."""
-    hit = (await sup._cdp("DOM.getNodeForLocation", {"x": round(x), "y": round(y), "ignorePointerEventsNone": True},
-                          session_id=sid))["result"].get("backendNodeId")
+    hit = await node_at(sup, sid, x, y, ignorePointerEventsNone=True)
     node = (await sup._cdp("DOM.describeNode", {"objectId": element, "depth": -1, "pierce": True},
                            session_id=sid))["result"]["node"]
     stack = [node]
