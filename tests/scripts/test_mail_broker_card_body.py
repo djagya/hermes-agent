@@ -114,6 +114,8 @@ def _alternative(plain: str, html: str) -> list[str]:
     pytest.param("Refund EUR-500", "<p>Refund EUR 500</p>", True, id="sign-after-a-code-dropped"),
     pytest.param("Refund EUR-500", "<p>Refund EUR500</p>", True, id="sign-after-a-code-dropped-and-joined"),
     pytest.param("Total 2+500 EUR", "<p>Total 2 500 EUR</p>", True, id="plus-after-a-digit-dropped"),
+    pytest.param("Booking for flight LH 1234\n- 2 adults\n- 1 child", "<p>Booking for flight LH 1234</p><ul><li>2 adults</li><li>1 child</li></ul>",
+                 False, id="bullet-after-a-line-ending-in-a-digit"),
     pytest.param("Balance: \u00a3500 today.", "<p>Balance: \u20ac500 today.</p>", True, id="pound-vs-euro"),
     pytest.param("Fee: 5% today.", "<p>Fee: 5 today.</p>", True, id="percent-dropped"),
     pytest.param("Meet at 10:30 today.", "<p>Meet at 1:030 today.</p>", True, id="colon-moved"),
@@ -773,6 +775,11 @@ def test_a_long_run_of_white_space_is_read_in_linear_time(kind, html):
 def test_a_long_flowed_paragraph_is_joined_in_linear_time():
     text = "ab \n" * 400_000 + "c"
     assert _cpu(lambda: broker._flowed(text, False)) < 2.0 and broker._flowed("a \nb", False) == "a b"
+
+
+def test_lines_delsp_empties_are_joined_in_linear_time():
+    text = "1 \n" + "  \n" * 80_000 + "2"
+    assert _cpu(lambda: broker._flowed(text, True)) < 2.0 and broker._flowed("1 \n  \n2", True) == "1\x002"
 
 
 @pytest.mark.parametrize("html,shown", [

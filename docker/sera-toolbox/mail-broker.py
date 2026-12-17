@@ -432,7 +432,7 @@ def _words(leaves: list[_Leaf]) -> list[str]:
     between digits (`10 - 17`, `10…17`) is written `10-17`, a range any spelling shows alike and `10 17` is not. URLs and
     quote marks (`> ` at a line start) are left out, dashes are alike."""
     text = re.sub(r"<?" + _URL, " ", "\n".join(leaf.flat for leaf in leaves)).translate(_DASHES)
-    text = re.sub(r"(?<=\d)\s*[-…]\s*(?=\d)", "-", text)
+    text = re.sub(r"(?<=\d)[^\S\n]*[-…][^\S\n]*(?=\d)", "-", text)  # a line break between is a bullet
     text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", text)
     words = []
     for found in _ATOM.finditer(text):
@@ -479,19 +479,21 @@ def _flowed(text: str, delsp: bool) -> str:
     stuffing. The pieces of a line are joined once."""
     lines: list[list[str]] = []
     running = None  # the quote depth of the line above when it runs on
+    last = ""  # the last character of the line being built
     for raw in text.split("\n"):
         line = raw.lstrip(">")
         depth, line = len(raw) - len(line), line.removeprefix(" ")
         if running == depth:
-            before = next((piece[-1] for piece in reversed(lines[-1]) if piece), "")
-            if delsp and before and line and _number(before) and _number(line[0]):
+            if delsp and last and line and _number(last) and _number(line[0]):
                 lines[-1].append(_HtmlText.EDGE)
             lines[-1].append(line)
         else:
             lines.append([">" * depth + " " * (depth > 0 and bool(line)) + line])
+            last = ""
         flows = line.endswith(" ") and line != "-- "
         if flows and delsp:
             lines[-1][-1] = lines[-1][-1][:-1]
+        last = lines[-1][-1][-1:] or last
         running = depth if flows else None
     return "\n".join("".join(pieces) for pieces in lines)
 
