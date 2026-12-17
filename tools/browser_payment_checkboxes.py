@@ -48,12 +48,16 @@ _TERMS_WORDS = frozenset("""
     ich habe die den der und sie diese ihnen mich damit hiermit dass mit bin zu zur i have to the and of with
     website shop shops store our unsere unseren unserer ihres deren geltung sowie diesen widerrufsbestimmungen
     kundeninformationen
-    you your must continue purchase order understood acceptance cancellation rights apply checkbox
+    you your must continue purchase order understood acceptance rights apply checkbox
     du deiner dich musst zustimmen um dem einkauf fortzufahren bestellung erklärst uneingeschränkt bestätigung annahme
     bitte nehmen unser des es gelten
-    will adhere them unconditionally been informed about my right withdrawal wurde über mein widerrufsrecht
+    will adhere them unconditionally been informed about my right wurde über mein widerrufsrecht
     widerrufsrechts informiert
 """.split())
+# "cancellation" and "withdrawal" count only as the name of the shop's policy or the shopper's right, never on their
+# own ("the cancellation of my right of withdrawal", "the withdrawal of my rights" are waivers).
+_POLICY = re.compile(r"\b(?:cancellation|withdrawal)\s+(?:policy|rights?)\b|\brights?\s+of\s+withdrawal\b",
+                     re.IGNORECASE)
 _TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*conditions\b"
                     r"|\bterms\s+of\s+(?:sale|service)\b|\bconditions\s+of\s+sale\b", re.IGNORECASE)
 
@@ -61,7 +65,7 @@ _TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*cond
 def terms_box(caption: str) -> bool:
     """Whether a checkbox's caption names the shop's terms and every word (or number) of it is in ``_TERMS_WORDS``."""
     caption = caption.replace("\u00ad", "")  # a soft hyphen a template sets inside a word (plentyShop) is no word break
-    words = re.findall(r"[^\W_]+", _TERMS.sub(" ", caption).lower())
+    words = re.findall(r"[^\W_]+", _POLICY.sub(" ", _TERMS.sub(" ", caption)).lower())
     return bool(_TERMS.search(caption)) and all(w in _TERMS_WORDS for w in words)
 
 

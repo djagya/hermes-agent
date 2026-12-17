@@ -400,6 +400,14 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     ("I have read and agree to our terms and conditions", True),
     ("I agree to the website terms and conditions and to receive our newsletter", False),
     ("Ich akzeptiere die AGB und möchte unseren Newsletter", False),
+    # "cancellation" and "withdrawal" only as the policy's or the right's name (final3, Codex): as nouns of their own
+    # they are waivers
+    ("I agree to the Terms and Conditions and the cancellation of my right of withdrawal", False),
+    ("I agree to the Terms and Conditions and the withdrawal of my rights", False),
+    ("I accept the Terms and Conditions; my withdrawal period ends with the download", False),
+    ("I agree to the Terms and Conditions and the Cancellation Policy", True),
+    ("I accept the Terms and Conditions and the withdrawal policy", True),
+    ("I agree to the Terms and Conditions and have read my rights of withdrawal", True),
 ])
 def test_which_captions_are_the_shops_terms_box(caption, terms):
     assert boxes.terms_box(caption) is terms
@@ -498,7 +506,6 @@ NEW_WORD_CONSENT = {
     "order": "I accept the Terms and Conditions and order the insurance",
     "understood": "I have understood the Terms and Conditions and consent to promotional emails",
     "acceptance": "Acceptance of the Terms and Conditions and of data sharing with partners",
-    "cancellation": "I accept the Terms and Conditions and waive the cancellation period",
     "rights": "I accept the Terms and Conditions and give up my rights",
     "apply": "I accept the Terms and Conditions and Plus membership terms apply",
     "checkbox": "Checkbox to accept the Terms and Conditions and the newsletter",
@@ -531,7 +538,6 @@ NEW_WORD_CONSENT = {
     "about": "I accept the Terms and Conditions and want news about offers",
     "my": "I accept the Terms and Conditions and share my email with partners",
     "right": "I accept the Terms and Conditions and waive my right of withdrawal",
-    "withdrawal": "I accept the Terms and Conditions; my withdrawal period ends with the download",
     "wurde": "Ich akzeptiere die AGB und wurde für den Newsletter angemeldet",
     "über": "Ich akzeptiere die AGB und möchte über Angebote berichtet bekommen",
     "mein": "Ich akzeptiere die AGB und mein Widerrufsrecht erlischt mit dem Download",
