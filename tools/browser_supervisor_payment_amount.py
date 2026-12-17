@@ -21,7 +21,10 @@ from typing import Any
 # its context and not bracketed. A total-labelled amount is the first token (with or without a unit) within 40
 # characters after a total keyword on the same line; one that is not clear, a digit between the keyword and it, or
 # (no token in reach) any digit in reach after the keyword (a total in a format not read, 'EUR 100', 'EUR 100.000')
-# makes the page `unclear`, never `matched`.
+# makes the page `unclear`, never `matched`. dlz (12-17): a label in its own element (a cashier's flex row: 'Gesamtpreis' and
+# 'EUR 22,66' in sibling boxes, which innerText puts on two lines) names the amount that is alone on the next line
+# with text (its unit beside it, nothing else; blank lines between allowed) when the keyword's own line holds no digit
+# and at most 40 characters after the keyword. Anything else on that next line labels nothing.
 # matched: some labelled amount, all of them clear and the stated total; ambiguous: the stated total appears, but
 # unlabelled, unclear or beside a different labelled total; not_found: otherwise. pin() returns the state, the
 # distinct clear labelled amounts (cents), the stated total's occurrences and `unclear`; valid() is the same
@@ -30,7 +33,7 @@ _AMOUNT_WITNESS = r"""((cents, currency) => {
   const doc = document, href = location.href;
   const CODES = new Set('__CODES__'.split(' '));
   const AMOUNT = /(?<![\d.,])(\d{1,3}(?:[.,   ]\d{3})+|\d{1,7})[.,](\d{2})(?![\d.,]?\d)/g;
-  const KEYWORD = /(?<![\p{L}\p{N}])(gesamtbetrag|amount due|order total|zu zahlen|endpreis|gesamt|summe|betrag|total)/giu;
+  const KEYWORD = /(?<![\p{L}\p{N}])(gesamtbetrag|amount due|order total|zu zahlen|endpreis|you pay|gesamt|summe|betrag|total)/giu;
   const UNIT_END = /(?<![\p{L}\p{N}])(?:[A-Z]{3}|\p{L}{0,3}\p{Sc})$/u;
   const UNIT_START = /^(?:[A-Z]{3}(?![\p{L}\p{N}])|\p{L}{0,3}\p{Sc})/u;
   const CODE = /(?<![\p{L}\p{N}])[A-Z]{3}(?![\p{L}\p{N}])/gu;
@@ -82,7 +85,8 @@ _AMOUNT_WITNESS = r"""((cents, currency) => {
       const marked = unjudged || codes || signed || MARK.test(lw) || MARK.test(rw);
       // A bare token (no unit) is never clear: first after a keyword, it makes the page unclear.
       amounts.push({start, value: Number(m[1].replace(/\D/g, '') + m[2]), stated: units.includes(currency) && !signed,
-                    clear: units.length > 0 && !marked && units.every(u => u === currency)});
+                    clear: units.length > 0 && !marked && units.every(u => u === currency), alone: !l && !r,
+                    line: start - left.length});
     }
     const labelled = new Set();
     let unclear = cut;  // dlz (Codex B r4 #3, r5 #1): a text cut at its size limit is never judged matched
@@ -94,6 +98,13 @@ _AMOUNT_WITNESS = r"""((cents, currency) => {
         else unclear = true;
       } else if (/\p{N}/u.test(text.slice(from, from + 40).split(/[\n\r]/)[0])) {
         unclear = true;  // a total in a format this check does not read
+      } else if (first && first.alone && first.line > from) {
+        // dlz (12-17): the label in its own element; the amount alone on the next line with text
+        const rest = text.slice(from).split(/[\n\r]/)[0];
+        if (rest.length <= 40 && !/\S/.test(text.slice(from + rest.length, first.line))) {
+          if (first.clear) labelled.add(first.value);
+          else unclear = true;
+        }
       }
     }
     const stated = amounts.filter(a => a.stated && a.value === cents).length;

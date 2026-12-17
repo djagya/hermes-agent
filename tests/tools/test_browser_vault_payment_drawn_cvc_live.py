@@ -280,3 +280,33 @@ def test_a_cashier_form_that_keeps_only_typed_input_still_fails_closed(payment_b
                                       "cc-number": "held"}, out
     assert out["fill_reinspect"] == {"count": 2, "repairs": 1, "refused": "budget"}, out
     assert out["submitted"] is False and sup.evaluate_runtime("!!window.submitted")["result"] is False
+
+
+@pytest.mark.parametrize("variant", ["total_beside", "total_beside_en"])
+def test_a_cashier_total_labelled_in_its_own_box_binds_the_approved_total(payment_browser, tmp_path, monkeypatch,
+                                                                         variant):
+    """dlz (12-17): the cashier shows its total as a row of two boxes (the label, then the amount; innerText puts them
+    on two lines) and the amount again on the Pay button. Before the fix the check found the amount twice and no
+    label (``ambiguous``, ``unlabelled``, one tap not covered); the label now names the amount alone on the next line:
+    matched, and the one Pay press is covered."""
+    out, asked, _sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, variant)
+    assert out["success"] and out["page_match"] == "matched", out
+    assert out["one_tap"]["covered"] is True and out["one_tap"]["why"] == ["matched"], out["one_tap"]
+    assert out["one_tap"]["labelled"] == 1 and out["one_tap"]["stated"] == 2, out["one_tap"]
+    assert len(asked) == 1 and asked[0]["payment"]["page_match"]["state"] == "matched", asked
+
+
+def test_a_cashier_with_a_second_differing_labelled_total_stays_ambiguous(payment_browser, tmp_path, monkeypatch):
+    out, _asked, _sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "total_other")
+    assert out["page_match"] == "ambiguous", out
+    assert out["one_tap"]["covered"] is False and out["one_tap"]["why"] == ["other_total"], out["one_tap"]
+
+
+def test_a_cashier_total_in_its_own_box_that_changed_after_the_approval_writes_nothing(payment_browser, tmp_path,
+                                                                                      monkeypatch):
+    def raise_total(sup, _origins):
+        sup.evaluate_runtime("document.querySelector('.total span:last-child').textContent = 'EUR 32,66'")
+
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "total_beside", on_consent=raise_total)
+    assert out["success"] is False and out["error_type"] == "payment_cart_changed" and not out.get("filled_fields"), out
+    assert len(asked) == 1 and not any(v for _id, v in _drawn_values(sup)), _drawn_values(sup)

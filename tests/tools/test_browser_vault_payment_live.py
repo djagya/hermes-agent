@@ -1192,10 +1192,12 @@ def test_paypal_shaped_fields_report_settled_retention_truthfully(payment_browse
         "late": {"cc-number": "empty"},
     }
     if auto:
-        # Lost once: repaired by the one extra pass. Dropped on every write: still not retained after it.
+        # Lost once: repaired by the one extra pass. Dropped on every write: still not retained after it. 12-17: a
+        # loss with the number held after the first write is the page's reaction to the number, not the repair.
         for variant in ("brand", "replace", "hidden", "frameswap"):
             out = outcomes[variant][0]
-            assert out["success"] and out["fill_reinspect"] == {"count": 1, "repairs": 1}, (variant, out)
+            assert out["success"] and out["fill_reinspect"] == {"count": 1, "repairs": int(variant != "brand")}, \
+                (variant, out)
             del expected[variant]
         expected["sync"] = {"cc-number": "empty"}
         # r1 F8: the fresh frame is at another path of the origin than any approved document: never adopted
@@ -1203,7 +1205,8 @@ def test_paypal_shaped_fields_report_settled_retention_truthfully(payment_browse
         assert outcomes["pathswap"][0]["fill_reinspect"]["count"] == 0
         del expected["pathswap"]
         for variant in expected:
-            assert outcomes[variant][0]["fill_reinspect"] == {"count": 1, "repairs": 1, "refused": "budget"}, variant
+            assert outcomes[variant][0]["fill_reinspect"] == {"count": 1 + (variant == "blur"), "repairs": 1,
+                                                              "refused": "budget"}, variant
         expected["pathswap"] = {"cc-number": "replaced"}
     for variant, dropped in expected.items():
         out = outcomes[variant][0]
@@ -1813,14 +1816,14 @@ def test_fill_auto_a_field_that_lost_its_value_is_written_once_more(payment_brow
             "success", "error_type", "filled_fields", "fill_reinspect", "field_retention")}, sort_keys=True))
         if auto and variant != "retain_never":
             assert out["success"] and out["filled_fields"] == 3 and states == _HELD, (variant, out, states)
-            assert out["fill_reinspect"] == {"count": 1, "repairs": 1}, (variant, out)
+            assert out["fill_reinspect"] == {"count": 1, "repairs": 0}, (variant, out)  # 12-17: the number's reaction
             assert writes["num"] == 1 and writes["exp"] == 1 and writes["c3"] >= 1, (variant, writes)
-            assert "1 re-inspection(s), 1 for lost values" in caplog.text
+            assert "1 re-inspection(s), 0 for lost values" in caplog.text
             continue
         assert out["error_type"] == "payment_fields_not_retained" and out["partially_filled"] is True, (variant, out)
         assert out["field_retention"]["cc-csc"] in ("empty", "replaced") and states["c3"] == "empty", (variant, out)
-        assert out.get("fill_reinspect") == ({"count": 1, "repairs": 1, "refused": "budget"} if auto else None), out
-        assert writes["num"] == 1 and writes["c3"] == (2 if auto else 1), (variant, writes)
+        assert out.get("fill_reinspect") == ({"count": 2, "repairs": 1, "refused": "budget"} if auto else None), out
+        assert writes["num"] == 1 and writes["c3"] == (3 if auto else 1), (variant, writes)
 
 
 def test_fill_auto_continues_on_a_re_mounted_field_and_keeps_its_stops(payment_browser, tmp_path, monkeypatch, caplog):

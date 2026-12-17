@@ -42,6 +42,13 @@ _REACTIONS = {
               "e.addEventListener('blur',()=>{e.value=m},true)}"),
 }
 
+# dlz (12-17): the cashier's total as a row of two boxes, label and amount (innerText: two lines); the Pay button shows
+# the amount a second time. ``total_other``: a second row labels a different total.
+_ROW = '<div class="total" style="display:flex;justify-content:space-between;width:526px"><span>{}</span><span>{}</span></div>'
+_TOTALS = {"total_beside": _ROW.format("Gesamtpreis", "EUR 22,66"),
+           "total_beside_en": _ROW.format("Amount due", "€22.66"),
+           "total_other": _ROW.format("Gesamtpreis", "EUR 22,66") + _ROW.format("Total", "EUR 24,66")}
+
 
 def _drawn_box(id_, type_, ac, text, w, cls="", css="", extra="", label_css="", after=""):
     label = f'<label class="ph" for="{id_}" style="{label_css}">{text}</label>' if text is not None else ""
@@ -91,7 +98,7 @@ def _drawn_page(path, origins):
         return None
     frame = (f'<iframe src="{origins["psp"]}/drawn-cvc-frame" style="width:260px;height:90px;border:0"></iframe>'
              if variant == "other_origin" else "")
-    return ('<meta charset="utf-8">' + _DRAWN_CSS + "<p>2 × Erwachsene, Reihe 6</p><p>Gesamtbetrag 22,66 €</p>"
+    return ('<meta charset="utf-8">' + _DRAWN_CSS + "<p>2 × Erwachsene, Reihe 6</p>" + _TOTALS.get(variant, "<p>Gesamtbetrag 22,66 €</p>")
             '<div style="width:526px">'
             + _drawn_box("cardNum", "tel", "cc-number", "Kartennummer", 526)
             + _drawn_box("card_holder", "text", "off", "Karteninhaber", 526,
