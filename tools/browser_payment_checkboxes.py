@@ -18,16 +18,24 @@ _REQUIRED_UNCHECKED_TEXT = (
     "it may be ticked is his decision.")
 TERMS_NOT_TICKED = "payment_terms_not_ticked"
 _TERMS_NOT_TICKED_TEXT = (
-    "Hermes could not tick the shop's terms checkbox (terms_not_ticked: its ref and caption), or it does not read as "
-    "ticked after the click, so Pay was not pressed. Do not tick it or press Pay yourself: tell the owner (Danil) "
-    "which box it is.")
+    "Hermes did not tick the shop's terms checkbox (terms_not_ticked: its ref and caption): more than one box reads as "
+    "the shop's terms, the box could not be clicked, its click failed after it was sent (it may be ticked or not), or "
+    "it does not read as ticked after the click. Pay was not pressed. Do not tick a box or press Pay yourself: tell "
+    "the owner (Danil) which box it is.")
 
-# D-2371 a: a box whose caption names the shop's terms (AGB, withdrawal, conditions of sale) and nothing else the owner
-# would agree to with it. Datenschutz needs no entry: it counts only beside terms wording, which matches by itself.
-_TERMS = re.compile(r"\b(?:AGBs?|(?:Allgemeinen? )?Geschäftsbedingungen|Widerruf\w*|terms|conditions of sale)\b",
-                    re.IGNORECASE)
-_NOT_TERMS = re.compile(r"newsletter|\bwerb|marketing|\boffers?\b|\bangebot|partner|\bdritt|third[- ]part|\bshar(?:e|ing)\b"
-                        r"|weitergabe|kundenkonto|\bkonto\b|\baccount\b", re.IGNORECASE)
+# D-2371 a: a box whose caption names the shop's terms (AGB, Geschäftsbedingungen, terms and conditions, terms of sale
+# or service, conditions of sale) and nothing else the owner would agree to with it. Widerruf never counts by itself
+# (a consent "kann jederzeit widerrufen werden"); a Widerrufsbelehrung beside the terms is no stop either. Datenschutz
+# needs no entry: it counts only beside terms wording, which matches by itself.
+_TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*conditions\b"
+                    r"|\bterms\s+of\s+(?:sale|service)\b|\bconditions\s+of\s+sale\b", re.IGNORECASE)
+# Consent, contact, reviews, offers, partners and data sharing, an account or programme, a waiver of the withdrawal
+# right, and the "revocable at any time" of a consent: never the shop's terms box.
+_NOT_TERMS = re.compile(
+    r"newsletter|\bwerb|marketing|\boffers?\b|angebot|partner|\bdritt|third[- ]part|\bshar(?:e|ing)\b|weitergabe"
+    r"|einwillig|übermitt|bewertung|e-?mail|\bsms\b|telefon|phone|\btext me\b|informier|neuheit|kundenkonto|\bkonto\b"
+    r"|\baccount\b|remember|save my|programm|loyalty|reward|verlier|erl[iö]sch|verzicht|waive|\blos(?:e|ing)\b"
+    r"|forfeit|jederzeit|widerrufbar", re.IGNORECASE)
 
 
 # The point a click on an element lands on, when the element's centre is not free: ``true`` (the centre is the element
@@ -94,42 +102,53 @@ def unticked_refusal(sup: Any, boxes: list) -> dict:
     return {**surface._refusal(REQUIRED_UNCHECKED, _REQUIRED_UNCHECKED_TEXT), "required_unchecked": _named(sup, boxes)}
 
 
-async def _listed(sup: Any) -> list:
-    """Every listed control of the payment tab now (its page objects released)."""
-    _page_sid, _tree, child_sessions, listed, _checkout = await surface._list_all(sup)
+async def _listed(sup: Any) -> tuple:
+    """The payment tab's top document URL now and every listed control (their page objects released)."""
+    _page_sid, tree, child_sessions, listed, _checkout = await surface._list_all(sup)
     await surface._release(sup, child_sessions, listed)
-    return [c for _f, _s, _a, cs, _l in listed for c in cs]
+    return tree[0][2], [c for _f, _s, _a, cs, _l in listed for c in cs]
+
+
+def _not_ticked(sup: Any, boxes: list, out: Optional[dict] = None) -> dict:
+    """``payment_terms_not_ticked`` naming ``boxes``, or the tick click's own refusal ``out``: Pay was not pressed."""
+    return {**surface._refusal(TERMS_NOT_TICKED, _TERMS_NOT_TICKED_TEXT), **(out or {}),
+            "terms_not_ticked": _named(sup, boxes)}
 
 
 async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: Any) -> dict:
     """payment_click's click of the listed control ``spec``. Before a Pay-like press ``surface._click`` would admit,
     Pay's own document is read: a box it marks required and that is not ticked refuses the press
     (``payment_required_unchecked``), except, on a press the owner's card covered (D-2371 a: an approved total, or a
-    fill-only card's approval with the owner's go; every card names the tick), a box whose caption names the shop's
-    terms. Each such box that is not ticked is ticked first, by one trusted click through the same click path (its
-    refusal is the answer, with ``terms_not_ticked``), and must read back ticked (else ``payment_terms_not_ticked``);
-    then Pay is pressed once. The answer lists the ticked boxes' captions (``ticked_terms``)."""
-    from tools.browser_payment_detect import spent_refusal
+    fill-only card's approval with the owner's go; every card names the tick) while the top document is on the
+    merchant's own site (never a bank's or provider's page), the one box whose caption names the shop's terms. That box,
+    when not ticked, is ticked first by one trusted click through the same click path and must read back ticked; then
+    Pay is pressed once and the answer names it (``ticked_terms``). ``payment_terms_not_ticked`` (Pay not pressed,
+    ``terms_not_ticked`` names the boxes): more than one such box, or the tick refused, failed or not read back."""
+    from tools.browser_payment_detect import _shop_page, spent_refusal
 
     if not _pay_press(spec[2], spec[3]) or surface.admission_refusal(gate) or spent_refusal(gate.gen):
         return await surface._click(sup, spec, progress, deadline, gate)  # it answers the refusal itself
-    doc = [c for c in await _listed(sup) if c["_spec"][0] == spec[0]]
-    # an approved total, or (the owner's go in chat) a fill-only card's approval: every card names the tick
+    top_url, listed = await _listed(sup)
+    doc = [c for c in listed if c["_spec"][0] == spec[0]]
+    # an approved total, or (the owner's go in chat) a fill-only card's approval (every card names the tick), on the
+    # merchant's own page
     approved = isinstance(gate.approved, tuple) or gate.approved is surface.FILL_ONLY
+    approved = approved and _shop_page(sup, gate, top_url)
     terms = [c for c in doc if approved and c["role"] == "checkbox" and c["checked"] is False and c["_terms"]]
     if any(c["_spec"] == spec for c in doc) and (blocking := [c for c in unticked(doc) if c not in terms]):
         return unticked_refusal(sup, blocking)
-    for box in terms:  # a refused tick: that refusal is the answer (nothing was pressed for it)
+    if len(terms) > 1:  # the card names one box: which one is the owner's call
+        return _not_ticked(sup, terms)
+    if terms:  # a refused tick answers its own refusal (nothing was pressed for it)
         try:
-            out = await surface._click(sup, box["_spec"], progress, deadline, gate)
-        except NoClearPoint:
-            out = surface._refusal(TERMS_NOT_TICKED, _TERMS_NOT_TICKED_TEXT)
+            out = await surface._click(sup, terms[0]["_spec"], progress, deadline, gate)
+            if out.get("success") and not any(c["_spec"] == terms[0]["_spec"] and c["checked"] is True
+                                              for c in (await _listed(sup))[1]):
+                out = {}  # not read back ticked
+        except Exception:  # health: allow BLE001 -- the tick failed (it may have landed); Pay is not pressed
+            out = {}
         if not out.get("success"):
-            return {**out, "terms_not_ticked": _named(sup, [box])}
-    now = {c["_spec"]: c for c in (await _listed(sup) if terms else [])}
-    if missed := [c for c in terms if (now.get(c["_spec"]) or {}).get("checked") is not True]:
-        return {**surface._refusal(TERMS_NOT_TICKED, _TERMS_NOT_TICKED_TEXT), "terms_not_ticked": _named(sup, missed),
-                "ticked_terms": [c["text"] for c in terms if c not in missed]}
+            return _not_ticked(sup, terms, out)
     out = await surface._click(sup, spec, progress, deadline, gate)
     return {**out, "ticked_terms": [c["text"] for c in terms]} if terms else out
 

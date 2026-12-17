@@ -101,8 +101,50 @@ def test_a_tick_that_does_not_stick_refuses_buy():
     sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
     out = surface.payment_click(sup, refs[BUY])
     assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
-    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}] and out["ticked_terms"] == []
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}] and "ticked_terms" not in out
     assert sup.pressed == [("arr", BOX)]  # the tick went out; Buy never did
+
+
+def test_a_tick_that_fails_after_its_click_went_out_says_so_and_buy_is_not_pressed():
+    """Not "a press may have landed": only the tick may have; Pay was not pressed."""
+    sup = TickSup()
+    base = sup.answer
+
+    def answer(method, params, session_id=None):
+        if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+            raise RuntimeError("CDP error: target closed")
+        return base(method, params, session_id)
+
+    sup.answer = answer
+    sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
+    assert "may be ticked or not" in out["error"] and out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}]
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1
+
+
+def test_two_unticked_terms_boxes_tick_none_and_buy_is_not_pressed():
+    """The card names the shop's terms box and no other: with two, which one is the owner's call."""
+    other = "I agree to the Terms and Conditions"
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, False, True)) + [_box(other, 4)])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "more than one box" in out["error"], out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": AGB}, {"ref": refs[4], "text": other}]
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+BANK = (("TOP", "L0", "https://bank.test/3ds/challenge", "https://bank.test", ""),)
+
+
+def test_on_a_page_off_the_merchants_site_no_box_is_ticked():
+    """A bank's 3-D Secure page (or any other site the tab moved to) showing a terms box: never ticked; a required one
+    refuses the press as any required box does."""
+    sup = TickSup()
+    sup.trees = [BANK]
+    sup, refs, _controls = _fill_only(sup=sup, box=(AGB, False, True))
+    out = surface.payment_click(sup, refs[BUY], owner_go=True)
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED and "ticked_terms" not in out, out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
 def test_a_tick_the_click_path_refuses_answers_that_refusal_and_buy_is_not_pressed():
@@ -170,8 +212,9 @@ def test_a_box_in_a_card_frame_is_never_ticked():
 @pytest.mark.parametrize("caption, terms", [
     ("Ich akzeptiere die AGB.", True), ("Die AGBs habe ich gelesen", True),
     ("Ich habe die Allgemeinen Geschäftsbedingungen gelesen", True), ("Geschäftsbedingungen akzeptieren", True),
-    ("Widerrufsbelehrung zur Kenntnis genommen", True), ("Ich stimme den AGB und der Datenschutzerklärung zu", True),
+    ("Ich stimme den AGB und der Datenschutzerklärung zu", True),
     ("I agree to the Terms and Conditions", True), ("I accept the conditions of sale", True),
+    ("Widerrufsbelehrung zur Kenntnis genommen", False),  # Widerruf alone never names the terms
     ("Datenschutzerklärung gelesen", False), ("Newsletter abonnieren", False), ("AGB und Newsletter", False),
     ("AGB akzeptieren und Werbung per E-Mail erhalten", False), ("AGB und Angebote per E-Mail", False),
     ("Terms and marketing e-mails", False), ("I accept the terms and want special offers", False),
@@ -181,6 +224,40 @@ def test_a_box_in_a_card_frame_is_never_ticked():
 ])
 def test_which_captions_name_the_shops_terms(caption, terms):
     assert boxes.terms_box(caption) is terms
+
+
+# Full review, 2026-12-17: consent boxes say their consent is "jederzeit widerrufbar"; a "Terms apply" names no terms.
+@pytest.mark.parametrize("caption", [
+    pytest.param("Ich willige ein, dass meine E-Mail-Adresse an DHL zur Ankündigung der Zustellung übermittelt wird. "
+                 "Die Einwilligung kann ich jederzeit widerrufen.", id="carrier-email-consent"),
+    pytest.param("Ja, ich möchte eine Bewertungserinnerung von Trusted Shops per E-Mail erhalten. Meine Einwilligung "
+                 "kann ich jederzeit widerrufen.", id="review-reminder"),
+    pytest.param("Ich möchte über Produktneuheiten per E-Mail informiert werden (jederzeit widerrufbar)",
+                 id="product-news"),
+    pytest.param("Produktempfehlungen per E-Mail (Widerruf jederzeit möglich)", id="recommendations"),
+    pytest.param("Ich stimme ausdrücklich zu, dass mit der Ausführung des Vertrags vor Ablauf der Widerrufsfrist "
+                 "begonnen wird, und weiß, dass ich mein Widerrufsrecht damit verliere.", id="withdrawal-waiver"),
+    pytest.param("Ich akzeptiere die AGB und weiß, dass mein Widerrufsrecht mit dem Download erlischt.",
+                 id="withdrawal-waiver-beside-agb"),
+    pytest.param("Send me SMS updates about my order. Terms apply.", id="sms-updates"),
+    pytest.param("Text me shipping updates. See terms.", id="text-me"),
+    pytest.param("Save my information for a faster checkout with Shop Pay. Shop Pay terms apply. Remember me.",
+                 id="shop-pay-remember-me"),
+    pytest.param("Join our loyalty programme and accept its terms and conditions.", id="loyalty-opt-in"),
+    pytest.param("Ich akzeptiere die AGB und Gutscheine per Post (jederzeit widerrufbar).", id="revocable-beside-agb"),
+])
+def test_a_consent_or_waiver_box_is_never_the_shops_terms(caption):
+    assert boxes.terms_box(caption) is False
+
+
+@pytest.mark.parametrize("caption", [
+    "Ich akzeptiere die AGB",
+    "Ich habe die Allgemeinen Geschäftsbedingungen und die Widerrufsbelehrung gelesen und akzeptiere sie.",
+    "I agree to the Terms and Conditions", "I agree to the Terms & Conditions", "I accept the terms of sale",
+    "I accept the Terms of Service", "Ich habe die Datenschutzerklärung und die AGB zur Kenntnis genommen",
+])
+def test_a_box_naming_the_shops_terms_is_the_terms_box(caption):
+    assert boxes.terms_box(caption) is True
 
 
 _HARNESS = r"""
