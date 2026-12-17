@@ -803,7 +803,7 @@ _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
     for (let n = el.parentElement, k = 0; !raw.trim() && n && k < 3; n = n.parentElement, k++) {
       if (named(n).length <= 300) raw = named(n);  // no label: the text of its row (no field in it)
     }
-    row.label = raw; raw = join([raw, ...more]);  // a description never makes a terms box: both must read as terms
+    row.label = raw.trim(); raw = join([raw, ...more]);  // a description never makes a terms box: both must read as terms
     row.checked = !!el.checked || el.getAttribute('aria-checked') === 'true';
     row.required = !!el.required || el.getAttribute('aria-required') === 'true';
   }
