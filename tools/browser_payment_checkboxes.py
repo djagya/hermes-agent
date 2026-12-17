@@ -90,7 +90,13 @@ async def aim_point(sup: Any, sid: str, element: str) -> tuple:
     root = (await sup._cdp("Runtime.callFunctionOn", {"objectId": element, "functionDeclaration":
                                                       "function(){return this.ownerDocument.documentElement}"},
                            session_id=sid))["result"]["result"]["objectId"]
-    border = (await sup._cdp("DOM.getBoxModel", {"objectId": root}, session_id=sid))["result"]["model"]["border"]
+    try:
+        border = (await sup._cdp("DOM.getBoxModel", {"objectId": root}, session_id=sid))["result"]["model"]["border"]
+    finally:
+        try:
+            await sup._cdp("Runtime.releaseObject", {"objectId": root}, session_id=sid)
+        except Exception as exc:  # health: allow BLE001 -- a navigation already destroyed it; the point is still read
+            surface.logger.debug("payment aim: root handle not released: %s", exc)
     a = aim["value"]
     return a["x"] + border[0] - a["left"], a["y"] + border[1] - a["top"]
 
