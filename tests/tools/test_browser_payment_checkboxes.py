@@ -203,61 +203,79 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     """The card frame lists a terms box of its own: its state never leaves the frame, so it is never ticked; the
     merchant review's own terms box is."""
     sup = TickSup()
-    sup.frame_rows = [_box("Ich akzeptiere die AGB des Zahlungsdienstes.", 0, required=True)]
+    sup.frame_rows = [_box("Ich akzeptiere die AGB.", 0, required=True)]
     sup, refs, _controls = _on_review((AGB, False, True), sup=sup)
     out = surface.payment_click(sup, refs[BUY])
     assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)]
 
 
+# The terms box is a caption of the shop's legal documents and reading or accepting them, nothing else (D-2371 a).
+# The False captions are the ones both full reviews of 2026-12-17 read as terms: a consent, an upsell, a subscription,
+# a waiver or a payment provider beside the AGB. None of them may be ticked.
 @pytest.mark.parametrize("caption, terms", [
-    ("Ich akzeptiere die AGB.", True), ("Die AGBs habe ich gelesen", True),
+    ("Ich akzeptiere die AGB", True), ("Ich akzeptiere die AGB.", True), ("Die AGBs habe ich gelesen", True),
+    ("Ich habe die AGB gelesen und akzeptiere sie.", True), (AGB, True), (ROW_AGB, True),
     ("Ich habe die Allgemeinen Geschäftsbedingungen gelesen", True), ("Geschäftsbedingungen akzeptieren", True),
+    ("Ich habe die Allgemeinen Geschäftsbedingungen und die Widerrufsbelehrung gelesen und akzeptiere sie.", True),
+    ("Ich habe die Datenschutzbestimmungen, die Widerrufsbelehrung, die Hinweise zu Gewährleistungsrechten und die "
+     "Allgemeinen Geschäftsbedingungen gelesen und akzeptiere diese", True),
+    ("Mit den AGB bin ich einverstanden", True), ("Ich stimme den AGB zu", True),
     ("Ich stimme den AGB und der Datenschutzerklärung zu", True),
-    ("I agree to the Terms and Conditions", True), ("I accept the conditions of sale", True),
-    ("Widerrufsbelehrung zur Kenntnis genommen", False),  # Widerruf alone never names the terms
-    ("Datenschutzerklärung gelesen", False), ("Newsletter abonnieren", False), ("AGB und Newsletter", False),
-    ("AGB akzeptieren und Werbung per E-Mail erhalten", False), ("AGB und Angebote per E-Mail", False),
-    ("Terms and marketing e-mails", False), ("I accept the terms and want special offers", False),
-    ("AGB akzeptieren, Daten an Dritte weitergeben", False), ("Terms; share my data with partners", False),
-    ("AGB akzeptieren und Kundenkonto anlegen", False), ("Accept the terms and create an account", False),
-    ("Als Geschenk verpacken", False), ("", False),
+    ("Ich habe die Datenschutzerklärung und die AGB zur Kenntnis genommen", True),
+    ("I agree to the Terms and Conditions", True), ("I agree to the Terms & Conditions", True),
+    ("I have read and accept the Terms and Conditions", True), ("I accept the terms of sale", True),
+    ("I accept the Terms of Service", True), ("I accept the conditions of sale", True),
+    ("I agree to the Terms of Service and the Privacy Policy", True),
+    # no terms document named
+    ("Widerrufsbelehrung zur Kenntnis genommen", False), ("Datenschutzerklärung gelesen", False),
+    ("I accept the terms", False), ("Als Geschenk verpacken", False), ("", False),
+    # newsletter, offers, partners, data sharing, an account beside the terms
+    ("Newsletter abonnieren", False), ("AGB und Newsletter", False),
+    ("AGB akzeptieren und Werbung per E-Mail erhalten", False), ("AGB und Angebote per E-Mail", False), ("Terms and marketing e-mails", False),
+    ("I accept the terms and want special offers", False), ("AGB akzeptieren, Daten an Dritte weitergeben", False),
+    ("Terms; share my data with partners", False), ("AGB akzeptieren und Kundenkonto anlegen", False),
+    ("Accept the terms and create an account", False),
+    # consent, contact and reviews
+    ("Ich willige ein, dass meine E-Mail-Adresse an DHL zur Ankündigung der Zustellung übermittelt wird. Die "
+     "Einwilligung kann ich jederzeit widerrufen.", False),
+    ("Ja, ich möchte eine Bewertungserinnerung von Trusted Shops per E-Mail erhalten. Meine Einwilligung kann ich "
+     "jederzeit widerrufen.", False),
+    ("Ich möchte über Produktneuheiten per E-Mail informiert werden (jederzeit widerrufbar)", False),
+    ("Produktempfehlungen per E-Mail (Widerruf jederzeit möglich)", False),
+    ("Send me SMS updates about my order. Terms apply.", False), ("Text me shipping updates. See terms.", False),
+    ("Save my information for a faster checkout with Shop Pay. Shop Pay terms apply. Remember me.", False),
+    ("Join our loyalty programme and accept its terms and conditions.", False),
+    ("Ich akzeptiere die AGB und Gutscheine per Post (jederzeit widerrufbar).", False),
+    ("Ich habe die AGB gelesen und willige in die Kontaktaufnahme per WhatsApp ein.", False),
+    ("Ich akzeptiere die AGB und willige ein, dass Sie mich zu Zufriedenheitsumfragen kontaktieren.", False),
+    ("Ich akzeptiere die AGB und bin einverstanden, dass meine Adresse an den Paketdienst weitergeleitet wird.", False),
+    ("Ich akzeptiere die AGB sowie die Nutzung meiner Daten für personalisierte Empfehlungen.", False),
+    ("I agree to the Terms & Conditions and to receive news and promotions", False),
+    ("I agree to the Terms and Conditions and to receive promotional texts", False),
+    ("Ich akzeptiere die AGB und möchte Gutscheine und den Katalog per Post erhalten.", False),
+    # a waiver of the withdrawal right
+    ("Ich stimme ausdrücklich zu, dass mit der Ausführung des Vertrags vor Ablauf der Widerrufsfrist begonnen wird, "
+     "und weiß, dass ich mein Widerrufsrecht damit verliere.", False),
+    ("Ich akzeptiere die AGB und weiß, dass mein Widerrufsrecht mit dem Download erlischt.", False),
+    ("Ich akzeptiere die AGB und bestätige meine Kenntnis vom Verlust des Widerrufsrechts.", False),
+    ("Ich akzeptiere die AGB; mein Widerrufsrecht entfällt.", False),
+    ("I accept the Terms and Conditions; my right of withdrawal expires once the download starts.", False),
+    # an upsell, a subscription, a membership, an insurance, a payment provider
+    ("Start my free 30-day trial of Plus. I agree to the Plus Terms and Conditions; it renews at 9.99/month.", False),
+    ("Yes, add the 2-year protection plan. I agree to the Terms and Conditions of the plan.", False),
+    ("I accept the Terms and Conditions and agree to the automatic renewal of my subscription.", False),
+    ("Ja, ich möchte Mitglied im Club werden und akzeptiere die AGB der Mitgliedschaft.", False),
+    ("Yes, insure my parcel. I accept the Terms and Conditions of the insurance.", False),
+    ("Ich stimme den AGB zu und möchte zusätzlich die Versandversicherung für 2,99 EUR", False),
+    ("Ich akzeptiere die AGB und bestelle das Abo", False),
+    ("I accept the Terms of Service and authorise recurring charges", False),
+    ("Ich akzeptiere die AGB von Klarna Ratenkauf", False),
+    ("Ich akzeptiere die AGB des Zahlungsdienstes.", False),
+    # a number in the caption
+    ("Ich akzeptiere die AGB 2", False),
 ])
-def test_which_captions_name_the_shops_terms(caption, terms):
+def test_which_captions_are_the_shops_terms_box(caption, terms):
     assert boxes.terms_box(caption) is terms
-
-
-# Full review, 2026-12-17: consent boxes say their consent is "jederzeit widerrufbar"; a "Terms apply" names no terms.
-@pytest.mark.parametrize("caption", [
-    pytest.param("Ich willige ein, dass meine E-Mail-Adresse an DHL zur Ankündigung der Zustellung übermittelt wird. "
-                 "Die Einwilligung kann ich jederzeit widerrufen.", id="carrier-email-consent"),
-    pytest.param("Ja, ich möchte eine Bewertungserinnerung von Trusted Shops per E-Mail erhalten. Meine Einwilligung "
-                 "kann ich jederzeit widerrufen.", id="review-reminder"),
-    pytest.param("Ich möchte über Produktneuheiten per E-Mail informiert werden (jederzeit widerrufbar)",
-                 id="product-news"),
-    pytest.param("Produktempfehlungen per E-Mail (Widerruf jederzeit möglich)", id="recommendations"),
-    pytest.param("Ich stimme ausdrücklich zu, dass mit der Ausführung des Vertrags vor Ablauf der Widerrufsfrist "
-                 "begonnen wird, und weiß, dass ich mein Widerrufsrecht damit verliere.", id="withdrawal-waiver"),
-    pytest.param("Ich akzeptiere die AGB und weiß, dass mein Widerrufsrecht mit dem Download erlischt.",
-                 id="withdrawal-waiver-beside-agb"),
-    pytest.param("Send me SMS updates about my order. Terms apply.", id="sms-updates"),
-    pytest.param("Text me shipping updates. See terms.", id="text-me"),
-    pytest.param("Save my information for a faster checkout with Shop Pay. Shop Pay terms apply. Remember me.",
-                 id="shop-pay-remember-me"),
-    pytest.param("Join our loyalty programme and accept its terms and conditions.", id="loyalty-opt-in"),
-    pytest.param("Ich akzeptiere die AGB und Gutscheine per Post (jederzeit widerrufbar).", id="revocable-beside-agb"),
-])
-def test_a_consent_or_waiver_box_is_never_the_shops_terms(caption):
-    assert boxes.terms_box(caption) is False
-
-
-@pytest.mark.parametrize("caption", [
-    "Ich akzeptiere die AGB",
-    "Ich habe die Allgemeinen Geschäftsbedingungen und die Widerrufsbelehrung gelesen und akzeptiere sie.",
-    "I agree to the Terms and Conditions", "I agree to the Terms & Conditions", "I accept the terms of sale",
-    "I accept the Terms of Service", "Ich habe die Datenschutzerklärung und die AGB zur Kenntnis genommen",
-])
-def test_a_box_naming_the_shops_terms_is_the_terms_box(caption):
-    assert boxes.terms_box(caption) is True
 
 
 _HARNESS = r"""

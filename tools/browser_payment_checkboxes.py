@@ -23,19 +23,19 @@ _TERMS_NOT_TICKED_TEXT = (
     "it does not read as ticked after the click. Pay was not pressed. Do not tick a box or press Pay yourself: tell "
     "the owner (Danil) which box it is.")
 
-# D-2371 a: a box whose caption names the shop's terms (AGB, Geschäftsbedingungen, terms and conditions, terms of sale
-# or service, conditions of sale) and nothing else the owner would agree to with it. Widerruf never counts by itself
-# (a consent "kann jederzeit widerrufen werden"); a Widerrufsbelehrung beside the terms is no stop either. Datenschutz
-# needs no entry: it counts only beside terms wording, which matches by itself.
+# D-2371 a: the shop's terms box is a box whose whole caption is the shop's terms and nothing else. Every word of it
+# is one of these (the shop's legal documents, reading or accepting them, the words that join them; no number), and
+# it names the shop's terms (_TERMS). Any other word (a consent, a contact, an upsell, a subscription, a waiver, a
+# payment provider) or a number: no terms box, Hermes ticks nothing and Sera asks the owner.
+_TERMS_WORDS = frozenset("""
+    agb agbs allgemeine allgemeinen geschäftsbedingungen widerrufsbelehrung datenschutzerklärung
+    datenschutzbestimmungen datenschutzhinweise hinweise gewährleistungsrechte gewährleistungsrechten
+    terms conditions sale service privacy policy
+    gelesen akzeptiere akzeptieren stimme einverstanden kenntnis genommen read agree accept acknowledge
+    ich habe die den der und sie diese mit bin zu zur i have to the and of
+""".split())
 _TERMS = re.compile(r"\bAGBs?\b|Geschäftsbedingungen|\bterms\s*(?:and|&)\s*conditions\b"
                     r"|\bterms\s+of\s+(?:sale|service)\b|\bconditions\s+of\s+sale\b", re.IGNORECASE)
-# Consent, contact, reviews, offers, partners and data sharing, an account or programme, a waiver of the withdrawal
-# right, and the "revocable at any time" of a consent: never the shop's terms box.
-_NOT_TERMS = re.compile(
-    r"newsletter|\bwerb|marketing|\boffers?\b|angebot|partner|\bdritt|third[- ]part|\bshar(?:e|ing)\b|weitergabe"
-    r"|einwillig|übermitt|bewertung|e-?mail|\bsms\b|telefon|phone|\btext me\b|informier|neuheit|kundenkonto|\bkonto\b"
-    r"|\baccount\b|remember|save my|programm|loyalty|reward|verlier|erl[iö]sch|verzicht|waive|\blos(?:e|ing)\b"
-    r"|forfeit|jederzeit|widerrufbar", re.IGNORECASE)
 
 
 # The point a click on an element lands on, when the element's centre is not free: ``true`` (the centre is the element
@@ -69,9 +69,9 @@ async def aim_point(sup: Any, sid: str, element: str) -> tuple:
 
 
 def terms_box(caption: str) -> bool:
-    """Whether a checkbox's whole caption names the shop's terms and no newsletter, advertising, offers, partners or
-    third parties, data sharing or an account."""
-    return bool(_TERMS.search(caption)) and not _NOT_TERMS.search(caption)
+    """Whether a checkbox's caption names the shop's terms and every word (or number) of it is in ``_TERMS_WORDS``."""
+    words = re.findall(r"[^\W_]+", caption.lower())
+    return bool(_TERMS.search(caption)) and all(w in _TERMS_WORDS for w in words)
 
 
 def state_readable(sup: Any, tree: tuple, fid: str) -> bool:
