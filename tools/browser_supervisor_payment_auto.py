@@ -338,8 +338,8 @@ class PaymentAutoMixin:
         """One generation of an armed commit on inspection ``i``: ``(again, result)``. ``again``: "" (the result is
         final), "changed" (stopped on a changed field set or frame; a re-inspection may continue), "repair" (every
         field was written, and after settling some are empty or were replaced) or "settled" (the same, in the
-        generation that first wrote, with the card number held: the page reacted to the number). ``kept``: an earlier generation
-        wrote; a field that already holds its value is not written again. ``i.adopted`` (r3 G2): ``i`` is a
+        generation that first wrote, with the card number held: the page reacted to the number). ``kept``: an earlier
+        generation wrote; a field that already holds its value is not written again. ``i.adopted`` (r3 G2): ``i`` is a
         re-inspection (before the card read or after an earlier generation): every field gets the exposure/hit test. ``mode`` "repair" writes the card number
         first and the CVC last."""
         def later(result: dict) -> dict:  # a stop after an earlier generation wrote is a partial fill

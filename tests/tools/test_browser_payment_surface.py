@@ -908,10 +908,14 @@ def test_a_later_merchant_page_after_an_admitted_press_is_checked_like_the_check
     "Total 100.00 EUR\n120.00 EUR order total",                           # amount before its label
 ])
 def test_pay_refuses_a_total_the_fill_check_reads_as_matched_but_cannot_reconcile(page):
-    """r4 C1: every page here passes the fill's own check (matched), yet shows another amount as what is charged."""
+    """r4 C1: every page here passes the fill's own check (matched), yet shows another amount as what is charged.
+    12-17: the fill's check reads a label on its own line too, so the first two no longer pass it (ambiguous); the
+    Pay check refuses them all the same."""
     from tools.browser_supervisor_payment import _AMOUNT_WITNESS
 
-    assert _witness_pin(page, "(" + _AMOUNT_WITNESS + ")(10000, 'EUR').pin()")["state"] == "matched"
+    own_line = "Order total\n" in page
+    assert _witness_pin(page, "(" + _AMOUNT_WITNESS + ")(10000, 'EUR').pin()")["state"] == (
+        "ambiguous" if own_line else "matched")
     sup = _claimed()
     sup.page_text = page
     out = surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"])

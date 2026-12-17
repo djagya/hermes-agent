@@ -157,9 +157,9 @@ OPENED_NEXT = (
     "not on this page. Do not press again: the press went out. Tell the owner (Danil) which window opened.")
 
 
-async def opened_windows(sup: Any, before: Optional[frozenset], tab: str) -> list:
-    """The origins of the page targets ``tab`` opened since ``before`` (``page_tabs``), sorted; ``[]`` when none or
-    unread. Origins only, never a path."""
+async def opened_windows(sup: Any, before: Optional[frozenset], frames: frozenset) -> list:
+    """The origins of the page targets opened since ``before`` (``page_tabs``) by the tab or one of its ``frames`` (a
+    wallet button can sit in a provider's frame), sorted; ``[]`` when none or unread. Origins only, never a path."""
     from tools.browser_payment_done import _shown_origin
 
     if before is None:
@@ -170,7 +170,7 @@ async def opened_windows(sup: Any, before: Optional[frozenset], tab: str) -> lis
         logger.info("payment_click: windows after the press not read (%s)", type(exc).__name__)
         return []
     return sorted({_shown_origin(t.get("url")) or "about:blank" for t in infos if isinstance(t, dict)
-                   and t.get("type") == "page" and t.get("targetId") not in before and t.get("openerId") == tab})
+                   and t.get("type") == "page" and t.get("targetId") not in before and t.get("openerId") in frames})
 
 
 async def _scan_tab(sup: Any, gate: Any, sid: str) -> Optional[dict]:

@@ -1279,7 +1279,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         effect = await _bounded_effect(sup, page_sid, element, sid, before, control["role"], deadline)
         detected = (await detect.after_press(sup, gate, page_sid, tabs, _caption(control["text"], sup),
                                              deadline + _PRESS_MARGIN_S - 1.0, kept) if pay_like else False)
-        opened = await detect.opened_windows(sup, tabs, tree[0][0])
+        opened = await detect.opened_windows(sup, tabs, frozenset(r[0] for r in tree))
         return _clicked_answer(sup, control, effect, pay_like, detected, opened)
     finally:
         if element:
@@ -1360,7 +1360,7 @@ async def _press_now(sup: Any, deadline: float, doc: tuple, point: tuple, top: O
 
 
 def _clicked_answer(sup: Any, control: dict, effect: Optional[dict], pay_like: bool, detected: bool = False,
-                    opened: list = ()) -> dict:
+                    opened: Any = ()) -> dict:
     out = {"success": True, "role": control["role"], "text": _caption(control["text"], sup), "effect": effect}
     if pay_like:  # build C r2 (P3): what a Pay-like press's page did never reads as "Pay failed"
         if effect is not None:
