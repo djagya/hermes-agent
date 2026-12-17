@@ -28,7 +28,7 @@ class Covered(SurfaceRefused):
     """The point a click on the control would land on is not the control's (another element covers it)."""
 
 
-async def node_at(sup: Any, sid: str, x: float, y: float, **params: Any) -> Optional[int]:
+async def node_at(sup: Any, sid: str, x: float, y: float) -> Optional[int]:
     """The backend node a click at ``(x, y)`` of ``sid``'s viewport hits. ``DOM.getNodeForLocation`` reads document
     coordinates (Chromium subtracts the scroll), so the viewport's scroll is added; the scroll is read again after the
     check and any movement means the point it tested is not the one a press hits. ``SurfaceRefused``: nothing is at
@@ -40,7 +40,7 @@ async def node_at(sup: Any, sid: str, x: float, y: float, **params: Any) -> Opti
 
     page_x, page_y = await scroll()
     try:
-        hit = (await sup._cdp("DOM.getNodeForLocation", {"x": round(x + page_x), "y": round(y + page_y), **params},
+        hit = (await sup._cdp("DOM.getNodeForLocation", {"x": round(x + page_x), "y": round(y + page_y)},
                               session_id=sid))["result"].get("backendNodeId")
     except RuntimeError as exc:
         if "No node found" in str(exc):
@@ -53,8 +53,9 @@ async def node_at(sup: Any, sid: str, x: float, y: float, **params: Any) -> Opti
 
 async def _clear(sup: Any, sid: str, element: str, x: float, y: float) -> bool:
     """Whether the node a click at ``(x, y)`` of ``sid``'s frame hits is the element or one inside it (a same-process
-    child frame's content can sit under an element of its parent page)."""
-    hit = await node_at(sup, sid, x, y, ignorePointerEventsNone=True)
+    child frame's content can sit under an element of its parent page; the element's own ``::before`` / ``::after`` is
+    one inside it, a ``pointer-events:none`` layer over it is not the hit)."""
+    hit = await node_at(sup, sid, x, y)
     node = (await sup._cdp("DOM.describeNode", {"objectId": element, "depth": -1, "pierce": True},
                            session_id=sid))["result"]["node"]
     stack = [node]
@@ -62,7 +63,7 @@ async def _clear(sup: Any, sid: str, element: str, x: float, y: float) -> bool:
         node = stack.pop()
         if node.get("backendNodeId") == hit:
             return True
-        stack += [*(node.get("children") or []), *(node.get("shadowRoots") or [])]
+        stack += [*(node.get("children") or []), *(node.get("shadowRoots") or []), *(node.get("pseudoElements") or [])]
     return False
 
 

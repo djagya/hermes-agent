@@ -126,6 +126,18 @@ def _retotal(sup):
     sup.evaluate_runtime("frames[0].postMessage('€8.78 zahlen', '*')")
 
 
+@pytest.mark.parametrize("variant", ["after", "ripple"])
+def test_pay_under_its_own_pseudo_element_or_a_click_through_overlay_is_pressed_once(payment_browser, tmp_path,
+                                                                                    monkeypatch, variant):
+    """The frame's Pay with a full-cover ``::after``, or with a ``pointer-events:none`` sibling over it (a ripple
+    layer): a click hits the button, so the press goes out once."""
+    pages.PAYS.clear()
+    sup, _origins = _filled(payment_browser, tmp_path, monkeypatch, variant, cart=CART)
+    pressed, pays = _press(sup)
+    assert pressed["success"] is True and pressed["pay_pressed"] is True, pressed
+    assert pays == ["/pps-pay"], pays
+
+
 @pytest.mark.parametrize("variant, change, error_type", [
     ("ok", _cover, "payment_control_covered"),
     ("clip", None, "payment_control_covered"),  # the clipping box is what a click there would hit
