@@ -320,7 +320,8 @@ class _HtmlText(HTMLParser):
             self._fresh = False
 
     def handle_data(self, data):
-        if not self._hidden:
+        if not self._hidden:  # format characters show as spaces on the card (_one_line): read them as the space they become
+            data = "".join(" " if unicodedata.category(c) in {"Cf", "Cs"} else c for c in data)
             # a line break in the text is an edge too: CSS (white-space: pre-line) may show the two sides apart
             self.parts.append(data if self._pre else re.sub(r"\s+", lambda m: " \0" if "\n" in m.group() else " ", data))
             self._fresh = self._fresh and not data.strip()
@@ -348,7 +349,7 @@ class _HtmlText(HTMLParser):
                     return " ¦ "
                 return run.replace(cls.EDGE, "") or " "
             return run.replace(cls.EDGE, "")
-        return re.sub("[\\s\0\u00ad\u200b-\u200d\u2060\ufeff]+", gap, text)  # format characters join no run
+        return re.sub(r"[\s\0]+", gap, text)
 
 
 _URL = r"(?i:https?://|mailto:|www\.)\S+"
@@ -405,7 +406,7 @@ def _texts(part, links: bool = True) -> list[tuple[str, str, bool]]:
         text = data.decode(charset, "replace")
     except LookupError:  # a charset Python does not know: read as UTF-8 rather than show nothing
         text = data.decode("utf-8", "replace")
-    text = text.replace("\r\n", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")  # a bare CR breaks the line too
     return [(kind, _HtmlText.text(text, links) if kind == "text/html" else text, False)]
 
 

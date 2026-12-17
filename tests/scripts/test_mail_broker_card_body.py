@@ -201,7 +201,8 @@ def test_a_stray_br_end_tag_breaks_the_line_as_browsers_show_it():
 def _apart(html: str) -> str:
     """The card's text of an HTML body that holds "Total 1" and "500 EUR", checked never to read 1500 or 1 500."""
     text = broker._HtmlText.text(html, True)
-    assert not re.search("1[ \\t\u00a0\u00ad\u200b-\u200d\u2060\ufeff]*500", text), text  # format characters show as spaces
+    shown = "\n".join(broker._one_line(line) for line in text.split("\n"))  # as the card row shows it
+    assert not re.search("1[ \t\u00a0]*500", shown), text
     return text
 
 
@@ -264,8 +265,8 @@ def test_random_tags_between_two_numbers_never_join_them():
 
     sheet = "<style>.c0{display:block}.c1{display:inline}.c2{float:left}</style>"
     for _ in range(int(os.environ.get("MAIL_BROKER_HTML_CASES", "200"))):
-        between = soup(1) if rng.random() < 0.8 else rng.choice(["\n", " \n ", "&#8203;\n", "<span>&#8203;</span>"])
-        _apart(sheet + soup(0) + "Total 1" + rng.choice(["", " ", "&#8203;", "&shy;"]) + between + "500 EUR" + soup(0))
+        between = soup(1) if rng.random() < 0.8 else rng.choice(["\n", " \n ", "&#8203;\n", "<span>&#8203;</span>", "<b>&lrm;</b>", "&#x2067;<i></i>&#x2069;"])
+        _apart(sheet + soup(0) + "Total 1" + rng.choice(["", " ", "&#8203;", "&shy;", "&lrm;", "&rlm;", "&#x61c;", "&#x2061;", "&#x202a;"]) + between + "500 EUR" + soup(0))
 
 
 @pytest.mark.parametrize("html", [
@@ -273,9 +274,20 @@ def test_random_tags_between_two_numbers_never_join_them():
     '<textarea>Total 1\n500 EUR</textarea>',
     'Total \u20ac1<span>&#8203;</span>500 EUR',
     'Total 1&#8203;<b>500 EUR</b>',
-], ids=["pre-line", "textarea", "zero-width-in-a-span", "zero-width-before-a-tag"])
+    '<span style="display:block">Total 1&lrm;</span><span style="display:block">500 EUR</span>',
+    'Total 1<span>&#8206;</span>500 EUR',
+    'Total 1&rlm;<b>&#x2067;500 EUR&#x2069;</b>',
+], ids=["pre-line", "textarea", "zero-width-in-a-span", "zero-width-before-a-tag", "lrm-in-block-spans", "lrm-in-a-span",
+        "rlm-and-isolate"])
 def test_a_line_break_or_a_format_character_never_joins_two_numbers(html):
     _apart(html)
+
+
+def test_a_bare_carriage_return_in_html_text_never_joins_two_numbers():
+    msg = _mail()
+    msg.set_content('<div style="white-space:pre-line">Total 1\r500 EUR</div>'.encode(), maintype="text",
+                    subtype="html", cte="base64")
+    assert not any(re.search("1[ \t\u00a0]*500", line) for line in _body(_card(msg))), _body(_card(msg))
 
 
 def test_an_inline_styled_span_stays_on_its_line():
