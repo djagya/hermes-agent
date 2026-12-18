@@ -652,7 +652,7 @@ def test_buy_is_found_again_after_the_tick_when_a_handler_lists_a_control_before
     sup, refs, _controls = _on_review((AGB, False, True), sup=Insert())
     out = surface.payment_click(sup, refs[BUY])
     assert out["error_type"] == surface.UNAVAILABLE and out["ticked_terms"] == [AGB], out
-    assert "Pay is not found on the page again" in out["error"] and "Call payment_controls again" in out["error"], out
+    assert "press Pay with its new ref once" in out["error"] and "approval still covers" in out["error"], out
     assert sup.pressed == [("arr", BOX)]
     surface.payment_controls(sup)
     with surface._LOCK:
@@ -846,4 +846,22 @@ def test_a_handler_that_removes_buy_and_an_earlier_form_does_not_press_the_buy_t
     sup, refs, _controls = _on_review(None, sup=Renumber(), rows=rows)
     out = surface.payment_click(sup, refs[BUY])
     assert out["error_type"] == surface.UNAVAILABLE and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: no Buy went out
+
+
+def test_a_box_the_handler_moves_into_another_form_is_not_read_as_ticked_for_buy():
+    """#241 read the ticked box back inside Buy's form: a handler that moves the box into another form (both keep
+    their list places) leaves Buy's form without its terms box ticked, so Buy is not pressed."""
+
+    class Move(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and self.rows[BOX]["form"] == 1:
+                self.rows = [{**r, "form": 2} if r["i"] == BOX else r for r in self.rows]
+            return out
+
+    rows = _in_forms(_review((AGB, False, True)), i0=0, **{f"i{BOX}": 1, "i2": 1, f"i{BUY}": 1})
+    sup, refs, _controls = _on_review(None, sup=Move(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
     assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: no Buy went out

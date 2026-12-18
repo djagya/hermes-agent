@@ -23,6 +23,10 @@ _REQUIRED_AFTER_TICK_TEXT = (
 _PAY_NOT_PRESSED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms) and then could not press Pay{why}; Pay was not pressed. "
     "Call payment_controls again.")
+_PAY_MOVED_TEXT = (
+    "Hermes ticked the shop's terms checkbox (ticked_terms); the page then changed and Pay is no longer at its place, "
+    "so Pay was not pressed. Call payment_controls again and press Pay with its new ref once: the box stays ticked "
+    "and the owner's approval still covers that one press.")
 TERMS_NOT_TICKED = "payment_terms_not_ticked"
 _TERMS_NOT_TICKED_TEXT = (
     "Hermes did not tick the shop's terms checkbox (terms_not_ticked: its ref and caption): more than one box reads as "
@@ -174,11 +178,12 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
             out = await surface._click(sup, terms[0]["_spec"], [], deadline, gate)
             if out.get("success"):
                 after = [c for c in (await _listed(sup))[1] if c["_spec"][0] == spec[0]]
-                again, box = _again(after, buy), _again(after, terms[0])  # the tick's handler may add or drop a form
+                again = _again(after, buy)  # the tick's handler may add or drop a form
+                box = _again(scoped(after, again) if again else after, terms[0])  # in Buy's form, as #241 read it
                 if box is None or box["checked"] is not True:
                     out = {}  # not read back ticked
                 elif again is None:  # ticked, but Buy is not at its own place: it is not pressed
-                    return _pay_not_pressed(ticked, " (Pay is not found on the page again)")
+                    return {**surface._refusal(surface.UNAVAILABLE, _PAY_MOVED_TEXT), "ticked_terms": ticked}
                 elif later := unticked(scoped(after, again)):  # the tick made the page require another box
                     return unticked_refusal(sup, later, ticked)
         except Exception:  # health: allow BLE001 -- the tick failed (it may have landed); Pay is not pressed
