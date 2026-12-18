@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import codecs
 from email.errors import MessageError
 from email.parser import BytesParser
 import hashlib
@@ -209,9 +210,54 @@ def canonical_sha256(raw: bytes) -> str:
     return hashlib.sha256(re.sub(rb"(?<!\r)\n", b"\r\n", raw)).hexdigest()
 
 
+FILLERS = "\u115f\u1160\u3164\uffa0\u2800"  # Hangul fillers and the braille blank: letters that draw as a gap
+
+
+_DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−﹣－"})  # hyphen, non-breaking, figure, en, em, minus, small, fullwidth
+
+
+def _blank(char: str) -> bool:
+    """A character the card shows as a space: line breaks, control and format characters (U+202E, U+200B, ...), lone
+    surrogates, and the letters that draw as nothing."""
+    return unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} or char in FILLERS
+
+
+def _has_blank(text: str) -> bool:
+    """Whether a character of `text` may be `_blank` (a test at C speed, so a long plain text is not walked per character)."""
+    return not text.isprintable() or any(filler in text for filler in FILLERS)
+
+
 def _one_line(value: str) -> str:
-    """Line breaks, control and format characters (U+202E, U+200B, ...) and lone surrogates become spaces."""
-    return "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else c for c in value)
+    """Every `_blank` character becomes a space, one for one."""
+    return "".join(" " if _blank(c) else c for c in value) if _has_blank(value) else value
+
+
+def _money(char: str) -> bool:
+    return unicodedata.category(char) == "Sc"
+
+
+def _number(char: str) -> bool:
+    """A character of a number as an email shows it: a digit, a sign or dash, a currency symbol."""
+    return char.isdigit() or char in "+-" or ord(char) in _DASHES or _money(char)
+
+
+def _number_side(text: str, end: bool) -> bool:
+    """The run of printed characters that are not letters at the end (`end`) or start of `text`, up to the nearest
+    letter or white space, holds a number character (`_number`): `1.`, `1-.`, `€,` at an end; `.5`, `,-500` at a start.
+    Callers pass at most `_SIDE` characters; a longer run of marks counts by its part nearest the break."""
+    for char in reversed(text) if end else text:
+        if char.isalpha() or char.isspace() or char == "\0":
+            return False
+        if _number(char):
+            return True
+    return False
+
+
+_SIDE = 16  # characters each side of a break that `_number_side` reads
+
+
+# white space the email may show as more than a gap: not a space, a tab (HTML shows it as a space) or a space separator
+_ASIDE = re.compile(r"[^\S \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
 
 
 def _units(text: str) -> int:
@@ -245,7 +291,7 @@ class _HtmlText(HTMLParser):
     """An HTML body as a reader sees its text: tags dropped, entities decoded, scripts, styles and the title left out.
     With `links` (the card), a link shows as `text (href)`, its href as written (once when its text is the href), and
     every tag is an edge (`_settle`): no CSS is read, so nothing the email may show apart is joined. Without `links`
-    (the words two versions are compared by), a tag joins nothing."""
+    (the words two versions are compared by), a tag joins nothing; an image's alt text and a field's value are text in both."""
 
     HIDDEN = {"script", "style", "title"}
     VOID = {"br", "hr"}  # `<br/>` is the start tag alone; a stray `</br>` still breaks, as browsers do
@@ -263,6 +309,7 @@ class _HtmlText(HTMLParser):
         self._cells = [0]  # the cells so far of each open row, innermost last
         self._fresh = True  # the text so far ends in a line break
         self._link: tuple[str, int] | None = None  # the open link's href and where its text starts in `parts`
+        self.hrefs: list[str] = []  # every link target, as written, with `links`
 
     def _break(self, once: bool = False) -> None:
         if not (once and self._fresh):
@@ -287,8 +334,16 @@ class _HtmlText(HTMLParser):
             self._cells[-1] += 1
             self._fresh = False
         if tag == "a" and self.links:
-            href = dict(attrs).get("href")
+            href = dict(reversed(attrs)).get("href")  # the first of a repeated attribute is the one a browser reads
             self._link = None if href is None else (re.sub(r"\s+", " ", _one_line(href)).strip(), len(self.parts))
+            self.hrefs += [] if href is None else [href]
+        if not self._hidden and tag in {"img", "input"}:  # what a reader sees with images off, a field's text
+            attributes = dict(reversed(attrs))
+            shown = attributes.get("alt" if tag == "img" else "value") or ""
+            shown = re.sub(r"\s+", " ", _one_line(shown)).strip()
+            if shown and (attributes.get("type") or "").lower() not in {"hidden", "checkbox", "radio", "password"}:
+                self.parts += [self.EDGE, f"[{shown}]", self.EDGE]
+                self._fresh = False
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -320,15 +375,25 @@ class _HtmlText(HTMLParser):
             self._fresh = False
 
     def handle_data(self, data):
-        if not self._hidden:  # format characters show as spaces on the card (_one_line): read them as the space they become
-            data = "".join(" " if unicodedata.category(c) in {"Cc", "Cf", "Cs"} and not c.isspace() and c != self.EDGE
-                           else c for c in data)
-            # a line break in the text is an edge too: CSS (white-space: pre-line) may show the two sides apart
-            self.parts.append(data if self._pre else re.sub(r"\s+", lambda m: " \0" if "\n" in m.group() else " ", data))
-            self._fresh = self._fresh and not data.strip()
+        if self._hidden:
+            return
+        # a `_blank` character is a space and an edge: the email may show it apart (a tab in <pre>, U+2028, a zero-width space)
+        data = "".join(f" {self.EDGE}" if _blank(c) and (not c.isspace() or self._pre and c != "\n") else c for c in data) \
+            if _has_blank(data) else data
+        if not self._pre:  # a run holding a line break or the like is an edge too: CSS (white-space: pre-line) may show it apart
+            data = re.sub(r"\s+", lambda run: f" {self.EDGE}" if _ASIDE.search(run.group()) else " ", data)
+        self.parts.append(data)
+        self._fresh = self._fresh and not data.replace(self.EDGE, "").strip()
+
+    def parse_html_declaration(self, i):
+        # a browser shows what follows the first ">" of `<![CDATA[` in HTML (a bogus comment), not what follows "]]>"
+        if self.rawdata.startswith("<![CDATA[", i):
+            return self.parse_bogus_comment(i)
+        return super().parse_html_declaration(i)
 
     @classmethod
-    def text(cls, html: str, links: bool) -> str:
+    def read(cls, html: str, links: bool) -> tuple[str, list[str]]:
+        """The text of `html` and, with `links`, the targets of its links."""
         parser = cls(links)
         parser.feed(html)
         parser.close()
@@ -336,90 +401,176 @@ class _HtmlText(HTMLParser):
         text = "".join(parser.parts)
         text = cls._settle(text, flat=False) if links else text.replace(cls.EDGE, "")
         lines = [line.strip() for line in text.split("\n")]
-        return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n"), parser.hrefs
+
+    @classmethod
+    def text(cls, html: str, links: bool) -> str:
+        return cls.read(html, links)[0]
 
     @classmethod
     def _settle(cls, text: str, flat: bool) -> str:
-        """A run of white space holding an edge: " ¦ " between number characters (digit, sign, currency), which the email
-        may show apart, unless it breaks the line (`flat`: never); a space between others if bare; else its spaces."""
+        """A run of white space holding an edge: " ¦ " between two sides of numbers (`_number_side`), which the email may
+        show apart, unless it breaks the line (`flat`: never); a space between others if
+        bare, none before a closing mark; else its spaces."""
         def gap(match: re.Match) -> str:
             run, before, after = match.group(), text[match.start() - 1:match.start()], text[match.end():match.end() + 1]
-            if cls.EDGE in run and before and after:
-                if (flat or "\n" not in run) and all(c.isdigit() or c in "+-" or ord(c) in _DASHES or _money(c)
-                                                    for c in before + after):
+            if cls.EDGE not in run:
+                return run
+            if before and after:
+                start, stop = match.start(), match.end()
+                sides = _number_side(text[max(start - _SIDE, 0):start], True), _number_side(text[stop:stop + _SIDE], False)
+                if (flat or "\n" not in run) and all(sides):
                     return " ¦ "
-                return run.replace(cls.EDGE, "") or " "
+                bare = run.replace(cls.EDGE, "")
+                # a tag between a word and the mark that follows it (`paid</b>.`) adds no space
+                return "" if not bare and after in ".,;:!?)" and not _number(before) else bare or " "
             return run.replace(cls.EDGE, "")
-        return re.sub(r"[\s\0]+", gap, text)
+        return re.sub(r"[\s\0]+", gap, text)  # a run is matched once: a pattern that backtracks over it is quadratic
 
 
 _URL = r"(?i:https?://|mailto:|www\.)\S+"
-_DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−﹣－"})  # hyphen, non-breaking, figure, en, em, minus, small, fullwidth
+_ATOM = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+|[^\w\s]")  # a number (1.000, 1,5), a word, any other mark
+_UUENCODED = {"x-uuencode", "uuencode", "uue", "x-uue"}  # some mail apps decode these, others show the code
 
 
-def _joined(texts: list[tuple[str, str, bool]]) -> str:
-    return "\n".join(text for _, text, _ in texts)
+class _Uuencoded(Exception):
+    """A body text part has a uuencode transfer encoding (`_leaves`)."""
 
 
-def _money(char: str) -> bool:
-    return unicodedata.category(char) == "Sc"
+class _Leaf(NamedTuple):
+    """A body text part: `text` as the card shows it, `flat` as `_words` reads it (links left out, a tag joins nothing),
+    its `urls` (`_url_set`), and `differs` when another version of the email reads differently."""
+    kind: str
+    text: str
+    flat: str
+    urls: frozenset[str]
+    differs: bool = False
 
 
-def _words(texts: list[tuple[str, str, bool]]) -> str:
-    """What two versions of one email must share to read the same, URLs and quote marks (`> ` at a line start) left
-    out (a URL's own `<` too), dashes alike, a range's spaces dropped (`10 - 17`): letters and digits, currency
-    symbols, `% < > :`, a `.` or `,` between two digits, a `-` or `+` before a digit or a currency symbol (a sign, not a
-    bullet or a hyphen)."""
-    text = re.sub(r"<?" + _URL, "", _joined(texts))
-    text = re.sub(r"(?<=\d)[ \t]*-[ \t]*(?=\d)", "-", text.translate(_DASHES))
+def _words(leaves: list[_Leaf]) -> list[str]:
+    """What two versions of one email must share to read the same, in order: words, numbers (`1.000` is one, `1 500` is
+    two), currency symbols, `% < > :`, and a sign right before a digit or a currency symbol (not a bullet). A dash
+    between digits (`10 - 17`, `10…17`) is written `10-17`, a range any spelling shows alike and `10 17` is not. URLs and
+    quote marks (`> ` at a line start) are left out, dashes are alike."""
+    text = re.sub(r"<?" + _URL, " ", "\n".join(leaf.flat for leaf in leaves)).translate(_DASHES)
+    text = re.sub(r"(?<=\d)[^\S\n]*[-…][^\S\n]*(?=\d)", "-", text)  # a line break between is a bullet
     text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", text)
-    return "".join(c for i, c in enumerate(text)
-                   if c.isalnum() or c in "%<>:" or _money(c)
-                   or c in "-+" and text[i + 1:i + 2] and (text[i + 1].isdigit() or _money(text[i + 1]))
-                   or c in ".," and 0 < i < len(text) - 1 and text[i - 1].isdigit() and text[i + 1].isdigit())
+    words = []
+    for found in _ATOM.finditer(text):
+        word, after = found.group(), text[found.end():found.end() + 1]
+        if word in "+-":
+            if after and (after.isdigit() or _money(after)):
+                words.append(word)
+        elif word[0].isalnum() or word in "%<>:" or _money(word):
+            words.append(word)
+    return words
 
 
-def _urls(texts: list[tuple[str, str, bool]]) -> set[str]:
-    """The URLs written in texts, link targets included (a link shows as `text (href)`)."""
-    return {url.rstrip(".,;:!?)]>'\"") for url in re.findall(_URL, _joined(texts))}
+def _url_set(text: str, hrefs: list[str]) -> frozenset[str]:
+    """The URLs written in `text` (a shown link has its href there) and every link target that goes somewhere (a scheme
+    such as `http:` or `javascript:`, or `//host`), as a browser reads it: no tab, line break or space inside."""
+    targets = (re.sub(r"[\x00-\x20\x7f]", "", href) for href in hrefs)
+    found = re.findall(_URL, text) + [t for t in targets if re.match(r"(?i)[a-z][a-z0-9+.-]*:|//", t)]
+    return frozenset(url.rstrip(".,;:!?)]>'\"") for url in found)
 
 
-def _texts(part, links: bool = True) -> list[tuple[str, str, bool]]:
-    """(type, text, differs) of every body text part in order; of a multipart/alternative only its last variant with
-    text, as mail apps show it (RFC 2046 5.1.4), `differs` when another variant's words (`_words`, link targets left
-    out) are not the same or it has a URL (`_urls`) the shown one lacks. Each part decoded by its charset, bad bytes
-    replaced."""
+def _urls(leaves: list[_Leaf]) -> frozenset[str]:
+    return frozenset().union(*(leaf.urls for leaf in leaves))
+
+
+def _read(part) -> str:
+    """A text part's characters as mail apps read them: iso-8859-1 as windows-1252 (browsers and apps do), a charset
+    Python does not know as UTF-8, bad bytes replaced."""
+    data = part.get_payload(decode=True) or b""
+    charset = part.get_content_charset() or "us-ascii"
+    try:
+        text = data.decode("cp1252" if codecs.lookup(charset).name == "iso8859-1" else charset, "replace")
+    except LookupError:
+        text = data.decode("utf-8", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")  # a bare CR breaks the line too
+
+
+def _flowed(text: str, delsp: bool) -> str:
+    """Text as a mail app shows format=flowed (RFC 3676): a line ending in a space, the signature mark `-- ` aside, runs
+    on into the next line of the same quote depth (the space dropped with delsp=yes). A join whose nearest printed
+    characters on both sides belong to numbers (`_number_side`, white space of any kind aside) leaves an edge, since an
+    app without flowed support shows the two lines apart (`_settle`).
+    A signature mark `-- ` always starts its own line; one space at a line start is stuffing. The pieces of a line are
+    joined once."""
+    lines: list[list[str]] = []
+    running = None  # the quote depth of the line above when it runs on
+    last = ""  # the last printed characters of the line being built (`_SIDE`)
+    for raw in text.split("\n"):
+        line = raw.lstrip(">")
+        depth, line = len(raw) - len(line), line.removeprefix(" ")
+        if running == depth and line != "-- ":
+            if _number_side(last, True) and _number_side(line.lstrip()[:_SIDE], False):
+                lines[-1].append(_HtmlText.EDGE)
+            lines[-1].append(line)
+        else:
+            lines.append([">" * depth + " " * (depth > 0 and bool(line)) + line])
+            last = ""
+        flows = line.endswith(" ") and line != "-- "
+        if flows and delsp:
+            lines[-1][-1] = lines[-1][-1][:-1]
+        last = (last + lines[-1][-1].strip())[-_SIDE:]
+        running = depth if flows else None
+    return "\n".join("".join(pieces) for pieces in lines)
+
+
+def _plain(text: str) -> str:
+    """Plain text as the card shows it: a `_blank` character other than the line break is a space and an edge
+    (`_settle`), so a tab or U+2028 between number characters shows as " ¦ " as a tag does."""
+    probe = text.replace("\n", "")
+    if not _has_blank(probe):
+        return text
+    return _HtmlText._settle("".join(f" {_HtmlText.EDGE}" if c != "\n" and _blank(c) else c for c in text), flat=False)
+
+
+def _leaves(part) -> list[_Leaf]:
+    """Every body text part in order; of a multipart/alternative only its last variant with text, as mail apps show it
+    (RFC 2046 5.1.4), `differs` when another variant's words (`_words`) are not the same or it has a URL (`_urls`) the
+    shown one lacks. Each part is read once."""
     kind = part.get_content_type()
     if kind == "multipart/alternative":
-        variants = [(found, _words(_texts(sub, False)), _urls(found))
-                    for sub in part.iter_parts() if (found := _texts(sub, links))]
+        variants = [found for sub in part.iter_parts() if (found := _leaves(sub))]
         if not variants:
             return []
-        shown, words, urls = variants[-1]
-        differs = any(other != words or not other_urls <= urls for _, other, other_urls in variants)
-        return [(k, text, was or differs) for k, text, was in shown]
+        shown = variants[-1]
+        words, urls = _words(shown), _urls(shown)
+        differs = any(_words(other) != words or not _urls(other) <= urls for other in variants)
+        return [leaf._replace(differs=leaf.differs or differs) for leaf in shown]
     if kind.startswith("multipart/"):
-        return [found for sub in part.iter_parts() for found in _texts(sub, links)]
+        return [leaf for sub in part.iter_parts() for leaf in _leaves(sub)]
     if not _is_body(part, False):
         return []
-    data, charset = part.get_payload(decode=True) or b"", part.get_content_charset() or "us-ascii"
-    try:
-        text = data.decode(charset, "replace")
-    except LookupError:  # a charset Python does not know: read as UTF-8 rather than show nothing
-        text = data.decode("utf-8", "replace")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")  # a bare CR breaks the line too
-    return [(kind, _HtmlText.text(text, links) if kind == "text/html" else text, False)]
+    if getattr(part.get("content-transfer-encoding"), "cte", "") in _UUENCODED:  # as `email` reads it to decode
+        raise _Uuencoded
+    text = _read(part)
+    if kind == "text/html":
+        shown, hrefs = _HtmlText.read(text, True)
+        return [_Leaf(kind, shown, _HtmlText.text(text, False), _url_set(shown, hrefs))]
+    if str(part.get_param("format") or "").lower() == "flowed":
+        text = _flowed(text, str(part.get_param("delsp") or "").lower() == "yes")
+    text = _plain(text)
+    return [_Leaf(kind, text, text, _url_set(text, []))]
 
 
-OUTCOME_ROOM = 100  # the outcome line added when one email's card closes ("Approved, but the send failed (exit N).")
+def _texts(part) -> list[tuple[str, str, bool]]:
+    """(type, text, differs) of every body text part in order (`_leaves`)."""
+    return [(leaf.kind, leaf.text, leaf.differs) for leaf in _leaves(part)]
+
+
+OUTCOME_ROOM = len("\n\nApproved, but the send failed (exit -128).")  # the longest line a single email's card gets when it closes
 NO_BODY = "Body: (no text body)"
+BAR = "│\u200e "  # the left-to-right mark keeps a line that starts with Hebrew or Arabic letters from being drawn right to left
 Text = tuple[str, str, bool]  # (type, text, differs) of a body text part, as `_texts` reads it
 
 
 def _fit(line: str, room: int) -> str:
-    """The most of `line` (as `│ ` + text + line break) that fits in `room` UTF-16 units, cut at a word boundary;
+    """The most of `line` (as `BAR` + text + line break) that fits in `room` UTF-16 units, cut at a word boundary;
     a single word longer than the room is cut at the room."""
-    used, fit = 2 + 1, 0
+    used, fit = _units(BAR) + 1, 0
     for char in line:
         used += _units(char)
         if used > room:
@@ -433,7 +584,7 @@ def _fit(line: str, room: int) -> str:
 
 def _row(line: str) -> str:
     """A body line on the card: control and format characters made spaces, one for one (the counts are the body's)."""
-    return f"│ {_one_line(line)}" if line else "│"
+    return f"{BAR}{_one_line(line)}" if line else "│"
 
 
 def _cut(hidden: int) -> str:
@@ -449,24 +600,24 @@ def _body_block(texts: list[Text], room: int) -> list[str]:
     """The body as card lines, every one prefixed `│` so no body line can pass for a card line, in `room` UTF-16 units
     (`_block_units`): the whole body and `End of body.`, or whole lines while they fit, the first that does not cut at a
     word boundary, and a line counting the characters not shown. With less room than its first line and its Cut line,
-    those two: a card holding them is over its limit and refused."""
+    those two with all the body counted as cut (a card holding them over its limit is refused)."""
     if not texts:
         return [NO_BODY]
     html = all(kind == "text/html" for kind, _, _ in texts)
     first = "Body (HTML shown as text):" if html else "Body:"
     body = "\n\n".join(text.rstrip("\n") for _, text, _ in texts)
-    rows = body.split("\n")
     if len(body) < room:  # every character takes a unit at least: a longer body cannot fit whole
-        whole = [first, *map(_row, rows), "End of body."]
+        whole = [first, *map(_row, body.split("\n")), "End of body."]
         if _block_units(whole) <= room:
             return whole
-    room -= _block_units([first, _cut(len(body))])  # the Cut line at its longest
+    room = max(room - _block_units([first, _cut(len(body))]), 0)  # the Cut line at its longest
     lines, shown, head = [first], 0, ""
-    for line in rows:
+    for line in body.split("\n", room):  # a row takes two units at least: no more than `room` of them are read
+        line = line[:room]  # a character takes a unit at least: the rest of a longer line never fits
         row = _row(line)
         if _units(row) + 1 > room:
             head = _fit(_one_line(line), room)
-            lines += [f"│ {head}"] if head else []
+            lines += [f"{BAR}{head}"] if head else []
             break
         lines.append(row)
         room -= _units(row) + 1
@@ -489,6 +640,8 @@ def card_email(key: Key, raw: bytes) -> tuple[list[str], list[Text]]:
         attachments = [_one_line(name) for name in _files(message)]
         texts = _texts(message)
         defects = [defect for part in message.walk() for defect in part.defects]
+    except _Uuencoded:  # one app shows the decoded text, another the code: the card cannot show what he will read
+        raise ValueError("a body text is uuencoded, which mail apps show differently; nothing was sent") from None
     except (MessageError, ValueError, LookupError, TypeError, AttributeError) as exc:  # malformed headers
         raise ValueError(f"the message headers cannot be read ({type(exc).__name__}); nothing was sent") from None
     if defects:  # a junk header line, or a part's broken boundary, can hide what follows it from the card
@@ -511,7 +664,7 @@ DIFFERS = "Another version of this email (some mail apps show it) reads differen
 def card(emails: list[tuple[list[str], list[Text]]]) -> str:
     """The whole card: one email, with its body block after its header lines, or a batch numbered under one header,
     which shows no bodies. Over CARD_LIMIT it is refused: the headers are never cut, the single email's body is cut to
-    the room they leave."""
+    the room they leave (down to `Body:` and a Cut line counting it whole, when they leave no room for its start)."""
     # room: what closing the card adds, one outcome line and, for a batch, one line per email
     minutes = TTL_SECONDS // 60
     if len(emails) == 1:
@@ -520,7 +673,6 @@ def card(emails: list[tuple[list[str], list[Text]]]) -> str:
             head = [*head, DIFFERS]
         parts, room = [f"Sera asks to send this email. Approve sends it once; the card lapses in {minutes} minutes.",
                        "\n".join(head)], OUTCOME_ROOM
-        body_short = _units("\n\n".join(parts)) <= CARD_LIMIT - room  # the headers fit, the body's start does not
         parts[-1] += "\n\n" + "\n".join(_body_block(texts, CARD_LIMIT - room - _units("\n\n".join(parts))))
     else:
         parts = [f"Sera asks to send {len(emails)} emails, one approval. Approve sends each once, in order; the "
@@ -532,13 +684,11 @@ def card(emails: list[tuple[list[str], list[Text]]]) -> str:
             parts.append("\n".join(["Every email:", *shared]))
         parts += [f"Email {n} of {len(blocks)}\n" + "\n".join(line for line in block if line not in shared)
                   for n, block in enumerate(blocks, 1)]
-        body_short = False
         room = OUTCOME_ROOM + max(len(f"\nEmail {BATCH_MAX}: {outcome(code)}") for code in (75, -15)) * len(emails)
     text = "\n\n".join(parts)
     if _units(text) > CARD_LIMIT - room:
-        what = ("the recipients, subject and attachment names leave no room for the start of the body"
-                if body_short else "the recipients, subject and attachment names do not fit one card")
-        raise ValueError(f"the mail approval card could not be shown ({what}). Nothing was sent.")
+        raise ValueError("the mail approval card could not be shown (the recipients, subject and attachment names do not "
+                         "fit one card). Nothing was sent.")
     return text
 
 
