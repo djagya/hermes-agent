@@ -149,6 +149,30 @@ async def page_tabs(sup: Any) -> Optional[frozenset]:
         return None
 
 
+# dlz: a press that opened a window (a provider's checkout in a popup: window.open from the trusted click). The answer
+# names the window's origin; before, it only said to read this page, which had not changed. A Pay press keeps its own
+# next step (the order confirmation may still appear on this page) and gets the window line after it.
+OPENED_PAY_NEXT = ("This press also opened a new window (opened_windows: {origins}): a next step is shown there. Do "
+                   "not press again.")
+OPENED_NEXT = "This press opened a new window (opened_windows: {origins}); the page is open there."
+
+
+async def opened_windows(sup: Any, before: Optional[frozenset], frames: frozenset) -> list:
+    """The origins of the page targets opened since ``before`` (``page_tabs``) by the tab or one of its ``frames`` (a
+    wallet button can sit in a provider's frame), sorted; ``[]`` when none or unread. Origins only, never a path."""
+    from tools.browser_payment_done import _shown_origin
+
+    if before is None:
+        return []
+    try:
+        infos = (await sup._cdp("Target.getTargets"))["result"]["targetInfos"]
+    except Exception as exc:  # health: allow BLE001 -- unread: the answer names no window
+        logger.info("payment_click: windows after the press not read (%s)", type(exc).__name__)
+        return []
+    return sorted({_shown_origin(t.get("url")) or "about:blank" for t in infos if isinstance(t, dict)
+                   and t.get("type") == "page" and t.get("targetId") not in before and t.get("openerId") in frames})
+
+
 async def _scan_tab(sup: Any, gate: Any, sid: str) -> Optional[dict]:
     from tools.browser_payment_order_evidence import judge, scan_document
     from tools.browser_payment_surface import _top_frame

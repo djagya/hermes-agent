@@ -52,6 +52,16 @@ num.oninput = () => { csc.held = ''; };""",
     # a CVC that never keeps its value
     "auto_cvc_never": _FIELDS + """
 csc.oninput = () => { csc.held = ''; };""",
+    # the form re-renders twice after the number (its brand, then the card lookup's answer); the second
+    # re-render clears the CVC written after the first
+    "auto_cvc_cleared_twice": _FIELDS + """
+let lookup = false;
+num.oninput = () => { csc.held = ''; lookup = true; };
+csc.oninput = () => { if (lookup) { lookup = false; csc.held = ''; } };""",
+    # the number's first write clears the number itself and the CVC: a lost number is never the page's reaction to it
+    "auto_number_cleared": _FIELDS + """
+let done = false;
+num.oninput = () => { if (!done) { done = true; num.held = ''; csc.held = ''; } };""",
     # FlixBus / Payrails: while the approval is open the whole form is built again from fresh elements
     "auto_remounted": _FIELDS + """
 for (const e of els) e.oninput = () => twice(e);
@@ -206,10 +216,11 @@ def test_a_form_re_mounted_before_any_write_is_retried_once_under_the_same_appro
 
 
 def test_a_cleared_cvc_gets_one_repair_pass_and_held_fields_are_not_written_again(tmp_path, monkeypatch):
-    """11-13 Eurowings: retention finds the CVC empty; one re-inspection, then only the CVC is written again."""
+    """11-13 Eurowings: retention finds the CVC empty; one re-inspection, then only the CVC is written again.
+    Here the number held, so that pass is the page's reaction to the number, not the repair."""
     out, values, events = _auto_commit("auto_cvc_cleared", tmp_path, monkeypatch)
     assert out["success"] and out["retention_verified"] is True, out
-    assert out["fill_reinspect"] == {"count": 1, "repairs": 1} and values == _FILLED, (out, sorted(values))
+    assert out["fill_reinspect"] == {"count": 1, "repairs": 0, "settled": 1} and values == _FILLED, (out, sorted(values))
     assert events.count("reinspect") == 1 and events.count("commit") == 2
 
 
@@ -217,8 +228,23 @@ def test_a_cvc_that_never_keeps_its_value_stops_after_the_one_repair(tmp_path, m
     out, values, events = _auto_commit("auto_cvc_never", tmp_path, monkeypatch)
     assert out["error_type"] == "payment_fields_not_retained" and out["partially_filled"] is True, out
     assert out["field_retention"] == {"cc-csc": "empty", "cc-exp": "held", "cc-number": "held"}
-    assert out["fill_reinspect"] == {"count": 1, "repairs": 1, "refused": "budget"}, out
-    assert events.count("reinspect") == 1 and values["csc"] == ""
+    assert out["fill_reinspect"] == {"count": 2, "repairs": 1, "settled": 1, "refused": "budget"}, out
+    assert events.count("reinspect") == 2 and values["csc"] == ""
+
+
+def test_the_pages_reaction_to_the_card_number_does_not_spend_the_repair(tmp_path, monkeypatch):
+    """A cashier re-renders its form on the number's brand and again on the card lookup's answer: the first
+    clear follows the generation that first wrote, with the number held: written again without spending the repair;
+    the second clear gets the one repair, and every field holds."""
+    out, values, events = _auto_commit("auto_cvc_cleared_twice", tmp_path, monkeypatch)
+    assert out["success"] and out["fill_reinspect"] == {"count": 2, "repairs": 1, "settled": 1}, out
+    assert values == _FILLED and events.count("commit") == 3, (values, events)
+
+
+def test_a_lost_card_number_is_a_repair_not_the_pages_reaction_to_it(tmp_path, monkeypatch):
+    out, values, events = _auto_commit("auto_number_cleared", tmp_path, monkeypatch)
+    assert out["success"] and out["fill_reinspect"] == {"count": 1, "repairs": 1}, out
+    assert values == _FILLED and events.count("commit") == 2, (values, events)
 
 
 def test_the_unarmed_commit_never_takes_the_armed_path(tmp_path, monkeypatch):
@@ -734,7 +760,7 @@ def test_a_kept_field_gets_no_second_events_where_its_element_already_had_them(s
     got the events of its write in an earlier generation gets none again (they are what made the page clear the CVC),
     selects included."""
     out, values, _events = _auto_commit(scenario, tmp_path, monkeypatch)
-    assert out["success"] is True and out["fill_reinspect"] == {"count": 1, "repairs": 1}, out
+    assert out["success"] is True and out["fill_reinspect"] == {"count": 1, "repairs": 0, "settled": 1}, out
     log = values["log"].split()
     for field in kept:  # once, for its write in the first generation
         assert log.count(field + ":change") == 1 and log.count(field + ":input") == 1, (field, log)
@@ -758,7 +784,7 @@ def test_a_cvc_cleared_by_a_timer_on_every_number_input_is_repaired_once(delay, 
     repair writes the CVC again and must not fire the number's ``input`` again (it already holds its value and got its
     events): filled after one repair, never ``payment_fields_not_retained``."""
     out, values, _events = _auto_commit("auto_cvc_timer_" + delay, tmp_path, monkeypatch, settle=0.6)
-    assert out["success"] is True and out["fill_reinspect"] == {"count": 1, "repairs": 1}, out
+    assert out["success"] is True and out["fill_reinspect"] == {"count": 1, "repairs": 0, "settled": 1}, out
     assert values == _FILLED, values
 
 
@@ -775,7 +801,7 @@ def test_ownership_is_asked_again_at_the_start_of_each_later_generation(refusal,
     out, values, events = _auto_commit("auto_cvc_cleared", tmp_path, monkeypatch, ownership=ownership)
     assert out["success"] is False and out["error_type"] == refusal and out["partially_filled"] is True, out
     assert len(asked) == 1 and asked[0].consumed and events.count("commit") == 1, events  # asked once, before generation 2
-    assert out["filled_fields"] == 3 and out["fill_reinspect"] == {"count": 1, "repairs": 1}, out
+    assert out["filled_fields"] == 3 and out["fill_reinspect"] == {"count": 1, "repairs": 0, "settled": 1}, out
     asked.clear()
     out, values, events = _auto_commit("auto_cvc_cleared", tmp_path, monkeypatch, ownership=lambda current: None)
     assert out["success"] is True and values == _FILLED and events.count("commit") == 2
