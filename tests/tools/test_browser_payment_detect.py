@@ -987,3 +987,22 @@ def test_a_second_pay_press_during_a_pending_order_post_is_refused_despite_a_has
     FrameTrackingMixin.EVENT_HANDLERS["Page.navigatedWithinDocument"](sup, {"frameId": "TOP", "url": SHOP + "/c/#x"})
     assert _press(sup, "JETZT KAUFEN")["error_type"] == detect.INFLIGHT and len(_mouse_presses(sup)) == 1
     assert detect._INFLIGHT_S == 45.0
+
+
+def test_a_pay_press_that_opens_a_window_keeps_the_payment_done_guidance_and_names_the_window():
+    """A PayPal or 3-D Secure popup opens from Pay and the order confirmation later shows on this page: the answer
+    still tells Sera to call payment_done, and adds the window line (its origin; do not press again)."""
+    out = surface._clicked_answer(object(), {"role": "button", "text": "Pay"}, None, True, False,
+                                  ["https://wallet.example"])
+    assert out["opened_windows"] == ["https://wallet.example"]
+    assert out["next"].startswith(surface.PAY_PRESSED_NEXT) and "call payment_done" in out["next"]
+    assert "https://wallet.example" in out["next"] and "Do not press again" in out["next"], out
+
+
+def test_a_press_that_is_not_pay_and_opens_a_window_gets_one_neutral_line():
+    """A terms or fare-rules link that opens a tab is not a provider's checkout or login, and nothing "went out"."""
+    out = surface._clicked_answer(object(), {"role": "link", "text": "Terms"}, None, False, False,
+                                  ["https://rules.example"])
+    assert out["opened_windows"] == ["https://rules.example"] and "https://rules.example" in out["next"]
+    assert not {"checkout", "login", "went out", "payment_done"} & {w for w in ("checkout", "login", "went out",
+                                                                              "payment_done") if w in out["next"].lower()}

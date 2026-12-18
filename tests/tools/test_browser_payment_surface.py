@@ -694,25 +694,6 @@ def test_payment_click_is_one_trusted_click_at_the_hit_tested_centre():
     assert {(c[1]["x"], c[1]["y"], c[2]) for c in clicks} == {(120, 220, "S-page")}
 
 
-def test_a_pay_press_that_opens_a_window_keeps_the_payment_done_guidance_and_names_the_window():
-    """A PayPal or 3-D Secure popup opens from Pay and the order confirmation later shows on this page: the answer
-    still tells Sera to call payment_done, and adds the window line (its origin; do not press again)."""
-    out = surface._clicked_answer(_claimed(), {"role": "button", "text": "Pay"}, None, True, False,
-                                  ["https://wallet.example"])
-    assert out["opened_windows"] == ["https://wallet.example"]
-    assert out["next"].startswith(surface.PAY_PRESSED_NEXT) and "call payment_done" in out["next"]
-    assert "https://wallet.example" in out["next"] and "Do not press again" in out["next"], out
-
-
-def test_a_press_that_is_not_pay_and_opens_a_window_gets_one_neutral_line():
-    """A terms or fare-rules link that opens a tab is not a provider's checkout or login, and nothing "went out"."""
-    out = surface._clicked_answer(_claimed(), {"role": "link", "text": "Terms"}, None, False, False,
-                                  ["https://rules.example"])
-    assert out["opened_windows"] == ["https://rules.example"] and "https://rules.example" in out["next"]
-    assert not {"checkout", "login", "went out", "payment_done"} & {w for w in ("checkout", "login", "went out",
-                                                                              "payment_done") if w in out["next"].lower()}
-
-
 def test_payment_click_reports_uncertain_after_dispatch_starts():
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
