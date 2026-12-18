@@ -250,7 +250,7 @@ def _receipt(out):
 
 def test_a_cashier_that_re_renders_its_card_form_twice_after_the_number_ends_with_all_four_fields(
         payment_browser, tmp_path, monkeypatch, caplog):
-    """dlz (12-17): once the number is in, the cashier re-renders its card form on the brand and again on the card
+    """dlz: once the number is in, the cashier re-renders its card form on the brand and again on the card
     lookup's answer, clearing expiry, CVC and holder each time. Before the fix the lookup's re-render cleared the one
     repair (``payment_fields_not_retained``: number held, the three others empty, ``refused: budget``). The first
     re-render is the page's reaction to the number, part of the fill: one generation writes the three again, the one
@@ -258,7 +258,7 @@ def test_a_cashier_that_re_renders_its_card_form_twice_after_the_number_ends_wit
     out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "lookup")
     print("RECEIPT lookup", _receipt(out))
     assert out["success"] and out["retention_verified"] is True and out["submitted"] is False, out
-    assert out["fill_reinspect"] == {"count": 2, "repairs": 1}, out
+    assert out["fill_reinspect"] == {"count": 2, "repairs": 1, "settled": 1}, out
     assert len(asked) == 1 and asked[0]["payment"]["page_match"]["state"] == "matched", asked
     values = dict(_drawn_values(sup))
     assert values["cardNum"].replace(" ", "") == CARD["card_number"] and values["verify_no"] == CARD["cvc"], values
@@ -270,7 +270,7 @@ def test_a_cashier_that_re_renders_its_card_form_twice_after_the_number_ends_wit
 
 
 def test_a_cashier_form_that_keeps_only_typed_input_still_fails_closed(payment_browser, tmp_path, monkeypatch):
-    """dlz (12-17): a framework-controlled form whose model takes only typed input puts an empty model back on every
+    """dlz: a framework-controlled form whose model takes only typed input puts an empty model back on every
     blur: the native fill cannot make it keep expiry, CVC or holder. The fill writes them three times (the fill, the
     page's reaction to the number, the one repair) and stops typed, nothing submitted."""
     out, _asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "model")
@@ -278,14 +278,14 @@ def test_a_cashier_form_that_keeps_only_typed_input_still_fails_closed(payment_b
     assert out["success"] is False and out["error_type"] == "payment_fields_not_retained", out
     assert out["field_retention"] == {"cc-csc": "empty", "cc-exp": "empty", "cc-name": "empty",
                                       "cc-number": "held"}, out
-    assert out["fill_reinspect"] == {"count": 2, "repairs": 1, "refused": "budget"}, out
+    assert out["fill_reinspect"] == {"count": 2, "repairs": 1, "settled": 1, "refused": "budget"}, out
     assert out["submitted"] is False and sup.evaluate_runtime("!!window.submitted")["result"] is False
 
 
 @pytest.mark.parametrize("variant", ["total_beside", "total_beside_en"])
 def test_a_cashier_total_labelled_in_its_own_box_binds_the_approved_total(payment_browser, tmp_path, monkeypatch,
                                                                          variant):
-    """dlz (12-17): the cashier shows its total as a row of two boxes (the label, then the amount; innerText puts them
+    """dlz: the cashier shows its total as a row of two boxes (the label, then the amount; innerText puts them
     on two lines) and the amount again on the Pay button. Before the fix the check found the amount twice and no
     label (``ambiguous``, ``unlabelled``, one tap not covered); the label now names the amount alone on the next line:
     matched, and the one Pay press is covered."""
@@ -313,7 +313,7 @@ def test_a_cashier_total_in_its_own_box_that_changed_after_the_approval_writes_n
 
 
 def test_a_wallet_button_that_opens_its_checkout_in_a_popup_names_the_window(payment_browser, tmp_path, monkeypatch):
-    """dlz (12-17): a PayPal-style button opens its checkout with window.open from the trusted click. Before the fix
+    """dlz: a PayPal-style button opens its checkout with window.open from the trusted click. Before the fix
     the press answered only "read the page" (pay_pressed, nothing detected), and the page had not changed: the popup
     was never named. The answer now lists the window's origin and says the next step is there; the Pay button was
     never pressed, and the wallet press is one press."""

@@ -771,10 +771,10 @@ def _log_commit(result: dict) -> None:
     again = result.get("fill_reinspect")
     if isinstance(again, dict):  # dlz (fill-auto): counts and a fixed code
         logger.log(logging.INFO if result.get("success") else logging.WARNING,
-                   "card fill %s: %s re-inspection(s), %s for lost values, refused %s; it saw %s; found %s",
+                   "card fill %s: %s re-inspection(s), %s for lost values, %s settled, refused %s; it saw %s; found %s",
                    "written" if result.get("success") else "re-inspection", _code(again.get("count", 0)),
-                   _code(again.get("repairs", 0)), _code(again.get("refused", "-")), _seen_text(again.get("seen")),
-                   _found_text(clean_found(again.get("found"))))
+                   _code(again.get("repairs", 0)), _code(again.get("settled", 0)), _code(again.get("refused", "-")),
+                   _seen_text(again.get("seen")), _found_text(clean_found(again.get("found"))))
     if result.get("success"):
         if repins:
             logger.info("card fill written after %s re-pin(s) of re-rendered fields", _code(repins))

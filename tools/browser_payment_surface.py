@@ -1366,10 +1366,11 @@ def _clicked_answer(sup: Any, control: dict, effect: Optional[dict], pay_like: b
         if effect is not None:
             effect["unchanged"] = None
         out.update(pay_pressed=True, payment_detected=detected, next=DETECTED_NEXT if detected else PAY_PRESSED_NEXT)
-    if opened and not detected:  # dlz (12-17): a window this press opened (browser_payment_detect.opened_windows)
-        from tools.browser_payment_detect import OPENED_NEXT
+    if opened and not detected:  # dlz: a window this press opened (browser_payment_detect.opened_windows)
+        from tools.browser_payment_detect import OPENED_NEXT, OPENED_PAY_NEXT
 
-        out.update(opened_windows=list(opened), next=OPENED_NEXT)
+        line = (OPENED_PAY_NEXT if pay_like else OPENED_NEXT).format(origins=", ".join(opened))
+        out.update(opened_windows=list(opened), next=f"{out['next']} {line}" if pay_like else line)
     return out
 
 

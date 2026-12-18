@@ -21,7 +21,7 @@ from typing import Any
 # its context and not bracketed. A total-labelled amount is the first token (with or without a unit) within 40
 # characters after a total keyword on the same line; one that is not clear, a digit between the keyword and it, or
 # (no token in reach) any digit in reach after the keyword (a total in a format not read, 'EUR 100', 'EUR 100.000')
-# makes the page `unclear`, never `matched`. dlz (12-17): a label in its own element (a cashier's flex row:
+# makes the page `unclear`, never `matched`. dlz: a label in its own element (a cashier's flex row:
 # 'Gesamtpreis' and 'EUR 22,66' in sibling boxes, which innerText puts on two lines) names the amount that is alone on
 # the next line with text (its unit beside it, nothing else; blank lines between allowed) when the keyword's own line
 # holds no digit and at most 40 characters after the keyword. Anything else on that next line labels nothing.
@@ -99,7 +99,7 @@ _AMOUNT_WITNESS = r"""((cents, currency) => {
       } else if (/\p{N}/u.test(text.slice(from, from + 40).split(/[\n\r]/)[0])) {
         unclear = true;  // a total in a format this check does not read
       } else if (first && first.alone && first.line > from) {
-        // dlz (12-17): the label in its own element; the amount alone on the next line with text
+        // dlz: the label in its own element; the amount alone on the next line with text
         const rest = text.slice(from).split(/[\n\r]/)[0];
         if (rest.length <= 40 && !/\S/.test(text.slice(from + rest.length, first.line))) {
           if (first.clear) labelled.add(first.value);

@@ -149,12 +149,12 @@ async def page_tabs(sup: Any) -> Optional[frozenset]:
         return None
 
 
-# dlz (12-17): a press that opened a window (a provider's checkout in a popup: window.open from the trusted click). The
-# answer names the window's origin and where the next step is; before, it only said to read this page, which had not
-# changed.
-OPENED_NEXT = (
-    "This press opened a new window (opened_windows): the next step (a provider's login or checkout) is shown there, "
-    "not on this page. Do not press again: the press went out. Tell the owner (Danil) which window opened.")
+# dlz: a press that opened a window (a provider's checkout in a popup: window.open from the trusted click). The answer
+# names the window's origin; before, it only said to read this page, which had not changed. A Pay press keeps its own
+# next step (the order confirmation may still appear on this page) and gets the window line after it.
+OPENED_PAY_NEXT = ("This press also opened a new window (opened_windows: {origins}): a next step is shown there. Do "
+                   "not press again.")
+OPENED_NEXT = "This press opened a new window (opened_windows: {origins}); the page is open there."
 
 
 async def opened_windows(sup: Any, before: Optional[frozenset], frames: frozenset) -> list:

@@ -542,7 +542,7 @@ process.stdout.write(JSON.stringify({pin, before, after: w.valid()}));
     ("Total (includes taxes] EUR 22.66", 2266, "EUR", "not_found"),
     ("Total 【EUR 22.66】", 2266, "EUR", "not_found"),
     ("Total [incl. VAT] EUR 22.66", 2266, "EUR", "not_found"),
-    # dlz (12-17): a cashier's label in its own element (innerText: its own line), the amount alone on the next one;
+    # dlz: a cashier's label in its own element (innerText: its own line), the amount alone on the next one;
     # the amount shown a second time (the Pay button) is no other total.
     ("Gesamtpreis\nEUR 1.234,56", 123456, "EUR", "matched"),
     ("Gesamtpreis\n\nEUR 1.234,56\nJetzt bezahlen EUR 1.234,56", 123456, "EUR", "matched"),

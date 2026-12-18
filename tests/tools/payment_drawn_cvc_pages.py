@@ -26,7 +26,7 @@ _DRAWN_MASK = ("<script>for(const el of document.querySelectorAll('.box input'))
                "for(const t of ['input','focus','blur'])el.addEventListener(t,up)}</script>")
 
 
-# dlz (12-17): what the cashier's form does once the card number is in (``?v=`` names it). ``reset`` clears a field and
+# dlz: what the cashier's form does once the card number is in (``?v=`` names it). ``reset`` clears a field and
 # lets the page's own handlers redraw its label and digit layer, as a re-render does.
 _OTHERS = "['validity','verify_no','card_holder'].map(i=>document.getElementById(i))"
 _RESET = "const reset=()=>{for(const e of " + _OTHERS + "){e.value='';e.dispatchEvent(new Event('blur'))}};"
@@ -42,7 +42,7 @@ _REACTIONS = {
               "e.addEventListener('blur',()=>{e.value=m},true)}"),
 }
 
-# dlz (12-17): the cashier's total as a row of two boxes, label and amount (innerText: two lines); the Pay button shows
+# dlz: the cashier's total as a row of two boxes, label and amount (innerText: two lines); the Pay button shows
 # the amount a second time. ``total_other``: a second row labels a different total.
 _ROW = '<div class="total" style="display:flex;justify-content:space-between;width:526px"><span>{}</span><span>{}</span></div>'
 _TOTALS = {"total_beside": _ROW.format("Gesamtpreis", "EUR 22,66"),
@@ -109,7 +109,7 @@ def _drawn_page(path, origins):
             + (_drawn_box("cvc2", "tel", "cc-csc", "Prüfnummer", 231) if variant == "two" else "")
             + '<button type="button" id="pay" onclick="fetch(\'/drawn-pay\').then(()=>{location.href=\'/shop-thanks\'})">'
             'Pay 22,66 €</button>'
-            # dlz (12-17): a wallet button whose checkout opens in a popup window (window.open from the click)
+            # dlz: a wallet button whose checkout opens in a popup window (window.open from the click)
             + (f'<button type="button" id="wallet" onclick="window.open(\'{origins["psp"]}/drawn-beacon?wallet\','
                '\'wallet\',\'popup,width=450,height=600\')">PayPal</button>' if variant == "wallet_popup" else "")
             + '</div>'
