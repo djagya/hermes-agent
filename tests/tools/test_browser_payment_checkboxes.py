@@ -637,8 +637,9 @@ def test_a_formless_buy_is_stopped_by_a_required_box_in_another_form():
 
 
 def test_buy_is_found_again_after_the_tick_when_a_handler_lists_a_control_before_it():
-    """J-4294b: the tick's handler inserts a link before Buy (Buy's list index moves up by one). The box is ticked, Buy is
-    the same control by its role and caption: it is pressed at its new index, not answered as gone."""
+    """J-4294b: the tick's handler inserts a link before Buy (Buy's list index moves up by one). Buy is found again only by
+    its own listing: the first call ticks the box and answers it ticked, Pay not pressed; Sera lists the page again and
+    presses the new Buy under the same approval, once (the box is ticked now: nothing is ticked again)."""
 
     class Insert(TickSup):
         def answer(self, method, params, session_id=None):
@@ -650,7 +651,14 @@ def test_buy_is_found_again_after_the_tick_when_a_handler_lists_a_control_before
 
     sup, refs, _controls = _on_review((AGB, False, True), sup=Insert())
     out = surface.payment_click(sup, refs[BUY])
-    assert out["success"] is True and out["ticked_terms"] == [AGB], out
+    assert out["error_type"] == surface.UNAVAILABLE and out["ticked_terms"] == [AGB], out
+    assert "Pay is not found on the page again" in out["error"] and "Call payment_controls again" in out["error"], out
+    assert sup.pressed == [("arr", BOX)]
+    surface.payment_controls(sup)
+    with surface._LOCK:
+        ref = next(r for r, spec in surface._ISSUED[sup].items() if spec[:2] == ("TOP|L0", BUY + 1))
+    out = surface.payment_click(sup, ref)
+    assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
     assert sup.pressed == [("arr", BOX), ("arr", BUY + 1)]
 
 
@@ -781,30 +789,24 @@ def test_a_box_whose_naming_source_held_a_field_is_no_terms_box_and_nothing_is_t
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
-def _buy(i, form, spec_index=None):
-    return {**_row("JETZT KAUFEN", i=i), "_spec": ("TOP|L0", i if spec_index is None else spec_index, "button", "JETZT KAUFEN"),
-            "_form": form}
+def _buy(i, form):
+    return {**_row("JETZT KAUFEN", i=i), "_spec": ("TOP|L0", i, "button", "JETZT KAUFEN"), "_form": form}
 
 
-@pytest.mark.parametrize("before, after, found", [
-    # (a) the selected Buy is gone and a same-caption Buy is left in another form: refused
-    ([_buy(3, 0), _buy(4, 1)], [_buy(4, 1)], None),
-    # (b) both in no form, one gone: the caption was not unique before the tick, so refused
-    ([_buy(3, None), _buy(4, None)], [_buy(4, None)], None),
-    # two in one form before the tick, one gone: refused
-    ([_buy(3, 0), _buy(4, 0)], [_buy(4, 0)], None),
-    # (c) re-rendered as a new node (its index moved) in its own form, alone with the caption before and after: found
-    ([_buy(3, 0), _buy(4, 1, spec_index=4)], [_buy(5, 0), _buy(4, 1)], 5),
-    ([_buy(3, None)], [_buy(5, None)], 5),
+@pytest.mark.parametrize("listed, found", [
+    # the selected Buy is gone and a same-caption Buy is left in another form: none
+    ([_buy(4, 1)], None),
+    # the selected Buy is gone and a same-caption Buy took its form's number (an earlier form was removed): none
+    ([_buy(4, 0)], None),
+    # re-rendered as a new node (its index moved) in its own form: none (Sera lists the page again)
+    ([_buy(5, 0)], None),
     # the very one (its spec) is found whatever else reads alike
-    ([_buy(3, None), _buy(4, None)], [_buy(3, None), _buy(4, None)], 3),
-    # a re-render that leaves two of the caption in its form: refused
-    ([_buy(3, 0)], [_buy(5, 0), _buy(6, 0)], None),
+    ([_buy(3, None), _buy(4, None)], 3),
     # gone altogether
-    ([_buy(3, 0)], [], None),
+    ([], None),
 ])
-def test_buy_is_found_again_only_by_its_own_spec_or_its_unique_role_caption_and_form(before, after, found):
-    got = boxes._again(after, before[0], before)
+def test_buy_is_found_again_only_by_its_own_spec(listed, found):
+    got = boxes._again(listed, _buy(3, 0))
     assert (got["_spec"][1] if got else None) == found
 
 
@@ -824,4 +826,24 @@ def test_a_buy_the_handler_removes_is_not_replaced_by_a_same_caption_buy_in_anot
     sup, refs, _controls = _on_review(None, sup=Drop(), rows=rows)
     out = surface.payment_click(sup, refs[BUY])
     assert out["success"] is False and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: no Buy went out
+
+
+def test_a_handler_that_removes_buy_and_an_earlier_form_does_not_press_the_buy_that_takes_its_forms_number():
+    """The terms box's handler removes an earlier form and Buy: the forms renumber and another form's Buy of the same
+    caption now reads as Buy's role, caption and form. The box is ticked, Pay is not pressed (only Buy's own listing
+    is Buy)."""
+
+    class Renumber(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased" and len(self.rows) == 5:
+                self.rows = [{**r, "form": r["form"] - 1} for r in self.rows if r["i"] not in (0, BUY)]
+            return out
+
+    rows = _in_forms(_review((AGB, False, True)) + [_row("JETZT KAUFEN", i=4)],
+                     i0=0, **{f"i{BOX}": 1, "i2": 1, f"i{BUY}": 1, "i4": 2})
+    sup, refs, _controls = _on_review(None, sup=Renumber(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == surface.UNAVAILABLE and out["ticked_terms"] == [AGB], out
     assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: no Buy went out

@@ -113,19 +113,9 @@ def unticked_refusal(sup: Any, boxes: list, ticked: Optional[list] = None) -> di
     return out
 
 
-def _again(listed: list, control: dict, before: list) -> Optional[dict]:
-    """``control`` again in ``listed``: the very one (its ``_spec``), else, its list index having moved, the one with
-    its role, caption and form, only when that key was the only one in ``before`` (the listing taken before the tick)
-    too: a look-alike (the same caption in another form, or in none) is never taken for it. None when there is none
-    or more than one."""
-
-    def key(c: dict) -> tuple:
-        return c["role"], c["text"], c["_form"]
-
-    found = [c for c in listed if c["_spec"] == control["_spec"]]
-    if not found and sum(key(c) == key(control) for c in before) == 1:
-        found = [c for c in listed if key(c) == key(control)]
-    return found[0] if len(found) == 1 else None
+def _again(listed: list, control: dict) -> Optional[dict]:
+    """``control`` again in ``listed``: the very one (its ``_spec``), else None."""
+    return next((c for c in listed if c["_spec"] == control["_spec"]), None)
 
 
 async def _listed(sup: Any) -> tuple:
@@ -156,9 +146,8 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     Pay is pressed once and the answer names it (``ticked_terms``). ``payment_terms_not_ticked`` (Pay not pressed,
     ``terms_not_ticked`` names the boxes): more than one such box, or the tick refused, failed or not read back.
     ``ticking`` gets an item once a tick may be on the wire: the caller's own timeout then says so (not "nothing was
-    clicked"). Buy is found again after the tick by its own listing (``_spec``), else, a handler having shifted its
-    index, by its role, caption and form (only when no other control read so before the tick), and pressed at its new
-    place; none or several: Pay is not pressed and the answer says the box is ticked."""
+    clicked"). After the tick, the box and Buy are found again only by their own listing (``_spec``): Buy not found
+    there (a handler moved it): Pay is not pressed and the answer says the box is ticked."""
     from tools.browser_payment_detect import _shop_page, spent_refusal
 
     if not _pay_press(spec[2], spec[3]) or surface.admission_refusal(gate) or spent_refusal(gate.gen):
@@ -185,15 +174,13 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
             out = await surface._click(sup, terms[0]["_spec"], [], deadline, gate)
             if out.get("success"):
                 after = [c for c in (await _listed(sup))[1] if c["_spec"][0] == spec[0]]
-                again, box = _again(after, buy, doc), _again(after, terms[0], doc)  # the tick's handler may add or drop a form
+                again, box = _again(after, buy), _again(after, terms[0])  # the tick's handler may add or drop a form
                 if box is None or box["checked"] is not True:
                     out = {}  # not read back ticked
-                elif again is None:  # ticked, but Buy is gone or two controls read as Buy: it is not pressed
+                elif again is None:  # ticked, but Buy is not at its own place: it is not pressed
                     return _pay_not_pressed(ticked, " (Pay is not found on the page again)")
-                else:
-                    spec = again["_spec"]
-                    if later := unticked(scoped(after, again)):  # the tick made the page require another box
-                        return unticked_refusal(sup, later, ticked)
+                elif later := unticked(scoped(after, again)):  # the tick made the page require another box
+                    return unticked_refusal(sup, later, ticked)
         except Exception:  # health: allow BLE001 -- the tick failed (it may have landed); Pay is not pressed
             out = {}
         if not out.get("success"):
