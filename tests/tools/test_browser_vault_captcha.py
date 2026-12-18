@@ -135,8 +135,8 @@ def test_a_page_forged_challenge_is_never_echoed(forged):
 
 
 def test_the_invisible_check_advice_is_one_slot_neutral_text_that_leads_with_the_handoff():
-    """r7: one text for every slot; a handoff first, the shopping slot only for a non-bank account on a non-sensitive slot."""
+    """r7: one text for every slot; a handoff first, the accounts slot only for a non-bank account on a non-sensitive slot."""
     text = challenge_fields({"challenge": "captcha_invisible"})["challenge_next"]
     assert text == CHALLENGES["captcha_invisible"]
-    assert text.index("browser_control handoff") < text.index("shopping")
+    assert text.index("browser_control handoff") < text.index("accounts slot")
     assert "non-bank" in text and "non-sensitive" in text and "do not click again" in text

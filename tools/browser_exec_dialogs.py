@@ -15,7 +15,7 @@ Managed mode arms a decider on the task's CDP supervisor for each exec:
 - ``confirm``/``prompt`` are never accepted automatically. On an ordinary page
   they are dismissed (``auto``/``dismiss``) or held for an explicit answer
   (``on_dialog=accept``). On a consequential page they are always held: the
-  ``shopping``, ``work:*`` or ``sensitive`` identity, a slot with a card-fill
+  ``shopping`` (``shopping:<site>``), ``accounts``, ``work:*`` or ``sensitive`` identity, a slot with a card-fill
   mark, a payment-provider frame, or buy/checkout/payment/order/delete/
   transfer/subscription/confirm/cancel wording (EN, DE, FR, ES, IT, NL) in the
   dialog's URL, the tab's top-level URL or the message.
@@ -58,7 +58,7 @@ _CONSEQUENTIAL_WORDS = (
     r"|betal|bestelling|kopen|winkelwagen|verwijder|bevestig|annuleer|overboeking|afrekenen"
 )
 _CONSEQUENTIAL_RE = re.compile(_CONSEQUENTIAL_WORDS, re.IGNORECASE)
-_CONSEQUENTIAL_IDENTITIES = ("shopping", "sensitive")
+_CONSEQUENTIAL_IDENTITIES = ("shopping", "accounts", "sensitive", "work")  # the part before a `:<site>` / `:<org>`
 
 def _origin(url: str) -> str:
     try:
@@ -85,7 +85,7 @@ def _payment_provider_origin(url: str) -> bool:
 def consequential(dialog: Any, *, slot_marked: bool, identity: str) -> bool:
     """Whether a confirm/prompt must be held for an explicit answer."""
     ident = (identity or "").strip().lower()
-    if slot_marked or ident in _CONSEQUENTIAL_IDENTITIES or ident.startswith("work:"):
+    if slot_marked or ident.split(":", 1)[0].strip() in _CONSEQUENTIAL_IDENTITIES:
         return True
     urls = [str(getattr(dialog, "url", "") or ""), str(getattr(dialog, "top_url", "") or "")]
     if any(_payment_provider_origin(url) for url in urls):

@@ -1660,7 +1660,7 @@ def _dynamic_schema_overrides() -> dict:
             "type": "string",
             "description": (
                 "Persistent slot identity chosen from the task, not the site: "
-                "work:<org>, shopping, or sensitive. Omit for research slots."
+                "work:<org>, shopping:<site> (the shop's domain), accounts, or sensitive. Omit for research slots."
             ),
         }
         props["on_dialog"] = {
