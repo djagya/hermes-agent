@@ -391,14 +391,14 @@ def test_a_reset_page_with_a_puzzle_captcha_says_so(page):
     assert out["success"] is True and out["challenge"] == "captcha_puzzle" and "handoff" in out["challenge_next"]
 
 
-def test_an_invisible_check_on_a_non_bank_slot_points_to_shopping_and_a_forged_answer_is_ignored(page):
+def test_an_invisible_check_on_a_non_bank_slot_points_to_accounts_and_a_forged_answer_is_ignored(page):
     plain = vault._eval_js.side_effect
     for answer, challenge in (("captcha_invisible", "captcha_invisible"), ("<b>x</b>", None)):
         vault._eval_js.side_effect = lambda task, script, a=answer: (
             {"success": True, "result": a} if "recaptcha" in script else plain(task, script))
         out = call("reset_password", handle=HANDLE)
         assert out.get("challenge") == challenge
-        assert challenge is None or "shopping" in out["challenge_next"]
+        assert challenge is None or "accounts slot" in out["challenge_next"]
 
 
 @pytest.mark.parametrize("slot", ["", None, "sensitive-2"])

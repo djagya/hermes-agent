@@ -241,3 +241,92 @@ def test_a_total_that_changes_after_the_fill_refuses_the_pay_press(payment_brows
     pressed, _listing = _press_pay(sup, origins)
     assert pressed["success"] is False and pressed["error_type"] == "payment_total_changed", pressed
     assert pages.PAYS == [], pages.PAYS
+
+
+def _receipt(out):
+    return json.dumps({k: out.get(k) for k in ("success", "error_type", "filled_fields", "field_retention",
+                                               "field_lengths", "fill_reinspect")}, sort_keys=True)
+
+
+def test_a_cashier_that_re_renders_its_card_form_twice_after_the_number_ends_with_all_four_fields(
+        payment_browser, tmp_path, monkeypatch, caplog):
+    """dlz: once the number is in, the cashier re-renders its card form on the brand and again on the card
+    lookup's answer, clearing expiry, CVC and holder each time. Before the fix the lookup's re-render cleared the one
+    repair (``payment_fields_not_retained``: number held, the three others empty, ``refused: budget``). The first
+    re-render is the page's reaction to the number, part of the fill: one generation writes the three again, the one
+    repair follows the lookup's re-render, and all four hold. Nothing is submitted, and no value leaves the page."""
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "lookup")
+    print("RECEIPT lookup", _receipt(out))
+    assert out["success"] and out["retention_verified"] is True and out["submitted"] is False, out
+    assert out["fill_reinspect"] == {"count": 2, "repairs": 1, "settled": 1}, out
+    assert len(asked) == 1 and asked[0]["payment"]["page_match"]["state"] == "matched", asked
+    values = dict(_drawn_values(sup))
+    assert values["cardNum"].replace(" ", "") == CARD["card_number"] and values["verify_no"] == CARD["cvc"], values
+    assert values["card_holder"] == "Ada Lovelace" and values["validity"].replace(" ", "") in ("07/35", "0735"), values
+    assert sup.evaluate_runtime("document.body.dataset.brand")["result"] == "visa3400"  # both re-renders ran
+    assert sup.evaluate_runtime("!!window.submitted")["result"] is False
+    for secret in (CARD["card_number"], CARD["cvc"]):
+        assert secret not in json.dumps(out) and secret not in caplog.text
+
+
+def test_a_cashier_form_that_keeps_only_typed_input_still_fails_closed(payment_browser, tmp_path, monkeypatch):
+    """dlz: a framework-controlled form whose model takes only typed input puts an empty model back on every
+    blur: the native fill cannot make it keep expiry, CVC or holder. The fill writes them three times (the fill, the
+    page's reaction to the number, the one repair) and stops typed, nothing submitted."""
+    out, _asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "model")
+    print("RECEIPT model", _receipt(out))
+    assert out["success"] is False and out["error_type"] == "payment_fields_not_retained", out
+    assert out["field_retention"] == {"cc-csc": "empty", "cc-exp": "empty", "cc-name": "empty",
+                                      "cc-number": "held"}, out
+    assert out["fill_reinspect"] == {"count": 2, "repairs": 1, "settled": 1, "refused": "budget"}, out
+    assert out["submitted"] is False and sup.evaluate_runtime("!!window.submitted")["result"] is False
+
+
+@pytest.mark.parametrize("variant", ["total_beside", "total_beside_en"])
+def test_a_cashier_total_labelled_in_its_own_box_binds_the_approved_total(payment_browser, tmp_path, monkeypatch,
+                                                                         variant):
+    """dlz: the cashier shows its total as a row of two boxes (the label, then the amount; innerText puts them
+    on two lines) and the amount again on the Pay button. Before the fix the check found the amount twice and no
+    label (``ambiguous``, ``unlabelled``, one tap not covered); the label now names the amount alone on the next line:
+    matched, and the one Pay press is covered."""
+    out, asked, _sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, variant, claim=True)
+    assert out["success"] and out["page_match"] == "matched", out
+    assert out["one_tap"]["covered"] is True and out["one_tap"]["why"] == ["matched"], out["one_tap"]
+    assert out["one_tap"]["labelled"] == 1 and out["one_tap"]["stated"] == 2, out["one_tap"]
+    assert len(asked) == 1 and asked[0]["payment"]["page_match"]["state"] == "matched", asked
+
+
+def test_a_cashier_with_a_second_differing_labelled_total_stays_ambiguous(payment_browser, tmp_path, monkeypatch):
+    out, _asked, _sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "total_other", claim=True)
+    assert out["page_match"] == "ambiguous", out
+    assert out["one_tap"]["covered"] is False and out["one_tap"]["why"] == ["other_total"], out["one_tap"]
+
+
+def test_a_cashier_total_in_its_own_box_that_changed_after_the_approval_writes_nothing(payment_browser, tmp_path,
+                                                                                      monkeypatch):
+    def raise_total(sup, _origins):
+        sup.evaluate_runtime("document.querySelector('.total span:last-child').textContent = 'EUR 32,66'")
+
+    out, asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "total_beside", on_consent=raise_total)
+    assert out["success"] is False and out["error_type"] == "payment_cart_changed" and not out.get("filled_fields"), out
+    assert len(asked) == 1 and not any(v for _id, v in _drawn_values(sup)), _drawn_values(sup)
+
+
+def test_a_wallet_button_that_opens_its_checkout_in_a_popup_names_the_window(payment_browser, tmp_path, monkeypatch):
+    """dlz: a PayPal-style button opens its checkout with window.open from the trusted click. Before the fix
+    the press answered only "read the page" (pay_pressed, nothing detected), and the page had not changed: the popup
+    was never named. The answer now lists the window's origin and says the next step is there; the Pay button was
+    never pressed, and the wallet press is one press."""
+    from tools import browser_payment_surface as surface
+
+    pages.PAYS.clear()
+    out, _asked, sup = _drawn_fill(payment_browser, tmp_path, monkeypatch, "wallet_popup", claim=True)
+    _sup, origins = payment_browser
+    assert out["success"], out
+    listing = surface.payment_controls(sup)
+    wallet = [c for c in listing["controls"] if c["text"] == "PayPal"]
+    assert len(wallet) == 1, listing
+    pressed = surface.payment_click(sup, wallet[0]["ref"])
+    assert pressed["success"] is True and pressed["opened_windows"] == [origins["psp"].replace("127", "•••")], pressed  # digits shown masked
+    assert "opened a new window" in pressed["next"] and pressed["payment_detected"] is False, pressed
+    assert pages.PAYS == [], pages.PAYS

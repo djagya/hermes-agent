@@ -633,7 +633,7 @@ def test_a_single_send_card_reply_and_closed_card_are_unchanged():
     card = ("Sera asks to send this email. Approve sends it once; the card lapses in 9 minutes.\n\n"
             "Account: fastmail\nFrom: owner@example.com\nTo: person@example.com\nSubject: Reviewed\n"
             f"Attachments: none\nDraft: M123abc\nsha256: {_digest(RAW)[:12]}\n\n"
-            "Body:\n│ Reviewed body\nEnd of body.")
+            "Body:\n│\u200e Reviewed body\nEnd of body.")
     assert bot.calls[0][1]["text"] == card
     assert bot.calls[-1][1]["text"] == card + "\n\nApproved: sent."
     assert reply == {"ok": True, "exit": 0, "stdout": base64.b64encode(b"sent M999\n").decode(), "stderr": ""}
@@ -1586,7 +1586,9 @@ def _run_raw(sock: str, request: dict, tmp_path: Path) -> dict:
     with (tmp_path / "out").open("wb") as out, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.connect(sock)
         line = json.dumps({"op": "run", **request}).encode() + b"\n"
-        conn.sendall(line[socket.send_fds(conn, [line], [0, out.fileno(), out.fileno()]):])
+        sent = socket.send_fds(conn, [line], [0, out.fileno(), out.fileno()])
+        if sent < len(line):  # an empty `sendall` after the whole line is a send on a connection the broker may have closed
+            conn.sendall(line[sent:])
         with conn.makefile("rb") as replies:
             return json.loads(replies.readline())
 

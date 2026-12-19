@@ -21,7 +21,7 @@ CHALLENGES = {
     "captcha_invisible": ("The site runs an invisible bot check (reCAPTCHA badge). Submit once; if nothing "
                           "happens, the check blocked this browser: do not click again; send the user a "
                           "browser_control handoff for this tab; for a non-bank account on a non-sensitive slot you "
-                          "may instead sign in from the shopping slot."),
+                          "may instead sign in from the accounts slot."),
 }
 
 # A JS function expression answering "captcha_puzzle", "captcha_text", "captcha_invisible" or "" for the page: the

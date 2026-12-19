@@ -16,7 +16,11 @@ cheaper rule that decides which element is a card field or whether the owner can
 - a label-only change of the same elements is classified again in place and accepted only when every role is
   unchanged (``_accept_relabel``); it uses no re-inspection;
 - a field that an earlier generation may have written is not written again while it holds its value;
-- a field that is empty or was replaced after the page settled gets one repair generation.
+- a field that is empty or was replaced after the page settled gets one repair generation;
+- the page's own reaction to the card number is part of the fill, not a repair (dlz: a cashier re-renders its
+  card form once on the number's brand and again on the lookup's answer, clearing the fields beside it each time):
+  when the generation that first wrote finds the number held and only other fields lost, the next generation writes
+  them again (number first, kept) without spending the repair.
 
 Navigation, another tab, a card field on an origin the approval did not name, a changed cart reading, a changed role,
 an expired window, a switched-off policy and a write whose outcome is unknown always end the fill. This module is the
@@ -44,7 +48,8 @@ def _sp():
 
 
 # Bounds of an armed fill: a re-rendered card form is inspected again in full inside the same approval window:
-# at most _MAX_REINSPECTIONS per fill, at most _MAX_REPAIRS of them for a field that lost its value after settling,
+# at most _MAX_REINSPECTIONS per fill, at most _MAX_REPAIRS of them for a field that lost its value after settling
+# (plus the one settled pass, the page's reaction to the card number: fill_reinspect.settled),
 # each waiting at most _REINSPECT_WAIT_SECONDS for a complete form that matches the approval. The whole commit has
 # AUTO_BUDGET_SECONDS (and never outlives the approval window).
 _MAX_REINSPECTIONS = 3
@@ -281,10 +286,10 @@ class PaymentAutoMixin:
         field set or frame, or a written field lost its value after settling, the page is inspected again in full
         (``_reinspect``); if that reading matches the approval, the next generation writes, into the fields it
         classified, what they do not hold yet. Bounded: ``_MAX_REINSPECTIONS`` re-inspections, ``_MAX_REPAIRS`` of
-        them for lost values, the commit budget and the approval window. Every other stop ends the fill as before,
+        them for lost values (and the one settled pass), the commit budget and the approval window. Every other stop ends the fill as before,
         and the stop it returns is the generation's own, with ``fill_reinspect`` saying what was tried."""
         stop = i.expires_at if until is None else min(i.expires_at, until)
-        st = {"reinspections": 0, "repairs": 0, "refused": "", "wrote": 0}
+        st = {"reinspections": 0, "repairs": 0, "settled": 0, "refused": "", "wrote": 0}
         current, current_fills, mode = i, fills, "fill"
         try:
             while True:
@@ -313,7 +318,8 @@ class PaymentAutoMixin:
                 current = fresh
                 st["reinspections"] += 1
                 st["repairs"] += again == "repair"
-                mode = "repair" if again == "repair" else "fill"
+                st["settled"] += again == "settled"
+                mode = "fill" if again == "changed" else "repair"
                 try:
                     if adopted is not None:
                         adopted(fresh)
@@ -332,9 +338,10 @@ class PaymentAutoMixin:
     async def _commit_generation(self, i: Any, fills: list[dict], stop: float, strict: bool,
                                  mode: str, kept: bool, st: dict) -> tuple:
         """One generation of an armed commit on inspection ``i``: ``(again, result)``. ``again``: "" (the result is
-        final), "changed" (stopped on a changed field set or frame; a re-inspection may continue) or "repair" (every
-        field was written, and after settling some are empty or were replaced). ``kept``: an earlier generation
-        wrote; a field that already holds its value is not written again. ``i.adopted`` (r3 G2): ``i`` is a
+        final), "changed" (stopped on a changed field set or frame; a re-inspection may continue), "repair" (every
+        field was written, and after settling some are empty or were replaced) or "settled" (the same, in the
+        generation that first wrote, with the card number held: the page reacted to the number). ``kept``: an earlier
+        generation wrote; a field that already holds its value is not written again. ``i.adopted`` (r3 G2): ``i`` is a
         re-inspection (before the card read or after an earlier generation): every field gets the exposure/hit test. ``mode`` "repair" writes the card number
         first and the CVC last."""
         def later(result: dict) -> dict:  # a stop after an earlier generation wrote is a partial fill
@@ -360,6 +367,7 @@ class PaymentAutoMixin:
         filled = 0
         state = {"number": False, "repins": 0, "repin": False}
         auto = {"mode": mode, "kept": kept, "adopted": i.adopted is True}
+        first = not st["wrote"]  # no earlier generation wrote: this one writes the card number for the first time
         try:
             written: list = []
             order = _sp()._commit_order(i, _sp()._fills_by_document(i, fills))
@@ -392,8 +400,10 @@ class PaymentAutoMixin:
                 return "", result
             if result.get("success"):
                 return "", result
-            lost = set(result.get("field_retention", {}).values()) - {"held"}
-            return ("repair" if lost <= {"empty", "replaced"} else ""), result
+            retention = result.get("field_retention", {})
+            if not set(retention.values()) - {"held"} <= {"empty", "replaced"}:
+                return "", result
+            return ("settled" if first and retention.get("cc-number") == "held" else "repair"), result
         except PaymentPolicyError:
             return "", later(_sp()._partial({"success": False, "error_type": "payment_fields_invalid"}, filled))
         except Exception:  # health: allow BLE001 -- CDP/transport text can carry values; reported as a fixed type, never retried
@@ -497,8 +507,8 @@ def _reinspect_refusal(text: str) -> str:
 
 def _auto_result(result: dict, st: dict) -> dict:
     """dlz (fill-auto): the armed commit's result: a stop after any write is a partial fill that counts the writes,
-    and ``fill_reinspect`` says how many re-inspections continued the fill (``repairs`` of them for lost values)
-    and, when one did not, why (a fixed code)."""
+    and ``fill_reinspect`` says how many re-inspections continued the fill (``repairs`` of them for lost values,
+    ``settled`` (1, shown only then) for the page's reaction to the card number) and, when one did not, why (a fixed code)."""
     out = dict(result)
     if not out.get("success") and st["wrote"]:
         out["partially_filled"] = True
@@ -508,6 +518,7 @@ def _auto_result(result: dict, st: dict) -> dict:
     if st["reinspections"] or st["refused"]:
         refused = st["refused"] if st["refused"] in _REINSPECT_FINAL | _REINSPECT_RETRIED else ""
         out["fill_reinspect"] = {"count": st["reinspections"], "repairs": st["repairs"],
+                                 **({"settled": st["settled"]} if st.get("settled") else {}),
                                  **({"refused": refused} if refused else {}),
                                  **({"seen": st["seen"]} if refused and st.get("seen") else {}),
                                  # dlz (11-18): what an incomplete reading held (tokens found, counts per drop reason)

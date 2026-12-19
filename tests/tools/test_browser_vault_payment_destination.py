@@ -542,6 +542,24 @@ process.stdout.write(JSON.stringify({pin, before, after: w.valid()}));
     ("Total (includes taxes] EUR 22.66", 2266, "EUR", "not_found"),
     ("Total 【EUR 22.66】", 2266, "EUR", "not_found"),
     ("Total [incl. VAT] EUR 22.66", 2266, "EUR", "not_found"),
+    # dlz: a cashier's label in its own element (innerText: its own line), the amount alone on the next one;
+    # the amount shown a second time (the Pay button) is no other total.
+    ("Gesamtpreis\nEUR 1.234,56", 123456, "EUR", "matched"),
+    ("Gesamtpreis\n\nEUR 1.234,56\nJetzt bezahlen EUR 1.234,56", 123456, "EUR", "matched"),
+    ("Total:\n€22.66", 2266, "EUR", "matched"),
+    ("Amount due\n22,66 €", 2266, "EUR", "matched"),
+    ("You pay\nUS$22.66", 2266, "USD", "matched"),
+    ("You pay EUR 22.66", 2266, "EUR", "matched"),
+    # ... still fails closed: a changed total, a second differing labelled total, a total in an unrelated block (not
+    # the next line with text, or not alone on it), a label line with digits, an amount without a unit
+    ("Gesamtpreis\nEUR 1.234,57\nJetzt bezahlen EUR 1.234,56", 123456, "EUR", "ambiguous"),
+    ("Gesamtpreis\nEUR 1.234,57", 123456, "EUR", "not_found"),
+    ("Gesamtpreis\nEUR 22,66\nTotal\nEUR 24,66", 2266, "EUR", "ambiguous"),
+    ("Total\nSee the details below\nEUR 22.66", 2266, "EUR", "ambiguous"),
+    ("Total\nEUR 22.66 plus fees", 2266, "EUR", "ambiguous"),
+    ("Total for 2 adults\nEUR 22.66", 2266, "EUR", "ambiguous"),
+    ("Total\n22,66\nPay 22,66 €", 2266, "EUR", "ambiguous"),
+    ("Total price of everything you have chosen so far\nEUR 22.66", 2266, "EUR", "ambiguous"),
 ])
 def test_amount_witness_states(text, cents, currency, state):
     values = {"__TEXT__": json.dumps(text), "__LATER__": json.dumps(text), "__WITNESS__": sp._AMOUNT_WITNESS,
