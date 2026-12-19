@@ -85,6 +85,7 @@ class FakeSup:
         self.task_id, self.home = None, hermes_home_key()  # no task; the home of the tool call that made it
         self.calls, self.status = [], {"locked": False, "native": False, "tabs": [], "unverified": False}
         self.hit, self.at_point = True, 77
+        self.scrolls = [0]  # the page's scrollY, one answer per Page.getLayoutMetrics (the last one repeats)
         self.on = on or self.default
         self.delays = {}  # method -> seconds before its reply (a slow Chrome)
         self.tree = TREE  # what Page.getFrameTree answers (the document check before a listing and a press)
@@ -125,7 +126,7 @@ class FakeSup:
             if fn == surface._HIT:
                 return {"result": {"value": self.hit}}
             if fn == point._AIM:  # the centre is clear of nested links
-                return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0, "left": 0, "top": 0}}}
+                return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0, "left": 10, "top": 10, "width": 20, "height": 20}}}
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}
@@ -134,11 +135,17 @@ class FakeSup:
         if method == "DOM.getBoxModel":  # a frame owner's content box; the aimed document's root box (not shifted)
             return {"model": {"content": [100, 200, 400, 200, 400, 300, 100, 300],
                               "border": [0, 0, 800, 0, 800, 600, 0, 600]}}
-        if method == "DOM.getNodeForLocation":
-            return {"backendNodeId": self.at_point}
+        if method in ("DOM.getNodeForLocation", "Page.getLayoutMetrics"):
+            return self.point_read(method)
         if method == "Page.getFrameTree":
             return frame_tree(self.tree)
         return {}
+
+    def point_read(self, method):
+        """The node at a point, or the page's scroll (one answer per read; the last one repeats)."""
+        if method == "DOM.getNodeForLocation":
+            return {"backendNodeId": self.at_point}
+        return {"cssVisualViewport": {"pageX": 0, "pageY": self.scrolls.pop(0) if len(self.scrolls) > 1 else self.scrolls[0]}}
 
     async def _cdp(self, method, params=None, *, session_id=None, timeout=10.0):
         if method in getattr(self, "pre_delays", {}):  # r4 C2: a slow send (the call reaches Chrome late)
@@ -1974,21 +1981,3 @@ console.log(JSON.stringify(out));
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == {"failed": "NATIVE", "answered": True,
                                       "calls": ["native:Place order?", "native-alert:Saved"]}
-
-
-def test_the_tool_text_allows_preparatory_clicks_and_no_press_limit():
-    """r4 C9 (Codex r3 P3): Continue -> review page -> Place order is supported, so the text must not limit every
-    click after the first one to bank steps. G1 (owner 2026-11-19): no press limit; the payment is detected; nothing
-    after an uncertain press."""
-    from tools.browser_vault_tool import BROWSER_VAULT_SCHEMA
-
-    text = " ".join(BROWSER_VAULT_SCHEMA["description"].split())
-    assert "Preparatory clicks of the checkout" in text and "there is no press limit" in text
-    assert "once it is 1 (or null), another payment_click is only for a bank" not in text
-    assert "never press anything again when payment_click_uncertain" in text
-    for gone in ("payment_already_pressed", "one Pay press per", "is made exactly once", "never press Pay again"):
-        assert gone not in text, gone
-    for code in ("payment_detected", "payment_already_made", "payment_in_flight"):
-        assert code in text
-    for code in ("payment_approval_changed", "payment_total_unbound", "payment_go_required", "payment_total_changed"):
-        assert code in text

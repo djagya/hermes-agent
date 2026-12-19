@@ -462,11 +462,12 @@ _NOT_REACHED = ("No order confirmation was reached on the payment tab within the
                 "url shows the site the tab is on (origin only while locked). If a bank check is waiting, ask the "
                 "user to finish it, then call payment_done again; otherwise ")
 _ORDER_UNKNOWN = ("No order confirmation was reached on the payment tab within the wait, and the order status is "
-                  "unknown (order_status): after the Pay press the page changed and now shows the checkout's purchase "
-                  "button again, with no order wording and no failure or decline. The order may or may not have been "
+                  "unknown (order_status): after the Pay press the page shows the checkout's purchase button again and no "
+                  "order confirmation was read. The order may or may not have been "
                   "placed, so do not press Pay or Buy again and do not start a new checkout. required_unchecked lists "
                   "the captions of checkboxes the page marks required that are not ticked (null: not readable here); "
-                  "tell the owner (Danil) which box it is and never tick it yourself. The browser stays locked; "
+                  "tell the owner (Danil) which box it is, and tick it with payment_click only if he asks you to in "
+                  "chat. The browser stays locked; "
                   "nothing was clicked, closed or retried. url shows the site the tab is on (origin only while "
                   "locked). Ask the owner to check the shop's confirmation e-mail or order history and his bank "
                   "before anything else (payment_close closes the payment tab and ends the lock, without a "
@@ -620,16 +621,25 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
                 and tree[0][3] != expected and pay_press(sup) is not None):
             sender = await _sender(sup, sid, payment)
         shop = _url_origin(sender) or expected
+        pay = pay_press(sup)
         if not _safe_top(tree, payment, shop) and not (
                 target == payment.tab and _detected_here(detected(sup), tree, payment, expected)):
-            return "wait", {**seen, "reason": "not_shop_page"}, None
+            info = {**seen, "reason": "not_shop_page"}
+            if (tree and len(tree[0]) == 5 and not tree[0][4] and tree[0][3] == shop == _url_origin(tree[0][2])
+                    and pay is not None and pay["loader"] != tree[0][1] and not detected(sup)
+                    and all(_card_frame(row, payment) for row in tree[1:])
+                    and _checkout_like(tree[0], payment, {"url": tree[0][2]}, pay, sender)):
+                # a review the shop shows again after Pay (another document) with only card frames in it: the order
+                # status is as unknown as with none (a hosted card frame is no order wording either)
+                if (back := await review_back(sup, sid, tree, pay)) is not None:
+                    info["review_back"] = back
+            return "wait", info, None
         key = (tree[0][0], tree[0][1])
         if key != previous:
             return "settling", {**seen, "reason": "loading"}, key
         page = _valid_snapshot(await _snapshot(sup, sid, tree[0][0]), shop)
         if page is None or await sup._payment_tree(sid, child_sessions) != tree:
             return "wait", {**seen, "reason": "loading"}, None
-        pay = pay_press(sup)
         # A provider returns to the sender after a cancel or a decline too, often to its checkout page, which carries
         # ordinary order wording: there only a thank-you sentence counts (an order number proves nothing), and the
         # sender's own page is a checkout.

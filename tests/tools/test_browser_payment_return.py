@@ -374,6 +374,7 @@ def env(monkeypatch):
     monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda lease, token: (True, ""))
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda *a, **k: None)
     monkeypatch.setattr(record, "_ASKED", set())  # the locks this process already put to the owner: memory per test
+    monkeypatch.setattr(record, "window_key", lambda sup: "s1")  # one fake slot: a supervisor made later is its own
     yield env
     for task in env.tasks:
         bs.SUPERVISOR_REGISTRY.stop(task)

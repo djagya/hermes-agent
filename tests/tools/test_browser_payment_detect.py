@@ -280,7 +280,7 @@ def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
     if blocking:
         assert out["error_type"] == boxes.REQUIRED_UNCHECKED and "nothing was pressed" in out["error"], out
         assert out["required_unchecked"] == [{"ref": refs[BOX], "text": ADULT}]
-        assert "Do not tick it yourself" in out["error"]
+        assert "only if he asks you to in chat" in out["error"]  # D-2381 a: no enforcement, her own tick only on his word
         assert not _mouse_presses(sup) and surface.presses_in_lock(sup) == 0
     else:
         assert out["success"] is True and out["pay_pressed"] is True and len(_mouse_presses(sup)) == 1, out
@@ -323,18 +323,68 @@ def test_the_unknown_order_names_only_the_required_boxes_of_buys_own_form(box_fo
     assert out["order_status"] == "unknown" and out["required_unchecked"] == named, out
 
 
+def test_the_unknown_order_reads_the_form_of_the_button_that_was_pressed_not_the_first_purchase_button():
+    """J-4288: a header's "Jetzt kaufen" (in no form) comes before the pressed "Zahlungspflichtig bestellen" in the
+    checkout's form: the required box of that form is the one named."""
+    sup = _pressed(pay="Zahlungspflichtig bestellen")
+    rows = [_row("Jetzt kaufen", i=0), {**_row(AGB, role="checkbox", i=1), "checked": False, "required": True, "form": 0},
+            {**_row("Zahlungspflichtig bestellen", i=2), "form": 0}]
+    sup.trees, sup.rows = [REVIEW_AGAIN], [{**r, "form": r.get("form")} for r in rows]
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["order_status"] == "unknown" and out["required_unchecked"] == [AGB], out
+
+
+def test_the_unknown_order_finds_the_pressed_button_by_a_caption_longer_than_the_bound():
+    """The pressed button's caption is kept at 60 characters: a longer one on the page still reads as the pressed one."""
+    long = "Zahlungspflichtig bestellen und die Bestellung verbindlich abschließen (Kauf)"
+    sup = _pressed(pay=long)
+    rows = [_row("Jetzt kaufen", i=0), {**_row(AGB, role="checkbox", i=1), "checked": False, "required": True, "form": 0},
+            {**_row(long, i=2), "form": 0}]
+    sup.trees, sup.rows = [REVIEW_AGAIN], rows
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["order_status"] == "unknown" and out["required_unchecked"] == [AGB], out
+
+
 @pytest.mark.parametrize("tree, rows, text, reason", [
-    (SAME_DOC, _review(REQUIRED_AGB), REVIEW["text"], "no_order_wording"),  # Buy did not navigate
     (REVIEW_AGAIN, _review(REQUIRED_AGB), "Zahlung fehlgeschlagen. Bitte erneut versuchen.", "failure_wording"),
     (REVIEW_AGAIN, [_row("Weiter einkaufen", role="link")], REVIEW["text"], "no_order_wording"),  # no Buy back
 ])
-def test_the_order_is_unknown_only_when_buy_navigated_back_to_an_enabled_buy(tree, rows, text, reason):
+def test_the_order_is_unknown_only_when_an_enabled_buy_is_back_with_no_failure_wording(tree, rows, text, reason):
     sup = _pressed()
     sup.trees, sup.rows = [tree], rows
     sup.page.update({**REVIEW, "text": text})
     out = done.payment_done(sup)
     _not_reached(out, reason)
     assert "order_status" not in out and "required_unchecked" not in out, out
+
+
+@pytest.mark.parametrize("tree", [
+    SAME_DOC,  # J-4248: an AJAX checkout answered in place (a refusal beside the form): the same document, Buy still listed
+    (REVIEW_AGAIN[0], ("CARD", "L8", done_tests.CARD_URL, done_tests.STRIPE, "TOP")),  # the returned review keeps its card frame
+], ids=["same_document", "returned_review_with_card_frame"])
+def test_the_order_is_unknown_when_buy_is_back_in_the_same_document_or_beside_its_card_frame(tree):
+    sup = _pressed()
+    sup.trees, sup.rows = [tree], _review(REQUIRED_AGB)
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["error_type"] == "payment_confirmation_not_reached", out
+    assert out["order_status"] == "unknown" and out["required_unchecked"] == [AGB], out
+    assert "do not press Pay or Buy again" in out["error"]
+    assert not sup.sent("Target.createTarget") and not sup.sent("Target.closeTarget")
+
+
+def test_a_bank_frame_open_over_the_review_in_place_keeps_the_wait_for_the_bank_not_an_unknown_order():
+    """J-4248 read an AJAX checkout that answered in place as an unknown order; with a bank's 3-D Secure frame open over
+    that page the bank's approval is still awaited: payment_done says so (call it again), as #241 did."""
+    sup = _pressed()
+    bank = ("BANK", "LB", "https://acs.bank.test/challenge", "https://acs.bank.test", "TOP")
+    sup.trees, sup.rows = [(*SAME_DOC, bank)], _review(REQUIRED_AGB)
+    sup.page.update(REVIEW)
+    out = done.payment_done(sup)
+    assert out["error_type"] == "payment_confirmation_not_reached" and "order_status" not in out, out
+    assert "bank check is waiting" in out["error"] and "required_unchecked" not in out, out
 
 
 # ------------------------------------------------------------------ the wording (Python and the page script)

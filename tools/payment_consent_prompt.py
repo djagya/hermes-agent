@@ -85,8 +85,7 @@ RETURNED_NO_GO = (", and after a return your go in chat covers no press on this 
 RETURNED_APPROVE = RETURNED_CONFIRMS + " Sera {does} for {total} {currency}{note}."
 # D-2371 a: every card-fill approval card names the one box Hermes ticks before the Buy press it covers (by this tap, or
 # by the owner's go in chat after a fill-only card) (``browser_payment_checkboxes``)
-TERMS_LINE = ("On the order review Hermes ticks the shop's terms checkbox (AGB / terms) if there is one, and no other "
-              "box.")
+TERMS_LINE = "Hermes ticks the shop's terms checkbox (AGB) on the review, no other box."
 
 PAGE_MATCH_LINES = {
     "matched": "Page check: the page shows this total (text check only).",

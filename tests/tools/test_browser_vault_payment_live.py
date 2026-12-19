@@ -23,6 +23,7 @@ import pytest
 
 from tests.tools.browser_control_record_fake import managed_seams
 from tests.tools.payment_drawn_cvc_pages import _drawn_page
+from tests.tools.payment_paypal_scroll_pages import _scroll_page
 from tests.waiting import wait_until
 
 pytestmark = [
@@ -575,7 +576,7 @@ def payment_browser(tmp_path, record_property):
                 or _payone_page(self.path, origins) or _kps_page(self.path, origins) \
                 or _datatrans_page(self.path, origins) or _fill_auto_page(self.path, origins) \
                 or _provider_page(self.path, origins) or _adyen_page(self.path, origins) \
-                or _drawn_page(self.path, origins) or FIELDS
+                or _drawn_page(self.path, origins) or _scroll_page(self.path, origins) or FIELDS
             body = (
                 '<!doctype html><form onsubmit="window.submitted=true;return false">'
                 + body

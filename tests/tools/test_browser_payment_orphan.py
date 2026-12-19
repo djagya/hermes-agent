@@ -31,6 +31,13 @@ from tools import browser_vault_tool as vault_tool
 from tools import payment_consent_prompt as prompt
 
 env = rt.env  # the fixture: the fake route, lease and fill steps
+
+
+@pytest.fixture(autouse=True)
+def _one_slot(monkeypatch):
+    """The fake browser is one slot: a supervisor made after a restart is the same slot's (with no slot route a
+    supervisor is its own window, so the slot a question was put for is its own)."""
+    monkeypatch.setattr(orphan, "window_key", lambda sup: "s1")
 OTHERS_PRESS = rt.PRESSED.replace("this", "that earlier") % "1 time"
 
 
@@ -649,30 +656,32 @@ def test_no_text_says_hermes_restarted_where_a_lost_socket_is_also_possible():
     assert "Hermes connection was gone" in orphan._CLOSED_TEXT and "Hermes connection is gone" in orphan._ASK_TEXT
 
 
-@pytest.mark.parametrize("control, text_name", [("refuse", "_REFUSED_TEXT"), ("silent", "_UNANSWERED_TEXT")])
-@pytest.mark.parametrize("via", ["call", "payment_close"])
-def test_a_refused_close_asks_the_owner_and_a_close_with_no_answer_says_retry(env, monkeypatch, control, text_name, via):
-    """J-4155: control refusing to close the lock (a person has the browser, it is changing hands) is not the same as
-    control not answering. A refusal is the owner question (nothing is closed from here; payment_close says the same),
-    no answer is retry with no owner step; the lock stays in both, and the retry closes it."""
+@pytest.mark.parametrize("control, via, error_type, text_name", [
+    ("refuse", "call", orphan.UNANSWERED, "_REFUSED_CLEAN_TEXT"),  # J-4225: a clean lock has no order to ask about
+    ("refuse", "payment_close", orphan.ORPHANED, "_REFUSED_TEXT"),  # a press: the owner is asked
+    ("silent", "call", orphan.UNANSWERED, "_UNANSWERED_TEXT"),
+    ("silent", "payment_close", orphan.UNANSWERED, "_UNANSWERED_TEXT")])
+def test_a_refused_close_asks_the_owner_only_when_an_order_may_exist_and_a_close_with_no_answer_says_retry(
+        env, monkeypatch, control, via, error_type, text_name):
+    """J-4155, J-4225: control refusing to close the lock (a person has the browser, it is changing hands) is not the
+    same as control not answering. After a press (payment_close is the owner's answer) a refusal is the owner question
+    (nothing is closed from here); on a clean lock there is no order to ask about, so it says retry like no answer; the
+    lock stays in all of them, and the retry closes it."""
     flow = _pressed(env) if via == "payment_close" else _flow(env)  # a press: payment_close is the owner's answer
     if via == "call":
         flow.fill()
     monkeypatch.setattr(orphan, "_CALL_TIMEOUT_S", 0.2)
     _restart(env, flow)
     flow.ctl.own = True
-    text = getattr(orphan, text_name, None)
     setattr(flow.ctl, control, {orphan.CLOSE_METHOD})
     out = flow.act() if via == "call" else flow.close()
-    if via == "call" and control == "refuse":  # a clean lock: the call closes it, control refuses
-        assert out["error_type"] == orphan.ORPHANED and out["error"] == text, out
-    elif via == "call":
-        assert out["error_type"] == orphan.UNANSWERED and out["error"] == text, out
+    if via == "call":
+        assert out["error_type"] == error_type and out["error"] == getattr(orphan, text_name), out
     else:
         assert out["success"] is False and out["closed_tabs"] == 0 and out["lock_released"] is False, out
-        assert out["error"] == text and out["error_type"] == (orphan.ORPHANED if control == "refuse" else orphan.UNANSWERED)
+        assert out["error"] == getattr(orphan, text_name) and out["error_type"] == error_type
     assert flow.ctl.lock == {"TAB"} and flow.ctl.gone == set()
-    assert ("owner" in out["error"]) is (control == "refuse")
+    assert ("went through" in out["error"]) is (text_name == "_REFUSED_TEXT")
     setattr(flow.ctl, control, set())
     after = flow.act() if via == "call" else flow.close()
     assert (after["error_type"] == orphan.CLOSED) if via == "call" else (after["success"] is True), after
@@ -687,3 +696,42 @@ def test_a_row_of_a_lock_sera_closed_herself_is_not_put_to_the_owner_again(env):
     rt._reopen(flow)
     out, card = flow.card_fill()
     assert out["success"] is True and rt.PRESSED % "1 time" in card and flow.ctl.ended == [], (out, card)
+
+
+def _rec(**facts):
+    return {"locked": True, "native_connected": False, "claimed_at": 5.0, "ended": [], "own": True, "presses": 0,
+            "known": True, "ordered": False, "settled": False, "human_had": False, "asks": False, "closes": 0, **facts}
+
+
+@pytest.mark.parametrize("reply, facts, closed", [
+    ({"closed": []}, {}, 0),  # nothing closed, none closed before: control refused (a person has the browser)
+    ({"closed": []}, {"closes": 1}, None),  # its tabs were closed before: it only waits for its release
+    ({"closed": []}, {"closes": 1, "human_had": True}, 0),  # J-4225: a human-held slot closed before: still a refusal
+    ("old", {"closes": 1}, 0),  # an error reply is control's refusal whatever was closed before
+    (None, {}, None),  # no answer: retry
+])
+def test_a_close_that_closed_nothing_is_a_refusal_or_a_retry_by_what_control_said(monkeypatch, reply, facts, closed):
+    monkeypatch.setattr(orphan, "_call", lambda sup, method, params=None: reply)
+    assert orphan._close(object(), _rec(**facts)) == (closed, False)
+
+
+@pytest.mark.parametrize("found, error_type, asks", [("ask", orphan.ORPHANED, True), ("clean", orphan.UNANSWERED, False),
+                                                    ("settled", orphan.UNANSWERED, False)])
+def test_a_refused_close_asks_the_owner_about_an_order_only_when_one_may_exist(found, error_type, asks):
+    out = orphan._not_closed(0, found)
+    assert out["error_type"] == error_type and ("went through" in out["error"]) is asks, out
+
+
+def test_an_ended_row_asked_on_one_slot_is_still_asked_on_another_with_the_same_lock_key(monkeypatch):
+    """J-4225: the lock key (``claimed_at``) is control's per slot; two slots (or two unreadable rows, key 0) can hold the same
+    number. The question put for one slot's row is not taken as put for another's."""
+    slots = {}
+    monkeypatch.setattr(orphan, "window_key", lambda sup: slots[sup])
+    monkeypatch.setattr(orphan, "_ASKED", set())
+    monkeypatch.setattr(orphan, "answer", lambda sup, claimed_at: True)
+    a, b = object(), object()
+    slots.update({a: "slot-a", b: "slot-b"})
+    rec = _rec(ended=[{**_rec(asks=True), "claimed_at": 7.0, "ended_by": "watcher", "ended_at": 8.0}])
+    assert orphan._ended(a, rec, ask=True)["error_type"] == orphan.ORPHANED
+    assert orphan._ended(a, rec, ask=True) is None  # asked once
+    assert orphan._ended(b, rec, ask=True)["error_type"] == orphan.ORPHANED  # the other slot's row is its own question

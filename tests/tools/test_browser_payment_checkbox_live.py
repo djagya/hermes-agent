@@ -297,3 +297,95 @@ def test_a_pay_button_in_a_same_process_child_frame_is_clicked_where_it_is_on_th
     for kind in ("mousePressed", "mouseReleased"):
         page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
     assert page("Runtime.evaluate", expression="document.title")["result"]["value"] == "PAY"
+
+
+# The same frame scaled to half (the origin at its corner): the button's frame-local centre (120, 55) is at (360, 227.5)
+# on the page; a fixed link of the top page covers the frame's right half.
+REVIEW_SCALED = REVIEW_FRAME.replace("border:0}", "border:0;transform:scale(.5);transform-origin:0 0}").replace(
+    "a{position:absolute;left:0;top:0;width:290px;height:190px;display:block}", "a{position:absolute;left:0;top:0;width:1px;height:1px}")
+
+
+def _frame_button(page, html):
+    _listed(page, html)
+    wait_until(lambda: page("Runtime.evaluate", expression="!!document.querySelector('iframe').contentDocument"
+                            ".querySelector('button')")["result"]["value"], timeout=30)
+    return page("Runtime.evaluate", expression="document.querySelector('iframe').contentDocument"
+                ".querySelector('button')")["result"]["objectId"]
+
+
+def test_a_pay_button_in_a_scaled_same_process_frame_is_clicked_where_the_frame_puts_it(page):
+    """J-4297: the aim point is mapped through the frame's scale, not only its offset (the click went to (420, 255), outside
+    the scaled button, instead of its centre)."""
+    el = _frame_button(page, REVIEW_SCALED)
+    x, y = asyncio.run(point.aim_point(_Page(page), "page", el))
+    assert (round(x), round(y)) == (360, 228)
+    for kind in ("mousePressed", "mouseReleased"):
+        page("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+    assert page("Runtime.evaluate", expression="document.title")["result"]["value"] == "PAY"
+
+
+def test_a_top_page_element_over_the_frame_point_of_a_pay_button_refuses_the_aim(page):
+    """J-4297: the frame's own hit test passes (the button is at its centre in the frame), but a top-page element covers
+    that point on the page: nothing may be pressed there."""
+    covered = REVIEW_FRAME.replace("a{position:absolute;left:0;top:0;width:290px;height:190px;display:block}",
+                                   "a{position:absolute;left:340px;top:200px;width:200px;height:150px;display:block;z-index:5}")
+    el = _frame_button(page, covered)
+    with pytest.raises(point.Covered):
+        asyncio.run(point.aim_point(_Page(page), "page", el))
+
+
+# 200 hidden checkboxes, each listed through its shown label, in front of Buy (a facet list, a consent wall).
+REVIEW_CROWDED = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title><form onsubmit="return false"><script>
+for (let i = 0; i < 200; i++) document.write(`<input type=checkbox id=c${i} style="opacity:0;position:absolute;left:-9999px">
+<label for=c${i}>Option ${i}</label> `);</script><button type="submit">JETZT KAUFEN</button></form>"""
+
+
+def test_checkbox_rows_never_push_buy_out_of_the_listing(page):
+    """J-4249: hidden checkboxes listed through their labels counted toward the top document's 150 controls, so 150 of them
+    in front of Buy left Buy unlisted; boxes have a cap of their own."""
+    _arr, rows = _listed(page, REVIEW_CROWDED)
+    assert [r["text"] for r in rows if r["role"] == "button"] == ["JETZT KAUFEN"]
+    assert len([r for r in rows if r["role"] == "checkbox"]) == surface._MAX_TOP_CONTROLS
+
+
+# J-4288: a Buy in no form beside a footer newsletter form with a required box; a Buy that names a form id the page
+# does not have (the browser gives it no form, whatever it sits in); a role=checkbox inside a form (its ancestor form).
+REVIEW_FORMLESS = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
+<label><input type="checkbox" required> AGB akzeptieren</label>
+<button type="button">JETZT KAUFEN</button>
+<form onsubmit="return false"><label><input type="checkbox" required> Newsletter Datenschutz</label>
+<button type="submit">Anmelden</button>
+<button type="submit" form="missing-id">Gutschein kaufen</button>
+<div role="checkbox" aria-checked="false" aria-required="true" tabindex="0" style="width:16px;height:16px"
+  aria-label="Rolle im Formular"></div></form>"""
+
+
+def test_a_buy_in_no_form_keeps_every_box_of_the_page(page):
+    _arr, rows = _listed(page, REVIEW_FORMLESS)
+    assert [(r["text"], r["form"]) for r in rows if r["role"] != "link"] == [
+        ("AGB akzeptieren", None), ("JETZT KAUFEN", None), ("Newsletter Datenschutz", 0), ("Anmelden", 0),
+        ("Gutschein kaufen", None),  # form="missing-id": no form owner, though it sits in the form (el.form is null)
+        ("Rolle im Formular", 0)]  # a role control has no .form: its ancestor form
+    buy = next(r for r in rows if r["text"] == "JETZT KAUFEN")
+    controls = [{"text": r["text"], "_form": r["form"]} for r in rows if r["role"] == "checkbox"]
+    assert [c["text"] for c in boxes.scoped(controls, {"_form": buy["form"]})] == [
+        "AGB akzeptieren", "Newsletter Datenschutz", "Rolle im Formular"]
+
+
+# J-4251: a label that holds a text field is dropped from the caption, and the box is then no terms box whatever its other
+# sources say; a description is part of the caption.
+REVIEW_DROPPED = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title><form onsubmit="return false">
+<p><input type="checkbox" id="c1" aria-labelledby="t f"><span id="t">AGB akzeptieren</span>
+  <span id="f">Gutschein <input type="text"></span></p>
+<p><input type="checkbox" id="c2" aria-describedby="hint"><label for="c2">AGB akzeptieren</label>
+  <span id="hint">und Newsletter erhalten</span></p>
+<p><input type="checkbox" id="c3"><label for="c3">AGB akzeptieren</label></p>
+<button type="submit">JETZT KAUFEN</button></form>"""
+
+
+def test_a_box_with_a_dropped_naming_source_is_never_a_terms_box_and_a_description_counts(page):
+    _arr, rows = _listed(page, REVIEW_DROPPED)
+    got = [(r["text"], r["dropped"]) for r in rows if r["role"] == "checkbox"]
+    assert got == [("AGB akzeptieren", True), ("AGB akzeptieren und Newsletter erhalten", False),
+                   ("AGB akzeptieren", False)]
+    assert [boxes.terms_box(t) and not d for t, d in got] == [False, False, True]
