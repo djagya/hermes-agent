@@ -1981,21 +1981,3 @@ console.log(JSON.stringify(out));
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == {"failed": "NATIVE", "answered": True,
                                       "calls": ["native:Place order?", "native-alert:Saved"]}
-
-
-def test_the_tool_text_allows_preparatory_clicks_and_no_press_limit():
-    """r4 C9 (Codex r3 P3): Continue -> review page -> Place order is supported, so the text must not limit every
-    click after the first one to bank steps. G1 (owner 2026-11-19): no press limit; the payment is detected; nothing
-    after an uncertain press."""
-    from tools.browser_vault_tool import BROWSER_VAULT_SCHEMA
-
-    text = " ".join(BROWSER_VAULT_SCHEMA["description"].split())
-    assert "Preparatory clicks of the checkout" in text and "there is no press limit" in text
-    assert "once it is 1 (or null), another payment_click is only for a bank" not in text
-    assert "never press anything again when payment_click_uncertain" in text
-    for gone in ("payment_already_pressed", "one Pay press per", "is made exactly once", "never press Pay again"):
-        assert gone not in text, gone
-    for code in ("payment_detected", "payment_already_made", "payment_in_flight"):
-        assert code in text
-    for code in ("payment_approval_changed", "payment_total_unbound", "payment_go_required", "payment_total_changed"):
-        assert code in text

@@ -42,6 +42,7 @@ from tools.browser_payment_press_kind import (  # build F/G1: which press is Pay
     _pay_press,
     pay_node,
 )
+from tools.browser_payment_surface_cdp import _cdp_reason  # why a CDP action failed, for the log
 from tools.browser_payment_surface_after_pay import (  # build C r4: site rules
     _DIALOG_SEL,
     _origin_of,
@@ -137,13 +138,6 @@ def _control_refused(exc: BaseException) -> bool:
     """Control answered the claim with its definitive refusal (the CDP error reply): it changed nothing.
     Anything else (timeout, cancel, transport, malformed reply) leaves control's state unknown."""
     return isinstance(exc, RuntimeError) and str(exc).startswith("CDP error on id=") and UNAVAILABLE in str(exc)
-
-
-def _cdp_reason(exc: BaseException) -> str:
-    """The ``message`` of a CDP error reply (Chromium's own phrase, e.g. "No node found at given location"; at most 100
-    characters, digit runs masked), else "": the log line names why an action failed, never page or card text."""
-    found = re.search(r"'message': '([^']{0,100})", str(exc)) if str(exc).startswith("CDP error on id=") else None
-    return re.sub(r"\d{3,}", "#", found.group(1)) if found else ""
 
 
 def parse_claim_result(result: Any, tabs: list) -> bool:
