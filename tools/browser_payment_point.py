@@ -99,6 +99,22 @@ def _owner_target(sid: str, page_sid: str, child_sessions: dict, iframes: set) -
     return owners[0]
 
 
+async def _through_owner(sup: Any, sid: str, frame_id: str, box: list, x: float, y: float) -> tuple:
+    """``(x, y)`` of an OOPIF's viewport, in its owner's viewport: the owner's content quad (``box``: top-left,
+    top-right, bottom-right, bottom-left) is where the frame's whole viewport is drawn, so a CSS ``zoom`` or a
+    ``transform`` on the owner's ancestors scales (or turns) the point with it. The frame's size is read in an
+    isolated world (the page cannot replace ``innerWidth`` there)."""
+    ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": frame_id, "worldName": "hermes-payment-point"},
+                          session_id=sid))["result"]["executionContextId"]
+    size = (await sup._cdp("Runtime.evaluate", {"expression": "[innerWidth, innerHeight]", "contextId": ctx,
+                                                "returnByValue": True}, session_id=sid))["result"]["result"].get("value")
+    if not (isinstance(size, list) and len(size) == 2 and all(isinstance(v, (int, float)) and v > 0 for v in size)):
+        raise SurfaceRefused("payment frame size unknown")
+    u, v = x / size[0], y / size[1]
+    return (box[0] + u * (box[2] - box[0]) + v * (box[6] - box[0]),
+            box[1] + u * (box[3] - box[1]) + v * (box[7] - box[1]))
+
+
 async def _page_point(sup: Any, sid: str, element: str, page_sid: str, tree: tuple,
                       child_sessions: dict) -> tuple:
     """The point a click on the element lands on, in page coordinates, plus the outermost OOPIF owner node (or None)."""
@@ -116,7 +132,7 @@ async def _page_point(sup: Any, sid: str, element: str, page_sid: str, tree: tup
         owner = (await sup._cdp("DOM.getFrameOwner", {"frameId": target}, session_id=parent_sid))["result"]
         box = (await sup._cdp("DOM.getBoxModel", {"backendNodeId": owner["backendNodeId"]},
                               session_id=parent_sid))["result"]["model"]["content"]
-        x, y = x + box[0], y + box[1]
+        x, y = await _through_owner(sup, child_sessions[target], target, box, x, y)
         if parent_sid == page_sid:
             outer = owner["backendNodeId"]
         target = _owner_target(parent_sid, page_sid, child_sessions, iframes)

@@ -109,6 +109,8 @@ class FakeSup:
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 5}
         if method == "Runtime.evaluate":
+            if params["expression"] == "[innerWidth, innerHeight]":  # a provider frame drawn 1:1 in its owner's box
+                return {"result": {"type": "object", "value": getattr(self, "frame_size", [300, 100])}}
             if params.get("returnByValue") and params["expression"].endswith(".pin()"):
                 pin = self.pin if self.page_text is None else _witness_pin(self.page_text, params["expression"])
                 return {"result": {"type": "object", "value": pin}}
