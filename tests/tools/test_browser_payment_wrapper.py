@@ -155,6 +155,11 @@ WRAP_ROWS = [{"i": 0, "role": "checkbox", "text": "I accept the terms", "disable
              {"i": 1, "role": "button", "text": "Pay order", "disabled": False}]
 
 
+def _pay_check(params):
+    """The checkout frame's pay check (its total read), not another value read there (the frame's size)."""
+    return bool(params.get("returnByValue")) and params["expression"].startswith("(" + surface._pay_js("page"))
+
+
 def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False):
     """A claimed Stripe card fill inside a checkout frame on ``wrapper`` (captured 2026-12-14 on a live merchant
     checkout: merchant page -> Kustom Checkout frame -> Stripe card frame); ``pins``: the amount reading per session,
@@ -178,7 +183,7 @@ def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False):
                                     {"targetId": "CARD", "type": "iframe"}]}
         if method == "Runtime.evaluate" and params.get("returnByValue") and params["expression"].endswith(".pin()"):
             return {"result": {"type": "object", "value": pins.get(session)}}
-        if method == "Runtime.evaluate" and params.get("returnByValue") and checks and session in checks:
+        if method == "Runtime.evaluate" and _pay_check(params) and checks and session in checks:
             return {"result": {"type": "object", "value": checks[session]}}
         if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == surface._DESCRIBE:
             return {"result": {"value": WRAP_ROWS if session == "S-wrap" else ROWS}}
@@ -239,7 +244,7 @@ def test_a_checkout_frame_that_changed_during_the_total_read_presses_nothing():
 
     def on(method, params, session):
         out = base(method, params, session)
-        if method == "Runtime.evaluate" and params.get("returnByValue") and session == "S-wrap":
+        if method == "Runtime.evaluate" and _pay_check(params) and session == "S-wrap":
             sup.tree = (sup.tree[0], ("WRAP", "LW2", *sup.tree[1][2:]), sup.tree[2])  # the frame loaded again
         return out
 
