@@ -109,14 +109,7 @@ class FakeSup:
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 5}
         if method == "Runtime.evaluate":
-            if params.get("returnByValue") and params["expression"].endswith(".pin()"):
-                pin = self.pin if self.page_text is None else _witness_pin(self.page_text, params["expression"])
-                return {"result": {"type": "object", "value": pin}}
-            if params.get("returnByValue") and params["expression"].startswith("(" + surface._pay_js("page")):
-                check = ({"ok": True, "why": "ok"} if self.page_text is None
-                         else _witness_pin(self.page_text, params["expression"]))
-                return {"result": {"type": "object", "value": check}}
-            return {"result": {"objectId": "arr"}}
+            return self.evaluate(params)
         if method == "Runtime.callFunctionOn":
             fn = params["functionDeclaration"]
             if fn == surface._pay_js("caption"):
@@ -140,6 +133,20 @@ class FakeSup:
         if method == "Page.getFrameTree":
             return frame_tree(self.tree)
         return {}
+
+    def evaluate(self, params):
+        """``Runtime.evaluate``: a provider frame's size (drawn 1:1 in its owner's box), a total pin, a pay check,
+        else the listing's array."""
+        expression = params["expression"]
+        if expression == "[innerWidth, innerHeight]":
+            return {"result": {"type": "object", "value": getattr(self, "frame_size", [300, 100])}}
+        if params.get("returnByValue") and expression.endswith(".pin()"):
+            pin = self.pin if self.page_text is None else _witness_pin(self.page_text, expression)
+            return {"result": {"type": "object", "value": pin}}
+        if params.get("returnByValue") and expression.startswith("(" + surface._pay_js("page")):
+            check = {"ok": True, "why": "ok"} if self.page_text is None else _witness_pin(self.page_text, expression)
+            return {"result": {"type": "object", "value": check}}
+        return {"result": {"objectId": "arr"}}
 
     def point_read(self, method):
         """The node at a point, or the page's scroll (one answer per read; the last one repeats)."""

@@ -141,6 +141,7 @@ def test_pay_under_its_own_pseudo_element_or_a_click_through_overlay_is_pressed_
 @pytest.mark.parametrize("variant, change, error_type", [
     ("ok", _cover, "payment_control_covered"),
     ("clip", None, "payment_control_covered"),  # the clipping box is what a click there would hit
+    ("smooth", _cover, "payment_control_covered"),  # a banner over Pay on a smooth-scrolling page
     ("ok", _retotal, "payment_total_changed"),
 ])
 def test_pay_that_is_covered_clipped_or_changed_is_refused_and_nothing_is_pressed(payment_browser, tmp_path, monkeypatch,
@@ -165,6 +166,24 @@ def test_pay_on_a_smooth_scrolling_shop_is_pressed_once(payment_browser, tmp_pat
     out once. A smooth scroll was still running when the point was read: off screen, refused as "not in view"."""
     pages.PAYS.clear()
     sup, _origins = _filled(payment_browser, tmp_path, monkeypatch, "smooth", cart=CART)
+    sup.evaluate_runtime(f"scrollTo({{top: {scroll}, behavior: 'instant'}})")
+    pressed, pays = _press(sup)
+    assert pressed["success"] is True and pressed["pay_pressed"] is True, pressed
+    assert pays == ["/pps-pay"], pays
+    closed = _close(sup)
+    assert closed["success"] is True and closed["lock_released"] is True and closed["pressed_in_lock"] is True, closed
+
+
+
+@pytest.mark.parametrize("scroll", [0, 3200])
+@pytest.mark.parametrize("variant", ["zoom", "scale"])
+def test_pay_in_a_provider_frame_the_page_draws_scaled_is_pressed_once(payment_browser, tmp_path, monkeypatch, variant,
+                                                                      scroll):
+    """The merchant page draws the provider frame at 0.9 (CSS zoom on its root, or a scaled container): the press
+    lands on Pay and is booked once. Mapping the frame's point by the owner's corner alone put the press beside Pay
+    (the tool answered Pay pressed, and nothing reached the page)."""
+    pages.PAYS.clear()
+    sup, _origins = _filled(payment_browser, tmp_path, monkeypatch, variant, cart=CART)
     sup.evaluate_runtime(f"scrollTo({{top: {scroll}, behavior: 'instant'}})")
     pressed, pays = _press(sup)
     assert pressed["success"] is True and pressed["pay_pressed"] is True, pressed

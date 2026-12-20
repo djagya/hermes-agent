@@ -142,3 +142,39 @@ def test_a_failed_payment_action_logs_why_next_to_the_exception_type(caplog):
         out = _click(sup)
     assert out["error_type"] == "payment_surface_unavailable" and not _presses(sup), out
     assert "payment surface action failed: RuntimeError: Session with given id not found" in caplog.text
+
+
+def _through(sup, box, x, y):
+    return asyncio.run_coroutine_threadsafe(point._through_owner(sup, "S-card", "CARD", box, x, y), sup._loop).result(5)
+
+
+@pytest.mark.parametrize("box, size, at, expected", [
+    ([100, 200, 400, 200, 400, 300, 100, 300], [300, 100], (20, 20), (120, 220)),  # drawn 1:1: the corner is added
+    ([8, 126, 458, 126, 458, 936, 8, 936], [500, 900], (250, 700), (233, 756)),  # scale(0.9) / zoom:0.9 on the owner
+    ([0, 0, 0, 100, -200, 100, -200, 0], [100, 200], (50, 100), (-100, 50)),  # turned 90 degrees
+])
+def test_a_point_in_a_provider_frame_is_mapped_through_its_owners_drawn_box(box, size, at, expected):
+    """The frame's whole viewport (``size``, read in an isolated world) is drawn in the owner's content quad, so a
+    zoomed, scaled or turned owner moves the point with it; adding only the quad's corner (1:1) put a press beside
+    Pay in a 0.9-scaled page. Expected points computed by hand."""
+    sup = FakeSup()
+    sup.frame_size = size
+    x, y = _through(sup, box, *at)
+    assert (round(x, 3), round(y, 3)) == expected
+
+
+@pytest.mark.parametrize("size", [None, [0, 900], [500], ["500", 900]])
+def test_a_provider_frame_whose_size_cannot_be_read_is_refused(size):
+    sup = FakeSup()
+    sup.frame_size = size
+    with pytest.raises(surface.SurfaceRefused, match="payment frame size unknown"):
+        _through(sup, [8, 126, 458, 126, 458, 936, 8, 936], 250, 700)
+
+
+def test_a_provider_frame_drawn_in_perspective_is_refused():
+    """A perspective transform on the owner draws the frame as a quad that is no parallelogram (TL + BR != TR + BL):
+    the three-corner map would put the press off the control, so nothing is pressed."""
+    sup = FakeSup()
+    sup.frame_size = [500, 900]
+    with pytest.raises(surface.SurfaceRefused, match="perspective"):
+        _through(sup, [8, 126, 458, 140, 440, 900, 20, 936], 250, 700)

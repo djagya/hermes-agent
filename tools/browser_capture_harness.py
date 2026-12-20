@@ -309,7 +309,7 @@ _AXE_RUN_SCRIPT = r"""
 
 _ELEMENT_RECT_SCRIPT = r"""
 (() => { const el = document.querySelector(%s); if (!el) return null;
-  el.scrollIntoView({block: 'center', inline: 'nearest'});
+  el.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
   const r = el.getBoundingClientRect();
   return JSON.stringify({x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height}); })()
 """
