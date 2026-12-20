@@ -110,6 +110,8 @@ async def _through_owner(sup: Any, sid: str, frame_id: str, box: list, x: float,
                                                 "returnByValue": True}, session_id=sid))["result"]["result"].get("value")
     if not (isinstance(size, list) and len(size) == 2 and all(isinstance(v, (int, float)) and v > 0 for v in size)):
         raise SurfaceRefused("payment frame size unknown")
+    if abs(box[0] + box[4] - box[2] - box[6]) > 1 or abs(box[1] + box[5] - box[3] - box[7]) > 1:
+        raise SurfaceRefused("payment frame drawn in perspective")  # the map below holds for a flat drawing only
     u, v = x / size[0], y / size[1]
     return (box[0] + u * (box[2] - box[0]) + v * (box[6] - box[0]),
             box[1] + u * (box[3] - box[1]) + v * (box[7] - box[1]))

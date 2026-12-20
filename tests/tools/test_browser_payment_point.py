@@ -169,3 +169,12 @@ def test_a_provider_frame_whose_size_cannot_be_read_is_refused(size):
     sup.frame_size = size
     with pytest.raises(surface.SurfaceRefused, match="payment frame size unknown"):
         _through(sup, [8, 126, 458, 126, 458, 936, 8, 936], 250, 700)
+
+
+def test_a_provider_frame_drawn_in_perspective_is_refused():
+    """A perspective transform on the owner draws the frame as a quad that is no parallelogram (TL + BR != TR + BL):
+    the three-corner map would put the press off the control, so nothing is pressed."""
+    sup = FakeSup()
+    sup.frame_size = [500, 900]
+    with pytest.raises(surface.SurfaceRefused, match="perspective"):
+        _through(sup, [8, 126, 458, 140, 440, 900, 20, 936], 250, 700)
