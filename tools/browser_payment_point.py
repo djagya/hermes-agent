@@ -1,5 +1,5 @@
 """Where a trusted click on a payment control lands (checkout-consent): the point the page script tested, mapped
-into the session's viewport and then into the page's (OOPIF owners' boxes added)."""
+into the session's viewport and then into the page's (through each OOPIF owner's drawn box)."""
 
 from __future__ import annotations
 
