@@ -156,3 +156,18 @@ def test_pay_that_is_covered_clipped_or_changed_is_refused_and_nothing_is_presse
     assert pays == [], pays
     closed = _close(sup)
     assert closed["success"] is True and closed["lock_released"] is True and closed["pressed_in_lock"] is False, closed
+
+
+@pytest.mark.parametrize("scroll", [0, 3200])
+def test_pay_on_a_smooth_scrolling_shop_is_pressed_once(payment_browser, tmp_path, monkeypatch, scroll):
+    """A shop theme's ``html{scroll-behavior:smooth}`` (and the same in the provider's frames), the page scrolled away
+    from Pay: the pre-press scroll to Pay is instant, so the point is measured where Pay now is and the press goes
+    out once. A smooth scroll was still running when the point was read: off screen, refused as "not in view"."""
+    pages.PAYS.clear()
+    sup, _origins = _filled(payment_browser, tmp_path, monkeypatch, "smooth", cart=CART)
+    sup.evaluate_runtime(f"scrollTo({{top: {scroll}, behavior: 'instant'}})")
+    pressed, pays = _press(sup)
+    assert pressed["success"] is True and pressed["pay_pressed"] is True, pressed
+    assert pays == ["/pps-pay"], pays
+    closed = _close(sup)
+    assert closed["success"] is True and closed["lock_released"] is True and closed["pressed_in_lock"] is True, closed
