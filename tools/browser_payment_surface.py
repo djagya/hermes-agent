@@ -805,7 +805,7 @@ _DESCRIBE = r"""function(){ const EDIT = '__EDIT__';
   return row;
 }); }""".replace("__EDIT__", _EDIT)
 
-_HIT = r"""function(){ this.scrollIntoView({block: 'center', inline: 'center'});
+_HIT = r"""function(){ this.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
   const r = this.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
   const hit = document.elementFromPoint(x, y); return !!hit && (hit === this || this.contains(hit)); }"""
 

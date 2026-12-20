@@ -10,7 +10,9 @@ PAYS: list = []  # one entry per Pay press that reached the page (the press fetc
 # ``?v=`` names a variant of the merchant page: ``clip`` puts the provider frame in a box that clips (and cannot be
 # scrolled), so the card fields at the frame's top show and the Pay button at its bottom does not; ``after`` gives
 # the Pay button a full-cover ``::after``; ``ripple`` puts a full-cover ``pointer-events:none`` sibling over it (a click
-# goes through both to the button). The nested frames carry the variant on their own URLs.
+# goes through both to the button); ``smooth`` gives all three documents ``scroll-behavior:smooth`` (a shop theme's
+# root rule). The nested frames carry the variant on their own URLs.
+_SMOOTH = "<style>:root{scroll-behavior:smooth}</style>"
 _RELAY_DOWN = "addEventListener('message',e=>{for(let i=0;i<frames.length;i++)frames[i].postMessage(e.data,'*')})"
 
 
@@ -24,10 +26,12 @@ def _scroll_page(path, origins):
         frame = (f'<iframe src="{origins["psp"]}/pps-buttons{tail}" style="width:500px;height:900px;border:0"></iframe>')
         if query == "v=clip":
             frame = f'<div style="height:260px;overflow:clip">{frame}</div>'
+        if query == "v=smooth":
+            frame = _SMOOTH + frame
         return ('<meta charset="utf-8"><p>Summe 7,78 €</p><div style="height:1400px"></div>' + frame
                 + '<div style="height:3000px"></div><script>' + _RELAY_DOWN + "</script>")
     if page == "/pps-buttons":
-        return ('<meta charset="utf-8"><button type="button">PayPal</button>'
+        return ('<meta charset="utf-8">' + (_SMOOTH if query == "v=smooth" else "") + '<button type="button">PayPal</button>'
                 f'<iframe src="{origins["psp"]}/pps-card{tail}" style="width:480px;height:760px;border:0"></iframe>'
                 "<script>" + _RELAY_DOWN + "</script>")
     if page == "/pps-card":
@@ -35,7 +39,7 @@ def _scroll_page(path, origins):
 
         pay = ('<button type="button" id="pay" style="width:300px;height:44px" onclick="fetch(\'/pps-pay\')">'
                "€7.78 zahlen</button>")
-        style = ""
+        style = _SMOOTH if query == "v=smooth" else ""
         if query == "v=after":
             style = '<style>#pay{position:relative}#pay::after{content:"";position:absolute;inset:0}</style>'
         if query == "v=ripple":
