@@ -141,6 +141,7 @@ def test_pay_under_its_own_pseudo_element_or_a_click_through_overlay_is_pressed_
 @pytest.mark.parametrize("variant, change, error_type", [
     ("ok", _cover, "payment_control_covered"),
     ("clip", None, "payment_control_covered"),  # the clipping box is what a click there would hit
+    ("smooth", _cover, "payment_control_covered"),  # a banner over Pay on a smooth-scrolling page
     ("ok", _retotal, "payment_total_changed"),
 ])
 def test_pay_that_is_covered_clipped_or_changed_is_refused_and_nothing_is_pressed(payment_browser, tmp_path, monkeypatch,
