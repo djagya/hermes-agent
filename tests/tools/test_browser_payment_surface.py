@@ -17,6 +17,7 @@ from hermes_constants import hermes_home_key
 from tests.waiting import wait_until
 from tools import browser_cdp_tool as cdp_tool
 from tools import browser_payment_point as point
+from tools import browser_payment_receipt as receipt
 from tools import browser_payment_surface as surface
 from tools import browser_use_cli
 from tools import browser_vault_payment as bvp
@@ -84,7 +85,7 @@ class FakeSup:
         self._page_session_id, self._active = "S-page", True
         self.task_id, self.home = None, hermes_home_key()  # no task; the home of the tool call that made it
         self.calls, self.status = [], {"locked": False, "native": False, "tabs": [], "unverified": False}
-        self.hit, self.at_point = True, 77
+        self.hit, self.at_point, self.seen = True, 77, True
         self.scrolls = [0]  # the page's scrollY, one answer per Page.getLayoutMetrics (the last one repeats)
         self.on = on or self.default
         self.delays = {}  # method -> seconds before its reply (a slow Chrome)
@@ -118,6 +119,8 @@ class FakeSup:
                 return {"result": {"value": ROWS}}
             if fn == surface._HIT:
                 return {"result": {"value": self.hit}}
+            if fn == receipt._READ:  # pay-press-receipt: whether the control saw the press
+                return {"result": {"value": self.seen}}
             if fn == point._AIM:  # the centre is clear of nested links
                 return {"result": {"value": {"x": 20.0 + getattr(self, "quad_shift", 0), "y": 20.0, "left": 10, "top": 10, "width": 20, "height": 20}}}
             return {"result": {"objectId": "el"}}
