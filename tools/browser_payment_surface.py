@@ -1230,8 +1230,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         return refused
     checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
     page_sid, tree, child_sessions, listed, checkout = await _list_all(sup)
-    element = receipt = None
-    sid = ""
+    element = receipt = None  # sid is set with them (the finally reads it only then)
     try:
         found = [(fid, sid, arr, c, loader) for fid, sid, arr, cs, loader in listed for c in cs if c["_spec"] == spec]
         if len(found) != 1:
@@ -1240,8 +1239,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         if control["disabled"]:
             return _refusal("payment_control_disabled", "That control is disabled; nothing was clicked.")
         # build G1 (owner 2026-11-19): any number of presses while the approval is open; a Pay-like press (not a
-        # checkbox, radio or a clearly preparatory caption) is followed by the payment detection, and is refused only
-        # once a payment was detected or while the last Pay-like press's navigation is still loading.
+        # checkbox, radio or preparatory caption) is refused once a payment was detected or while one's page loads.
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
             return spent  # nothing was read on the page
@@ -1252,8 +1250,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         refused, x, y, outer = await _aim(sup, sid, element, page_sid, tree, child_sessions, card)
         if refused:
             return refused
-        # The move first (hover handlers may re-render or navigate), then everything is read again: the
-        # document, the hit target, the owner chain and the point. Any change: no press.
+        # The move first (hover may re-render or navigate), then all is read again. Any change: no press.
         await sup._cdp("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}, session_id=page_sid)
         await _same_document(sup, sid, fid, loader)
         refused, x2, y2, outer2 = await _target_holds(sup, sid, element, page_sid, tree, child_sessions, (x, y, outer),
@@ -1277,6 +1274,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         if refused := await ret.before_press(sup, gate.gen):  # control records every press before it goes out
             return refused
         receipt = await rcpt.arm(sup, sid, element) if pay_like else None  # pay-press-receipt: before the press
+        since = time.time()
         refused = await _press_now(sup, deadline,
                                    (page_sid, sid, fid, loader, element, tree, child_sessions,
                                     checkout if checked else ()),
@@ -1288,18 +1286,21 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         if refused:
             return refused
         seen = await rcpt.read(sup, sid, receipt) if pay_like else None  # read first: a navigation drops it
+        logger.info("payment_click: press receipt %s", seen)
         effect = await _bounded_effect(sup, page_sid, element, sid, before, control["role"], deadline)
         detected = (await detect.after_press(sup, gate, page_sid, tabs, _caption(control["text"], sup),
                                              deadline + _PRESS_MARGIN_S - 1.0, kept) if pay_like else False)
         opened = await detect.opened_windows(sup, tabs, frozenset(r[0] for r in tree))
         out = _clicked_answer(sup, control, effect, pay_like, detected, opened)
-        return rcpt.answer(out, seen) if pay_like else out
+        return rcpt.answer(out, seen, rcpt.dialog_since(sup, (page_sid, sid), since)) if pay_like else out
     finally:
-        if receipt:
-            await rcpt.disarm(sup, sid, receipt)
-        if element:
-            await sup._release_payment_object(sid, element)
-        await _release(sup, child_sessions, listed)
+        try:
+            if receipt:
+                await rcpt.disarm(sup, sid, receipt)
+        finally:  # a cancellation during the disarm still releases the element and the child sessions
+            if element:
+                await sup._release_payment_object(sid, element)
+            await _release(sup, child_sessions, listed)
 
 
 async def _element(sup: Any, sid: str, arr: str, index: int) -> str:
@@ -1357,8 +1358,7 @@ async def _press_now(sup: Any, deadline: float, doc: tuple, point: tuple, top: O
             return _refusal(TOTAL_CHANGED, _TOTAL_CHANGED_TEXT) if checked else _changed()
         if last is not None and (refused := await last()):  # build F r6: the last await before the press
             return refused
-        # Nothing awaits between these checks and the dispatch: past the deadline the caller may already have
-        # reported "nothing was clicked", so the press must not start.
+        # No await from here to the dispatch: past the deadline "nothing was clicked" may be reported already.
         if time.monotonic() >= deadline:
             raise SurfaceRefused("the action ran out of time before the click")
         # build C r2 (P2): admission re-checked and the press booked in one step under _LOCK, at dispatch: a listing

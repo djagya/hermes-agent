@@ -2,7 +2,9 @@
 before the press records one trusted click on the control at the point the press aimed at, and is read right after it.
 
 Only a seen receipt keeps the answer "Pay pressed"; any other receipt (not seen, the listener not armed, the read
-failed or ran out) answers that it is unclear whether Pay was pressed. A page that stops the click's propagation
+failed or ran out) answers that it is unclear whether Pay was pressed, unless the press's own evidence proves it
+landed: a payment detected, or a confirm its page opened after the press (a dialog blocks the page's script, so the
+read cannot run while it is open). A page that stops the click's propagation
 before it reaches the control's root reads as not seen, so the answer never says the press missed and never invites a
 retry. The receipt never refuses a press and never presses: it can only make the answer more cautious."""
 
@@ -19,7 +21,8 @@ logger = logging.getLogger(__name__)
 
 SEEN, NOT_SEEN, NOT_ARMED, READ_FAILED, TIMED_OUT = "seen", "not_seen", "not_armed", "read_failed", "timed_out"
 UNCLEAR = "payment_click_uncertain"
-UNCLEAR_TEXT = "unclear whether Pay was pressed: do not press again, check the order and tell Danil"
+UNCLEAR_TEXT = ("unclear whether Pay was pressed: do not press again, check the order and tell Danil; once it is "
+                "checked, call browser_vault payment_done to see where the payment tab ended up")
 _NEAR_PX = 4  # how far (CSS px of the control's document) the click may land from the aimed point
 _WAIT_S = 1.0  # the longest the read waits for the click after the release
 _POLL_S = 0.05
@@ -47,22 +50,35 @@ def uncertain() -> dict:
         "or ask the user whether the purchase went through.")}
 
 
-def answer(outcome: dict, receipt: str) -> dict:
+def answer(outcome: dict, receipt: str, dialog: bool = False) -> dict:
     """The answer of a Pay-like press from what the press path answered (``outcome``: a refusal before the dispatch,
     nothing pressed, or the answer that Pay was pressed) and the receipt read after it. A refusal stands as it is; the
-    pressed answer stands only on a ``SEEN`` receipt; any other receipt answers that it is unclear whether Pay was
-    pressed."""
-    if outcome.get("success") is not True or receipt == SEEN:
+    pressed answer stands on a ``SEEN`` receipt, a detected payment, or ``dialog`` (a confirm held after the press,
+    ``dialog_since``); any other receipt answers that it is unclear whether Pay was pressed, with what the press
+    found (``payment_detected``, ``opened_windows``, ``effect``)."""
+    if outcome.get("success") is not True or receipt == SEEN or dialog or outcome.get("payment_detected") is True:
         return outcome
-    return {"success": False, "error_type": UNCLEAR, "error": UNCLEAR_TEXT}
+    found = {k: outcome[k] for k in ("payment_detected", "opened_windows", "effect") if outcome.get(k) is not None}
+    return {"success": False, "error_type": UNCLEAR, "error": UNCLEAR_TEXT, **found}
+
+
+def dialog_since(sup: Any, sessions: tuple, since: float) -> bool:
+    """A confirm (or beforeunload) held on one of the press's ``sessions`` that opened at or after ``since``
+    (``time.time()`` before the press): proof the click reached the page's handler."""
+    from tools.browser_payment_done import _held_dialogs
+
+    return any(getattr(d, "cdp_session_id", None) in sessions and d.opened_at >= since for d in _held_dialogs(sup))
 
 
 async def arm(sup: Any, sid: str, element: str) -> Optional[str]:
     """The armed receipt's object id in the controls' world, or None (not armed: the press still goes on)."""
     try:
-        res = (await sup._cdp("Runtime.callFunctionOn", {"objectId": element, "functionDeclaration": _ARM,
-                                                         "returnByValue": False}, session_id=sid))["result"]["result"]
+        reply = (await sup._cdp("Runtime.callFunctionOn", {"objectId": element, "functionDeclaration": _ARM,
+                                                           "returnByValue": False}, session_id=sid))["result"]
+        res = reply.get("result")
     except Exception:  # health: allow BLE001 -- not armed: the answer is unclear, the press is not refused
+        return None
+    if reply.get("exceptionDetails") or not isinstance(res, dict):  # a thrown in-page Error is a reply, not a raise
         return None
     return res.get("objectId") or None
 

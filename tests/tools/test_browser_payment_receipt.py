@@ -12,8 +12,9 @@ import pytest
 from tools import browser_payment_receipt as rcpt
 
 PRESSED = {"success": True, "role": "button", "text": "Pay", "pay_pressed": True, "payment_detected": False}
-UNCLEAR = {"success": False, "error_type": "payment_click_uncertain",
-           "error": "unclear whether Pay was pressed: do not press again, check the order and tell Danil"}
+UNCLEAR = {"success": False, "error_type": "payment_click_uncertain", "payment_detected": False,
+           "error": "unclear whether Pay was pressed: do not press again, check the order and tell Danil; once it is "
+                    "checked, call browser_vault payment_done to see where the payment tab ended up"}
 REFUSED = {"success": False, "error_type": "payment_control_changed", "error": "nothing was pressed"}
 
 
@@ -36,6 +37,55 @@ def test_the_receipt_never_upgrades_a_refusal(receipt):
 def test_the_unclear_answer_never_says_missed_or_invites_a_retry():
     text = UNCLEAR["error"].lower()
     assert "missed" not in text and "retry" not in text and "again" in text and "do not press" in text
+    assert "payment_done" in text and "check the order" in text  # the next step the uncertain answer gives
+
+
+@pytest.mark.parametrize("receipt", ["not_seen", "not_armed", "read_failed", "timed_out"])
+def test_a_confirm_held_after_the_press_keeps_the_pressed_answer(receipt):
+    # a confirm in the Pay handler blocks the page's script, so the read cannot run while it is open
+    assert rcpt.answer(dict(PRESSED), receipt, dialog=True) == PRESSED
+
+
+@pytest.mark.parametrize("receipt", ["not_seen", "timed_out"])
+def test_a_detected_payment_keeps_the_pressed_answer(receipt):
+    detected = {**PRESSED, "payment_detected": True, "next": "call payment_done now"}
+    assert rcpt.answer(dict(detected), receipt) == detected
+
+
+@pytest.mark.parametrize("dialog", [False, True])
+def test_a_dialog_never_upgrades_a_refusal(dialog):
+    assert rcpt.answer(dict(REFUSED), "timed_out", dialog=dialog) == REFUSED
+
+
+def test_the_unclear_answer_keeps_what_the_press_found():
+    found = {**PRESSED, "opened_windows": ["https://pay.test"], "effect": {"changed": True, "unchanged": None}}
+    assert rcpt.answer(found, "not_seen") == {
+        **UNCLEAR, "opened_windows": ["https://pay.test"], "effect": {"changed": True, "unchanged": None}}
+
+
+class Dialog:
+    def __init__(self, session, opened_at, kind="confirm"):
+        self.type, self.cdp_session_id, self.opened_at = kind, session, opened_at
+
+
+class DialogSup:
+    def __init__(self, *dialogs):
+        self.dialogs = dialogs
+
+    def snapshot(self):
+        return type("S", (), {"pending_dialogs": list(self.dialogs)})()
+
+
+@pytest.mark.parametrize("dialogs, expected", [
+    ([Dialog("S-page", 101.0)], True),  # held on the press's page session, opened after the dispatch
+    ([Dialog("S-card", 100.0)], True),  # on the control's own session
+    ([Dialog("S-page", 99.0)], False),  # already open before the press
+    ([Dialog("S-other", 101.0)], False),  # another tab's session
+    ([Dialog("S-page", 101.0, kind="alert")], False),  # an alert is never held
+    ([], False),
+])
+def test_dialog_since_is_a_held_dialog_on_the_press_sessions_opened_after_it(dialogs, expected):
+    assert rcpt.dialog_since(DialogSup(*dialogs), ("S-page", "S-card"), 100.0) is expected
 
 
 class Clock:
@@ -54,15 +104,16 @@ class Clock:
 class Sup:
     """CDP answered from ``answers`` (one per receipt read; the last repeats, an exception is raised)."""
 
-    def __init__(self, answers, arm=None):
-        self.answers, self.arm_answer, self.calls, self.released = list(answers), arm, [], []
+    def __init__(self, answers, arm=None, thrown=None):
+        self.answers, self.arm_answer, self.thrown, self.calls, self.released = list(answers), arm, thrown, [], []
 
     async def _cdp(self, method, params=None, *, session_id=None, timeout=10.0):
         self.calls.append((params["functionDeclaration"], session_id, timeout))
         if params["functionDeclaration"] == rcpt._ARM:
             if isinstance(self.arm_answer, Exception):
                 raise self.arm_answer
-            return {"result": {"result": self.arm_answer or {"objectId": "R"}}}
+            return {"result": {"result": self.arm_answer or {"objectId": "R"},
+                               **({"exceptionDetails": self.thrown} if self.thrown else {})}}
         if params["functionDeclaration"] == rcpt._OFF:
             raise RuntimeError("Cannot find context with specified id")  # the world went with a navigation
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
@@ -111,6 +162,14 @@ def test_no_receipt_is_not_armed_and_nothing_is_read():
 ])
 def test_arm_answers_the_receipt_or_none(arm_answer, expected):
     assert asyncio.run(rcpt.arm(Sup([True], arm=arm_answer), "S-card", "el")) == expected
+
+
+@pytest.mark.parametrize("arm_answer, thrown", [
+    ({"type": "object", "subtype": "error", "objectId": "E"}, {"text": "Uncaught", "exceptionId": 1}),  # a thrown Error
+    ("not an object", None),
+])
+def test_arm_reply_with_an_in_page_exception_or_no_object_is_not_armed(arm_answer, thrown):
+    assert asyncio.run(rcpt.arm(Sup([True], arm=arm_answer, thrown=thrown), "S-card", "el")) is None
 
 
 def test_disarm_releases_the_receipt_even_when_its_world_is_gone():
