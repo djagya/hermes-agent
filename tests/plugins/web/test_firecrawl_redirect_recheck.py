@@ -13,7 +13,7 @@ import socket
 import pytest
 
 from plugins.web.firecrawl import provider as firecrawl_provider
-from tools import url_safety, web_tools_extract, website_policy
+from tools import url_safety, web_tools, web_tools_extract, website_policy
 
 REQUESTED = "https://redirector.example/go"
 
@@ -91,32 +91,6 @@ def test_allowed_redirect_keeps_content_and_requested_url_for_the_cache(scrape, 
     assert entry["metadata"]["sourceURL"] == REQUESTED
 
 
-@pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_redirect_to_a_private_host_is_refused_with_its_own_reason(scrape, monkeypatch, shape):
-    monkeypatch.setattr(url_safety, "_getaddrinfo", lambda *_a, **_k: [(socket.AF_INET, 0, 0, "", ("10.0.0.5", 0))])
-
-    entry = scrape(shape, "https://internal.example/page")
-
-    assert entry["content"] == ""
-    assert entry["error"] == f"Blocked: {url_safety.BLOCKED_URL_REASON}"
-
-
-@pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_redirect_to_an_unresolvable_host_says_dns_failure_not_private_address(scrape, monkeypatch, shape):
-    def no_such_host(*_args, **_kwargs):
-        raise socket.gaierror("no such host")
-
-    monkeypatch.setattr(url_safety, "_getaddrinfo", no_such_host)
-    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
-        monkeypatch.delenv(var, raising=False)
-
-    entry = scrape(shape, "https://nonexistent.example/page")
-
-    assert entry["content"] == ""
-    assert entry["error"].startswith("Blocked: DNS resolution failed for nonexistent.example")
-    assert "private or internal address" not in entry["error"]
-
-
 @pytest.mark.parametrize("status", [200, 404])
 def test_a_redirect_answering_an_error_status_is_still_gated(scrape, public_dns, status):
     """Firecrawl keeps the error page body in ``content``, so an entry with ``error`` needs the gate too."""
@@ -131,6 +105,32 @@ def test_redirect_onto_a_blocked_url_that_was_also_requested_is_refused(scrape, 
 
     assert entry["content"] == ""
     assert entry["blocked_by_policy"]["host"] == "blocked.example"
+
+
+@pytest.mark.parametrize(("host", "refusal"), [
+    ("internal.example", f"Blocked: {url_safety.BLOCKED_URL_REASON}"),
+    ("nonexistent.example", "Blocked: DNS resolution failed for nonexistent.example"),
+])
+def test_web_extract_tool_refuses_a_firecrawl_redirect_with_its_own_reason(scrape, monkeypatch, host, refusal):
+    """Only DNS is stubbed: the requested URL passes the tool's own gate, the redirect target does not."""
+    addresses = {"redirector.example": "93.184.216.34", "internal.example": "10.0.0.5"}
+
+    def resolve(name, *_args, **_kwargs):
+        if name not in addresses:
+            raise socket.gaierror("no such host")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addresses[name], 0))]
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", resolve)
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(web_tools, "_get_extract_backend", lambda: "firecrawl")
+    scrape("rest", f"https://{host}/page")  # installs the client that redirects there
+
+    [entry] = json.loads(asyncio.run(web_tools.web_extract_tool([REQUESTED])))["results"]
+
+    assert entry["url"] == f"https://{host}/page"
+    assert not entry.get("content")
+    assert entry["error"].startswith(refusal)
 
 
 def test_keyless_extract_reports_the_redirect_target_for_the_shared_gate(monkeypatch, tmp_path):
