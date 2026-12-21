@@ -1252,3 +1252,18 @@ class TestReleasedPaymentWindowInLogFiles:
         finally:
             redact.clear_vault_redaction_values()
         assert out.getvalue() == "cvc ••• «redacted-card»"
+
+    def test_a_line_logged_by_a_thread_holding_the_vault_lock_does_not_hang(self):
+        from agent import redact_vault
+
+        done = []
+
+        def log_under_lock():
+            with redact_vault._VAULT_REDACTION_LOCK:  # a finalizer that logs, run inside a scrub
+                record = logging.getLogger("asyncio").makeRecord("asyncio", logging.ERROR, __file__, 1, "x", None, None)
+                done.append(record.hermes_payment_log)
+
+        worker = threading.Thread(target=log_under_lock, daemon=True)
+        worker.start()
+        worker.join(timeout=5)  # real time: the hang itself is what this test is about
+        assert done == [True]  # returned (a busy lock masks more)

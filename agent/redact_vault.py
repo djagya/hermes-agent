@@ -363,8 +363,14 @@ def payment_log_now() -> bool:
     each record when it is created (queued file handlers format on another thread, later)."""
     if in_browser_call():
         return True
-    with _VAULT_REDACTION_LOCK:
+    # never wait: the line may be logged by a thread that already holds the lock (a finalizer run by the garbage
+    # collector inside a scrub); a busy lock counts as held, which masks more
+    if not _VAULT_REDACTION_LOCK.acquire(blocking=False):
+        return True
+    try:
         return any(not w[2] for windows in _CARD_WINDOWS.values() for w in windows.values())
+    finally:
+        _VAULT_REDACTION_LOCK.release()
 
 
 @contextlib.contextmanager
