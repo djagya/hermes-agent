@@ -194,6 +194,18 @@ def test_sera_ticks_it_on_the_owners_word_then_buy_presses():
     assert sup.pressed == [("arr", BOX), ("arr", BUY)] and surface.presses_in_lock(sup) == 2
 
 
+def test_once_sera_ticks_the_long_terms_box_a_declined_optional_terms_box_does_not_stop_buy():
+    """The owner says tick the AGB, not the club: his tick counts as the terms accepted, so Buy presses."""
+    club = "Join our loyalty programme and accept its terms and conditions."
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((LONG_AGB, False, False)) + [_box(club, 4)])
+    first = surface.payment_click(sup, refs[BUY])
+    assert first["error_type"] == boxes.TERMS_NOT_TICKED and len(first["terms_not_ticked"]) == 2, first
+    assert surface.payment_click(sup, refs[BOX])["success"] is True  # Sera, on the owner's word: the AGB only
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)] and surface.presses_in_lock(sup) == 2
+
+
 def test_an_unrequired_newsletter_box_does_not_stop_buy():
     sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, True, True)) + [
         _box("Newsletter abonnieren und Angebote erhalten", 4)])

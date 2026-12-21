@@ -113,11 +113,11 @@ def unticked(controls: list) -> list:
 
 def stray_terms(doc: list, terms: list) -> list:
     """The unticked, enabled boxes of ``doc`` that name the shop's terms and Hermes may not tick (another word, a dropped
-    source, no card of the owner's), when no plain terms box is ticked or about to be (``terms``: the ones Hermes ticks).
-    With one, an optional mixed box (newsletter, plan, club terms) is left alone; without, the owner decides, and Sera
-    ticks it on his word (D-2381 a)."""
+    source, no card of the owner's), when no box naming the terms is ticked and none is about to be (``terms``: the ones
+    Hermes ticks). With one (Sera's tick on the owner's word counts), an optional mixed box (newsletter, plan, club
+    terms) is left alone; without, the owner decides, and Sera ticks it on his word (D-2381 a)."""
     boxes = [c for c in doc if c["role"] == "checkbox"]
-    if terms or any(c["checked"] is True and c["_terms"] for c in boxes):
+    if terms or any(c["checked"] is True and c["_names_terms"] for c in boxes):
         return []
     return [c for c in boxes if c["checked"] is False and c["disabled"] is not True and c["_names_terms"]]
 
