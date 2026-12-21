@@ -1274,7 +1274,6 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         if refused := await ret.before_press(sup, gate.gen):  # control records every press before it goes out
             return refused
         receipt = await rcpt.arm(sup, sid, element) if pay_like else None  # pay-press-receipt: before the press
-        since = time.time()
         refused = await _press_now(sup, deadline,
                                    (page_sid, sid, fid, loader, element, tree, child_sessions,
                                     checkout if checked else ()),
@@ -1292,7 +1291,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
                                              deadline + _PRESS_MARGIN_S - 1.0, kept) if pay_like else False)
         opened = await detect.opened_windows(sup, tabs, frozenset(r[0] for r in tree))
         out = _clicked_answer(sup, control, effect, pay_like, detected, opened)
-        return rcpt.answer(out, seen, rcpt.dialog_since(sup, page_sid, since)) if pay_like else out
+        return rcpt.answer(out, seen) if pay_like else out
     finally:
         try:
             if receipt:

@@ -81,11 +81,11 @@ def test_a_press_refused_after_the_arm_stays_refused_with_a_seen_receipt():
     assert _fns(sup) == [("arm", "S-card"), ("off", "S-card")]  # nothing pressed, nothing read, disarmed
 
 
-def test_a_press_the_page_answered_with_a_confirm_stays_pressed_though_the_read_cannot_run(caplog):
-    # the handler's confirm() blocks the page's script: the receipt read times out, the press still landed
+def test_a_press_whose_receipt_read_times_out_is_unclear_and_logged(caplog):
+    # e.g. the Pay handler's confirm() blocks the page's script: the read times out and the answer is unclear
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
-    base, now = sup.on, time.time()
+    base = sup.on
 
     def on(method, params, session):
         if method == "Runtime.callFunctionOn" and params.get("functionDeclaration") == receipt._READ:
@@ -93,25 +93,15 @@ def test_a_press_the_page_answered_with_a_confirm_stays_pressed_though_the_read_
         return base(method, params, session)
 
     sup.on = on
-    sup.snapshot = lambda: SimpleNamespace(pending_dialogs=[SimpleNamespace(
-        id="d-1", type="confirm", message="Place order for 22.66 EUR?", opened_at=now + 5, cdp_session_id="S-page",
-        frame_id="TOP", url="https://shop.test/checkout")])
+    sup.snapshot = lambda: SimpleNamespace(pending_dialogs=[SimpleNamespace(  # held after the press: no proof either
+        id="d-1", type="confirm", message="Place order for 22.66 EUR?", opened_at=time.time() + 5,
+        cdp_session_id="S-page", frame_id="TOP", url="https://shop.test/checkout")])
     with caplog.at_level(logging.INFO, logger=surface.logger.name):
         out = surface.payment_click(sup, ref)
-    assert out["success"] is True and out["pay_pressed"] is True and out["role"] == "button"
-    assert "dialog_pending" in out or "other_dialogs_pending" in out  # the held confirm is reported with the answer
+    assert out["error_type"] == "payment_click_uncertain" and out["success"] is False
+    assert "dialog_pending" in out or "other_dialogs_pending" in out  # the held confirm is still reported
     assert [c[0] for c in _fns(sup)].count("mousePressed") == 1
     assert "payment_click: press receipt timed_out" in caplog.text  # one line per press, state only
-
-
-def test_a_dialog_that_was_open_before_the_press_does_not_keep_an_unconfirmed_press_pressed():
-    sup = _claimed()
-    ref = surface.payment_controls(sup)["controls"][0]["ref"]
-    sup.seen = False
-    sup.snapshot = lambda: SimpleNamespace(pending_dialogs=[SimpleNamespace(
-        id="d-1", type="confirm", message="Leave?", opened_at=1.0, cdp_session_id="S-page", frame_id="TOP", url="")])
-    out = surface.payment_click(sup, ref)
-    assert out["error_type"] == "payment_click_uncertain" and out["payment_detected"] is False
 
 
 def test_a_cancellation_while_the_receipt_is_disarmed_still_releases_the_control_and_its_sessions(monkeypatch):

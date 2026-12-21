@@ -50,29 +50,15 @@ def uncertain() -> dict:
         "or ask the user whether the purchase went through.")}
 
 
-def answer(outcome: dict, receipt: str, dialog: bool = False) -> dict:
+def answer(outcome: dict, receipt: str) -> dict:
     """The answer of a Pay-like press from what the press path answered (``outcome``: a refusal before the dispatch,
     nothing pressed, or the answer that Pay was pressed) and the receipt read after it. A refusal stands as it is; the
-    pressed answer stands on a ``SEEN`` receipt, a detected payment, or ``dialog`` (a confirm held after the press,
-    ``dialog_since``); any other receipt answers that it is unclear whether Pay was pressed, with what the press
-    found (``payment_detected``, ``opened_windows``, ``effect``)."""
-    # a dialog proves the press only when the page could not answer the read (a confirm from the Pay handler blocks
-    # it); a page that answered and saw no matching click (NOT_SEEN) is not proven by a confirm opening later
-    proven = dialog and receipt != NOT_SEEN
-    if outcome.get("success") is not True or receipt == SEEN or proven or outcome.get("payment_detected") is True:
+    pressed answer stands on a ``SEEN`` receipt or a detected payment; any other receipt answers that it is unclear
+    whether Pay was pressed, with what the press found (``payment_detected``, ``opened_windows``, ``effect``)."""
+    if outcome.get("success") is not True or receipt == SEEN or outcome.get("payment_detected") is True:
         return outcome
     found = {k: outcome[k] for k in ("payment_detected", "opened_windows", "effect") if outcome.get(k) is not None}
     return {"success": False, "error_type": UNCLEAR, "error": UNCLEAR_TEXT, **found}
-
-
-def dialog_since(sup: Any, page_sid: str, since: float) -> bool:
-    """A confirm (or beforeunload) held on the payment tab (its page session or one of its frames' sessions) that
-    opened at or after ``since`` (``time.time()`` before the press): proof the click reached the page's handler."""
-    from tools.browser_payment_done import _held_dialogs
-
-    with sup._state_lock:
-        sessions = {page_sid} | {f.cdp_session_id for f in getattr(sup, "_frames", {}).values() if f.cdp_session_id}
-    return any(getattr(d, "cdp_session_id", None) in sessions and d.opened_at >= since for d in _held_dialogs(sup))
 
 
 async def arm(sup: Any, sid: str, element: str) -> Optional[str]:

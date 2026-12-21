@@ -41,54 +41,18 @@ def test_the_unclear_answer_never_says_missed_or_invites_a_retry():
     assert "payment_done" in text and "check the order" in text  # the next step the uncertain answer gives
 
 
-@pytest.mark.parametrize("receipt", ["not_armed", "read_failed", "timed_out"])  # not_seen: the page answered
-def test_a_confirm_held_after_the_press_keeps_the_pressed_answer(receipt):
-    # a confirm in the Pay handler blocks the page's script, so the read cannot run while it is open
-    assert rcpt.answer(dict(PRESSED), receipt, dialog=True) == PRESSED
-
-
 @pytest.mark.parametrize("receipt", ["not_seen", "timed_out"])
 def test_a_detected_payment_keeps_the_pressed_answer(receipt):
     detected = {**PRESSED, "payment_detected": True, "next": "call payment_done now"}
     assert rcpt.answer(dict(detected), receipt) == detected
 
 
-@pytest.mark.parametrize("dialog", [False, True])
-def test_a_dialog_never_upgrades_a_refusal(dialog):
-    assert rcpt.answer(dict(REFUSED), "timed_out", dialog=dialog) == REFUSED
 
 
 def test_the_unclear_answer_keeps_what_the_press_found():
     found = {**PRESSED, "opened_windows": ["https://pay.test"], "effect": {"changed": True, "unchanged": None}}
     assert rcpt.answer(found, "not_seen") == {
         **UNCLEAR, "opened_windows": ["https://pay.test"], "effect": {"changed": True, "unchanged": None}}
-
-
-class Dialog:
-    def __init__(self, session, opened_at, kind="confirm"):
-        self.type, self.cdp_session_id, self.opened_at = kind, session, opened_at
-
-
-class DialogSup:
-    def __init__(self, *dialogs):
-        self.dialogs = dialogs
-        self._state_lock = threading.Lock()
-        self._frames = {"F": type("F", (), {"cdp_session_id": "S-card"})()}  # the supervisor's session of a frame
-
-    def snapshot(self):
-        return type("S", (), {"pending_dialogs": list(self.dialogs)})()
-
-
-@pytest.mark.parametrize("dialogs, expected", [
-    ([Dialog("S-page", 101.0)], True),  # held on the press's page session, opened after the dispatch
-    ([Dialog("S-card", 100.0)], True),  # on a frame's session of the same tab
-    ([Dialog("S-page", 99.0)], False),  # already open before the press
-    ([Dialog("S-other", 101.0)], False),  # another tab's session
-    ([Dialog("S-page", 101.0, kind="alert")], False),  # an alert is never held
-    ([], False),
-])
-def test_dialog_since_is_a_held_dialog_on_the_press_sessions_opened_after_it(dialogs, expected):
-    assert rcpt.dialog_since(DialogSup(*dialogs), "S-page", 100.0) is expected
 
 
 class Clock:
@@ -233,7 +197,8 @@ def test_a_page_that_stops_the_click_before_the_control_reads_unclear():
     assert rcpt.answer(dict(PRESSED), rcpt.NOT_SEEN) == UNCLEAR
 
 
-def test_a_dialog_does_not_prove_a_press_the_page_answered_it_never_saw():
-    # the page ran the read for the whole wait and saw no matching click: a confirm opening later proves nothing
-    out = rcpt.answer(dict(PRESSED), rcpt.NOT_SEEN, dialog=True)
+@pytest.mark.parametrize("receipt", ["not_seen", "not_armed", "read_failed", "timed_out"])
+def test_only_a_seen_receipt_or_a_detected_payment_keeps_pressed(receipt):
+    # no other evidence (a held confirm, a navigation) stands in for the receipt: the answer is unclear
+    out = rcpt.answer(dict(PRESSED), receipt)
     assert out["error_type"] == rcpt.UNCLEAR and out["success"] is False
