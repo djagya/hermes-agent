@@ -31,8 +31,8 @@ class _SdkDocument:
         }
 
 
-def _rest_payload(final_url: str) -> dict:
-    return {"success": True, "data": {"markdown": "# landed", "metadata": {"title": "Landed", "url": final_url, "sourceURL": REQUESTED, "statusCode": 200}}}
+def _rest_payload(final_url: str, status: int = 200) -> dict:
+    return {"success": True, "data": {"markdown": "# landed", "metadata": {"title": "Landed", "url": final_url, "sourceURL": REQUESTED, "statusCode": status}}}
 
 
 SHAPES = {"sdk": _SdkDocument, "rest": _rest_payload}
@@ -49,14 +49,16 @@ def scrape(monkeypatch, tmp_path):
     monkeypatch.setattr("tools.web_tools_extract._extract_timeout_seconds", lambda: 0)
     monkeypatch.setattr("tools.web_result_cache.extract_cache_put", lambda *_a, **_k: False)
 
-    def _run(shape: str, final_url: str) -> dict:
+    def _run(shape: str, final_url: str, *, status: int = 200, also: tuple[str, ...] = ()) -> dict:
         class _Client:
-            def scrape(self, **_kwargs):
+            def scrape(self, url, **_kwargs):
+                if status != 200:
+                    return _rest_payload(final_url, status)
                 return SHAPES[shape](final_url)
 
         monkeypatch.setattr(firecrawl_provider, "_get_firecrawl_client", lambda _capability=None: _Client())
         provider = firecrawl_provider.FirecrawlWebSearchProvider()
-        return asyncio.run(web_tools_extract._dispatch_extract(provider, [REQUESTED], "markdown"))[0]
+        return asyncio.run(web_tools_extract._dispatch_extract(provider, [REQUESTED, *also], "markdown"))[0]
 
     return _run
 
@@ -113,6 +115,22 @@ def test_redirect_to_an_unresolvable_host_says_dns_failure_not_private_address(s
     assert entry["content"] == ""
     assert entry["error"].startswith("Blocked: DNS resolution failed for nonexistent.example")
     assert "private or internal address" not in entry["error"]
+
+
+@pytest.mark.parametrize("status", [200, 404])
+def test_a_redirect_answering_an_error_status_is_still_gated(scrape, public_dns, status):
+    """Firecrawl keeps the error page body in ``content``, so an entry with ``error`` needs the gate too."""
+    entry = scrape("rest", "https://blocked.example/page", status=status)
+
+    assert entry["content"] == ""
+    assert entry["blocked_by_policy"]["host"] == "blocked.example"
+
+
+def test_redirect_onto_a_blocked_url_that_was_also_requested_is_refused(scrape, public_dns):
+    entry = scrape("rest", "https://blocked.example/page", also=("https://blocked.example/page",))
+
+    assert entry["content"] == ""
+    assert entry["blocked_by_policy"]["host"] == "blocked.example"
 
 
 def test_keyless_extract_reports_the_redirect_target_for_the_shared_gate(monkeypatch, tmp_path):

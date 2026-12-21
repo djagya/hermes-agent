@@ -191,9 +191,9 @@ async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[s
 
 
 async def _final_url_refusal(fetched: dict) -> Optional[dict]:
-    """Refusal entry when a page's reported (post-redirect) URL fails the website policy or SSRF gate,
-    in the shape Firecrawl's own redirect re-check returns; None when it passes. A policy check that
-    raises refuses (fail closed): the requested URL passed, but nothing vouches for this one."""
+    """Refusal entry when a page's reported (post-redirect) URL fails the website policy or SSRF gate;
+    None when it passes. A policy check that raises refuses (fail closed): the requested URL passed, but
+    nothing vouches for this one."""
     from tools.url_safety import async_url_block_reason
     from tools.website_policy import check_website_access
     final_url, title = fetched["url"], fetched.get("title", "")
@@ -216,12 +216,15 @@ async def _final_url_refusal(fetched: dict) -> Optional[dict]:
 async def _gate_final_urls(results: list[dict], requested: set[str]) -> list[dict]:
     """Re-gate every page a provider reports under a URL other than one we asked for (a redirect
     target, a canonicalised host): the SSRF and website-policy checks only ever saw the requested URL.
-    Covers every provider shape — Keenable reports the target in ``url`` with ``sourceURL`` = requested,
-    Exa/Parallel/Tavily report the vendor's URL in both — and rescued batches alike."""
+    Covers every provider shape — Keenable and Firecrawl report the target in ``url`` with
+    ``sourceURL`` = requested (so a redirect onto another URL of the batch counts too), Exa/Parallel/Tavily
+    report the vendor's URL in both — and rescued batches alike. Error entries are gated as well: they
+    can carry the error page's body."""
     gated = []
     for fetched in results:
-        url = fetched.get("url")
-        if url and url not in requested and not fetched.get("error"):
+        url, meta = fetched.get("url"), fetched.get("metadata")
+        source = meta.get("sourceURL") if isinstance(meta, dict) else None
+        if url and (url not in requested or (source and source != url)):
             fetched = await _final_url_refusal(fetched) or fetched
         gated.append(fetched)
     return gated
