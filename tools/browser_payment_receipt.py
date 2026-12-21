@@ -62,11 +62,13 @@ def answer(outcome: dict, receipt: str, dialog: bool = False) -> dict:
     return {"success": False, "error_type": UNCLEAR, "error": UNCLEAR_TEXT, **found}
 
 
-def dialog_since(sup: Any, sessions: tuple, since: float) -> bool:
-    """A confirm (or beforeunload) held on one of the press's ``sessions`` that opened at or after ``since``
-    (``time.time()`` before the press): proof the click reached the page's handler."""
+def dialog_since(sup: Any, page_sid: str, since: float) -> bool:
+    """A confirm (or beforeunload) held on the payment tab (its page session or one of its frames' sessions) that
+    opened at or after ``since`` (``time.time()`` before the press): proof the click reached the page's handler."""
     from tools.browser_payment_done import _held_dialogs
 
+    with sup._state_lock:
+        sessions = {page_sid} | {f.cdp_session_id for f in getattr(sup, "_frames", {}).values() if f.cdp_session_id}
     return any(getattr(d, "cdp_session_id", None) in sessions and d.opened_at >= since for d in _held_dialogs(sup))
 
 
