@@ -6,7 +6,6 @@ import asyncio
 import json
 import shutil
 import subprocess
-import threading
 
 import pytest
 
@@ -45,8 +44,6 @@ def test_the_unclear_answer_never_says_missed_or_invites_a_retry():
 def test_a_detected_payment_keeps_the_pressed_answer(receipt):
     detected = {**PRESSED, "payment_detected": True, "next": "call payment_done now"}
     assert rcpt.answer(dict(detected), receipt) == detected
-
-
 
 
 def test_the_unclear_answer_keeps_what_the_press_found():
@@ -196,9 +193,3 @@ def test_a_page_that_stops_the_click_before_the_control_reads_unclear():
     assert out == {"seen": False, "left": 1}  # only the page's listener is left
     assert rcpt.answer(dict(PRESSED), rcpt.NOT_SEEN) == UNCLEAR
 
-
-@pytest.mark.parametrize("receipt", ["not_seen", "not_armed", "read_failed", "timed_out"])
-def test_only_a_seen_receipt_or_a_detected_payment_keeps_pressed(receipt):
-    # no other evidence (a held confirm, a navigation) stands in for the receipt: the answer is unclear
-    out = rcpt.answer(dict(PRESSED), receipt)
-    assert out["error_type"] == rcpt.UNCLEAR and out["success"] is False

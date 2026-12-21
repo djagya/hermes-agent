@@ -2,10 +2,8 @@
 before the press records one trusted click on the control at the point the press aimed at, and is read right after it.
 
 Only a seen receipt keeps the answer "Pay pressed"; any other receipt (not seen, the listener not armed, the read
-failed or ran out) answers that it is unclear whether Pay was pressed, unless the press's own evidence proves it
-landed: a payment detected, or a confirm its page opened after the press (a dialog blocks the page's script, so the
-read cannot run while it is open). A page that stops the click's propagation
-before it reaches the control's root reads as not seen, so the answer never says the press missed and never invites a
+failed or ran out) answers that it is unclear whether Pay was pressed, unless a payment was detected. A page that stops
+the click's propagation before it reaches the control's root reads as not seen, so the answer never says the press missed and never invites a
 retry. The receipt never refuses a press and never presses: it can only make the answer more cautious."""
 
 from __future__ import annotations
