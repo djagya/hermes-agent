@@ -986,7 +986,9 @@ def parse_run(command: tuple[str, ...], argv: list[str], accounts: set[str]) -> 
         else:
             option, eq, value = token.partition("=") if token.startswith("--") else (token, "", "")
             if option not in table:
-                hint = f"; {_SEARCH_HINT}" if command == ("envelope", "list") else ""
+                hint = ""
+                if command == ("envelope", "list"):
+                    hint = f"; {_SEARCH_HINT}" if option in ("-q", "--query", "--filter") else "; the folder is -m"
                 raise ValueError(f"{name} has no option {option[:40]!r} through the mail broker{hint}")
             long, kind = table[option]
             if kind is None:
