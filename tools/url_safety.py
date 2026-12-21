@@ -431,7 +431,7 @@ def url_block_reason(url: str) -> Optional[str]:
         elif allow_private_ip:
             logger.debug("Allowing trusted hostname despite private/internal resolution: %s", hostname)
         return None
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- fail closed: a parse edge case must not become an SSRF bypass
         # Fail closed: parsing edge cases must not become SSRF bypass vectors.
         logger.warning("Blocked request — URL safety check error for %s: %s", url, exc)
         return BLOCKED_URL_REASON
