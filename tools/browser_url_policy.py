@@ -159,10 +159,6 @@ def url_refusal(url: str) -> Optional[str]:
     return BLOCKED_URL_REASON if is_always_blocked_url(url) else url_block_reason(url)
 
 
-def url_blocked(url: str) -> bool:
-    return url_refusal(url) is not None
-
-
 def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:
     """Every ``http(s)://`` literal in free text (a JS expression, an HTML snippet, a CDP param); with
     ``protocol_relative``, each scheme-relative ``//host/...`` literal too, kept scheme-less. A literal cut
@@ -205,6 +201,7 @@ def literal_targets_metadata(literal: str) -> bool:
     return host in _BLOCKED_HOSTNAMES or (ip is not None and _is_always_blocked_ip(ip))
 
 
-def expression_targets_private_url(expression: str, *, blocked: Callable[[str], bool] = url_blocked) -> Optional[str]:
-    """The first ``http(s)://`` literal in a JS expression that ``blocked`` refuses (best-effort), else None."""
+def expression_targets_private_url(expression: str, *, blocked: Callable[[str], object] = url_refusal) -> Optional[str]:
+    """The first ``http(s)://`` literal in a JS expression that ``blocked`` refuses (a truthy answer;
+    best-effort), else None."""
     return next((c for c in url_literals(expression) if blocked(c)), None)

@@ -189,7 +189,8 @@ def test_browser_cdp_guard_refusals_are_redacted(monkeypatch):
     monkeypatch.setattr(cdp_tool, "_WS_AVAILABLE", True)
     monkeypatch.setattr(cdp_tool, "_resolve_cdp_endpoint", lambda: "ws://127.0.0.1:9/devtools/browser/x")
     monkeypatch.setattr(policy, "eval_ssrf_guard_active", lambda: True)
-    monkeypatch.setattr(cdp_tool, "_current_page_private_url", lambda endpoint, target_id: "http://10.0.0.5/?p=hunter-42-pw")
+    monkeypatch.setattr(cdp_tool, "_current_page_private_url", lambda endpoint, target_id, blocked: (
+        "http://10.0.0.5/?p=hunter-42-pw" if blocked("http://10.0.0.5/?p=hunter-42-pw") else None))
     out = cdp_tool.browser_cdp("DOM.getDocument")
     assert "private or internal address" in out and "hunter-42-pw" not in out, out
 
