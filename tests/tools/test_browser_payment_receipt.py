@@ -6,6 +6,7 @@ import asyncio
 import json
 import shutil
 import subprocess
+import threading
 
 import pytest
 
@@ -71,6 +72,8 @@ class Dialog:
 class DialogSup:
     def __init__(self, *dialogs):
         self.dialogs = dialogs
+        self._state_lock = threading.Lock()
+        self._frames = {"F": type("F", (), {"cdp_session_id": "S-card"})()}  # the supervisor's session of a frame
 
     def snapshot(self):
         return type("S", (), {"pending_dialogs": list(self.dialogs)})()
@@ -78,14 +81,14 @@ class DialogSup:
 
 @pytest.mark.parametrize("dialogs, expected", [
     ([Dialog("S-page", 101.0)], True),  # held on the press's page session, opened after the dispatch
-    ([Dialog("S-card", 100.0)], True),  # on the control's own session
+    ([Dialog("S-card", 100.0)], True),  # on a frame's session of the same tab
     ([Dialog("S-page", 99.0)], False),  # already open before the press
     ([Dialog("S-other", 101.0)], False),  # another tab's session
     ([Dialog("S-page", 101.0, kind="alert")], False),  # an alert is never held
     ([], False),
 ])
 def test_dialog_since_is_a_held_dialog_on_the_press_sessions_opened_after_it(dialogs, expected):
-    assert rcpt.dialog_since(DialogSup(*dialogs), ("S-page", "S-card"), 100.0) is expected
+    assert rcpt.dialog_since(DialogSup(*dialogs), "S-page", 100.0) is expected
 
 
 class Clock:

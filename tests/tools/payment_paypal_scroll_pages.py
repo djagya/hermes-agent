@@ -13,7 +13,7 @@ PAYS: list = []  # one entry per Pay press that reached the page (the press fetc
 # goes through both to the button); ``smooth`` gives all three documents ``scroll-behavior:smooth`` (a shop theme's
 # root rule) and puts Pay below the card frame's own fold, so the card form's document scrolls too; ``zoom`` (CSS
 # ``zoom:0.9`` on the merchant root) and ``scale`` (a ``scale(0.9)`` container) draw the provider frame smaller than
-# its own viewport. The nested frames carry the variant on their own URLs.
+# its own viewport; ``confirm`` opens a confirm() in the Pay handler. The nested frames carry the variant on their own URLs.
 _SMOOTH = "<style>:root{scroll-behavior:smooth}</style>"
 _RELAY_DOWN = "addEventListener('message',e=>{for(let i=0;i<frames.length;i++)frames[i].postMessage(e.data,'*')})"
 
@@ -46,6 +46,8 @@ def _scroll_page(path, origins):
         pay = ('<button type="button" id="pay" style="width:300px;height:44px" onclick="fetch(\'/pps-pay\')">'
                "€7.78 zahlen</button>")
         style = _SMOOTH if query == "v=smooth" else ""
+        if query == "v=confirm":  # the shop's Pay handler asks first: the page's script is blocked while it is open
+            pay = pay.replace("fetch(", "confirm('Place order for 7.78 EUR?');fetch(")
         if query == "v=after":
             style = '<style>#pay{position:relative}#pay::after{content:"";position:absolute;inset:0}</style>'
         if query == "v=ripple":

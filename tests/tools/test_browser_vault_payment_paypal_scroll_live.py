@@ -117,6 +117,23 @@ def test_pay_in_a_provider_frame_below_the_fold_is_pressed_once_and_booked(payme
     assert closed["success"] is True and closed["lock_released"] is True and closed["pressed_in_lock"] is True, closed
 
 
+def test_pay_whose_handler_opens_a_confirm_is_reported_uncertain_with_the_dialog_and_never_pressed_again(
+        payment_browser, tmp_path, monkeypatch):
+    """pay-press-receipt: a confirm in the Pay handler blocks the page's script, so every read after the press runs out.
+    The answer is the same on the base without the receipt: uncertain (do not click again), with the held confirm
+    reported for the owner's matching answer; the press reached the page once and its ref is spent."""
+    pages.PAYS.clear()
+    sup, _origins = _filled(payment_browser, tmp_path, monkeypatch, variant="confirm")
+    listing = surface.payment_controls(sup)
+    ref = [c for c in listing["controls"] if "zahlen" in c["text"]][0]["ref"]
+    pressed = surface.payment_click(sup, ref, owner_go=True)
+    held = pressed.get("dialog_pending") or {}
+    assert pressed["error_type"] == "payment_click_uncertain" and "Do NOT click again" in pressed["error"], pressed
+    assert held.get("type") == "confirm" and held.get("text", "").startswith("Place order for"), pressed
+    assert surface.payment_click(sup, ref, owner_go=True)["error_type"] == "payment_control_unknown"  # no second press
+    assert held["on_payment_tab_top"] is False  # a provider frame's confirm: reported, never answered by Hermes
+
+
 def _cover(sup):
     sup.evaluate_runtime("document.body.insertAdjacentHTML('beforeend', '<div id=\"banner\" style=\"position:fixed;"
                          "left:0;top:0;width:100%;height:100%;background:#fc0\">Cookies</div>')")
