@@ -247,7 +247,8 @@ class _Gate:
             upstream.close()
 
     # control-v1 ``Hermes.paymentSurfaceStatus`` for a slot no card payment locks (the vault's login fill reads it
-    # first); every other ``Hermes.*`` method (claim, note, owner, answer, close) is refused as on an unlocked slot.
+    # first); every other ``Hermes.*`` method fails on purpose (real control answers some of them), so a login fill
+    # that starts calling one shows up as a failed test rather than a silent pass.
     UNLOCKED_STATUS = {"locked": False, "native": False, "tabs": [], "unverified": False}
 
     def hermes(self, method):
@@ -404,10 +405,12 @@ def test_exec_and_vault_fill_share_the_managed_browser(managed, monkeypatch, cap
     caplog.set_level("DEBUG")
 
     assert _exec("task-a", origin + "/login", session=session)["success"] is True
+    reads_before = gate.hermes_methods.count("Hermes.paymentSurfaceStatus")  # the supervisor reads it on connect too
     raw, out = _fill("task-a")
 
     assert out["success"] is True, out
     assert out["origin"] == origin
+    assert gate.hermes_methods.count("Hermes.paymentSurfaceStatus") > reads_before  # the fill itself read the lock
     filled = _password_lengths(managed["work"])
     assert filled[origin + "/login"] == len(SENTINEL)
     assert filled[origin + "/login?stale=1"] == 0
