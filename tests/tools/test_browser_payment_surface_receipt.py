@@ -107,7 +107,6 @@ def test_a_press_the_page_answered_with_a_confirm_stays_pressed_though_the_read_
 def test_a_dialog_that_was_open_before_the_press_does_not_keep_an_unconfirmed_press_pressed():
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
-    base = sup.on
     sup.seen = False
     sup.snapshot = lambda: SimpleNamespace(pending_dialogs=[SimpleNamespace(
         id="d-1", type="confirm", message="Leave?", opened_at=1.0, cdp_session_id="S-page", frame_id="TOP", url="")])
