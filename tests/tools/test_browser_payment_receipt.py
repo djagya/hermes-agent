@@ -41,7 +41,7 @@ def test_the_unclear_answer_never_says_missed_or_invites_a_retry():
     assert "payment_done" in text and "check the order" in text  # the next step the uncertain answer gives
 
 
-@pytest.mark.parametrize("receipt", ["not_seen", "not_armed", "read_failed", "timed_out"])
+@pytest.mark.parametrize("receipt", ["not_armed", "read_failed", "timed_out"])  # not_seen: the page answered
 def test_a_confirm_held_after_the_press_keeps_the_pressed_answer(receipt):
     # a confirm in the Pay handler blocks the page's script, so the read cannot run while it is open
     assert rcpt.answer(dict(PRESSED), receipt, dialog=True) == PRESSED
@@ -231,3 +231,9 @@ def test_a_page_that_stops_the_click_before_the_control_reads_unclear():
     out = _listener("{isTrusted: true, target: inner, clientX: 60, clientY: 40}", page=stopper)
     assert out == {"seen": False, "left": 1}  # only the page's listener is left
     assert rcpt.answer(dict(PRESSED), rcpt.NOT_SEEN) == UNCLEAR
+
+
+def test_a_dialog_does_not_prove_a_press_the_page_answered_it_never_saw():
+    # the page ran the read for the whole wait and saw no matching click: a confirm opening later proves nothing
+    out = rcpt.answer(dict(PRESSED), rcpt.NOT_SEEN, dialog=True)
+    assert out["error_type"] == rcpt.UNCLEAR and out["success"] is False

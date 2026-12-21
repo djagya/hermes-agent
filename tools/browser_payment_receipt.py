@@ -56,7 +56,10 @@ def answer(outcome: dict, receipt: str, dialog: bool = False) -> dict:
     pressed answer stands on a ``SEEN`` receipt, a detected payment, or ``dialog`` (a confirm held after the press,
     ``dialog_since``); any other receipt answers that it is unclear whether Pay was pressed, with what the press
     found (``payment_detected``, ``opened_windows``, ``effect``)."""
-    if outcome.get("success") is not True or receipt == SEEN or dialog or outcome.get("payment_detected") is True:
+    # a dialog proves the press only when the page could not answer the read (a confirm from the Pay handler blocks
+    # it); a page that answered and saw no matching click (NOT_SEEN) is not proven by a confirm opening later
+    proven = dialog and receipt != NOT_SEEN
+    if outcome.get("success") is not True or receipt == SEEN or proven or outcome.get("payment_detected") is True:
         return outcome
     found = {k: outcome[k] for k in ("payment_detected", "opened_windows", "effect") if outcome.get(k) is not None}
     return {"success": False, "error_type": UNCLEAR, "error": UNCLEAR_TEXT, **found}
