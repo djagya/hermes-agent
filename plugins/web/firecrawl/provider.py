@@ -15,7 +15,6 @@ import httpx
 from plugins.web._common import BaseWebSearchProvider, keyless_extract, keyless_search, search_fail, search_ok, setup_schema, with_origin_status
 from tools import managed_tool_gateway as _gateway
 from tools import tool_backend_helpers as _backend_helpers
-from tools.url_safety import url_block_reason
 # Module-level (cheap import) so tests can monkeypatch the policy gate on this module.
 from tools.website_policy import check_website_access
 
@@ -288,8 +287,9 @@ def _final_url(metadata: dict[str, Any], requested: str) -> str:
 
 
 async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> dict[str, Any]:
-    """Scrape one URL (60s timeout) and re-check SSRF + website policy against the
-    post-redirect URL. Never raises for scrape errors; returns an error entry instead."""
+    """Scrape one URL (60s timeout) after the website policy check. The post-redirect URL it reports is
+    re-gated by ``web_tools_extract._gate_final_urls``. Never raises for scrape errors; returns an error entry
+    instead."""
     if blocked := check_website_access(url):
         logger.info("Blocked web_extract for %s by rule %s", blocked["host"], blocked["rule"])
         return _error_entry(url, blocked["message"], blocked=blocked)
@@ -320,12 +320,6 @@ async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> di
         # The v4 SDK names it ``source_url``; the extract cache keys a redirected page by ``sourceURL``.
         metadata.setdefault("sourceURL", metadata.get("source_url") or url)
         title, final_url = metadata.get("title", ""), _final_url(metadata, url)
-        if (reason := url_block_reason(final_url)) is not None:
-            logger.info("Blocked redirected web_extract for unsafe final URL: %s", final_url)
-            return _error_entry(final_url, f"Blocked: {reason}", title=title, raw=True)
-        if final_blocked := check_website_access(final_url):
-            logger.info("Blocked redirected web_extract for %s by rule %s", final_blocked["host"], final_blocked["rule"])
-            return _error_entry(final_url, final_blocked["message"], title=title, raw=True, blocked=final_blocked)
         markdown, html = payload.get("markdown"), payload.get("html")
         content = markdown if format == "markdown" or (format is None and markdown) else html or markdown or ""
         entry = {"url": final_url, "title": title, "content": content, "raw_content": content, "metadata": metadata}

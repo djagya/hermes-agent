@@ -1,8 +1,9 @@
-"""Firecrawl extract re-checks the website policy against the URL it was redirected to.
+"""A Firecrawl redirect is re-gated by the shared extract dispatch, not by the provider.
 
 Firecrawl reports the requested URL as ``sourceURL`` (REST) / ``source_url`` (v4 SDK ``model_dump``, used
-by the direct-key and Tool Gateway paths) and the post-redirect URL as ``url``. Reading the requested URL
-made the re-check a no-op, so a public redirector returned a blocklisted page.
+by the direct-key and Tool Gateway paths) and the post-redirect URL as ``url``. ``web_tools_extract`` re-checks
+that URL against the website policy and the SSRF guard, so a public redirector cannot return a blocklisted,
+private or unresolvable page.
 """
 
 import asyncio
@@ -12,7 +13,7 @@ import socket
 import pytest
 
 from plugins.web.firecrawl import provider as firecrawl_provider
-from tools import url_safety, website_policy
+from tools import url_safety, web_tools_extract, website_policy
 
 REQUESTED = "https://redirector.example/go"
 
@@ -41,8 +42,12 @@ SHAPES = {"sdk": _SdkDocument, "rest": _rest_payload}
 def scrape(monkeypatch, tmp_path):
     config = tmp_path / "config.yaml"
     config.write_text(json.dumps({"security": {"website_blocklist": {"enabled": True, "domains": ["blocked.example"]}}}))
-    monkeypatch.setattr(firecrawl_provider, "check_website_access", lambda url: website_policy.check_website_access(url, config_path=config))
-    monkeypatch.setattr(firecrawl_provider, "url_block_reason", lambda url: None)
+    real_check = website_policy.check_website_access
+    monkeypatch.setattr(website_policy, "check_website_access", lambda url: real_check(url, config_path=config))
+    monkeypatch.setattr(firecrawl_provider, "check_website_access", website_policy.check_website_access)
+    monkeypatch.setattr(firecrawl_provider, "_use_keyless_ring", lambda _capability: False)
+    monkeypatch.setattr("tools.web_tools_extract._extract_timeout_seconds", lambda: 0)
+    monkeypatch.setattr("tools.web_result_cache.extract_cache_put", lambda *_a, **_k: False)
 
     def _run(shape: str, final_url: str) -> dict:
         class _Client:
@@ -50,13 +55,22 @@ def scrape(monkeypatch, tmp_path):
                 return SHAPES[shape](final_url)
 
         monkeypatch.setattr(firecrawl_provider, "_get_firecrawl_client", lambda _capability=None: _Client())
-        return asyncio.run(firecrawl_provider._scrape_one(REQUESTED, ["markdown"], "markdown"))
+        provider = firecrawl_provider.FirecrawlWebSearchProvider()
+        return asyncio.run(web_tools_extract._dispatch_extract(provider, [REQUESTED], "markdown"))[0]
 
     return _run
 
 
+@pytest.fixture
+def public_dns(monkeypatch):
+    async def public(_url):
+        return None
+
+    monkeypatch.setattr(url_safety, "async_url_block_reason", public)
+
+
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_redirect_to_blocklisted_host_is_refused(scrape, shape):
+def test_redirect_to_blocklisted_host_is_refused(scrape, public_dns, shape):
     entry = scrape(shape, "https://blocked.example/page")
 
     assert entry["url"] == "https://blocked.example/page"
@@ -65,7 +79,7 @@ def test_redirect_to_blocklisted_host_is_refused(scrape, shape):
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_allowed_redirect_keeps_content_and_requested_url_for_the_cache(scrape, shape):
+def test_allowed_redirect_keeps_content_and_requested_url_for_the_cache(scrape, public_dns, shape):
     entry = scrape(shape, "https://allowed.example/page")
 
     assert not entry.get("error")
@@ -76,9 +90,17 @@ def test_allowed_redirect_keeps_content_and_requested_url_for_the_cache(scrape, 
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_redirect_to_an_unresolvable_host_says_dns_failure_not_private_address(scrape, monkeypatch, shape):
-    monkeypatch.setattr(firecrawl_provider, "url_block_reason", url_safety.url_block_reason)
+def test_redirect_to_a_private_host_is_refused_with_its_own_reason(scrape, monkeypatch, shape):
+    monkeypatch.setattr(url_safety, "_getaddrinfo", lambda *_a, **_k: [(socket.AF_INET, 0, 0, "", ("10.0.0.5", 0))])
 
+    entry = scrape(shape, "https://internal.example/page")
+
+    assert entry["content"] == ""
+    assert entry["error"] == f"Blocked: {url_safety.BLOCKED_URL_REASON}"
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_redirect_to_an_unresolvable_host_says_dns_failure_not_private_address(scrape, monkeypatch, shape):
     def no_such_host(*_args, **_kwargs):
         raise socket.gaierror("no such host")
 

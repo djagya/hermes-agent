@@ -22,8 +22,7 @@ STUB_HTML = "<!DOCTYPE html><html><body></body></html>"
 def _scrape(payload: dict) -> dict:
     client = SimpleNamespace(scrape=lambda **_kw: payload)
     with patch.object(firecrawl_provider, "_get_firecrawl_client", return_value=client), \
-            patch.object(firecrawl_provider, "check_website_access", return_value=None), \
-            patch.object(firecrawl_provider, "url_block_reason", return_value=None):
+            patch.object(firecrawl_provider, "check_website_access", return_value=None):
         return asyncio.run(firecrawl_provider._scrape_one("https://t.test/x", ["markdown", "html"], None))
 
 
