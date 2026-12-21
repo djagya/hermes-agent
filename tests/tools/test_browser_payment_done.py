@@ -15,6 +15,7 @@ from hermes_constants import hermes_home_key
 from tools import browser_payment_done as done
 from tools import browser_payment_order_evidence as evidence
 from tools import browser_payment_point as point
+from tools import browser_payment_receipt as receipt
 from tools import browser_payment_surface as surface
 
 SHOP = "https://shop.test"
@@ -98,8 +99,8 @@ class FakeSup:
                                    or [{"i": 0, "role": "button", "text": "Pay 22.66 EUR", "disabled": False}]}}
             if fn == point._AIM:  # the point a click lands on: the centre of the quad below
                 return {"result": {"value": {"x": 20.0, "y": 20.0, "left": 10, "top": 10, "width": 20, "height": 20}}}
-            if fn in (surface._HIT, surface._pay_js("caption")):  # r4 C1: the caption check
-                return {"result": {"value": True}}
+            if fn in (surface._HIT, surface._pay_js("caption"), receipt._READ):  # r4 C1: the caption check
+                return {"result": {"value": True}}  # pay-press-receipt: the control saw the press
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
             return {"quads": [[10, 10, 30, 10, 30, 30, 10, 30]]}
