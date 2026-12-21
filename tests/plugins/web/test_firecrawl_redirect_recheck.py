@@ -129,8 +129,9 @@ def test_web_extract_tool_refuses_a_firecrawl_redirect_with_its_own_reason(scrap
     [entry] = json.loads(asyncio.run(web_tools.web_extract_tool([REQUESTED])))["results"]
 
     assert entry["url"] == f"https://{host}/page"
-    assert not entry.get("content")
+    assert entry["content"] == ""
     assert entry["error"].startswith(refusal)
+    assert ("private or internal address" in entry["error"]) is (host == "internal.example")
 
 
 def test_keyless_extract_reports_the_redirect_target_for_the_shared_gate(monkeypatch, tmp_path):

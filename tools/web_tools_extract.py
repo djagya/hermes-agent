@@ -4,8 +4,8 @@ Order of controls (each is a gate, never skipped by a cache hit): secret-URL
 refusal -> SSRF filter (in web_tools.web_extract_tool) -> provider resolution
 (strict selection) -> per-URL website policy -> disk cache -> vendor call with
 one-shot keyless rescue -> website policy + SSRF on every page reported under a
-URL that was not requested (redirect targets). Logs under the origin
-(tools.web_tools) logger.
+URL that was not requested, or unlike its ``sourceURL`` (redirect targets). Logs
+under the origin (tools.web_tools) logger.
 """
 
 import asyncio
