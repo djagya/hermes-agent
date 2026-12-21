@@ -85,26 +85,77 @@ def test_on_an_approved_buy_the_terms_box_is_ticked_then_buy_is_pressed_once(cap
     assert sup.pressed == [("arr", BOX), ("arr", BUY)] and surface.presses_in_lock(sup) == 2
 
 
-def test_only_the_terms_box_is_ticked_never_a_newsletter():
+def test_only_the_terms_box_is_ticked_never_a_newsletter_or_a_combined_box():
     sup = TickSup()
-    rows = _review((AGB, False, True)) + [_box("Newsletter abonnieren", 4),
-                                         _box("Angebote unserer Partner per E-Mail", 5)]
+    rows = _review((AGB, False, True)) + [_box("Newsletter abonnieren", 4), _box("AGB und Newsletter", 5),
+                                         _box("Angebote unserer Partner per E-Mail", 6)]
     sup, refs, _controls = _on_review(None, sup=sup, rows=rows)
     out = surface.payment_click(sup, refs[BUY])
     assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)]
-    assert [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [True, False, False]
+    assert [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [True, False, False, False]
 
 
-def test_a_combined_terms_and_newsletter_box_beside_the_terms_box_ticks_none_and_stops_buy():
-    """It names the shop's terms but is no box Hermes ticks: Buy waits for the owner (was: the terms box was ticked and
-    Buy pressed past it)."""
+def test_a_lone_combined_terms_and_newsletter_box_stops_buy_and_ticks_nothing():
+    """It names the shop's terms but is no box Hermes ticks, and no plain terms box is ticked or tickable."""
     sup = TickSup()
-    rows = _review((AGB, False, True)) + [_box("AGB und Newsletter", 4)]
+    rows = _review(None) + [_box("AGB und Newsletter", 4)]
     sup, refs, _controls = _on_review(None, sup=sup, rows=rows)
     out = surface.payment_click(sup, refs[BUY])
     assert out["error_type"] == boxes.TERMS_NOT_TICKED, out
     assert out["terms_not_ticked"] == [{"ref": refs[4], "text": "AGB und Newsletter"}]
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+@pytest.mark.parametrize("others", [
+    [_box("Join our loyalty programme and accept its terms and conditions.", 4)],  # a plan's own terms
+    [{**_box("Ich akzeptiere die AGB des Garantiepakets.", 4), "disabled": True}],  # not clickable: no stop
+], ids=["an optional club terms box", "a disabled terms-naming box"])
+def test_a_ticked_terms_box_lets_buy_press_past_another_terms_naming_box(others):
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, True, True)) + others)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
+    assert sup.pressed == [("arr", BUY)] and surface.presses_in_lock(sup) == 1
+
+
+def test_a_tickable_terms_box_is_ticked_and_an_optional_combined_box_is_left_alone():
+    """r1 refused here: the combined box stopped Buy though the plain AGB box was about to be ticked."""
+    rows = _review((AGB, False, False)) + [_box("AGB und Newsletter", 4)]
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+    assert [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [True, False]
+
+
+def test_a_box_the_tick_reveals_does_not_stop_buy_beside_the_ticked_terms_box():
+    revealed = "Ich akzeptiere die AGB des Garantiepakets."
+
+    class Reveals(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = self.rows + [_box(revealed, 4)]
+            return out
+
+    sup, refs, _controls = _on_review(None, sup=Reveals(), rows=_review((AGB, False, False)))
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def test_a_tick_that_unticks_the_terms_box_and_shows_a_combined_one_stops_buy():
+    class Swaps(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = [{**r, "checked": False} if r["i"] == BOX else r for r in self.rows] + [
+                    _box("AGB und Newsletter", 4)]
+            return out
+
+    sup, refs, _controls = _on_review(None, sup=Swaps(), rows=_review((AGB, False, False)))
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and out["terms_not_ticked"][0]["text"] == AGB, out
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: Buy never went out
 
 
 def test_a_required_box_that_also_names_a_newsletter_refuses_before_anything_is_ticked():

@@ -34,7 +34,8 @@ _TERMS_NOT_TICKED_TEXT = (
     "box holds other words, more than one box reads as the shop's terms, the card does not cover this press, the box "
     "could not be clicked, its click failed after it was sent (it may be ticked or not), or it does not read as ticked "
     "after the click. Tell the owner (Danil) the box's caption and ask; tick it with payment_click only if he asks you "
-    "to in chat, then press Pay again.")
+    "to in chat, then press Pay again. If he declines, say so and stop: the shop needs its terms accepted to take the "
+    "order.")
 
 # D-2371 a: the shop's terms box is a box whose whole caption is the shop's terms and nothing else. Every word of it
 # is one of these (the shop's legal documents, reading or accepting them, the words that join them; no number), and
@@ -110,6 +111,17 @@ def unticked(controls: list) -> list:
     return [c for c in controls if c["role"] == "checkbox" and c.get("required") is True and c.get("checked") is False]
 
 
+def stray_terms(doc: list, terms: list) -> list:
+    """The unticked, enabled boxes of ``doc`` that name the shop's terms and Hermes may not tick (another word, a dropped
+    source, no card of the owner's), when no plain terms box is ticked or about to be (``terms``: the ones Hermes ticks).
+    With one, an optional mixed box (newsletter, plan, club terms) is left alone; without, the owner decides, and Sera
+    ticks it on his word (D-2381 a)."""
+    boxes = [c for c in doc if c["role"] == "checkbox"]
+    if terms or any(c["checked"] is True and c["_terms"] for c in boxes):
+        return []
+    return [c for c in boxes if c["checked"] is False and c["disabled"] is not True and c["_names_terms"]]
+
+
 def _named(sup: Any, boxes: list) -> list:
     """Each box's ref in the latest listing (None: not in it) and caption."""
     with surface._LOCK:
@@ -156,8 +168,9 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     merchant's own site (never a bank's or provider's page), the one box whose caption names the shop's terms. That box,
     when not ticked, is ticked first by one trusted click through the same click path and must read back ticked; then
     Pay is pressed once and the answer names it (``ticked_terms``). ``payment_terms_not_ticked`` (Pay not pressed,
-    ``terms_not_ticked`` names the boxes): a box that names the shop's terms and is not the one it ticks (``names_terms``),
-    more than one such box, or the tick refused, failed or not read back.
+    ``terms_not_ticked`` names the boxes): when no plain terms box is ticked or about to be, a box that names the shop's
+    terms and Hermes may not tick (``stray_terms``); more than one plain terms box; or the tick refused, failed or not
+    read back (that read-back also catches a handler that un-ticks the box).
     ``ticking`` gets an item once a tick may be on the wire: the caller's own timeout then says so (not "nothing was
     clicked"). After the tick, the box and Buy are found again only by their own listing (``_spec``): Buy not found
     there (a handler moved it): Pay is not pressed and the answer says the box is ticked."""
@@ -178,10 +191,7 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     terms = [c for c in doc if approved and c["role"] == "checkbox" and c["checked"] is False and c["_terms"]]
     if blocking := [c for c in unticked(doc) if c not in terms]:
         return unticked_refusal(sup, blocking)
-    # a box that names the shop's terms and Hermes may not tick (another word, a dropped source, a second box, no card of
-    # the owner's) stops Buy, required or not: the owner decides, and Sera ticks it on his word (D-2381 a)
-    if stray := [c for c in doc if c["role"] == "checkbox" and c["checked"] is False and c["_names_terms"]
-                 and c not in terms]:
+    if stray := stray_terms(doc, terms):
         return _not_ticked(sup, stray)
     if len(terms) > 1:  # the card names one box: which one is the owner's call
         return _not_ticked(sup, terms)

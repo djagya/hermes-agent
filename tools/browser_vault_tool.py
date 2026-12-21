@@ -1572,7 +1572,7 @@ BROWSER_VAULT_SCHEMA = {
         "may have landed, also after a Pay press its control did not confirm (unclear whether Pay was pressed: "
         "check the order and tell the owner). The tool ticks the shop's terms box itself: on a Buy the owner's card covered (his tap, or "
         "his go in chat after a fill-only card), it ticks the shop's terms box (AGB / terms) first and says which "
-        "(ticked_terms); terms_not_ticked names a box that names the shop's terms and that it did not tick (other words in it, more than one, or the tick failed): Buy was not pressed, so tell the owner that box's caption and tick it with payment_click only if he asks you to in chat, then press Buy. "
+        "(ticked_terms); terms_not_ticked names a box that names the shop's terms and that it did not tick (other words in it, more than one, or the tick failed): Buy was not pressed, so tell the owner that box's caption and tick it with payment_click only if he asks you to in chat, then press Buy; if he declines, say so and stop (the shop needs its terms accepted to take the order). "
         "payment_required_unchecked: another box Pay's form requires is not ticked, Pay was not pressed "
         "(required_unchecked: ref and caption; ticked_terms: the terms box was ticked first). Either way tell the owner which box blocks; tick any other box with payment_click only if he asks you to in chat. "
         "Before every press Hermes reads the merchant checkout page again and the pressed control's caption: "
