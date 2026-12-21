@@ -1572,8 +1572,8 @@ BROWSER_VAULT_SCHEMA = {
         "may have landed, also after a Pay press its control did not confirm (unclear whether Pay was pressed: "
         "check the order and tell the owner). The tool ticks the shop's terms box itself: on a Buy the owner's card covered (his tap, or "
         "his go in chat after a fill-only card), it ticks the shop's terms box (AGB / terms) first and says which "
-        "(ticked_terms); terms_not_ticked names a box that names the shop's terms and that it did not tick (other words in it, more than one, the tick failed, or the card does not cover this press): Buy was not pressed, so tell the owner that box's caption and tick it with payment_click only if he asks you to in chat, then press Buy; if he declines, say so and stop (the shop needs its terms accepted to take the order). "
-        "payment_required_unchecked: another box Pay's form requires is not ticked, Pay was not pressed "
+        "(ticked_terms); terms_not_ticked (Buy was not pressed) names the boxes about terms the owner must decide on: "
+        "follow the error text. payment_required_unchecked: another box Pay's form requires is not ticked, Pay was not pressed "
         "(required_unchecked: ref and caption; ticked_terms: the terms box was ticked first). Either way tell the owner which box blocks; tick any other box with payment_click only if he asks you to in chat. "
         "Before every press Hermes reads the merchant checkout page again and the pressed control's caption: "
         "payment_total_changed means the page no longer shows exactly the approved total, shows another amount or "
@@ -1639,6 +1639,7 @@ BROWSER_VAULT_SCHEMA = {
             "owner_go": {"type": "boolean", "description": "payment_click only: true only after the owner's "
                          "explicit go in chat for this purchase, when its approval card said fill only. Never set "
                          "it on your own judgement; it does not override payment_total_changed."},
+            "leave_unticked": {"type": "array", "items": {"type": "string"}, "description": "payment_click only: refs of the terms_not_ticked boxes the owner said in chat to leave unticked."},
             "accept": {"type": "boolean", "description": "payment_dialog only: true accepts, false dismisses the "
                                                          "dialog_pending confirm."},
             "dialog_id": {"type": "string", "description": "payment_dialog only: dialog_pending.id of the confirm "
@@ -1820,7 +1821,7 @@ def _native(supervisor: Any, call) -> dict:
     return out
 
 
-def _payment_surface_action(task_id: Optional[str], ref: Optional[str], owner_go: bool = False) -> str:
+def _payment_surface_action(task_id: Optional[str], ref: Optional[str], owner_go: bool = False, leave: Any = ()) -> str:
     """dlz: native actions on a locked payment tab (managed browser only)."""
     from tools import browser_payment_surface as surface
 
@@ -1830,7 +1831,7 @@ def _payment_surface_action(task_id: Optional[str], ref: Optional[str], owner_go
     supervisor = _managed_supervisor(task_id or "default")
     if ref is None:
         return json.dumps(surface.payment_controls(supervisor))
-    return json.dumps(surface.payment_click(supervisor, ref, owner_go=owner_go))
+    return json.dumps(surface.payment_click(supervisor, ref, owner_go=owner_go, leave=leave))
 
 
 def _payment_dialog_action(task_id: Optional[str], dialog_id: Any, accept: Any) -> str:
@@ -1954,8 +1955,8 @@ def _handle_vault_inner(args: dict[str, Any], **kwargs) -> str:
         "letter_signed_in": lambda: _outside_payment_lock(
             tid, lambda: browser_vault_letter_signed_in(handle, task_id=tid)),
         "payment_controls": lambda: _payment_surface_action(tid, None),
-        "payment_click": lambda: _payment_surface_action(tid, str(args.get("ref") or ""),
-                                                         owner_go=args.get("owner_go") is True),
+        "payment_click": lambda: _payment_surface_action(
+            tid, str(args.get("ref") or ""), args.get("owner_go") is True, args.get("leave_unticked") or ()),
         "payment_done": lambda: _payment_done_action(tid, str(args.get("expected_origin") or "")),
         "payment_dialog": lambda: _payment_dialog_action(tid, args.get("dialog_id"), args.get("accept")),
         "payment_close": lambda: _payment_close_action(tid),

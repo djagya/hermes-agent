@@ -1054,7 +1054,7 @@ def _ref(key: str, index: int, role: str, text: str, nonce: str = "") -> str:
     return f"c{index}-{digest}"
 
 
-# The refs of each supervisor's latest payment_controls listing: ref -> (document key, index, role, text).
+# The refs of each supervisor's latest payment_controls listing: ref -> (document key, index, role, text[:_MAX_TEXT]).
 # A new listing replaces them; a press (successful or uncertain) consumes its ref.
 _ISSUED: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
@@ -1141,8 +1141,8 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         role = row.get("role") if row.get("role") in {"button", "link", "checkbox", "radio"} else "button"
         text = _caption(str(row.get("text") or ""), sup, role)
         index = int(row.get("i") or 0)
-        control = {"ref": _ref(key, index, role, text, nonce), "role": role, "text": text,
-                   "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text),
+        control = {"ref": _ref(key, index, role, text[:_MAX_TEXT], nonce), "role": role, "text": text,
+                   "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text[:_MAX_TEXT]),
                    "_form": row.get("form") if state and type(row.get("form")) is int else None}
         if role in ("checkbox", "radio"):
             control.update(checked=row.get("checked") is True if state else None,
@@ -1946,10 +1946,10 @@ def closing() -> bool:
         return _CLOSING_N > 0
 
 
-def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
+def payment_click(supervisor: Any, ref: str, owner_go: bool = False, leave: Any = ()) -> dict:
     """``browser_vault action=payment_click ref=…``: one trusted click on a control of the latest listing.
     Refs are single-use: the ref is taken out of the listing for the click and stays dead once a press
-    started (successful or uncertain); a second press needs a fresh payment_controls.
+    started (successful or uncertain); a second press needs a fresh listing. ``leave``: its refs for ``press``'s ``left``.
 
     B1: a lock with an approved total (``record_approved_total``) admits a press only through ``_pay_gate``; a lock
     without one refuses ``payment_go_required`` unless ``owner_go`` (Sera's word that the owner gave his go in chat)."""
@@ -1962,6 +1962,7 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
         if _PRESSING.get(supervisor, 0) > 0:  # build C r2 (P2, r3 Q3): one click at a time per browser, its settle
             return _refusal(CLICK_BUSY, _CLICK_BUSY_TEXT)  # included; the ref stays
         issued = _ISSUED.get(supervisor)
+        left = [s for r, s in (issued or {}).items() if r in leave]
         spec = issued.pop(ref, None) if isinstance(ref, str) and _REF_RE.fullmatch(ref) and issued else None
         if spec is not None:  # dlz (Opus r2): payment_close does not close the tab under a press still running
             # the lock this press belongs to; build G1: an owner_go press meets the same payment detection
@@ -1979,8 +1980,8 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
     ticking: list = []
     try:
         out = _with_dialog(supervisor, _run(
-            supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate, ticking), progress,
-            ticking))
+            supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate, ticking, left),
+            progress, ticking))
         if out.get("error_type") == TOTAL_CHANGED:  # D-0961: after a return the way out is not the owner
             from tools.browser_payment_return import way_out
 
