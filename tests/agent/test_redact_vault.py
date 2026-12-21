@@ -370,3 +370,93 @@ def test_source_code_that_only_names_the_otpauth_library_is_left_alone(code):
     from agent.redact import redact_sensitive_text
 
     assert redact_sensitive_text(code, force=True, vault="model") == code
+
+
+class TestReleasedWindowLogScope:
+    """D-2426 a (2026-12-21): once the payment lock is released, a payment window masks log output only where it is
+    the payment stack's own; cron and gateway lines (e.g. 'HTTP Error 503', 'SHA-256', a Discord id) read normally.
+    While the lock is held (window not released) every log line stays masked, as before."""
+
+    LINE = "HTTP Error 503: SHA-256 of 18 files, channel 1180512345678901234"
+
+    def _window(self):
+        from agent import redact
+
+        redact.clear_vault_redaction_values()
+        redact.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
+
+    def test_a_held_window_masks_every_log_line(self):
+        from agent import redact
+
+        try:
+            self._window()
+            with redact.log_source("cron.scheduler"):
+                out = redact.redact_sensitive_text(self.LINE, force=True, vault="log")
+            assert "503" not in out and "256" not in out and "1180512345678901234" not in out
+        finally:
+            redact.clear_vault_redaction_values()
+
+    @pytest.mark.parametrize("logger", ["cron.scheduler", "gateway.run", "agent.tool_executor", "browsers", ""])
+    def test_a_released_window_leaves_other_log_lines_readable(self, logger):
+        from agent import redact
+
+        try:
+            self._window()
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+            with redact.log_source(logger):
+                assert redact.redact_sensitive_text(self.LINE + ", Ada Lovelace", force=True,
+                                                    vault="log") == self.LINE + ", Ada Lovelace"
+        finally:
+            redact.clear_vault_redaction_values()
+
+    @pytest.mark.parametrize("logger", ["tools.browser_payment_surface", "tools.browser_supervisor_dialogs",
+                                        "tools.payment_consent_prompt", "tools.bot_desktop.browser",
+                                        "agent.browser_registry", "agent.vault_payment_card",
+                                        "gateway.payment_approval", "plugins.browser.browserbase.provider",
+                                        "hermes.cdp.transport", "hermes_agent.tools.browser_vault_tool"])
+    def test_a_released_window_keeps_masking_the_payment_stacks_log_lines(self, logger):
+        from agent import redact
+
+        try:
+            self._window()
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+            with redact.log_source(logger):
+                out = redact.redact_sensitive_text("cvc 737 card 4111 1111 1111 1111 Ada Lovelace", force=True,
+                                                   vault="log")
+            assert out == "cvc ••• card •••• •••• •••• •••• «redacted-card»", out
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_a_released_window_masks_log_text_written_inside_a_browser_tool_call(self):
+        from agent import redact, redact_vault
+
+        try:
+            self._window()
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+            inside = redact_vault.for_browser_task(
+                lambda args, **kw: redact.redact_sensitive_text("cvc 737", force=True, vault="log"))
+            assert inside({}, task_id="t1") == "cvc •••"
+            with redact_vault.browser_result_slot("research"):
+                assert redact.redact_sensitive_text("cvc 737", force=True, vault="log") == "cvc •••"
+            assert redact.redact_sensitive_text("cvc 737", force=True, vault="log") == "cvc 737"
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_the_log_formatter_scopes_a_released_window_by_the_records_logger(self):
+        import logging
+
+        from agent import redact
+
+        log = redact.RedactingFormatter("%(message)s")
+
+        def record(name):
+            return logging.LogRecord(name, logging.INFO, __file__, 1, "cvc 737, Ada Lovelace", None, None)
+
+        try:
+            self._window()
+            assert log.format(record("cron.scheduler")) == "cvc •••, «redacted-card»"  # held: masked everywhere
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+            assert log.format(record("cron.scheduler")) == "cvc 737, Ada Lovelace"
+            assert log.format(record("tools.browser_vault_tool")) == "cvc •••, «redacted-card»"
+        finally:
+            redact.clear_vault_redaction_values()

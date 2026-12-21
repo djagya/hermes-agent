@@ -286,7 +286,10 @@ def test_a_released_window_masks_every_slots_browser_results(monkeypatch):
     sup.status = dict(UNLOCKED)
     assert surface.lock_status(sup) == "unlocked" and _model() == PUBLIC
     assert "Ada Testperson" not in _browser() and "737" not in _browser("cvc 737")
-    assert redact.redact_sensitive_text("cvc 737", force=True, vault="log") != "cvc 737"
+    with redact.log_source("tools.browser_use_cli"):  # the payment stack's own log lines stay masked
+        assert redact.redact_sensitive_text("cvc 737", force=True, vault="log") != "cvc 737"
+    # D-2426 a: a log line from outside the payment stack (cron, gateway, alerts) reads normally after the release
+    assert redact.redact_sensitive_text("cvc 737", force=True, vault="log") == "cvc 737"
 
 
 def test_a_route_moved_after_the_open_never_withdraws_the_other_slots_committed_window(monkeypatch):

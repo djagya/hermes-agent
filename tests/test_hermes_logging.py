@@ -1181,3 +1181,90 @@ def test_router_never_builds_a_child_handler_under_a_lock_logging_shutdown_takes
     assert shutdown_got_router_lock == [True], (
         "lock-order inversion: logging.shutdown (under logging._lock) could not take the router's "
         "lock while the router built a child handler (which needs logging._lock)")
+
+
+class TestReleasedPaymentWindowInLogFiles:
+    """D-2426 a: the file handlers format on the queue thread, so whether a line was written inside a browser tool
+    call travels on the record. After a release, such a line and the payment stack's own lines stay masked in
+    agent.log; a cron line reads normally."""
+
+    def test_queued_lines_keep_their_browser_call_after_the_release(self, hermes_home, monkeypatch):
+        from agent import redact, redact_vault
+
+        monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+        hermes_logging.setup_logging(hermes_home=hermes_home)
+        redact.clear_vault_redaction_values()
+        try:
+            redact.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+
+            def handler(args, **kw):
+                logging.getLogger("tools.registry").error("INSIDE cvc 737 Ada Lovelace")
+                return "{}"
+
+            redact_vault.for_browser_task(handler)({}, task_id="t1")
+            logging.getLogger("tools.browser_supervisor").warning("STACK cvc 737 Ada Lovelace")
+            logging.getLogger("cron.scheduler").warning("CRON HTTP Error 503 Ada Lovelace")
+            hermes_logging.flush_log_queue()
+            text = (hermes_home / "logs" / "agent.log").read_text()
+        finally:
+            redact.clear_vault_redaction_values()
+        assert "INSIDE cvc ••• «redacted-card»" in text, text
+        assert "STACK cvc ••• «redacted-card»" in text, text
+        assert "CRON HTTP Error 503 Ada Lovelace" in text, text
+
+    def test_a_log_call_while_the_vault_module_is_half_imported_does_not_raise(self, monkeypatch):
+        import types
+
+        monkeypatch.setitem(sys.modules, "agent.redact_vault", types.ModuleType("agent.redact_vault"))
+        record = logging.getLogger("cron.scheduler").makeRecord("cron.scheduler", logging.WARNING, __file__, 1, "x",
+                                                                 None, None)
+        assert record.hermes_payment_log is False
+
+    def test_a_line_written_while_the_window_is_held_stays_masked_when_the_release_lands_first(self, monkeypatch):
+        from agent import redact
+
+        monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+        redact.clear_vault_redaction_values()
+        try:
+            redact.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
+            held = logging.getLogger("cron.scheduler").makeRecord(
+                "cron.scheduler", logging.WARNING, __file__, 1, "HELD cvc 737 Ada Lovelace", None, None)
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+            after = logging.getLogger("cron.scheduler").makeRecord(
+                "cron.scheduler", logging.WARNING, __file__, 1, "AFTER cvc 737 Ada Lovelace", None, None)
+            log = redact.RedactingFormatter("%(message)s")
+            assert log.format(held) == "HELD cvc ••• «redacted-card»"
+            assert log.format(after) == "AFTER cvc 737 Ada Lovelace"
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_the_stdio_log_keeps_a_released_windows_masking(self, monkeypatch):
+        from agent import redact
+
+        monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+        out = io.StringIO()
+        redact.clear_vault_redaction_values()
+        try:
+            redact.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+            hermes_logging._RedactingStdio(out).write("cvc 737 Ada Lovelace")
+        finally:
+            redact.clear_vault_redaction_values()
+        assert out.getvalue() == "cvc ••• «redacted-card»"
+
+    def test_a_line_logged_by_a_thread_holding_the_vault_lock_does_not_hang(self, monkeypatch):
+        from agent import redact_vault
+
+        monkeypatch.setattr(redact_vault, "_VAULT_REDACTION_LOCK", threading.Lock())  # a regression hangs only this test
+        done = []
+
+        def log_under_lock():
+            with redact_vault._VAULT_REDACTION_LOCK:  # a finalizer that logs, run inside a scrub
+                record = logging.getLogger("asyncio").makeRecord("asyncio", logging.ERROR, __file__, 1, "x", None, None)
+                done.append(record.hermes_payment_log)
+
+        worker = threading.Thread(target=log_under_lock, daemon=True)
+        worker.start()
+        worker.join(timeout=5)  # real time: the hang itself is what this test is about
+        assert done == [True]  # returned (a busy lock masks more)

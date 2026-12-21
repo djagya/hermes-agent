@@ -43,8 +43,12 @@ text); the window goes when the slot's mark is cleared. dlz (D-0367 b, 2026-11-1
 browser result only when that result is the slot's own (:func:`browser_result_slot`: browser_exec declares the slot
 its call ran on), and there a currency amount (``327,65``, ``€ 149``, ``12.50 EUR``) is not masked by the CVC length:
 totals on the merchant page stay readable. A browser result that declares no slot is masked by every released window
-of the profile, as before; log output is masked by every window. An open whose fill stopped before its first write is taken
-back (:func:`withdraw_card_window`): the card never left the process, so the window is as it was before.
+of the profile, as before. dlz (D-2426 a, 2026-12-21): a released window masks log output only where it is the payment
+stack's own (:func:`log_source`: a browser or payment logger, text written inside a browser tool call, or text written
+while a window was still held); every other log line (cron, gateway, alerts) reads as the model's output does after the
+release. The gateway's stdout/stderr log keeps every window's masking. An open whose fill stopped before
+its first write is taken back (:func:`withdraw_card_window`): the card never left the process, so the window is as it
+was before.
 """
 
 import contextlib
@@ -85,6 +89,10 @@ _GROUPED = re.compile(r"(?<!\d)\d+(?:[ .-]\d+)+")  # lookbehind: linear on a lon
 # next to a currency sign or ISO code.
 _BROWSER_SLOT: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_slot", default=None)
 _BROWSER_TASK: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_task", default=None)
+# dlz (D-2426 a): log text from the browser and payment stack, which a released window keeps masking
+_BROWSER_LOG: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_log", default=False)
+_BROWSER_LOGGERS = ("tools.browser", "tools.payment", "tools.bot_desktop", "agent.browser", "agent.vault",
+                    "gateway.payment", "plugins.browser", "hermes.cdp")
 _CURRENCY = (r"(?:[€$£¥₹₣]|\b(?:EUR|USD|GBP|CHF|CAD|AUD|NZD|JPY|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|TRY|SGD|HKD|"
              r"Fr|SFr)\b)")
 _NUMBER = r"\d{1,3}(?:[.,'\u00a0\u202f ]\d{3})*"
@@ -343,11 +351,49 @@ def browser_result_slot(slot):
         _BROWSER_SLOT.reset(token)
 
 
-def _released_applies(key: str, audience: str) -> bool:
-    """Whether a released window ``key`` still masks this output: log output always; a browser result when it
-    declares no slot (as before D-0367), or is that slot's own."""
-    if audience == "log":
+def in_browser_call() -> bool:
+    """Whether this thread is inside a browser tool call (:func:`for_browser_task`, :func:`browser_result_slot`)."""
+    return _BROWSER_TASK.get() is not None or _BROWSER_SLOT.get() is not None
+
+
+def payment_log_now() -> bool:
+    """dlz (D-2426 a): whether a log line written now is kept under a released window's masking: it is written inside a
+    browser tool call, or while a payment window of any profile is held (not released), so a line written during the
+    fill stays masked when the release lands before a queued handler formats it. The log record factory stamps it on
+    each record when it is created (queued file handlers format on another thread, later)."""
+    if in_browser_call():
         return True
+    # never wait: the line may be logged by a thread that already holds the lock (a finalizer run by the garbage
+    # collector inside a scrub); a busy lock counts as held, which masks more
+    if not _VAULT_REDACTION_LOCK.acquire(blocking=False):
+        return True
+    try:
+        return any(not w[2] for windows in _CARD_WINDOWS.values() for w in windows.values())
+    finally:
+        _VAULT_REDACTION_LOCK.release()
+
+
+@contextlib.contextmanager
+def log_source(logger_name, payment: bool = False):
+    """dlz (D-2426 a): the log text scrubbed inside was written by logger ``logger_name`` (``payment``: stamped on its
+    record by :func:`payment_log_now`). A released payment window masks it only when that logger is the browser and
+    payment stack's (``_BROWSER_LOGGERS``, package prefix ignored) or ``payment`` is set."""
+    from hermes_logging import canonical_logger_name
+
+    token = _BROWSER_LOG.set(bool(payment)
+                             or canonical_logger_name(str(logger_name or "")).startswith(_BROWSER_LOGGERS))
+    try:
+        yield
+    finally:
+        _BROWSER_LOG.reset(token)
+
+
+def _released_applies(key: str, audience: str) -> bool:
+    """Whether a released window ``key`` still masks this output: log output from the browser and payment stack
+    (D-2426 a: its logger, or written inside a browser tool call); a browser result when it declares no slot (as
+    before D-0367), or is that slot's own."""
+    if audience == "log":
+        return _BROWSER_LOG.get() or in_browser_call()
     if audience != "browser":
         return False
     slot = _BROWSER_SLOT.get()

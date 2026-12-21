@@ -35,7 +35,7 @@ REDACT_WALK_DEPTH_MARKER = "[redacted: nesting limit]"
 from agent.redact_vault import (  # re-exported: callers and tests patch agent.redact.*
     _VAULT_REDACTION_LOCK, _VAULT_REDACTION_VALUES, _vault_scope, bump_card_window, card_window_generations,
     card_window_keys, clear_vault_redaction_values, redact_json_text, redact_number, redact_registered_vault_values,
-    register_card_window, register_vault_redaction_value, release_card_window, seal_card_window,
+    log_source, register_card_window, register_vault_redaction_value, release_card_window, seal_card_window,
     withdraw_card_window, CardWindowGone,
 )
 
@@ -1969,6 +1969,9 @@ class RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)  # log audience (a terminal can read logs): no exact digit scrub; the timestamp is kept
         head = getattr(record, "asctime", "") if self.usesTime() else ""
-        if head and line.startswith(head):
-            return head + redact_sensitive_text(line[len(head):], vault="log")
-        return redact_sensitive_text(line, vault="log")
+        # D-2426 a: a released payment window masks only the payment stack's lines (the record carries whether it was
+        # written inside a browser call or while a window was held: a queued handler formats it on another thread, later)
+        with log_source(record.name, getattr(record, "hermes_payment_log", False)):
+            if head and line.startswith(head):
+                return head + redact_sensitive_text(line[len(head):], vault="log")
+            return redact_sensitive_text(line, vault="log")

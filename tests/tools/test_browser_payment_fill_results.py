@@ -548,10 +548,15 @@ def test_a_released_window_masks_its_own_slot_and_leaves_amounts_readable(releas
         assert released.redact_registered_vault_values(_PAGE, audience="browser") == _PAGE
     with released.browser_result_slot(""):  # a browser call with no slot route
         assert released.redact_registered_vault_values(_PAGE, audience="browser") == _PAGE
-    # undeclared browser output and logs keep the masking (logs: amounts too)
+    # undeclared browser output and the payment stack's logs keep the masking (logs: amounts too)
     assert "837" not in released.redact_registered_vault_values(_PAGE, audience="browser")
-    logged = released.redact_registered_vault_values(_PAGE, audience="log")
-    assert "837" not in logged and "327" not in logged
+    with released.log_source("tools.browser_payment_surface"):
+        logged = released.redact_registered_vault_values(_PAGE, audience="log")
+    assert "837" not in logged and "327" not in logged and "Ada Lovelace" not in logged
+    # D-2426 a: every other log line reads as the model's output does after the release
+    with released.log_source("cron.scheduler"):
+        assert released.redact_registered_vault_values(_PAGE, audience="log") == _PAGE
+    assert released.redact_registered_vault_values(_PAGE, audience="log") == _PAGE
     assert released.redact_registered_vault_values(_PAGE, audience="model") == _PAGE
 
 
