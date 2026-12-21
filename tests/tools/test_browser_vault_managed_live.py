@@ -134,7 +134,7 @@ class _Gate:
         self.slots = {sid: {"port": port, "identity": ident, "lease": "", "token": "", "task": "", "owner": ""}
                       for sid, (ident, port) in slots.items()}
         # refuse_upgrades: refuse every CDP WebSocket but the harness's (an attach failure only the vault sees)
-        self.acquires, self.transports, self.refuse_upgrades = [], {}, False
+        self.acquires, self.transports, self.refuse_upgrades, self.hermes_methods = [], {}, False, []
         self.lock = threading.Lock()
         gate = self
 
@@ -246,6 +246,17 @@ class _Gate:
         finally:
             upstream.close()
 
+    # control-v1 ``Hermes.paymentSurfaceStatus`` for a slot no card payment locks (the vault's login fill reads it
+    # first); every other ``Hermes.*`` method (claim, note, owner, answer, close) is refused as on an unlocked slot.
+    UNLOCKED_STATUS = {"locked": False, "native": False, "tabs": [], "unverified": False}
+
+    def hermes(self, method):
+        """The CDP reply control gives a ``Hermes.*`` method on the supervisor's socket, or the error it raises."""
+        self.hermes_methods.append(method)
+        if method != "Hermes.paymentSurfaceStatus":
+            raise RuntimeError("CDP error on id=0: {'message': 'cdp_method_blocked'}")
+        return {"id": 0, "result": dict(self.UNLOCKED_STATUS)}
+
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
@@ -254,7 +265,7 @@ class _Gate:
 @pytest.fixture
 def managed(tmp_path, monkeypatch):
     from tools import browser_control_route, browser_use_cli
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from tools.browser_supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
 
     chrome = _chrome_binary()
     fixture = _https_fixture(tmp_path)
@@ -281,6 +292,15 @@ def managed(tmp_path, monkeypatch):
         time.sleep(1.0)
         return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
 
+    # A real Chromium refuses ``Hermes.*``: on the supervisor's socket the gate answers them, as control does.
+    chromium_cdp = CDPSupervisor._cdp
+
+    async def cdp(self, method, params=None, **kwargs):
+        if method.startswith("Hermes."):
+            return gate.hermes(method)
+        return await chromium_cdp(self, method, params, **kwargs)
+
+    monkeypatch.setattr(CDPSupervisor, "_cdp", cdp)
     monkeypatch.setattr(browser_use_cli, "_find_cli", lambda: ["browser-use"])
     monkeypatch.setattr(browser_use_cli, "_run_cli_killing_process_group", harness)
     try:
@@ -396,6 +416,7 @@ def test_exec_and_vault_fill_share_the_managed_browser(managed, monkeypatch, cap
     assert SENTINEL not in raw
     assert SENTINEL not in caplog.text
     assert not any(SENTINEL in " ".join(a) for a in managed["argv"])
+    assert set(gate.hermes_methods) == {"Hermes.paymentSurfaceStatus"}, gate.hermes_methods  # the lock state, nothing more
     token = gate.slots["work-1"]["token"]
     assert token and token not in _logged(caplog)
 
