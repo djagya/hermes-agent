@@ -72,8 +72,7 @@ _ACTION_TIMEOUT_S = 25.0
 _PRESS_MARGIN_S = 5.0
 _MAX_CONTROLS = 40
 _MAX_TOP_CONTROLS = 150  # a merchant page's header and footer links come before its Pay button
-_MAX_TEXT = 60
-_MAX_BOX_TEXT = 300  # a checkbox or radio's caption: a shop's terms line is long, and the owner is told what it says
+_MAX_TEXT, _MAX_BOX_TEXT = 60, 300  # a checkbox or radio's caption keeps more: a terms line is long, the owner is told it
 _REF_RE = re.compile(r"c\d{1,3}-[0-9a-f]{10}")
 
 
@@ -1039,8 +1038,7 @@ def _caption(text: str, sup: Any, role: str = "button") -> str:
     owner-approved total is masked and this slot's registered card values (holder included) are scrubbed —
     a page that echoes the card into a caption cannot pass it on. Applied BEFORE the ref is built, so refs
     bind the masked text. The redactor's own digit mask already covers what ``_mask`` would; re-masking
-    would only hide an approved total it deliberately kept, so just the bound remains (``_MAX_TEXT``; a checkbox or
-    radio: ``_MAX_BOX_TEXT``). When
+    would only hide an approved total it deliberately kept, so just the bound remains (``_MAX_TEXT``; a box: ``_MAX_BOX_TEXT``). When
     the redactor cannot run, the caption is withheld (a fixed text: no digit, letter or name passes)."""
     try:
         from tools.browser_payment_done import redact_dialog_text
@@ -1121,9 +1119,8 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
     """(array object id, [control dicts]) for one listed document. The isolated world is checked to belong
     to the document that was judged (its loader read again after the listing). A checkbox or radio carries its
     ``checked`` and ``required`` state only with ``state`` (``browser_payment_checkboxes``), else null for both, and
-    then whether its whole caption (before the bound) is the shop's terms box (``_terms``) and whether its label or text
-    names the shop's terms at all (``_names_terms``). With ``state``, every control
-    carries the index of its form in the document (``_form``; None: none, or not read)."""
+    then whether its caption (before the bound) is the shop's terms box (``_terms``) and whether it names them at all
+    (``_names_terms``). With ``state``, every control carries the index of its form in the document (``_form``; None: none, or not read)."""
     from tools.browser_payment_checkboxes import names_terms, terms_row
     ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-controls"},
                           session_id=sid))["result"]["executionContextId"]
@@ -1150,8 +1147,7 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         if role in ("checkbox", "radio"):
             control.update(checked=row.get("checked") is True if state else None,
                            required=row.get("required") is True if state else None,
-                           _terms=state and role == "checkbox" and terms_row(row),
-                           _names_terms=state and role == "checkbox" and names_terms(row))
+                           _terms=state and role == "checkbox" and terms_row(row), _names_terms=state and role == "checkbox" and names_terms(row))
         controls.append(control)
     return arr, controls
 
