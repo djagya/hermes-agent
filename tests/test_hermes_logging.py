@@ -1253,9 +1253,10 @@ class TestReleasedPaymentWindowInLogFiles:
             redact.clear_vault_redaction_values()
         assert out.getvalue() == "cvc ••• «redacted-card»"
 
-    def test_a_line_logged_by_a_thread_holding_the_vault_lock_does_not_hang(self):
+    def test_a_line_logged_by_a_thread_holding_the_vault_lock_does_not_hang(self, monkeypatch):
         from agent import redact_vault
 
+        monkeypatch.setattr(redact_vault, "_VAULT_REDACTION_LOCK", threading.Lock())  # a regression hangs only this test
         done = []
 
         def log_under_lock():
