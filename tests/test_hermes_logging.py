@@ -1212,3 +1212,11 @@ class TestReleasedPaymentWindowInLogFiles:
         assert "INSIDE cvc ••• «redacted-card»" in text, text
         assert "STACK cvc ••• «redacted-card»" in text, text
         assert "CRON HTTP Error 503 Ada Lovelace" in text, text
+
+    def test_a_log_call_while_the_vault_module_is_half_imported_does_not_raise(self, monkeypatch):
+        import types
+
+        monkeypatch.setitem(sys.modules, "agent.redact_vault", types.ModuleType("agent.redact_vault"))
+        record = logging.getLogger("cron.scheduler").makeRecord("cron.scheduler", logging.WARNING, __file__, 1, "x",
+                                                                 None, None)
+        assert record.hermes_browser_call is False
