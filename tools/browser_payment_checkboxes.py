@@ -168,7 +168,7 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     merchant's own site (never a bank's or provider's page), the one box whose caption names the shop's terms. That box,
     when not ticked, is ticked first by one trusted click through the same click path and must read back ticked; then
     Pay is pressed once and the answer names it (``ticked_terms``). ``payment_terms_not_ticked`` (Pay not pressed,
-    ``terms_not_ticked`` names the boxes): when no plain terms box is ticked or about to be, a box that names the shop's
+    ``terms_not_ticked`` names the boxes): when no box naming the terms is ticked and no plain terms box is about to be, a box that names the shop's
     terms and Hermes may not tick (``stray_terms``); more than one plain terms box; or the tick refused, failed or not
     read back (that read-back also catches a handler that un-ticks the box).
     ``ticking`` gets an item once a tick may be on the wire: the caller's own timeout then says so (not "nothing was
