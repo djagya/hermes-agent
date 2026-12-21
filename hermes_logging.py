@@ -172,8 +172,11 @@ class _RedactingStdio:
         self._stream = stream
 
     def write(self, text):
-        from agent.redact import redact_sensitive_text
-        return self._stream.write(redact_sensitive_text(text, vault="log") if isinstance(text, str) else text)
+        from agent.redact import log_source, redact_sensitive_text
+        if not isinstance(text, str):
+            return self._stream.write(text)
+        with log_source(None, True):  # D-2426 a: no logger name here; every window keeps masking this log
+            return self._stream.write(redact_sensitive_text(text, vault="log"))
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
@@ -282,10 +285,10 @@ def _install_session_record_factory() -> None:
             record.hermes_home = str(get_hermes_home().resolve())  # type: ignore[attr-defined]
         except Exception:
             record.hermes_home = ""  # type: ignore[attr-defined]
-        # dlz (D-2426 a): written inside a browser tool call, for the payment-window log scrub on the queue thread
+        # dlz (D-2426 a): decided when the line is written, for the payment-window log scrub on the queue thread
         # (agent.redact_vault not loaded, or still importing: no window can exist yet)
-        in_call = getattr(sys.modules.get("agent.redact_vault"), "in_browser_call", None)
-        record.hermes_browser_call = bool(in_call and in_call())  # type: ignore[attr-defined]
+        now = getattr(sys.modules.get("agent.redact_vault"), "payment_log_now", None)
+        record.hermes_payment_log = bool(now and now())  # type: ignore[attr-defined]
         return record
     _session_record_factory._hermes_session_injector = True  # type: ignore[attr-defined]
     logging.setLogRecordFactory(_session_record_factory)

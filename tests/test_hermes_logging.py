@@ -1219,4 +1219,36 @@ class TestReleasedPaymentWindowInLogFiles:
         monkeypatch.setitem(sys.modules, "agent.redact_vault", types.ModuleType("agent.redact_vault"))
         record = logging.getLogger("cron.scheduler").makeRecord("cron.scheduler", logging.WARNING, __file__, 1, "x",
                                                                  None, None)
-        assert record.hermes_browser_call is False
+        assert record.hermes_payment_log is False
+
+    def test_a_line_written_while_the_window_is_held_stays_masked_when_the_release_lands_first(self, monkeypatch):
+        from agent import redact
+
+        monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+        redact.clear_vault_redaction_values()
+        try:
+            redact.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
+            held = logging.getLogger("cron.scheduler").makeRecord(
+                "cron.scheduler", logging.WARNING, __file__, 1, "HELD cvc 737 Ada Lovelace", None, None)
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+            after = logging.getLogger("cron.scheduler").makeRecord(
+                "cron.scheduler", logging.WARNING, __file__, 1, "AFTER cvc 737 Ada Lovelace", None, None)
+            log = redact.RedactingFormatter("%(message)s")
+            assert log.format(held) == "HELD cvc ••• «redacted-card»"
+            assert log.format(after) == "AFTER cvc 737 Ada Lovelace"
+        finally:
+            redact.clear_vault_redaction_values()
+
+    def test_the_stdio_log_keeps_a_released_windows_masking(self, monkeypatch):
+        from agent import redact
+
+        monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+        out = io.StringIO()
+        redact.clear_vault_redaction_values()
+        try:
+            redact.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+            hermes_logging._RedactingStdio(out).write("cvc 737 Ada Lovelace")
+        finally:
+            redact.clear_vault_redaction_values()
+        assert out.getvalue() == "cvc ••• «redacted-card»"
