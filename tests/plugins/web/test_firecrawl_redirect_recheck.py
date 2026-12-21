@@ -7,11 +7,12 @@ made the re-check a no-op, so a public redirector returned a blocklisted page.
 
 import asyncio
 import json
+import socket
 
 import pytest
 
 from plugins.web.firecrawl import provider as firecrawl_provider
-from tools import website_policy
+from tools import url_safety, website_policy
 
 REQUESTED = "https://redirector.example/go"
 
@@ -41,7 +42,7 @@ def scrape(monkeypatch, tmp_path):
     config = tmp_path / "config.yaml"
     config.write_text(json.dumps({"security": {"website_blocklist": {"enabled": True, "domains": ["blocked.example"]}}}))
     monkeypatch.setattr(firecrawl_provider, "check_website_access", lambda url: website_policy.check_website_access(url, config_path=config))
-    monkeypatch.setattr(firecrawl_provider, "is_safe_url", lambda url: True)
+    monkeypatch.setattr(firecrawl_provider, "url_block_reason", lambda url: None)
 
     def _run(shape: str, final_url: str) -> dict:
         class _Client:
@@ -72,6 +73,24 @@ def test_allowed_redirect_keeps_content_and_requested_url_for_the_cache(scrape, 
     assert entry["content"] == "# landed"
     # web_tools_extract files a redirected page under metadata.sourceURL (the requested URL).
     assert entry["metadata"]["sourceURL"] == REQUESTED
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_redirect_to_an_unresolvable_host_says_dns_failure_not_private_address(scrape, monkeypatch, shape):
+    monkeypatch.setattr(firecrawl_provider, "url_block_reason", url_safety.url_block_reason)
+
+    def no_such_host(*_args, **_kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", no_such_host)
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+    entry = scrape(shape, "https://nonexistent.example/page")
+
+    assert entry["content"] == ""
+    assert entry["error"].startswith("Blocked: DNS resolution failed for nonexistent.example")
+    assert "private or internal address" not in entry["error"]
 
 
 def test_keyless_extract_reports_the_redirect_target_for_the_shared_gate(monkeypatch, tmp_path):

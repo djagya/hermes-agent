@@ -16,6 +16,7 @@ import urllib.parse
 from typing import Callable, Optional
 
 from tools.url_safety import (
+    BLOCKED_URL_REASON,
     _BLOCKED_HOSTNAMES,
     _authority_ambiguity,
     _is_always_blocked_ip,
@@ -152,9 +153,14 @@ def eval_ssrf_guard_active() -> bool:
     return not is_local_backend() and not allow_private_urls()
 
 
+def url_refusal(url: str) -> Optional[str]:
+    """Why ``url`` is refused (the always-blocked cloud-metadata floor, or the SSRF guard's own reason, a DNS
+    failure included), else None."""
+    return BLOCKED_URL_REASON if is_always_blocked_url(url) else url_block_reason(url)
+
+
 def url_blocked(url: str) -> bool:
-    """True when ``url`` hits the always-blocked cloud-metadata floor or fails the SSRF guard."""
-    return is_always_blocked_url(url) or url_block_reason(url) is not None
+    return url_refusal(url) is not None
 
 
 def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:

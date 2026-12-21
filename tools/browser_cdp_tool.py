@@ -246,11 +246,11 @@ def _new_tab_private_target(params: dict[str, Any], blocked: Callable[[str], boo
 # method → (probe(params, blocked) -> blocked literal | None, error template)
 _METHOD_PARAM_GUARDS = {
     "Page.navigate": (_navigate_private_target,
-                      "Blocked: CDP Page.navigate target is a private or internal address ({})."),
+                      "Blocked: CDP Page.navigate target ({}): {}."),
     "Target.createTarget": (_new_tab_private_target,
-                            "Blocked: CDP Target.createTarget url is a private or internal address ({})."),
+                            "Blocked: CDP Target.createTarget url ({}): {}."),
     "Runtime.evaluate": (_expression_private_target,
-                         "Blocked: CDP Runtime.evaluate expression targets a private or internal address ({})."),
+                         "Blocked: CDP Runtime.evaluate expression targets ({}): {}."),
 }
 
 
@@ -326,14 +326,22 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
     Raw CDP shares the cloud/private-network boundary of ``browser_exec``'s URL policy and must not become
     its bypass, so a page whose URL cannot be verified as public refuses page-reading methods.
     """
-    from tools.browser_url_policy import eval_ssrf_guard_active, literal_targets_metadata, url_blocked
+    from tools.browser_url_policy import eval_ssrf_guard_active, literal_targets_metadata, url_refusal
     guard_active = eval_ssrf_guard_active()
     guard = _METHOD_PARAM_GUARDS.get(method)
+    reasons: dict[str, str] = {}  # url -> why the check that refused it did, so the text is not a second lookup
+
+    def blocked(url: str) -> bool:
+        reason = url_refusal(url)
+        if reason is not None:
+            reasons[url] = reason
+        return reason is not None
+
     if guard_active and guard is not None:
         probe, template = guard
-        literal = probe(params or {}, url_blocked)
+        literal = probe(params or {}, blocked)
         if literal:
-            return _blocked(template.format(literal), method)
+            return _blocked(template.format(literal, reasons[literal]), method)
     # The cloud-metadata floor applies with the private guard on or off, sidecar and local Chromium included,
     # as in browser_exec's _url_policy_error (#16234), to every URL the call could fetch.
     literals = _fetched_param_urls(method, params or {})
@@ -345,10 +353,9 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
     if guard is None:
         # A public page does not make an unlisted method's own URL params safe: Network.loadNetworkResource
         # fetches its ``url`` from the browser's network position whatever page is open.
-        literal = next((u for u in literals if u.lower().startswith(("http://", "https://")) and url_blocked(u)), None)
+        literal = next((u for u in literals if u.lower().startswith(("http://", "https://")) and blocked(u)), None)
         if literal:
-            return _blocked(f"Blocked: CDP {method} params target a private or internal address ({literal}).",
-                            method)
+            return _blocked(f"Blocked: CDP {method} params target ({literal}): {reasons[literal]}.", method)
     if method not in _CDP_PRIVATE_PAGE_ALLOWED_METHODS:
         blocked_url = _current_page_private_url(endpoint, target_id)
         if blocked_url == _PAGE_URL_UNVERIFIED:

@@ -710,6 +710,7 @@
     "plugins/web/firecrawl/provider.py tools.tool_backend_helpers.NOUS_MANAGED_PROVIDER": 4,
     "plugins/web/firecrawl/provider.py tools.tool_backend_helpers.read_web_capability_selection": 4,
     "plugins/web/firecrawl/provider.py tools.tool_backend_helpers.selection_error": 1,
+    "plugins/web/firecrawl/provider.py tools.url_safety.url_block_reason": 1,
     "plugins/web/firecrawl/provider.py tools.web_tools": 1,
     "plugins/web/firecrawl/provider.py tools.website_policy.check_website_access": 1,
     "plugins/web/keenable/provider.py agent.ssl_verify.requests_verify": 1,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 from typing import Any, Dict, List
 
@@ -21,6 +22,7 @@ import requests
 from tools import browser_session_cdp
 from tools import browser_url_policy
 from tools import browser_use_cli
+from tools import url_safety
 
 
 # ---------------------------------------------------------------------------
@@ -598,6 +600,33 @@ def test_page_navigate_to_private_url_blocked_before_cdp(monkeypatch):
 
     assert "error" in result
     assert PRIVATE_URL in result["error"]
+    assert calls == []
+
+
+def test_page_navigate_dns_failure_says_lookup_failure_and_sends_nothing(monkeypatch):
+    """A host that does not resolve is still refused, but the text names the lookup, not a private address."""
+    calls = []
+    monkeypatch.setattr(browser_cdp_tool, "_resolve_cdp_endpoint", lambda: "ws://127.0.0.1:9222/devtools/browser/mock")
+    monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
+
+    def no_such_host(*_args, **_kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", no_such_host)
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+    async def fake_call(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"frameId": "f"}
+
+    monkeypatch.setattr(browser_cdp_tool, "_cdp_call", fake_call)
+
+    result = json.loads(browser_cdp_tool.browser_cdp(
+        method="Page.navigate", params={"url": "https://nonexistent.example/"}, task_id="task-1"))
+
+    assert "DNS resolution failed for nonexistent.example" in result["error"]
+    assert "private or internal address" not in result["error"]
     assert calls == []
 
 

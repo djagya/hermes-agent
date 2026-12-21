@@ -1785,3 +1785,17 @@ def test_a_batch_send_with_global_options_is_the_same_command(monkeypatch, tmp_p
         guard.main()
     assert done.value.code == 0
     assert seen == [{"op": "send-batch", "messages": messages}]
+
+
+@pytest.mark.parametrize("argv", [["-q", "x"], ["--query", "from:alice"], ["--query=from:alice"]])
+def test_envelope_list_with_an_option_style_query_names_envelope_search(argv):
+    with pytest.raises(ValueError) as refused:
+        broker.parse_run(("envelope", "list"), argv, ACCOUNTS)
+    assert "has no option" in str(refused.value)
+    assert 'envelope search -m <folder> "<query>"' in str(refused.value)
+
+
+def test_unknown_option_on_another_command_does_not_name_envelope_search():
+    with pytest.raises(ValueError) as refused:
+        broker.parse_run(("message", "compose"), ["--body-file", "b.txt"], ACCOUNTS)
+    assert "envelope search" not in str(refused.value)

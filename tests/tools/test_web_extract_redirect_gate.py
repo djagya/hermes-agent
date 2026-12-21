@@ -6,12 +6,15 @@ the vendor's URL in both). That target is checked once, in the shared dispatch, 
 """
 
 import asyncio
+import socket
 
 import pytest
 
 import plugins.web.keenable.provider as keenable
+from tools import url_safety
 from tools import web_result_cache as wrc
 from tools import web_tools_extract as wte
+from tools.url_safety import BLOCKED_URL_REASON, async_url_block_reason
 
 REDIRECTOR = "https://redirector.example/go"
 BLOCKED = "https://blocked.example/secret"
@@ -34,11 +37,11 @@ def _policy(monkeypatch, blocked_host: str | None = "blocked.example", unsafe_ho
                     "message": f"Blocked: {blocked_host} is blocked by website policy"}
         return None
 
-    async def safe(url):
-        return not (unsafe_host and unsafe_host in url)
+    async def reason(url):
+        return BLOCKED_URL_REASON if unsafe_host and unsafe_host in url else None
 
     monkeypatch.setattr("tools.website_policy.check_website_access", check)
-    monkeypatch.setattr("tools.url_safety.async_is_safe_url", safe)
+    monkeypatch.setattr("tools.url_safety.async_url_block_reason", reason)
 
 
 def _keenable(monkeypatch, target):
@@ -131,3 +134,19 @@ def test_a_policy_check_that_raises_on_a_cached_final_url_is_a_miss(monkeypatch)
     result = _extract(provider)[0]
     assert not result.get("cached") and len(calls) == 2
     assert result["content"] == "" and "policy check failed" in result["error"]
+
+
+def test_keenable_redirect_to_an_unresolvable_host_says_dns_failure(monkeypatch):
+    """The final-URL gate refuses a lookup failure, naming the lookup rather than a private address."""
+    monkeypatch.setattr("tools.url_safety.async_url_block_reason", async_url_block_reason)  # the real gate, undoing _policy
+
+    def no_such_host(*_args, **_kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", no_such_host)
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    provider, _calls = _keenable(monkeypatch, "http://nonexistent.example/page")
+    result = _extract(provider)[0]
+    assert result["content"] == "" and result["error"].startswith("Blocked: DNS resolution failed for nonexistent.example")
+    assert "private or internal address" not in result["error"]
