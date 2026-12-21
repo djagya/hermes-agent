@@ -1969,7 +1969,9 @@ class RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)  # log audience (a terminal can read logs): no exact digit scrub; the timestamp is kept
         head = getattr(record, "asctime", "") if self.usesTime() else ""
-        with log_source(record.name):  # D-2426 a: a released payment window masks only the payment stack's lines
+        # D-2426 a: a released payment window masks only the payment stack's lines (the record carries whether it was
+        # written inside a browser tool call: a queued handler formats it on another thread)
+        with log_source(record.name, getattr(record, "hermes_browser_call", False)):
             if head and line.startswith(head):
                 return head + redact_sensitive_text(line[len(head):], vault="log")
             return redact_sensitive_text(line, vault="log")

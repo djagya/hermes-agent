@@ -1181,3 +1181,34 @@ def test_router_never_builds_a_child_handler_under_a_lock_logging_shutdown_takes
     assert shutdown_got_router_lock == [True], (
         "lock-order inversion: logging.shutdown (under logging._lock) could not take the router's "
         "lock while the router built a child handler (which needs logging._lock)")
+
+
+class TestReleasedPaymentWindowInLogFiles:
+    """D-2426 a: the file handlers format on the queue thread, so whether a line was written inside a browser tool
+    call travels on the record. After a release, such a line and the payment stack's own lines stay masked in
+    agent.log; a cron line reads normally."""
+
+    def test_queued_lines_keep_their_browser_call_after_the_release(self, hermes_home, monkeypatch):
+        from agent import redact, redact_vault
+
+        monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
+        hermes_logging.setup_logging(hermes_home=hermes_home)
+        redact.clear_vault_redaction_values()
+        try:
+            redact.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
+            assert redact.release_card_window("shopping", keep_for_browser=True)
+
+            def handler(args, **kw):
+                logging.getLogger("tools.registry").error("INSIDE cvc 737 Ada Lovelace")
+                return "{}"
+
+            redact_vault.for_browser_task(handler)({}, task_id="t1")
+            logging.getLogger("tools.browser_supervisor").warning("STACK cvc 737 Ada Lovelace")
+            logging.getLogger("cron.scheduler").warning("CRON HTTP Error 503 Ada Lovelace")
+            hermes_logging.flush_log_queue()
+            text = (hermes_home / "logs" / "agent.log").read_text()
+        finally:
+            redact.clear_vault_redaction_values()
+        assert "INSIDE cvc ••• «redacted-card»" in text, text
+        assert "STACK cvc ••• «redacted-card»" in text, text
+        assert "CRON HTTP Error 503 Ada Lovelace" in text, text

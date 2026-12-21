@@ -282,6 +282,10 @@ def _install_session_record_factory() -> None:
             record.hermes_home = str(get_hermes_home().resolve())  # type: ignore[attr-defined]
         except Exception:
             record.hermes_home = ""  # type: ignore[attr-defined]
+        # dlz (D-2426 a): written inside a browser tool call, for the payment-window log scrub on the queue thread
+        # (agent.redact_vault not loaded yet: no window can exist)
+        vault = sys.modules.get("agent.redact_vault")
+        record.hermes_browser_call = bool(vault and vault.in_browser_call())  # type: ignore[attr-defined]
         return record
     _session_record_factory._hermes_session_injector = True  # type: ignore[attr-defined]
     logging.setLogRecordFactory(_session_record_factory)

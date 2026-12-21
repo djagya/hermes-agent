@@ -90,7 +90,8 @@ _BROWSER_SLOT: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_r
 _BROWSER_TASK: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_task", default=None)
 # dlz (D-2426 a): log text from the browser and payment stack, which a released window keeps masking
 _BROWSER_LOG: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_log", default=False)
-_BROWSER_LOGGERS = ("tools.browser", "tools.payment", "tools.bot_desktop", "agent.browser", "agent.vault")
+_BROWSER_LOGGERS = ("tools.browser", "tools.payment", "tools.bot_desktop", "agent.browser", "agent.vault",
+                    "gateway.payment", "plugins.browser", "hermes.cdp")
 _CURRENCY = (r"(?:[€$£¥₹₣]|\b(?:EUR|USD|GBP|CHF|CAD|AUD|NZD|JPY|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|TRY|SGD|HKD|"
              r"Fr|SFr)\b)")
 _NUMBER = r"\d{1,3}(?:[.,'\u00a0\u202f ]\d{3})*"
@@ -349,11 +350,21 @@ def browser_result_slot(slot):
         _BROWSER_SLOT.reset(token)
 
 
+def in_browser_call() -> bool:
+    """Whether this thread is inside a browser tool call (:func:`for_browser_task`, :func:`browser_result_slot`). The
+    log record factory stamps it on each record: queued file handlers format on another thread."""
+    return _BROWSER_TASK.get() is not None or _BROWSER_SLOT.get() is not None
+
+
 @contextlib.contextmanager
-def log_source(logger_name):
-    """dlz (D-2426 a): the log text scrubbed inside was written by logger ``logger_name``. A released payment window
-    masks it only when that logger is the browser and payment stack's (``_BROWSER_LOGGERS``)."""
-    token = _BROWSER_LOG.set(str(logger_name or "").startswith(_BROWSER_LOGGERS))
+def log_source(logger_name, browser_call: bool = False):
+    """dlz (D-2426 a): the log text scrubbed inside was written by logger ``logger_name`` (``browser_call``: inside a
+    browser tool call, as stamped on its record). A released payment window masks it only when that logger is the
+    browser and payment stack's (``_BROWSER_LOGGERS``, package prefix ignored) or it was written in such a call."""
+    from hermes_logging import canonical_logger_name
+
+    token = _BROWSER_LOG.set(bool(browser_call)
+                             or canonical_logger_name(str(logger_name or "")).startswith(_BROWSER_LOGGERS))
     try:
         yield
     finally:
@@ -365,7 +376,7 @@ def _released_applies(key: str, audience: str) -> bool:
     (D-2426 a: its logger, or written inside a browser tool call); a browser result when it declares no slot (as
     before D-0367), or is that slot's own."""
     if audience == "log":
-        return _BROWSER_LOG.get() or _BROWSER_TASK.get() is not None or _BROWSER_SLOT.get() is not None
+        return _BROWSER_LOG.get() or in_browser_call()
     if audience != "browser":
         return False
     slot = _BROWSER_SLOT.get()

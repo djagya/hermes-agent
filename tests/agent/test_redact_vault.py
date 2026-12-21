@@ -411,7 +411,9 @@ class TestReleasedWindowLogScope:
 
     @pytest.mark.parametrize("logger", ["tools.browser_payment_surface", "tools.browser_supervisor_dialogs",
                                         "tools.payment_consent_prompt", "tools.bot_desktop.browser",
-                                        "agent.browser_registry", "agent.vault_payment_card"])
+                                        "agent.browser_registry", "agent.vault_payment_card",
+                                        "gateway.payment_approval", "plugins.browser.browserbase.provider",
+                                        "hermes.cdp.transport", "hermes_agent.tools.browser_vault_tool"])
     def test_a_released_window_keeps_masking_the_payment_stacks_log_lines(self, logger):
         from agent import redact
 
