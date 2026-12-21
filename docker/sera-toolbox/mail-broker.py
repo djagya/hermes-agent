@@ -998,9 +998,12 @@ def parse_run(command: tuple[str, ...], argv: list[str], accounts: set[str]) -> 
     least = len(fixed) + (1 if types and types[-1].endswith("+") else 0)
     if len(positionals) < least or (not repeat and len(positionals) > len(fixed)):
         usage = " ".join(types) or "no arguments"
-        raise ValueError(
-            f"{name} takes {usage} through the mail broker; a message goes on stdin, a file as --attach"
+        hint = (
+            'a query goes to search: himalaya -a <account> --json envelope search -m <folder> "<query>"'
+            if command == ("envelope", "list")
+            else "a message goes on stdin, a file as --attach"
         )
+        raise ValueError(f"{name} takes {usage} through the mail broker; {hint}")
     for n, value in enumerate(positionals):
         _check(fixed[n] if n < len(fixed) else repeat, value, "argument", accounts)
     return options, positionals

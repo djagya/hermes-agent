@@ -373,29 +373,33 @@ def _resolved_ip_block_reason(ip: _IPAddress, allow_private: bool) -> Optional[s
     return None
 
 
-def is_safe_url(url: str) -> bool:
-    """True if the URL target is not a private/internal address. Resolves the hostname and checks
-    every answer; fails closed on DNS errors, unexpected exceptions and URLs whose authority other
-    clients could parse differently (userinfo included). ``allow_private_urls`` skips private-IP
-    blocking, but cloud metadata endpoints remain blocked regardless."""
+BLOCKED_URL_REASON = "URL targets a private or internal address"
+
+
+def url_block_reason(url: str) -> Optional[str]:
+    """None if the URL target is not a private/internal address, else why it is refused (text for a
+    tool answer). Resolves the hostname and checks every answer; fails closed on DNS errors,
+    unexpected exceptions and URLs whose authority other clients could parse differently (userinfo
+    included). ``allow_private_urls`` skips private-IP blocking, but cloud metadata endpoints remain
+    blocked regardless. A DNS failure still blocks, but says so: it is not a private address."""
     try:
         scheme = (urlparse(url).scheme or "").strip().lower()
         if scheme not in _HTTP_SCHEMES:
             logger.warning("Blocked request — unsupported URL scheme: %s", scheme or "<empty>")
-            return False
+            return BLOCKED_URL_REASON
         reason = _authority_ambiguity(url)
         if reason is not None:
             # The reason only: the URL may carry userinfo credentials.
             logger.warning("Blocked request — ambiguous URL authority: %s", reason)
-            return False
+            return BLOCKED_URL_REASON
         hostname = _url_hostname(url)
         if not hostname:
-            return False
+            return BLOCKED_URL_REASON
 
         # Metadata hostnames are blocked BEFORE consulting the toggle.
         if hostname in _BLOCKED_HOSTNAMES:
             logger.warning("Blocked request to internal hostname: %s", hostname)
-            return False
+            return BLOCKED_URL_REASON
         allow_all_private = _global_allow_private_urls()
         allow_private_ip = _allows_private_ip_resolution(hostname, scheme)
         allow_private = allow_all_private or allow_private_ip
@@ -410,26 +414,37 @@ def is_safe_url(url: str) -> bool:
                 logger.debug(
                     "DNS resolution failed for %s — proxy configured, allowing through for proxy-side resolution",
                     hostname)
-                return True
+                return None
             logger.warning("Blocked request — DNS resolution failed for: %s", hostname)
-            return False
+            return (f"DNS resolution failed for {hostname}; this is a lookup failure, not a private address; "
+                    "one bounded retry is fine")
         for raw, ip_str, ip in _iter_resolved_ips(addr_info):
             if ip is None:
                 logger.warning("Blocked request — unparseable IP address %r for hostname %s", raw, hostname)
-                return False
+                return BLOCKED_URL_REASON
             reason = _resolved_ip_block_reason(ip, allow_private)
             if reason is not None:
                 logger.warning("Blocked request to %s: %s -> %s", reason, hostname, ip_str)
-                return False
+                return BLOCKED_URL_REASON
         if allow_all_private:
             logger.debug("Allowing private/internal resolution (security.allow_private_urls=true): %s", hostname)
         elif allow_private_ip:
             logger.debug("Allowing trusted hostname despite private/internal resolution: %s", hostname)
-        return True
+        return None
     except Exception as exc:
         # Fail closed: parsing edge cases must not become SSRF bypass vectors.
         logger.warning("Blocked request — URL safety check error for %s: %s", url, exc)
-        return False
+        return BLOCKED_URL_REASON
+
+
+def is_safe_url(url: str) -> bool:
+    """True if :func:`url_block_reason` finds no reason to refuse the URL."""
+    return url_block_reason(url) is None
+
+
+async def async_url_block_reason(url: str) -> Optional[str]:
+    """:func:`url_block_reason` with the blocking DNS work off the event loop."""
+    return await asyncio.to_thread(url_block_reason, url)
 
 
 async def async_is_safe_url(url: str) -> bool:

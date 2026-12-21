@@ -50,10 +50,10 @@ def extract_provider(monkeypatch):
         lambda: {"extract_backend": provider.name},
     )
 
-    async def _safe(_url):
-        return True
+    async def _safe(_url) -> None:
+        return None
 
-    monkeypatch.setattr(web_tools, "async_is_safe_url", _safe)
+    monkeypatch.setattr(web_tools, "async_url_block_reason", _safe)
     yield provider
 
     with web_search_registry._lock:
@@ -87,3 +87,16 @@ def test_web_extract_registry_dispatch_accepts_search_result_objects(
 
     assert extract_provider.received_urls == ["https://example.net/from-registry"]
     assert result["results"][0]["url"] == "https://example.net/from-registry"
+
+
+@pytest.mark.asyncio
+async def test_web_extract_says_dns_failure_not_private_address(extract_provider, monkeypatch):
+    """A refused lookup keeps blocking the URL, but the answer names the lookup, not a private address."""
+    async def _refuse(url):
+        return f"DNS resolution failed for {url}; this is a lookup failure, not a private address"
+
+    monkeypatch.setattr(web_tools, "async_url_block_reason", _refuse)
+    result = json.loads(await web_tools.web_extract_tool(["https://nonexistent.example"]))
+
+    assert extract_provider.received_urls == []
+    assert result["results"][0]["error"].startswith("Blocked: DNS resolution failed for")

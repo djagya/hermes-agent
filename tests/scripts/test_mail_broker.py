@@ -1212,6 +1212,20 @@ def test_parse_run_refuses_what_the_grammar_does_not_list(command, argv, error):
     assert error in str(refused.value)
 
 
+@pytest.mark.parametrize("argv", [["from:alice"], ["-m", "inbox", "unseen"], ["--", "subject x"]])
+def test_envelope_list_with_a_query_names_envelope_search(argv):
+    with pytest.raises(ValueError) as refused:
+        broker.parse_run(("envelope", "list"), argv, ACCOUNTS)
+    assert 'envelope search -m <folder> "<query>"' in str(refused.value)
+    assert "on stdin" not in str(refused.value)
+
+
+def test_other_refusals_keep_the_stdin_and_attach_hint():
+    with pytest.raises(ValueError) as refused:
+        broker.parse_run(("gmail", "drafts", "create"), ["From: a@example.com"], ACCOUNTS)
+    assert "a message goes on stdin, a file as --attach" in str(refused.value)
+
+
 def test_free_text_goes_as_one_value_never_as_an_option():
     options, positionals = broker.parse_run(
         ("message", "compose"), ["--subject", "-h", "--body=--config=x", "--to", "a@example.com,b@example.com"],
