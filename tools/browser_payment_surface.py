@@ -1761,6 +1761,7 @@ def _bank_challenge(sup: Any, clicked: tuple, merchant: str) -> bool:
 
 def _run(supervisor: Any, coro_factory, progress: list | None = None, ticking: list | None = None) -> dict:
     from tools.browser_payment_done import has_payment
+    from tools.browser_payment_receipt import uncertain as _uncertain_click
 
     lost = native_lost_refusal(supervisor)  # build C4: before anything is read or pressed
     if lost:
@@ -1788,13 +1789,6 @@ def _run(supervisor: Any, coro_factory, progress: list | None = None, ticking: l
 def _tick_unfinished() -> dict:
     return _refusal(UNAVAILABLE, "The shop's terms checkbox may be ticked (Hermes was ticking it when the action failed "
                     "or ran out of time); Pay was not pressed. Call payment_controls again.")
-
-
-def _uncertain_click() -> dict:
-    return _refusal("payment_click_uncertain", "Outcome uncertain: a press may have landed (the click was being "
-                    "sent when the action failed or ran out of time). Do NOT click again or retry; call "
-                    "browser_vault payment_done to see where the payment tab ended up, or ask the user whether the "
-                    "purchase went through.")
 
 
 def _with_dialog(supervisor: Any, out: dict) -> dict:

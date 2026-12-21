@@ -92,7 +92,7 @@ def test_no_click_within_the_wait_is_not_seen():
 
 
 def test_a_read_that_runs_out_is_timed_out():
-    assert _read(Sup([asyncio.TimeoutError()]), Clock()) == "timed_out"
+    assert _read(Sup([TimeoutError()]), Clock()) == "timed_out"
 
 
 def test_a_read_that_fails_is_read_failed():

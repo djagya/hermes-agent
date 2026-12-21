@@ -9,10 +9,13 @@ retry. The receipt never refuses a press and never presses: it can only make the
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any, Optional
 
 from tools.browser_payment_point import _AIM
+
+logger = logging.getLogger(__name__)
 
 SEEN, NOT_SEEN, NOT_ARMED, READ_FAILED, TIMED_OUT = "seen", "not_seen", "not_armed", "read_failed", "timed_out"
 UNCLEAR = "payment_click_uncertain"
@@ -34,6 +37,14 @@ _ARM = ("function(){ const el = this, root = el.getRootNode(), a = (" + _AIM + r
   return r; }""").replace("__NEAR__", str(_NEAR_PX))
 _READ = "function(){ return this.seen === true; }"
 _OFF = "function(){ this.off(); }"
+
+
+def uncertain() -> dict:
+    """A press that may have landed: the click was being sent when the action failed or ran out of time."""
+    return {"success": False, "error_type": UNCLEAR, "error": (
+        "Outcome uncertain: a press may have landed (the click was being sent when the action failed or ran out of "
+        "time). Do NOT click again or retry; call browser_vault payment_done to see where the payment tab ended up, "
+        "or ask the user whether the purchase went through.")}
 
 
 def answer(outcome: dict, receipt: str) -> dict:
@@ -67,7 +78,7 @@ async def read(sup: Any, sid: str, receipt: Optional[str], *, now=time.monotonic
             res = (await sup._cdp("Runtime.callFunctionOn", {"objectId": receipt, "functionDeclaration": _READ,
                                                              "returnByValue": True}, session_id=sid,
                                   timeout=left))["result"]["result"]
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return TIMED_OUT
         except Exception:  # health: allow BLE001 -- unread: unclear, never "missed"
             return READ_FAILED
@@ -82,6 +93,6 @@ async def disarm(sup: Any, sid: str, receipt: str) -> None:
     try:
         await sup._cdp("Runtime.callFunctionOn", {"objectId": receipt, "functionDeclaration": _OFF,
                                                   "returnByValue": True}, session_id=sid, timeout=1.0)
-    except Exception:  # health: allow BLE001 -- a navigation already dropped the listener with its world
-        pass
+    except Exception as exc:  # health: allow BLE001 -- a navigation already dropped the listener with its world
+        logger.info("payment_click: receipt not disarmed (%s)", type(exc).__name__)
     await sup._release_payment_object(sid, receipt)
