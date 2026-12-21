@@ -1223,13 +1223,14 @@ def admission_refusal(gate: _Gate) -> Optional[dict]:
 async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _Gate) -> dict:
     """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
     from tools import browser_payment_detect as detect
+    from tools import browser_payment_receipt as rcpt
     from tools import browser_payment_return as ret
 
     if refused := admission_refusal(gate):
         return refused
     checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
     page_sid, tree, child_sessions, listed, checkout = await _list_all(sup)
-    element = None
+    element = receipt = None
     sid = ""
     try:
         found = [(fid, sid, arr, c, loader) for fid, sid, arr, cs, loader in listed for c in cs if c["_spec"] == spec]
@@ -1275,6 +1276,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         before = await _baseline(sup, page_sid, element, sid)
         if refused := await ret.before_press(sup, gate.gen):  # control records every press before it goes out
             return refused
+        receipt = await rcpt.arm(sup, sid, element) if pay_like else None  # pay-press-receipt: before the press
         refused = await _press_now(sup, deadline,
                                    (page_sid, sid, fid, loader, element, tree, child_sessions,
                                     checkout if checked else ()),
@@ -1285,12 +1287,16 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
                                    last=(lambda: detect.last_check(sup, gate, page_sid, kept)) if pay_like else None)
         if refused:
             return refused
+        seen = await rcpt.read(sup, sid, receipt) if pay_like else None  # read first: a navigation drops it
         effect = await _bounded_effect(sup, page_sid, element, sid, before, control["role"], deadline)
         detected = (await detect.after_press(sup, gate, page_sid, tabs, _caption(control["text"], sup),
                                              deadline + _PRESS_MARGIN_S - 1.0, kept) if pay_like else False)
         opened = await detect.opened_windows(sup, tabs, frozenset(r[0] for r in tree))
-        return _clicked_answer(sup, control, effect, pay_like, detected, opened)
+        out = _clicked_answer(sup, control, effect, pay_like, detected, opened)
+        return rcpt.answer(out, seen) if pay_like else out
     finally:
+        if receipt:
+            await rcpt.disarm(sup, sid, receipt)
         if element:
             await sup._release_payment_object(sid, element)
         await _release(sup, child_sessions, listed)
