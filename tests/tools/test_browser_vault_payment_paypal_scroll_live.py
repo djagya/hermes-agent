@@ -125,7 +125,7 @@ def test_pay_whose_handler_opens_a_confirm_is_reported_uncertain_with_the_dialog
     pages.PAYS.clear()
     sup, _origins = _filled(payment_browser, tmp_path, monkeypatch, variant="confirm")
     listing = surface.payment_controls(sup)
-    ref = [c for c in listing["controls"] if "zahlen" in c["text"]][0]["ref"]
+    ref = next(c["ref"] for c in listing["controls"] if "zahlen" in c["text"])
     pressed = surface.payment_click(sup, ref, owner_go=True)
     held = pressed.get("dialog_pending") or {}
     assert pressed["error_type"] == "payment_click_uncertain" and "Do NOT click again" in pressed["error"], pressed
