@@ -23,6 +23,9 @@ _REQUIRED_AFTER_TICK_TEXT = (
 _PAY_NOT_PRESSED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms) and then could not press Pay{why}; Pay was not pressed. "
     "Call payment_controls again.")
+_LEFT_NOT_LISTED_TEXT = (
+    "A ref in leave_unticked is not a control the page shows now (an older listing, or the page changed), so nothing "
+    "was ticked or pressed. Call payment_controls again and press Pay with its new refs, leave_unticked included.")
 _PAY_MOVED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms); the page then changed and Pay is no longer at its place, "
     "so Pay was not pressed. Call payment_controls again and press Pay with its new ref once: the box stays ticked "
@@ -175,7 +178,8 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     ``terms_not_ticked`` names the boxes): when no plain terms box is ticked or about to be, a box that names the shop's
     terms and Hermes may not tick (``stray_terms``); more than one plain terms box; or the tick refused, failed or not
     read back (that read-back also catches a handler that un-ticks the box). ``left``: the listed boxes (``_spec``) the
-    owner said in chat to leave unticked: never ticked here and no stop, unless the page marks one required.
+    owner said in chat to leave unticked: never ticked here and no stop, unless the page marks one required; one the page
+    does not list now refuses the press.
     ``ticking`` gets an item once a tick may be on the wire: the caller's own timeout then says so (not "nothing was
     clicked"). After the tick, the box and Buy are found again only by their own listing (``_spec``): Buy not found
     there (a handler moved it): Pay is not pressed and the answer says the box is ticked."""
@@ -188,6 +192,8 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     buy = next((c for c in doc if c["_spec"] == spec), None)
     if buy is None:  # not listed in its document: its own click refuses it, nothing is ticked for it
         return await surface._click(sup, spec, progress, deadline, gate)
+    if any(all(c["_spec"] != box for c in listed) for box in left):  # else the tool could tick the very box he left
+        return surface._refusal("payment_control_unknown", _LEFT_NOT_LISTED_TEXT)
     doc = scoped(doc, buy)
     # an approved total, or (the owner's go in chat) a fill-only card's approval (every card names the tick), on the
     # merchant's own page

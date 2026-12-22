@@ -247,15 +247,32 @@ def test_a_required_box_left_unticked_still_refuses_buy(caption):
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
-def test_an_unknown_ref_and_one_of_an_older_listing_leave_no_box():
-    sup, refs, _controls = _on_review((CLUB, False, False), sup=TickSup())
-    surface.payment_controls(sup)  # a new listing: every ref of the one before is old
+@pytest.mark.parametrize(("leave", "change"), [
+    (None, {"text": "I agree to the Terms and Conditions Please accept"}),
+    (None, {"i": 5}),
+    ("c4-0123456789", {}),
+    ({"ref": "c4-0123456789"}, {}),
+], ids=["its caption changed", "it moved", "an unknown ref", "not a ref"])
+def test_a_box_to_leave_that_is_not_listed_now_stops_buy_and_nothing_is_ticked(leave, change):
+    """Two plain terms boxes, the owner leaves the second: a ref that no longer finds it must not let the tool tick it."""
+    other = _box("I agree to the Terms and Conditions", 4)
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, True, False)) + [other])
+    sup.rows = [{**r, **change} if r["i"] == 4 else r for r in sup.rows]
+    _refused_unlisted(sup, surface.payment_click(sup, refs[BUY], leave=[leave or refs[4]]))
+
+
+def test_a_ref_to_leave_from_the_listing_before_stops_buy_and_nothing_is_ticked():
+    other = _box("I agree to the Terms and Conditions", 4)
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, True, False)) + [other])
+    surface.payment_controls(sup)
     with surface._LOCK:
-        now = {spec[1]: ref for ref, spec in surface._ISSUED[sup].items() if spec[0] == "TOP|L0"}
-    assert now[BOX] != refs[BOX]
-    out = surface.payment_click(sup, now[BUY], leave=[refs[BOX], "c1-0123456789"])
-    assert out["error_type"] == boxes.TERMS_NOT_TICKED, out
-    assert out["terms_not_ticked"] == [{"ref": now[BOX], "text": CLUB}] and sup.pressed == []
+        buy = next(ref for ref, spec in surface._ISSUED[sup].items() if spec[:2] == ("TOP|L0", BUY))
+    _refused_unlisted(sup, surface.payment_click(sup, buy, leave=[refs[4]]))
+
+
+def _refused_unlisted(sup, out):
+    assert out["error_type"] == "payment_control_unknown" and "leave_unticked" in out["error"], out
+    assert sup.pressed == [] and _ticks(sup) == [True, False] and surface.presses_in_lock(sup) == 0
 
 
 def test_leaving_a_box_does_not_leave_another_whose_caption_starts_with_the_same_60_characters():
@@ -1093,5 +1110,4 @@ def test_a_box_that_takes_the_place_of_the_left_one_is_not_left_when_only_its_en
     sup, refs, _controls = _on_review((club, False, False), sup=TickSup())
     sup.rows = _review((shop, False, False))
     out = surface.payment_click(sup, refs[BUY], leave=[refs[BOX]])
-    assert out["error_type"] == boxes.TERMS_NOT_TICKED, out
-    assert out["terms_not_ticked"] == [{"ref": None, "text": shop}] and sup.pressed == []
+    assert out["error_type"] == "payment_control_unknown" and sup.pressed == [], out

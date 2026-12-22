@@ -1962,7 +1962,7 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False, leave: Any 
         if _PRESSING.get(supervisor, 0) > 0:  # build C r2 (P2, r3 Q3): one click at a time per browser, its settle
             return _refusal(CLICK_BUSY, _CLICK_BUSY_TEXT)  # included; the ref stays
         issued = _ISSUED.get(supervisor)
-        left = [s for r, s in (issued or {}).items() if r in leave]
+        left = [(issued or {}).get(str(r)) for r in leave]  # None: not in it, ``press`` refuses
         spec = issued.pop(ref, None) if isinstance(ref, str) and _REF_RE.fullmatch(ref) and issued else None
         if spec is not None:  # dlz (Opus r2): payment_close does not close the tab under a press still running
             # the lock this press belongs to; build G1: an owner_go press meets the same payment detection
