@@ -4,8 +4,8 @@ Order of controls (each is a gate, never skipped by a cache hit): secret-URL
 refusal -> SSRF filter (in web_tools.web_extract_tool) -> provider resolution
 (strict selection) -> per-URL website policy -> disk cache -> vendor call with
 one-shot keyless rescue -> website policy + SSRF on every page reported under a
-URL that was not requested (redirect targets). Logs under the origin
-(tools.web_tools) logger.
+URL that was not requested, or unlike its ``sourceURL`` (redirect targets). Logs
+under the origin (tools.web_tools) logger.
 """
 
 import asyncio
@@ -191,10 +191,10 @@ async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[s
 
 
 async def _final_url_refusal(fetched: dict) -> Optional[dict]:
-    """Refusal entry when a page's reported (post-redirect) URL fails the website policy or SSRF gate,
-    in the shape Firecrawl's own redirect re-check returns; None when it passes. A policy check that
-    raises refuses (fail closed): the requested URL passed, but nothing vouches for this one."""
-    from tools.url_safety import async_is_safe_url
+    """Refusal entry when a page's reported (post-redirect) URL fails the website policy or SSRF gate;
+    None when it passes. A policy check that raises refuses (fail closed): the requested URL passed, but
+    nothing vouches for this one."""
+    from tools.url_safety import async_url_block_reason
     from tools.website_policy import check_website_access
     final_url, title = fetched["url"], fetched.get("title", "")
     refusal = {"url": final_url, "title": title, "content": "", "raw_content": ""}
@@ -207,21 +207,24 @@ async def _final_url_refusal(fetched: dict) -> Optional[dict]:
         logger.info("Blocked redirected web_extract for %s by rule %s", blocked["host"], blocked["rule"])
         policy = {k: blocked[k] for k in ("host", "rule", "source")}
         return {**refusal, "error": blocked["message"], "blocked_by_policy": policy}
-    if not await async_is_safe_url(final_url):
+    if (reason := await async_url_block_reason(final_url)) is not None:
         logger.info("Blocked redirected web_extract for unsafe final URL: %s", final_url)
-        return {**refusal, "error": "Blocked: URL targets a private or internal network address"}
+        return {**refusal, "error": f"Blocked: {reason}"}
     return None
 
 
 async def _gate_final_urls(results: list[dict], requested: set[str]) -> list[dict]:
     """Re-gate every page a provider reports under a URL other than one we asked for (a redirect
     target, a canonicalised host): the SSRF and website-policy checks only ever saw the requested URL.
-    Covers every provider shape — Keenable reports the target in ``url`` with ``sourceURL`` = requested,
-    Exa/Parallel/Tavily report the vendor's URL in both — and rescued batches alike."""
+    Covers every provider shape — Keenable and Firecrawl report the target in ``url`` with
+    ``sourceURL`` = requested (so a redirect onto another URL of the batch counts too), Exa/Parallel/Tavily
+    report the vendor's URL in both — and rescued batches alike. Error entries are gated as well: they
+    can carry the error page's body."""
     gated = []
     for fetched in results:
-        url = fetched.get("url")
-        if url and url not in requested and not fetched.get("error"):
+        url, meta = fetched.get("url"), fetched.get("metadata")
+        source = meta.get("sourceURL") if isinstance(meta, dict) else None
+        if url and (url not in requested or (source and source != url)):
             fetched = await _final_url_refusal(fetched) or fetched
         gated.append(fetched)
     return gated
@@ -260,7 +263,7 @@ async def _cached_final_url_allowed(hit: dict, requested: str) -> bool:
     final_url = hit.pop("final_url", requested)
     if final_url == requested:  # the requested URL already passed both gates
         return True
-    from tools.url_safety import async_is_safe_url
+    from tools.url_safety import async_url_block_reason
     from tools.website_policy import check_website_access
     try:
         if check_website_access(final_url) is not None:
@@ -268,7 +271,7 @@ async def _cached_final_url_allowed(hit: dict, requested: str) -> bool:
     except Exception:  # fail closed: a miss, and the live fetch re-gates the redirect
         logger.warning("Website policy check failed for cached final URL %s", final_url, exc_info=True)
         return False
-    return await async_is_safe_url(final_url)
+    return await async_url_block_reason(final_url) is None
 
 
 async def _extract_safe_urls(provider, safe_urls: list[str], format: Optional[str]) -> list[dict]:

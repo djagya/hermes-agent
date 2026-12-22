@@ -7,6 +7,7 @@ import httpx
 
 from tools.url_safety import (
     is_safe_url,
+    url_block_reason,
     async_is_safe_url,
     is_always_blocked_url,
     normalize_url_for_request,
@@ -90,6 +91,34 @@ class TestIsSafeUrl:
             monkeypatch.delenv(var, raising=False)
         with patch("socket.getaddrinfo", side_effect=socket.gaierror("Name resolution failed")):
             assert is_safe_url("https://nonexistent.example.com") is False
+
+
+class TestUrlBlockReason:
+    """The reason a URL is refused: a lookup failure must not read as a private address."""
+
+    @pytest.fixture(autouse=True)
+    def _no_proxy(self, monkeypatch):
+        for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(var, raising=False)
+
+    def test_public_address_has_no_reason(self):
+        with _resolves_to("93.184.216.34"):
+            assert url_block_reason("https://example.com/") is None
+
+    def test_private_address_keeps_the_private_text(self):
+        with _resolves_to("10.0.0.1"):
+            assert url_block_reason("http://internal-service.local/api") == "URL targets a private or internal address"
+
+    def test_dns_failure_names_the_lookup_and_still_blocks(self):
+        url = "https://nonexistent.example.com"
+        with patch("socket.getaddrinfo", side_effect=socket.gaierror("Name resolution failed")):
+            reason = url_block_reason(url)
+            blocked = is_safe_url(url)
+        assert reason == (
+            "DNS resolution failed for nonexistent.example.com; this is a lookup failure, "
+            "not a private address; one bounded retry is fine"
+        )
+        assert blocked is False
 
 
 class TestProxyEnvironmentDnsDelegation:

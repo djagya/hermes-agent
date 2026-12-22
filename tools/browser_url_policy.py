@@ -16,6 +16,7 @@ import urllib.parse
 from typing import Callable, Optional
 
 from tools.url_safety import (
+    BLOCKED_URL_REASON,
     _BLOCKED_HOSTNAMES,
     _authority_ambiguity,
     _is_always_blocked_ip,
@@ -23,7 +24,7 @@ from tools.url_safety import (
     _parse_ip,
     _url_hostname,
     is_always_blocked_url,
-    is_safe_url,
+    url_block_reason,
     normalize_url_for_request,
 )
 from tools.website_policy import check_website_access
@@ -123,8 +124,10 @@ def _url_policy_error(url: str, *, auto_local: bool = False) -> Optional[dict]:
     from tools.browser_session_cloud import allow_private_urls, is_local_backend
     if is_always_blocked_url(url):  # unconditional: IMDS via any browser exfiltrates host credentials (#16234)
         return _err("Blocked: URL targets a cloud metadata endpoint")
-    if not is_local_backend() and not auto_local and not allow_private_urls() and not is_safe_url(url):
-        return _err("Blocked: URL targets a private or internal address")
+    if not is_local_backend() and not auto_local and not allow_private_urls():
+        reason = url_block_reason(url)
+        if reason is not None:
+            return _err(f"Blocked: {reason}")
     blocked = check_website_access(url)
     if blocked:
         return _err(blocked["message"],
@@ -150,9 +153,10 @@ def eval_ssrf_guard_active() -> bool:
     return not is_local_backend() and not allow_private_urls()
 
 
-def url_blocked(url: str) -> bool:
-    """True when ``url`` hits the always-blocked cloud-metadata floor or fails the SSRF guard."""
-    return is_always_blocked_url(url) or not is_safe_url(url)
+def url_refusal(url: str) -> Optional[str]:
+    """Why ``url`` is refused (the always-blocked cloud-metadata floor, or the SSRF guard's own reason, a DNS
+    failure included), else None."""
+    return BLOCKED_URL_REASON if is_always_blocked_url(url) else url_block_reason(url)
 
 
 def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:
@@ -197,6 +201,7 @@ def literal_targets_metadata(literal: str) -> bool:
     return host in _BLOCKED_HOSTNAMES or (ip is not None and _is_always_blocked_ip(ip))
 
 
-def expression_targets_private_url(expression: str, *, blocked: Callable[[str], bool] = url_blocked) -> Optional[str]:
-    """The first ``http(s)://`` literal in a JS expression that ``blocked`` refuses (best-effort), else None."""
+def expression_targets_private_url(expression: str, *, blocked: Callable[[str], object] = url_refusal) -> Optional[str]:
+    """The first ``http(s)://`` literal in a JS expression that ``blocked`` refuses (a truthy answer;
+    best-effort), else None."""
     return next((c for c in url_literals(expression) if blocked(c)), None)

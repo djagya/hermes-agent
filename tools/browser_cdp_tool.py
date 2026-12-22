@@ -237,7 +237,7 @@ def _navigate_private_target(params: dict[str, Any], blocked: Callable[[str], bo
 def _new_tab_private_target(params: dict[str, Any], blocked: Callable[[str], bool]) -> Optional[str]:
     """``Target.createTarget``: a blank tab (``about:blank``, Chrome's default for no url) reaches nothing, so
     it opens before scripts are installed or a page is chosen; any other url is held to ``Page.navigate``'s
-    rule (``url_blocked`` refuses every other non-http scheme)."""
+    rule (``url_refusal`` refuses every other non-http scheme)."""
     if str(params.get("url") or "").strip().lower() == "about:blank":
         return None
     return _navigate_private_target(params, blocked)
@@ -246,29 +246,30 @@ def _new_tab_private_target(params: dict[str, Any], blocked: Callable[[str], boo
 # method → (probe(params, blocked) -> blocked literal | None, error template)
 _METHOD_PARAM_GUARDS = {
     "Page.navigate": (_navigate_private_target,
-                      "Blocked: CDP Page.navigate target is a private or internal address ({})."),
+                      "Blocked: CDP Page.navigate target ({}): {}."),
     "Target.createTarget": (_new_tab_private_target,
-                            "Blocked: CDP Target.createTarget url is a private or internal address ({})."),
+                            "Blocked: CDP Target.createTarget url ({}): {}."),
     "Runtime.evaluate": (_expression_private_target,
-                         "Blocked: CDP Runtime.evaluate expression targets a private or internal address ({})."),
+                         "Blocked: CDP Runtime.evaluate expression targets ({}): {}."),
 }
 
 
 # _current_page_private_url's verdict when the target list cannot be read: refuse, never assume public.
 _PAGE_URL_UNVERIFIED = "<unverified>"
 # Browser-internal pages carry no web origin a worker or browser-level call could borrow, so an open new tab
-# must not lock every target-less call (url_blocked rejects their schemes as unsupported).
+# must not lock every target-less call (url_refusal rejects their schemes as unsupported).
 _ORIGINLESS_PAGE_PREFIXES = ("about:", "chrome:", "chrome-untrusted:", "chrome-search:", "devtools:", "edge:", "brave:")
 
 
-def _current_page_private_url(endpoint: str, target_id: Optional[str]) -> Optional[str]:
+def _current_page_private_url(endpoint: str, target_id: Optional[str],
+                              blocked: Callable[[str], bool]) -> Optional[str]:
     """The private/internal URL a non-allow-listed call would reach (or ``_PAGE_URL_UNVERIFIED``), else None.
 
     Fail-closed, read from ``Target.getTargets`` on the same endpoint. Only a ``page`` target whose own URL
     is known passes on that URL alone. A browser-level call (no target) or a worker / iframe / unknown
     target runs with some page's origin (a SharedWorker's ``fetch('/')`` reads its private page;
-    ``Storage.*`` spans every origin), so it is refused while ANY page target is private."""
-    from tools.browser_url_policy import url_blocked
+    ``Storage.*`` spans every origin), so it is refused while ANY page target is private. ``blocked`` is the
+    guard's recording check, so the caller can say why the URL was refused."""
     if not endpoint or not _WS_AVAILABLE:
         return _PAGE_URL_UNVERIFIED
     try:
@@ -278,12 +279,12 @@ def _current_page_private_url(endpoint: str, target_id: Optional[str]) -> Option
         return _PAGE_URL_UNVERIFIED
     acted = next((t for t in infos if t.get("targetId") == target_id), None) if target_id else None
     url = str((acted or {}).get("url") or "")
-    if url and url_blocked(url):
+    if url and blocked(url):
         return url
     if url and acted.get("type") == "page":
         return None
     page_urls = (str(t.get("url") or "") for t in infos if t.get("type") == "page")
-    return next((u for u in page_urls if u and not u.startswith(_ORIGINLESS_PAGE_PREFIXES) and url_blocked(u)), None)
+    return next((u for u in page_urls if u and not u.startswith(_ORIGINLESS_PAGE_PREFIXES) and blocked(u)), None)
 
 
 # Input.* only types text or dispatches key/mouse events; a URL in its text is never fetched by the call.
@@ -326,14 +327,22 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
     Raw CDP shares the cloud/private-network boundary of ``browser_exec``'s URL policy and must not become
     its bypass, so a page whose URL cannot be verified as public refuses page-reading methods.
     """
-    from tools.browser_url_policy import eval_ssrf_guard_active, literal_targets_metadata, url_blocked
+    from tools.browser_url_policy import eval_ssrf_guard_active, literal_targets_metadata, url_refusal
     guard_active = eval_ssrf_guard_active()
     guard = _METHOD_PARAM_GUARDS.get(method)
+    reasons: dict[str, str] = {}  # url -> why the check that refused it did, so the text is not a second lookup
+
+    def blocked(url: str) -> bool:
+        reason = url_refusal(url)
+        if reason is not None:
+            reasons[url] = reason
+        return reason is not None
+
     if guard_active and guard is not None:
         probe, template = guard
-        literal = probe(params or {}, url_blocked)
+        literal = probe(params or {}, blocked)
         if literal:
-            return _blocked(template.format(literal), method)
+            return _blocked(template.format(literal, reasons[literal]), method)
     # The cloud-metadata floor applies with the private guard on or off, sidecar and local Chromium included,
     # as in browser_exec's _url_policy_error (#16234), to every URL the call could fetch.
     literals = _fetched_param_urls(method, params or {})
@@ -345,17 +354,16 @@ def _browser_cdp_private_guard(*, method: str, params: dict[str, Any], endpoint:
     if guard is None:
         # A public page does not make an unlisted method's own URL params safe: Network.loadNetworkResource
         # fetches its ``url`` from the browser's network position whatever page is open.
-        literal = next((u for u in literals if u.lower().startswith(("http://", "https://")) and url_blocked(u)), None)
+        literal = next((u for u in literals if u.lower().startswith(("http://", "https://")) and blocked(u)), None)
         if literal:
-            return _blocked(f"Blocked: CDP {method} params target a private or internal address ({literal}).",
-                            method)
+            return _blocked(f"Blocked: CDP {method} params target ({literal}): {reasons[literal]}.", method)
     if method not in _CDP_PRIVATE_PAGE_ALLOWED_METHODS:
-        blocked_url = _current_page_private_url(endpoint, target_id)
+        blocked_url = _current_page_private_url(endpoint, target_id, blocked)
         if blocked_url == _PAGE_URL_UNVERIFIED:
             return _blocked(f"Blocked: could not read the browser's targets to verify that raw CDP method "
                             f"{method!r} cannot reach a private or internal page.", method)
         if blocked_url:
-            return _blocked(f"Blocked: page URL targets a private or internal address ({blocked_url}). "
+            return _blocked(f"Blocked: page URL ({blocked_url}): {reasons[blocked_url]}. "
                             f"Raw CDP method {method!r} could expose private page content or state.", method)
     return None
 

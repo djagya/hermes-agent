@@ -965,6 +965,9 @@ def _check(kind: str, value: str, what: str, accounts: set[str]) -> None:
         raise ValueError(f"{what} {value[:60]!r} is not a valid {kind} for the mail broker")
 
 
+_SEARCH_HINT = 'a query goes to search: himalaya -a <account> --json envelope search -m <folder> "<query>"'
+
+
 def parse_run(command: tuple[str, ...], argv: list[str], accounts: set[str]) -> tuple[list[str], list[str]]:
     """The canonical options and the positionals of a run of command; ValueError names what is refused."""
     name = " ".join(command)[:60]
@@ -983,7 +986,10 @@ def parse_run(command: tuple[str, ...], argv: list[str], accounts: set[str]) -> 
         else:
             option, eq, value = token.partition("=") if token.startswith("--") else (token, "", "")
             if option not in table:
-                raise ValueError(f"{name} has no option {option[:40]!r} through the mail broker")
+                hint = ""
+                if command == ("envelope", "list"):
+                    hint = f"; {_SEARCH_HINT}" if option in ("-q", "--query", "--filter") else "; the folder is -m"
+                raise ValueError(f"{name} has no option {option[:40]!r} through the mail broker{hint}")
             long, kind = table[option]
             if kind is None:
                 if eq:
@@ -998,9 +1004,8 @@ def parse_run(command: tuple[str, ...], argv: list[str], accounts: set[str]) -> 
     least = len(fixed) + (1 if types and types[-1].endswith("+") else 0)
     if len(positionals) < least or (not repeat and len(positionals) > len(fixed)):
         usage = " ".join(types) or "no arguments"
-        raise ValueError(
-            f"{name} takes {usage} through the mail broker; a message goes on stdin, a file as --attach"
-        )
+        hint = _SEARCH_HINT if command == ("envelope", "list") else "a message goes on stdin, a file as --attach"
+        raise ValueError(f"{name} takes {usage} through the mail broker; {hint}")
     for n, value in enumerate(positionals):
         _check(fixed[n] if n < len(fixed) else repeat, value, "argument", accounts)
     return options, positionals

@@ -1,12 +1,13 @@
 """Regression tests for model-forwarded web-search result objects."""
 
 import json
+import socket
 
 import pytest
 
 from agent import web_search_registry
 from agent.web_search_provider import WebSearchProvider
-from tools import web_tools
+from tools import url_safety, web_tools
 
 
 class _FakeExtractProvider(WebSearchProvider):
@@ -50,10 +51,10 @@ def extract_provider(monkeypatch):
         lambda: {"extract_backend": provider.name},
     )
 
-    async def _safe(_url):
-        return True
+    async def _safe(_url) -> None:
+        return None
 
-    monkeypatch.setattr(web_tools, "async_is_safe_url", _safe)
+    monkeypatch.setattr(web_tools, "async_url_block_reason", _safe)
     yield provider
 
     with web_search_registry._lock:
@@ -87,3 +88,21 @@ def test_web_extract_registry_dispatch_accepts_search_result_objects(
 
     assert extract_provider.received_urls == ["https://example.net/from-registry"]
     assert result["results"][0]["url"] == "https://example.net/from-registry"
+
+
+@pytest.mark.asyncio
+async def test_web_extract_says_dns_failure_not_private_address(extract_provider, monkeypatch):
+    """A refused lookup keeps blocking the URL, but the answer names the lookup, not a private address."""
+    def _no_such_host(*_args, **_kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(web_tools, "async_url_block_reason", url_safety.async_url_block_reason)  # undo the fixture's stub
+    monkeypatch.setattr(url_safety, "_getaddrinfo", _no_such_host)
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    result = json.loads(await web_tools.web_extract_tool(["https://nonexistent.example"]))
+
+    assert extract_provider.received_urls == []
+    error = result["results"][0]["error"]
+    assert error.startswith("Blocked: DNS resolution failed for nonexistent.example")
+    assert "private or internal address" not in error

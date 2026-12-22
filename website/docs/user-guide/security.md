@@ -854,7 +854,9 @@ address from its own block — `198.18.0.0/15` (RFC 2544 benchmarking) by defaul
 outside its filter. Those answers are the proxy's sentinel, not an internal host, so the
 private-IP guard otherwise rejects every outbound fetch on such a host: `web_extract`, platform
 attachment downloads and the browser relay all fail with *URL targets a private or internal
-network address* while the request never reaches the network. Declare the block to let the
+address* while the request never reaches the network (a name that does not resolve at all is refused
+with *DNS resolution failed for <host>; this is a lookup failure, not a private address* instead, and
+fake-ip does not cause it). Declare the block to let the
 sentinel through:
 
 ```yaml

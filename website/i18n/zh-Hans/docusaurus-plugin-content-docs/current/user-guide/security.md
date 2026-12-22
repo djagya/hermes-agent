@@ -528,8 +528,8 @@ security:
 以 fake-ip 模式工作的 TUN 代理（Mihomo/Clash `fake-ip`、Surge 增强模式）会对不在其过滤器内的
 每个域名返回自己地址段中的地址——默认是 `198.18.0.0/15`（RFC 2544 基准测试段）。这些地址是代理
 的哨兵地址，而不是内网主机，因此私网 IP 守卫会在这种机器上拦掉全部出网抓取：`web_extract`、平台
-附件下载、浏览器链路都会以 *URL targets a private or internal network address* 失败，而请求根本
-没有发出。声明该地址段即可放行哨兵地址：
+附件下载、浏览器链路都会以 *URL targets a private or internal address* 失败，而请求根本
+没有发出（域名完全无法解析时则以 *DNS resolution failed for <host>; this is a lookup failure, not a private address* 拒绝，与 fake-ip 无关）。声明该地址段即可放行哨兵地址：
 
 ```yaml
 security:

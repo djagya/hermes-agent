@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 from typing import Any, Dict, List
 
@@ -21,6 +22,7 @@ import requests
 from tools import browser_session_cdp
 from tools import browser_url_policy
 from tools import browser_use_cli
+from tools import url_safety
 
 
 # ---------------------------------------------------------------------------
@@ -486,7 +488,8 @@ def test_runtime_evaluate_blocked_when_current_page_is_private(monkeypatch):
 
 
     monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
-    monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url", lambda endpoint, target_id: PRIVATE_URL)
+    monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url",
+                        lambda endpoint, target_id, blocked: PRIVATE_URL if blocked(PRIVATE_URL) else None)
 
     async def fake_call(*args, **kwargs):
         calls.append((args, kwargs))
@@ -515,7 +518,8 @@ def test_frame_id_route_blocked_when_current_page_is_private(monkeypatch):
 
 
     monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
-    monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url", lambda endpoint, target_id: PRIVATE_URL)
+    monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url",
+                        lambda endpoint, target_id, blocked: PRIVATE_URL if blocked(PRIVATE_URL) else None)
 
     def fake_supervisor_route(**kwargs):
         supervisor_calls.append(kwargs)
@@ -547,7 +551,7 @@ def test_frame_id_route_allowed_when_page_is_not_private(monkeypatch):
 
 
     monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
-    monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url", lambda endpoint, target_id: None)
+    monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url", lambda endpoint, target_id, blocked: None)
 
     def fake_supervisor_route(**kwargs):
         supervisor_calls.append(kwargs)
@@ -601,6 +605,33 @@ def test_page_navigate_to_private_url_blocked_before_cdp(monkeypatch):
     assert calls == []
 
 
+def test_page_navigate_dns_failure_says_lookup_failure_and_sends_nothing(monkeypatch):
+    """A host that does not resolve is still refused, but the text names the lookup, not a private address."""
+    calls = []
+    monkeypatch.setattr(browser_cdp_tool, "_resolve_cdp_endpoint", lambda: "ws://127.0.0.1:9222/devtools/browser/mock")
+    monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
+
+    def no_such_host(*_args, **_kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", no_such_host)
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+    async def fake_call(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"frameId": "f"}
+
+    monkeypatch.setattr(browser_cdp_tool, "_cdp_call", fake_call)
+
+    result = json.loads(browser_cdp_tool.browser_cdp(
+        method="Page.navigate", params={"url": "https://nonexistent.example/"}, task_id="task-1"))
+
+    assert "DNS resolution failed for nonexistent.example" in result["error"]
+    assert "private or internal address" not in result["error"]
+    assert calls == []
+
+
 @pytest.mark.parametrize(("page_url", "blocked"), [(PRIVATE_URL, True), ("https://93.184.216.34/", False)])
 def test_page_url_probe_reads_the_target_over_the_same_endpoint(monkeypatch, cdp_server, page_url, blocked):
     """The private-page probe reads the acted-on page's URL from Target.getTargets on the same CDP
@@ -623,6 +654,32 @@ def test_page_url_probe_reads_the_target_over_the_same_endpoint(monkeypatch, cdp
     else:
         assert result["success"] is True
         assert len(evaluated) == 1
+
+
+def test_open_page_dns_failure_says_lookup_failure_and_sends_no_call(monkeypatch, cdp_server):
+    """An open page whose host does not resolve still refuses page-reading methods, but the text names the
+    lookup failure, not a private address, and nothing is sent beyond the target listing."""
+    cdp_server.on("Target.getTargets", lambda params, sid: {"targetInfos": [
+        {"targetId": "tab-1", "type": "page", "url": "https://nonexistent.example/"},
+    ]})
+    cdp_server.on("Target.attachToTarget", lambda params, sid: {"sessionId": "s-1"})
+    cdp_server.on("Runtime.evaluate", lambda params, sid: {"result": {"value": "page text"}})
+    monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
+
+    def no_such_host(*_args, **_kwargs):
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", no_such_host)
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+    result = json.loads(browser_cdp_tool.browser_cdp(
+        method="Runtime.evaluate", params={"expression": "document.body.innerText"}, target_id="tab-1"))
+
+    assert "DNS resolution failed for nonexistent.example" in result["error"]
+    assert "private or internal address" not in result["error"]
+    assert "Raw CDP method 'Runtime.evaluate'" in result["error"]
+    assert [m["method"] for m in cdp_server.received()] == ["Target.getTargets"]
 
 
 PUBLIC_PAGE = "https://93.184.216.34/"
@@ -733,7 +790,7 @@ def test_private_guard_inactive_does_not_probe(monkeypatch, cdp_server):
 
     monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: False)
 
-    def fail_probe(endpoint, target_id):
+    def fail_probe(*_args):
         raise AssertionError("_current_page_private_url must not be probed")
 
     monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url", fail_probe)

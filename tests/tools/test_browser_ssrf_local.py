@@ -7,10 +7,14 @@ Cloud backends (Browserbase, Browser Use) enforce it by default. Users can opt o
 ``browser.allow_private_urls: true``. Cloud metadata endpoints are refused unconditionally.
 """
 
+import socket
+
 import pytest
 
 from tools import browser_session_cdp, browser_session_cloud, browser_url_policy, browser_use_cli
 from tools.browser_url_policy import evaluate_url_safety
+from tools import url_safety
+from tools.url_safety import BLOCKED_URL_REASON
 
 
 @pytest.fixture(autouse=True)
@@ -32,18 +36,34 @@ class TestPreNavigationSsrf:
         """SSRF protection blocks private URLs in cloud mode."""
         monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: False)
         monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: False)
-        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
+        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: BLOCKED_URL_REASON)
 
         result = evaluate_url_safety(self.PRIVATE_URL)
 
         assert result["success"] is False
         assert "private or internal address" in result["error"]
 
+    def test_cloud_dns_failure_says_lookup_failure_and_still_blocks(self, monkeypatch):
+        monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: False)
+        monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: False)
+        def no_such_host(*_args, **_kwargs):
+            raise socket.gaierror("no such host")
+
+        monkeypatch.setattr(url_safety, "_getaddrinfo", no_such_host)
+        for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(var, raising=False)
+
+        result = evaluate_url_safety("https://nonexistent.example.com/")
+
+        assert result["success"] is False
+        assert "DNS resolution failed for nonexistent.example.com" in result["error"]
+        assert "private or internal address" not in result["error"]
+
     def test_cloud_allows_private_url_when_setting_true(self, monkeypatch):
         """Private URLs pass in cloud mode when allow_private_urls is True."""
         monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: False)
         monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: True)
-        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
+        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: BLOCKED_URL_REASON)
 
         assert evaluate_url_safety(self.PRIVATE_URL) is None
 
@@ -53,7 +73,7 @@ class TestPreNavigationSsrf:
         """Local backends skip SSRF — private URLs are always allowed."""
         monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: True)
         monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: False)
-        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
+        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: BLOCKED_URL_REASON)
 
         assert evaluate_url_safety(self.PRIVATE_URL) is None
 
@@ -61,7 +81,7 @@ class TestPreNavigationSsrf:
         """Local backends pass public URLs too (sanity check)."""
         monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: True)
         monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: False)
-        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: True)
+        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: None)
 
         assert evaluate_url_safety("https://example.com") is None
 
@@ -85,9 +105,9 @@ class TestPreNavigationSsrf:
         monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: False)
         # Hybrid routing kicks in for this URL (cloud provider configured, private URL → local sidecar).
         monkeypatch.setattr(browser_url_policy, "hybrid_routes_locally", lambda url: True)
-        # is_safe_url would catch IMDS, but the sidecar relaxes it. Force it True so the test pins the
+        # url_block_reason would catch IMDS, but the sidecar relaxes it. Force it True so the test pins the
         # always-blocked floor as an independent gate.
-        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: True)
+        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: None)
 
         verdict = browser_use_cli._code_url_verdict(f'new_tab("{imds_url}")')
 
@@ -100,7 +120,7 @@ class TestPreNavigationSsrf:
         monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: False)
         monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: False)
         monkeypatch.setattr(browser_url_policy, "hybrid_routes_locally", lambda url: True)
-        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
+        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: BLOCKED_URL_REASON)
 
         for private in (
             "http://127.0.0.1:8080/dashboard",
