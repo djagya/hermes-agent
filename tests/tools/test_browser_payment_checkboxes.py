@@ -1084,3 +1084,14 @@ def test_a_box_the_handler_moves_into_another_form_is_not_read_as_ticked_for_buy
     out = surface.payment_click(sup, refs[BUY])
     assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
     assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: no Buy went out
+
+
+def test_a_box_that_takes_the_place_of_the_left_one_is_not_left_when_only_its_ending_differs():
+    """The page swaps the club box for the shop's in place after the listing: the owner was never asked about it."""
+    start = "Ich stimme den Allgemeinen Geschäftsbedingungen der Beispielhandel GmbH "
+    club, shop = start + "für den Vorteilsclub zu.", start + "für diese Bestellung zu."
+    sup, refs, _controls = _on_review((club, False, False), sup=TickSup())
+    sup.rows = _review((shop, False, False))
+    out = surface.payment_click(sup, refs[BUY], leave=[refs[BOX]])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED, out
+    assert out["terms_not_ticked"] == [{"ref": None, "text": shop}] and sup.pressed == []

@@ -138,8 +138,11 @@ def unticked_refusal(sup: Any, boxes: list, ticked: Optional[list] = None) -> di
 
 
 def _again(listed: list, control: dict) -> Optional[dict]:
-    """``control`` again in ``listed``: the very one (its ``_spec``), else None."""
-    return next((c for c in listed if c["_spec"] == control["_spec"]), None)
+    """``control`` again in ``listed`` after the tick, else None: its ``_spec`` with the caption's first ``_MAX_TEXT``
+    characters, since an error message described after the label goes away once the box is ticked."""
+    def place(c: dict) -> tuple:
+        return (*c["_spec"][:3], c["_spec"][3][:surface._MAX_TEXT])
+    return next((c for c in listed if place(c) == place(control)), None)
 
 
 async def _listed(sup: Any) -> tuple:

@@ -1054,7 +1054,7 @@ def _ref(key: str, index: int, role: str, text: str, nonce: str = "") -> str:
     return f"c{index}-{digest}"
 
 
-# The refs of each supervisor's latest payment_controls listing: ref -> (document key, index, role, text[:_MAX_TEXT]).
+# The refs of each supervisor's latest payment_controls listing: ref -> (document key, index, role, text).
 # A new listing replaces them; a press (successful or uncertain) consumes its ref.
 _ISSUED: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
@@ -1141,8 +1141,8 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         role = row.get("role") if row.get("role") in {"button", "link", "checkbox", "radio"} else "button"
         text = _caption(str(row.get("text") or ""), sup, role)
         index = int(row.get("i") or 0)
-        control = {"ref": _ref(key, index, role, text[:_MAX_TEXT], nonce), "role": role, "text": text,
-                   "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text[:_MAX_TEXT]),
+        control = {"ref": _ref(key, index, role, text, nonce), "role": role, "text": text,
+                   "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text),
                    "_form": row.get("form") if state and type(row.get("form")) is int else None}
         if role in ("checkbox", "radio"):
             control.update(checked=row.get("checked") is True if state else None,
