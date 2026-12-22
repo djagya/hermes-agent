@@ -81,7 +81,7 @@ ROW_AGB = "Ich habe die AGB und die Widerrufsbelehrung gelesen und akzeptiere si
 def test_on_an_approved_buy_the_terms_box_is_ticked_then_buy_is_pressed_once(caption, required):
     sup, refs, _controls = _on_review((caption, False, required), sup=TickSup())
     out = surface.payment_click(sup, refs[BUY])
-    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [caption[:60]], out
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [caption], out
     assert sup.pressed == [("arr", BOX), ("arr", BUY)] and surface.presses_in_lock(sup) == 2
 
 
@@ -95,6 +95,69 @@ def test_only_the_terms_box_is_ticked_never_a_newsletter_or_a_combined_box():
     assert [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [True, False, False, False]
 
 
+def test_a_lone_combined_terms_and_newsletter_box_stops_buy_and_ticks_nothing():
+    """It names the shop's terms but is no box Hermes ticks, and no plain terms box is ticked or tickable."""
+    sup = TickSup()
+    rows = _review(None) + [_box("AGB und Newsletter", 4)]
+    sup, refs, _controls = _on_review(None, sup=sup, rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED, out
+    assert out["terms_not_ticked"] == [{"ref": refs[4], "text": "AGB und Newsletter"}]
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+@pytest.mark.parametrize("others", [
+    [_box("Join our loyalty programme and accept its terms and conditions.", 4)],  # a plan's own terms
+    [{**_box("Ich akzeptiere die AGB des Garantiepakets.", 4), "disabled": True}],  # not clickable: no stop
+], ids=["an optional club terms box", "a disabled terms-naming box"])
+def test_a_ticked_terms_box_lets_buy_press_past_another_terms_naming_box(others):
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, True, True)) + others)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
+    assert sup.pressed == [("arr", BUY)] and surface.presses_in_lock(sup) == 1
+
+
+def test_a_tickable_terms_box_is_ticked_and_an_optional_combined_box_is_left_alone():
+    """r1 refused here: the combined box stopped Buy though the plain AGB box was about to be ticked."""
+    rows = _review((AGB, False, False)) + [_box("AGB und Newsletter", 4)]
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+    assert [r["checked"] for r in sup.rows if r["role"] == "checkbox"] == [True, False]
+
+
+def test_a_box_the_tick_reveals_does_not_stop_buy_beside_the_ticked_terms_box():
+    revealed = "Ich akzeptiere die AGB des Garantiepakets."
+
+    class Reveals(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = self.rows + [_box(revealed, 4)]
+            return out
+
+    sup, refs, _controls = _on_review(None, sup=Reveals(), rows=_review((AGB, False, False)))
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def test_a_tick_that_unticks_the_terms_box_and_shows_a_combined_one_stops_buy():
+    class Swaps(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = [{**r, "checked": False} if r["i"] == BOX else r for r in self.rows] + [
+                    _box("AGB und Newsletter", 4)]
+            return out
+
+    sup, refs, _controls = _on_review(None, sup=Swaps(), rows=_review((AGB, False, False)))
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and out["terms_not_ticked"][0]["text"] == AGB, out
+    assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: Buy never went out
+
+
 def test_a_required_box_that_also_names_a_newsletter_refuses_before_anything_is_ticked():
     combined = "Ich akzeptiere die AGB und abonniere den Newsletter."
     sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, False, True)) + [_box(combined, 4,
@@ -102,6 +165,179 @@ def test_a_required_box_that_also_names_a_newsletter_refuses_before_anything_is_
     out = surface.payment_click(sup, refs[BUY])
     assert out["error_type"] == boxes.REQUIRED_UNCHECKED and [b["text"] for b in out["required_unchecked"]] == [
         combined], out
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+# The checkout review of 2026-12-21: the box names the AGB, one word of it ("Hinweisen") is outside _TERMS_WORDS, and the
+# page does not mark it required: Hermes ticks nothing and Buy must not go past it.
+LONG_AGB = ("Mit der Bestellung erkläre ich mich mit den Datenschutzbestimmungen, der Widerrufsbelehrung, den "
+            "Hinweisen zu Gewährleistungsrechten und den Allgemeinen Geschäftsbedingungen einverstanden.")
+
+
+def test_a_terms_box_with_an_unknown_word_stops_buy_unrequired():
+    assert not boxes.terms_box(LONG_AGB)  # the shape: it names the terms, one word is outside the table
+    sup, refs, _controls = _on_review((LONG_AGB, False, False), sup=TickSup())
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": LONG_AGB}], out
+    assert "payment_click" in out["error"] and "asks you to in chat" in out["error"]
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+def test_sera_ticks_it_on_the_owners_word_then_buy_presses():
+    sup, refs, _controls = _on_review((LONG_AGB, False, False), sup=TickSup())
+    assert surface.payment_click(sup, refs[BUY])["error_type"] == boxes.TERMS_NOT_TICKED
+    ticked = surface.payment_click(sup, refs[BOX])  # Sera, on the owner's word in chat: an ordinary click
+    assert ticked["success"] is True and sup.pressed == [("arr", BOX)], ticked
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)] and surface.presses_in_lock(sup) == 2
+
+
+CLUB = "Join our loyalty programme and accept its terms and conditions."  # an optional offer's own terms
+
+
+def _ticks(sup):
+    return [r["checked"] for r in sup.rows if r["role"] == "checkbox"]
+
+
+def test_a_lone_optional_terms_box_the_owner_declines_lets_buy_press_once_and_ticks_nothing():
+    sup, refs, _controls = _on_review((CLUB, False, False), sup=TickSup())
+    first = surface.payment_click(sup, refs[BUY])
+    assert first["error_type"] == boxes.TERMS_NOT_TICKED and "leave_unticked" in first["error"], first
+    assert first["terms_not_ticked"] == [{"ref": refs[BOX], "text": CLUB}] and sup.pressed == []
+    out = surface.payment_click(sup, refs[BUY], leave=[first["terms_not_ticked"][0]["ref"]])
+    assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
+    assert sup.pressed == [("arr", BUY)] and _ticks(sup) == [False] and surface.presses_in_lock(sup) == 1
+
+
+def test_a_ticked_club_terms_box_does_not_hide_the_unticked_long_terms_box():
+    rows = _review((LONG_AGB, False, False)) + [_box(CLUB, 4, checked=True)]
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED, out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": LONG_AGB}] and sup.pressed == []
+
+
+def test_the_owner_says_tick_the_long_terms_box_and_leave_the_club_box_then_buy_presses():
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((LONG_AGB, False, False)) + [_box(CLUB, 4)])
+    first = surface.payment_click(sup, refs[BUY])
+    assert first["error_type"] == boxes.TERMS_NOT_TICKED, first
+    assert first["terms_not_ticked"] == [{"ref": refs[BOX], "text": LONG_AGB}, {"ref": refs[4], "text": CLUB}]
+    assert surface.payment_click(sup, refs[BOX])["success"] is True  # Sera, on the owner's word: the AGB only
+    out = surface.payment_click(sup, refs[BUY], leave=[refs[4]])
+    assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)] and _ticks(sup) == [True, False]
+
+
+def test_of_two_plain_terms_boxes_the_one_the_owner_leaves_is_never_ticked():
+    other = "I agree to the Terms and Conditions"
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, False, False)) + [_box(other, 4)])
+    out = surface.payment_click(sup, refs[BUY], leave=[refs[4]])
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [AGB], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)] and _ticks(sup) == [True, False]
+
+
+@pytest.mark.parametrize("caption", [AGB, LONG_AGB], ids=["a plain terms box", "the long terms box"])
+def test_a_required_box_left_unticked_still_refuses_buy(caption):
+    sup, refs, _controls = _on_review((caption, False, True), sup=TickSup())
+    out = surface.payment_click(sup, refs[BUY], leave=[refs[BOX]])
+    assert out["error_type"] == boxes.REQUIRED_UNCHECKED, out
+    assert out["required_unchecked"] == [{"ref": refs[BOX], "text": caption}]
+    assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+@pytest.mark.parametrize(("leave", "change"), [
+    (None, {"text": "I agree to the Terms and Conditions Please accept"}),
+    (None, {"i": 5}),
+    ("c4-0123456789", {}),
+    ({"ref": "c4-0123456789"}, {}),
+], ids=["its caption changed", "it moved", "an unknown ref", "not a ref"])
+def test_a_box_to_leave_that_is_not_listed_now_stops_buy_and_nothing_is_ticked(leave, change):
+    """Two plain terms boxes, the owner leaves the second: a ref that no longer finds it must not let the tool tick it."""
+    other = _box("I agree to the Terms and Conditions", 4)
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, True, False)) + [other])
+    sup.rows = [{**r, **change} if r["i"] == 4 else r for r in sup.rows]
+    _refused_unlisted(sup, surface.payment_click(sup, refs[BUY], leave=[leave or refs[4]]))
+
+
+def test_a_ref_to_leave_from_the_listing_before_stops_buy_and_nothing_is_ticked():
+    other = _box("I agree to the Terms and Conditions", 4)
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, True, False)) + [other])
+    surface.payment_controls(sup)
+    with surface._LOCK:
+        buy = next(ref for ref, spec in surface._ISSUED[sup].items() if spec[:2] == ("TOP|L0", BUY))
+    _refused_unlisted(sup, surface.payment_click(sup, buy, leave=[refs[4]]))
+
+
+def _refused_unlisted(sup, out):
+    assert out["error_type"] == "payment_control_unknown" and "leave_unticked" in out["error"], out
+    assert sup.pressed == [] and _ticks(sup) == [True, False] and surface.presses_in_lock(sup) == 0
+
+
+def test_leaving_a_box_does_not_leave_another_whose_caption_starts_with_the_same_60_characters():
+    start = "Ich stimme den Allgemeinen Geschäftsbedingungen der Beispielhandel GmbH "
+    club, shop = start + "für den Vorteilsclub zu.", start + "für diese Bestellung zu."
+    assert club[:surface._MAX_TEXT] == shop[:surface._MAX_TEXT]
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((club, False, False)) + [_box(shop, 4)])
+    out = surface.payment_click(sup, refs[BUY], leave=[refs[BOX]])
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED, out
+    assert out["terms_not_ticked"] == [{"ref": refs[4], "text": shop}] and sup.pressed == []
+
+
+def test_a_description_past_60_characters_that_clears_on_the_tick_still_reads_back_as_ticked():
+    """An ``aria-describedby`` error message leaves the caption once the box is ticked: it is the same box."""
+    label = "Ich habe die Allgemeinen Geschäftsbedingungen und die Widerrufsbelehrung gelesen und akzeptiere sie."
+
+    class Clears(TickSup):
+        def answer(self, method, params, session_id=None):
+            out = super().answer(method, params, session_id)
+            if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
+                self.rows = [{**r, "text": r["label"]} for r in self.rows]
+            return out
+
+    shown = label + " Bitte akzeptieren."
+    rows = [{**r, "label": label} if r["i"] == BOX else r for r in _review((shown, False, False))]
+    sup, refs, _controls = _on_review(None, sup=Clears(), rows=rows)
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and out["ticked_terms"] == [shown], out
+    assert sup.pressed == [("arr", BOX), ("arr", BUY)]
+
+
+def test_the_browser_vault_tool_passes_leave_unticked_to_the_press(monkeypatch):
+    from tools import browser_vault_tool as vault
+
+    sup, refs, _controls = _on_review((CLUB, False, False), sup=TickSup())
+    monkeypatch.setattr(vault, "_is_managed", lambda: True)
+    monkeypatch.setattr(vault, "_managed_supervisor", lambda task, admit=False: sup)
+    buy = {"action": "payment_click", "ref": refs[BUY]}
+    first = json.loads(vault._handle_vault(buy, task_id="t"))
+    assert first["error_type"] == boxes.TERMS_NOT_TICKED and sup.pressed == [], first
+    out = json.loads(vault._handle_vault({**buy, "leave_unticked": [refs[BOX]]}, task_id="t"))
+    assert out["success"] is True and out["pay_pressed"] is True and sup.pressed == [("arr", BUY)], out
+    assert vault.BROWSER_VAULT_SCHEMA["parameters"]["properties"]["leave_unticked"]["type"] == "array"
+
+
+def test_an_unrequired_newsletter_box_does_not_stop_buy():
+    sup, refs, _controls = _on_review(None, sup=TickSup(), rows=_review((AGB, True, True)) + [
+        _box("Newsletter abonnieren und Angebote erhalten", 4)])
+    out = surface.payment_click(sup, refs[BUY])
+    assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
+    assert sup.pressed == [("arr", BUY)]
+
+
+def test_checkbox_captions_show_300_characters():
+    filler = "Hinweis zur Datenverarbeitung " * 14  # 420 characters before the terms, which the 300 bound cuts off
+    caption = filler + "und die AGB"
+    button = "Jetzt verbindlich bestellen " * 5  # a button keeps 60
+    rows = _review((caption, False, False)) + [_row(button, i=4)]
+    sup, refs, controls = _on_review(None, sup=TickSup(), rows=rows)
+    shown = {c["role"]: c["text"] for c in controls.values() if c["role"] in ("checkbox", "radio")}
+    assert shown["checkbox"] == caption[:300] and len(shown["checkbox"]) == 300
+    assert controls[refs[4]]["text"] == button[:60] and len(controls[refs[4]]["text"]) == 60
+    out = surface.payment_click(sup, refs[BUY])  # the terms are named past the bound: still a box Hermes does not tick
+    assert out["error_type"] == boxes.TERMS_NOT_TICKED, out
+    assert out["terms_not_ticked"] == [{"ref": refs[BOX], "text": caption[:300]}], out
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
@@ -865,3 +1101,13 @@ def test_a_box_the_handler_moves_into_another_form_is_not_read_as_ticked_for_buy
     out = surface.payment_click(sup, refs[BUY])
     assert out["error_type"] == boxes.TERMS_NOT_TICKED and "Pay was not pressed" in out["error"], out
     assert sup.pressed == [("arr", BOX)] and surface.presses_in_lock(sup) == 1  # the tick only: no Buy went out
+
+
+def test_a_box_that_takes_the_place_of_the_left_one_is_not_left_when_only_its_ending_differs():
+    """The page swaps the club box for the shop's in place after the listing: the owner was never asked about it."""
+    start = "Ich stimme den Allgemeinen Geschäftsbedingungen der Beispielhandel GmbH "
+    club, shop = start + "für den Vorteilsclub zu.", start + "für diese Bestellung zu."
+    sup, refs, _controls = _on_review((club, False, False), sup=TickSup())
+    sup.rows = _review((shop, False, False))
+    out = surface.payment_click(sup, refs[BUY], leave=[refs[BOX]])
+    assert out["error_type"] == "payment_control_unknown" and sup.pressed == [], out

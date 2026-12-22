@@ -72,7 +72,7 @@ _ACTION_TIMEOUT_S = 25.0
 _PRESS_MARGIN_S = 5.0
 _MAX_CONTROLS = 40
 _MAX_TOP_CONTROLS = 150  # a merchant page's header and footer links come before its Pay button
-_MAX_TEXT = 60
+_MAX_TEXT, _MAX_BOX_TEXT = 60, 300  # a checkbox or radio's caption keeps more: a terms line is long, the owner is told it
 _REF_RE = re.compile(r"c\d{1,3}-[0-9a-f]{10}")
 
 
@@ -1032,18 +1032,18 @@ def _mask(text: str) -> str:
     return re.sub(r"\d{4,}", lambda m: "•" * len(m.group(0)), text)[:_MAX_TEXT]
 
 
-def _caption(text: str, sup: Any) -> str:
+def _caption(text: str, sup: Any, role: str = "button") -> str:
     """A control caption (text/aria-label/title — anything ``_DESCRIBE`` reads) for the model: the
     supervisor-scoped dialog redactor first, so every 3+ digit run, date-like group and amount but an
     owner-approved total is masked and this slot's registered card values (holder included) are scrubbed —
     a page that echoes the card into a caption cannot pass it on. Applied BEFORE the ref is built, so refs
     bind the masked text. The redactor's own digit mask already covers what ``_mask`` would; re-masking
-    would only hide an approved total it deliberately kept, so just the ``_MAX_TEXT`` bound remains. When
+    would only hide an approved total it deliberately kept, so just the bound remains (``_MAX_TEXT``; a box: ``_MAX_BOX_TEXT``). When
     the redactor cannot run, the caption is withheld (a fixed text: no digit, letter or name passes)."""
     try:
         from tools.browser_payment_done import redact_dialog_text
 
-        return redact_dialog_text(text, sup)[:_MAX_TEXT]
+        return redact_dialog_text(text, sup)[:_MAX_BOX_TEXT if role in ("checkbox", "radio") else _MAX_TEXT]
     except Exception:  # health: allow BLE001 -- redactor unavailable: withhold, never a weaker mask
         return CAPTION_WITHHELD
 
@@ -1119,9 +1119,9 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
     """(array object id, [control dicts]) for one listed document. The isolated world is checked to belong
     to the document that was judged (its loader read again after the listing). A checkbox or radio carries its
     ``checked`` and ``required`` state only with ``state`` (``browser_payment_checkboxes``), else null for both, and
-    then whether its whole caption (before the bound) names the shop's terms (``_terms``). With ``state``, every control
-    carries the index of its form in the document (``_form``; None: none, or not read)."""
-    from tools.browser_payment_checkboxes import terms_row
+    then whether its caption (before the bound) is the shop's terms box (``_terms``) and whether it names them at all
+    (``_names_terms``). With ``state``, every control carries the index of its form in the document (``_form``; None: none, or not read)."""
+    from tools.browser_payment_checkboxes import names_terms, terms_row
     ctx = (await sup._cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hermes-payment-controls"},
                           session_id=sid))["result"]["executionContextId"]
     arr = (await sup._cdp("Runtime.evaluate", {"expression": _TOP_LISTER if top else _LISTER, "contextId": ctx,
@@ -1138,8 +1138,8 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         raise
     controls = []
     for row in rows.get("value") or []:
-        text = _caption(str(row.get("text") or ""), sup)
         role = row.get("role") if row.get("role") in {"button", "link", "checkbox", "radio"} else "button"
+        text = _caption(str(row.get("text") or ""), sup, role)
         index = int(row.get("i") or 0)
         control = {"ref": _ref(key, index, role, text, nonce), "role": role, "text": text,
                    "disabled": row.get("disabled") is True, "_i": index, "_spec": (key, index, role, text),
@@ -1147,7 +1147,7 @@ async def _listing(sup: Any, fid: str, sid: str, key: str, loader: str, top: boo
         if role in ("checkbox", "radio"):
             control.update(checked=row.get("checked") is True if state else None,
                            required=row.get("required") is True if state else None,
-                           _terms=state and role == "checkbox" and terms_row(row))
+                           _terms=state and role == "checkbox" and terms_row(row), _names_terms=state and role == "checkbox" and names_terms(row))
         controls.append(control)
     return arr, controls
 
@@ -1375,7 +1375,7 @@ async def _press_now(sup: Any, deadline: float, doc: tuple, point: tuple, top: O
 
 def _clicked_answer(sup: Any, control: dict, effect: Optional[dict], pay_like: bool, detected: bool = False,
                     opened: Any = ()) -> dict:
-    out = {"success": True, "role": control["role"], "text": _caption(control["text"], sup), "effect": effect}
+    out = {"success": True, "role": control["role"], "text": _caption(control["text"], sup, control["role"]), "effect": effect}
     if pay_like:  # build C r2 (P3): what a Pay-like press's page did never reads as "Pay failed"
         if effect is not None:
             effect["unchanged"] = None
@@ -1946,10 +1946,10 @@ def closing() -> bool:
         return _CLOSING_N > 0
 
 
-def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
+def payment_click(supervisor: Any, ref: str, owner_go: bool = False, leave: Any = ()) -> dict:
     """``browser_vault action=payment_click ref=…``: one trusted click on a control of the latest listing.
     Refs are single-use: the ref is taken out of the listing for the click and stays dead once a press
-    started (successful or uncertain); a second press needs a fresh payment_controls.
+    started (successful or uncertain); a second press needs a fresh listing. ``leave``: its refs for ``press``'s ``left``.
 
     B1: a lock with an approved total (``record_approved_total``) admits a press only through ``_pay_gate``; a lock
     without one refuses ``payment_go_required`` unless ``owner_go`` (Sera's word that the owner gave his go in chat)."""
@@ -1962,6 +1962,7 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
         if _PRESSING.get(supervisor, 0) > 0:  # build C r2 (P2, r3 Q3): one click at a time per browser, its settle
             return _refusal(CLICK_BUSY, _CLICK_BUSY_TEXT)  # included; the ref stays
         issued = _ISSUED.get(supervisor)
+        left = [(issued or {}).get(str(r)) for r in leave]  # None: not in it, ``press`` refuses
         spec = issued.pop(ref, None) if isinstance(ref, str) and _REF_RE.fullmatch(ref) and issued else None
         if spec is not None:  # dlz (Opus r2): payment_close does not close the tab under a press still running
             # the lock this press belongs to; build G1: an owner_go press meets the same payment detection
@@ -1979,8 +1980,8 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False) -> dict:
     ticking: list = []
     try:
         out = _with_dialog(supervisor, _run(
-            supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate, ticking), progress,
-            ticking))
+            supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate, ticking, left),
+            progress, ticking))
         if out.get("error_type") == TOTAL_CHANGED:  # D-0961: after a return the way out is not the owner
             from tools.browser_payment_return import way_out
 

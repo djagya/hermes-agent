@@ -22,17 +22,23 @@ _REQUIRED_AFTER_TICK_TEXT = (
     "box blocks and what its caption says; tick it with payment_click only if he asks you to in chat.")
 _PAY_NOT_PRESSED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms) and then could not press Pay{why}; Pay was not pressed. "
-    "Call payment_controls again.")
+    "Call payment_controls again; leave_unticked needs the new refs too.")
+_LEFT_NOT_LISTED_TEXT = (
+    "A ref in leave_unticked is not a control the page shows now (an older listing, or the page changed), so nothing "
+    "was ticked or pressed. Call payment_controls again and press Pay with its new refs, leave_unticked included.")
 _PAY_MOVED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms); the page then changed and Pay is no longer at its place, "
-    "so Pay was not pressed. Call payment_controls again and press Pay with its new ref once: the box stays ticked "
-    "and the owner's approval still covers that one press.")
+    "so Pay was not pressed. Call payment_controls again and press Pay with its new ref once (leave_unticked needs "
+    "the new refs too): the box stays ticked and the owner's approval still covers that one press.")
 TERMS_NOT_TICKED = "payment_terms_not_ticked"
 _TERMS_NOT_TICKED_TEXT = (
-    "Hermes did not tick the shop's terms checkbox (terms_not_ticked: its ref and caption): more than one box reads as "
-    "the shop's terms, the box could not be clicked, its click failed after it was sent (it may be ticked or not), or "
-    "it does not read as ticked after the click. Pay was not pressed. Tell the owner (Danil) which box it "
-    "is; tick it with payment_click only if he asks you to in chat.")
+    "Hermes did not tick a checkbox that names the shop's terms (terms_not_ticked: its ref and caption), so Pay was not "
+    "pressed. Hermes ticks only a box that is nothing but the shop's terms, on a press the owner's card covered: this "
+    "box holds other words, more than one box reads as the shop's terms, the card does not cover this press, the box "
+    "could not be clicked, its click failed after it was sent (it may be ticked or not), or it does not read as ticked "
+    "after the click. Tell the owner (Danil) each box's caption and ask. Tick a box with payment_click only if he asks "
+    "you to in chat. Then press Pay again, with the refs of the boxes he said to leave unticked in leave_unticked (a "
+    "null ref: call payment_controls again first).")
 
 # D-2371 a: the shop's terms box is a box whose whole caption is the shop's terms and nothing else. Every word of it
 # is one of these (the shop's legal documents, reading or accepting them, the words that join them; no number), and
@@ -82,6 +88,12 @@ def terms_row(row: dict) -> bool:
     return row.get("dropped") is not True and terms_box(str(row.get("label") or "")) and terms_box(str(row.get("text") or ""))
 
 
+def names_terms(row: dict) -> bool:
+    """Whether a described checkbox row names the shop's terms at all (``_TERMS`` in its ``label`` or its whole
+    ``text``), whatever else it says: a box Hermes may not tick still stops the press (``press``)."""
+    return any(_TERMS.search(str(row.get(k) or "").replace("\u00ad", "")) for k in ("label", "text"))
+
+
 def state_readable(sup: Any, tree: tuple, fid: str) -> bool:
     """Whether the checked / required state of document ``fid``'s boxes may leave the payment tab (``tree``: its
     ``(frame id, loader, url, origin, parent)`` rows, the top first): only on its top document and only when no
@@ -102,6 +114,17 @@ def unticked(controls: list) -> list:
     return [c for c in controls if c["role"] == "checkbox" and c.get("required") is True and c.get("checked") is False]
 
 
+def stray_terms(doc: list, terms: list) -> list:
+    """The unticked, enabled boxes of ``doc`` that name the shop's terms and Hermes may not tick (another word, a dropped
+    source, no card of the owner's), when no plain terms box (``_terms``) is ticked and none is about to be (``terms``:
+    the ones Hermes ticks). With one, an optional mixed box (newsletter, plan, club terms) is left alone; without, the
+    owner decides: Sera ticks it on his word (D-2381 a) or names it in ``leave_unticked`` (then it is not in ``doc``)."""
+    boxes = [c for c in doc if c["role"] == "checkbox"]
+    if terms or any(c["checked"] is True and c["_terms"] for c in boxes):
+        return []
+    return [c for c in boxes if c["checked"] is False and c["disabled"] is not True and c["_names_terms"]]
+
+
 def _named(sup: Any, boxes: list) -> list:
     """Each box's ref in the latest listing (None: not in it) and caption."""
     with surface._LOCK:
@@ -118,8 +141,11 @@ def unticked_refusal(sup: Any, boxes: list, ticked: Optional[list] = None) -> di
 
 
 def _again(listed: list, control: dict) -> Optional[dict]:
-    """``control`` again in ``listed``: the very one (its ``_spec``), else None."""
-    return next((c for c in listed if c["_spec"] == control["_spec"]), None)
+    """``control`` again in ``listed`` after the tick, else None: its ``_spec`` with the caption's first ``_MAX_TEXT``
+    characters, since an error message described after the label goes away once the box is ticked."""
+    def place(c: dict) -> tuple:
+        return (*c["_spec"][:3], c["_spec"][3][:surface._MAX_TEXT])
+    return next((c for c in listed if place(c) == place(control)), None)
 
 
 async def _listed(sup: Any) -> tuple:
@@ -140,7 +166,8 @@ def _pay_not_pressed(ticked: list, why: str) -> dict:
     return {**surface._refusal(surface.UNAVAILABLE, _PAY_NOT_PRESSED_TEXT.format(why=why)), "ticked_terms": ticked}
 
 
-async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: Any, ticking: list) -> dict:
+async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: Any, ticking: list,
+                left: Any = ()) -> dict:
     """payment_click's click of the listed control ``spec``. Before a Pay-like press ``surface._click`` would admit,
     Pay's own document is read: a box it marks required and that is not ticked refuses the press
     (``payment_required_unchecked``), except, on a press the owner's card covered (D-2371 a: an approved total, or a
@@ -148,7 +175,11 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     merchant's own site (never a bank's or provider's page), the one box whose caption names the shop's terms. That box,
     when not ticked, is ticked first by one trusted click through the same click path and must read back ticked; then
     Pay is pressed once and the answer names it (``ticked_terms``). ``payment_terms_not_ticked`` (Pay not pressed,
-    ``terms_not_ticked`` names the boxes): more than one such box, or the tick refused, failed or not read back.
+    ``terms_not_ticked`` names the boxes): when no plain terms box is ticked or about to be, a box that names the shop's
+    terms and Hermes may not tick (``stray_terms``); more than one plain terms box; or the tick refused, failed or not
+    read back (that read-back also catches a handler that un-ticks the box). ``left``: the listed boxes (``_spec``) the
+    owner said in chat to leave unticked: never ticked here and no stop, unless the page marks one required; one the page
+    does not list now refuses the press.
     ``ticking`` gets an item once a tick may be on the wire: the caller's own timeout then says so (not "nothing was
     clicked"). After the tick, the box and Buy are found again only by their own listing (``_spec``): Buy not found
     there (a handler moved it): Pay is not pressed and the answer says the box is ticked."""
@@ -161,14 +192,19 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     buy = next((c for c in doc if c["_spec"] == spec), None)
     if buy is None:  # not listed in its document: its own click refuses it, nothing is ticked for it
         return await surface._click(sup, spec, progress, deadline, gate)
+    if any(all(c["_spec"] != box for c in listed) for box in left):  # else the tool could tick the very box he left
+        return surface._refusal("payment_control_unknown", _LEFT_NOT_LISTED_TEXT)
     doc = scoped(doc, buy)
     # an approved total, or (the owner's go in chat) a fill-only card's approval (every card names the tick), on the
     # merchant's own page
     approved = isinstance(gate.approved, tuple) or gate.approved is surface.FILL_ONLY
     approved = approved and _shop_page(sup, gate, top_url)
-    terms = [c for c in doc if approved and c["role"] == "checkbox" and c["checked"] is False and c["_terms"]]
+    asked = [c for c in doc if c["_spec"] not in left]
+    terms = [c for c in asked if approved and c["role"] == "checkbox" and c["checked"] is False and c["_terms"]]
     if blocking := [c for c in unticked(doc) if c not in terms]:
         return unticked_refusal(sup, blocking)
+    if stray := stray_terms(asked, terms):
+        return _not_ticked(sup, stray)
     if len(terms) > 1:  # the card names one box: which one is the owner's call
         return _not_ticked(sup, terms)
     ticked = [c["text"] for c in terms]
