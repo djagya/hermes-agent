@@ -317,8 +317,8 @@ async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> di
         # SDK may return a typed object for metadata (raw __dict__ here, unlike _to_plain_object).
         if not isinstance(metadata, dict):
             metadata = metadata.model_dump() if hasattr(metadata, "model_dump") else getattr(metadata, "__dict__", {})
-        # The v4 SDK names it ``source_url``; the extract cache keys a redirected page by ``sourceURL``.
-        metadata.setdefault("sourceURL", metadata.get("source_url") or url)
+        # The redirect gate and the extract cache compare ``sourceURL`` with the URL we asked for.
+        metadata["sourceURL"] = url
         title, final_url = metadata.get("title", ""), _final_url(metadata, url)
         markdown, html = payload.get("markdown"), payload.get("html")
         content = markdown if format == "markdown" or (format is None and markdown) else html or markdown or ""

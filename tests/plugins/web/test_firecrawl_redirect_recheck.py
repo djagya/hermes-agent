@@ -100,7 +100,12 @@ def test_a_redirect_answering_an_error_status_is_still_gated(scrape, public_dns,
     assert entry["blocked_by_policy"]["host"] == "blocked.example"
 
 
-def test_redirect_onto_a_blocked_url_that_was_also_requested_is_refused(scrape, public_dns):
+@pytest.mark.parametrize("reported", [REQUESTED, None, "https://blocked.example/page"])
+def test_redirect_onto_a_blocked_url_that_was_also_requested_is_refused(scrape, public_dns, monkeypatch, reported):
+    """Whatever the vendor reports as ``sourceURL``, the gate compares with the URL we asked for."""
+    payload = _rest_payload("https://blocked.example/page")
+    payload["data"]["metadata"]["sourceURL"] = reported
+    monkeypatch.setitem(SHAPES, "rest", lambda _final_url: payload)
     entry = scrape("rest", "https://blocked.example/page", also=("https://blocked.example/page",))
 
     assert entry["content"] == ""
