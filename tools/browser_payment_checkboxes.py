@@ -22,14 +22,14 @@ _REQUIRED_AFTER_TICK_TEXT = (
     "box blocks and what its caption says; tick it with payment_click only if he asks you to in chat.")
 _PAY_NOT_PRESSED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms) and then could not press Pay{why}; Pay was not pressed. "
-    "Call payment_controls again.")
+    "Call payment_controls again; leave_unticked needs the new refs too.")
 _LEFT_NOT_LISTED_TEXT = (
     "A ref in leave_unticked is not a control the page shows now (an older listing, or the page changed), so nothing "
     "was ticked or pressed. Call payment_controls again and press Pay with its new refs, leave_unticked included.")
 _PAY_MOVED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms); the page then changed and Pay is no longer at its place, "
-    "so Pay was not pressed. Call payment_controls again and press Pay with its new ref once: the box stays ticked "
-    "and the owner's approval still covers that one press.")
+    "so Pay was not pressed. Call payment_controls again and press Pay with its new ref once (leave_unticked needs "
+    "the new refs too): the box stays ticked and the owner's approval still covers that one press.")
 TERMS_NOT_TICKED = "payment_terms_not_ticked"
 _TERMS_NOT_TICKED_TEXT = (
     "Hermes did not tick a checkbox that names the shop's terms (terms_not_ticked: its ref and caption), so Pay was not "
