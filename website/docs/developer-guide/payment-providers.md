@@ -6,7 +6,8 @@ description: Which payment providers' hosted card fields the native card fill ad
 # Hosted card-field providers
 
 The native card fill (`browser_vault action=fill` on a payment item) writes card values into the
-merchant page and into iframes on **reviewed provider origins** only. Each reviewed product is a
+merchant page and into iframes on **reviewed provider origins**. Any other hosted card form is filled only with
+the owner's approval of that one fill ([below](#forms-that-are-not-reviewed)). Each reviewed product is a
 `PaymentProvider` row in `agent/vault_payment_policy.py`: its exact production card-field origins,
 the path prefix of its card-field documents when the origin also serves other pages, and the most
 card documents one checkout may hold. Script, API, wallet, 3DS, fraud and analytics origins are never
@@ -22,6 +23,23 @@ vault:
 
 Unknown names are ignored. Card metadata (a vault item's `payment_frame_origins`) may only narrow the
 reviewed set; an item naming an unreviewed origin is refused.
+
+## Forms that are not reviewed
+
+With `vault.payment_destination_consent` on (managed browser only), a checkout the reviewed pass cannot fill is
+inspected again, and every shown document gets one judgement, `frame_review`:
+
+- **reviewed**: the merchant's own page, or a card-field page of an enabled row in a reviewed place;
+- **not reviewed**: any other HTTPS page, at most three levels below the top. That is an unknown origin, a known
+  provider that is off or not supported below, another path of an enabled provider's origin (two frames of one origin
+  can differ), a reviewed card page inside a frame that is not its reviewed wrapper, and a provider's own page as the
+  checkout tab.
+
+One complete card form is then offered: the approval names each origin that receives a field, and each unknown
+checkout page whose frame holds the form (it gets no field), and `approve_origins` must name exactly those. Such a
+wrapper cannot read the form's frame. Covering, moving or replacing it is something the merchant page around it can do
+as well, and another document in the wrapper or in the form's frame stops the fill before a value is written. A refusal
+never asks the owner to type the card: it names the agent's next step.
 
 ## Status vocabulary
 
@@ -56,8 +74,8 @@ pages, official example repositories) and the provider's published test cards.
 | — | Mollie hosted checkout, Adyen HPP/pay-by-link, Worldline Direct Hosted Checkout | full-page redirect | — | out of scope | Not an embedded target. |
 | — | Nexi XPay Global / NPG Build v3 | `xpay.nexigroup.com` (SDK) / `xpaysandbox.nexigroup.com` | 5 frames incl. holder email | sandbox-native-tested: refused | Over the document bound and a write race; email no longer reads as holder. Needs its own scoped change. |
 | `payone-hosted-iframes` | PAYONE Client API hosted iFrames | `secure.pay1.de`; path `/client-api/js/v1/payone_iframe.html` | 5 documents: number, CVC, expiry month and year (`<select>`, `0` placeholder, unpadded months, 4-digit years) each in its own frame, holder input on the merchant page | production topology observed 2026-11-03 on a live merchant checkout; fixture-tested (live Chromium, real option shape) | The merchant page's card-type select (`V`/`M`) is never filled: the agent selects the brand before the fill. |
-| — | Worldline Direct Hosted Tokenization Page | `payment.direct.worldline-solutions.com` (docs) / `payment.preprod…` | 1 document, expiry `<select>` | fixture-tested: refused (before select support) | Engine supports `<select>` expiry. Still blocked: no reviewed provider row from a real topology; a live session needs a merchant API key. |
-| — | Computop Paygate PaySSL | `www.computop-paygate.com` | 1 document, expiry `<select>` | fixture-tested: refused (before select support) | Engine supports `<select>` expiry. Still blocked: unlabelled CVC/holder, no reviewed provider row from a real topology; merchant keys needed. |
+| — | Worldline Direct Hosted Tokenization Page | `payment.direct.worldline-solutions.com` (docs) / `payment.preprod…` | 1 document, expiry `<select>` | fixture-tested | Not reviewed: filled with the owner's approval. Missing for a row: no reviewed provider row from a real topology; a live session needs a merchant API key. |
+| — | Computop Paygate PaySSL | `www.computop-paygate.com` | 1 document, expiry `<select>` | fixture-tested | Not reviewed: filled with the owner's approval once its fields are recognised. Missing for a row: unlabelled CVC/holder, no reviewed provider row from a real topology; merchant keys needed. |
 | — | Nexi Checkout (Nets Easy) embedded, Nexi XPay Italy legacy Build, PAYONE Commerce Platform HTP, Worldline Direct Hosted Fields, Ingenico Connect, Worldline Sips | see docs | — | discovered | Blocked: merchant credentials; no public render. |
 
 Wallets (Apple Pay, Google Pay, PayPal buttons), BNPL, bank transfers, Click to Pay, stored-card
@@ -70,10 +88,9 @@ Some hosted checkouts render a reviewed provider's card frames inside their own 
 otherwise admitted only under the merchant page or its own provider's origin ("Unapproved payment frame
 ancestry"), so a provider row may name **wrapper origins** (`PaymentProvider.wrappers`): exact production
 origins whose frames may contain that provider's card documents. A wrapper frame is never a fill target, never
-inspected for card fields (also not by the owner-approved destination discovery), and is on exactly when its
-provider is. The card values still go only into the provider's own frames, with every check of the direct case
-(owner chain, visibility, freshness, document bound); a wrapper under an unreviewed origin, an unreviewed wrapper,
-and another provider's frames under a reviewed wrapper all refuse.
+inspected for card fields on the reviewed pass, and is on exactly when its provider is. The card values still go only into the provider's own frames, with every check of the direct case
+(owner chain, visibility, freshness, document bound). A wrapper under an unreviewed origin, an unreviewed wrapper,
+and another provider's frames under a reviewed wrapper all need the owner's approval, which names the wrapper.
 
 The wrapper frame that holds the card frames is the checkout's own page part: the fill's page check reads the
 total there beside the merchant page (`the merchant page and the checkout frame`), and under the payment lock
@@ -84,7 +101,7 @@ recorded with the claim (its id), so it is still found, and still read, after th
 frames; a reload of it is read again (the total is checked in its current document, and the press pins that
 document). A frame on a wrapper origin that was not on the page at the claim (the script recreated the iframe) makes
 every checked press refuse until the next fill records it.
-After a return to Sera the press-only card works the same way: a Pay control in that frame counts, and
+An unknown wrapper the owner approved is read, recorded and pressed the same way. After a return to Sera the press-only card works the same way: a Pay control in that frame counts, and
 the total is read in the merchant page and the frame together. A fill that finds no complete card form while a
 wrapper frame of an enabled provider is on the page says so in its coverage hint (fixed text, the registry origin
 only): the card form inside the checkout frame is not open yet, press its add-card button first.

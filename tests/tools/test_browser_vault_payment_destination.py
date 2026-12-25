@@ -31,7 +31,9 @@ from tools.browser_supervisor_payment_stop import strict_then_shown
 MERCHANT = "https://shop.example"
 KPS = "https://kps.example"  # synthetic unreviewed hosted form (secure.kps-payment.de shape)
 AD = "https://ads.example"
+WRAPPER = "https://wrapper.example"  # an unknown checkout page around the form
 STRIPE = "https://js.stripe.com"
+WORLDPAY = "https://payments.worldpay.com"  # reviewed on /app/hpp/ only
 CARD = {"card_number": "4242424242424242", "exp_month": "07", "exp_year": "2035", "cvc": "837",
         "cardholder_name": "Ada Lovelace"}
 MARKERS = ("4242424242424242", "4242 4242 4242 4242", "837")
@@ -66,29 +68,42 @@ def _rows(*frames):
 _KPS_URL = KPS + "/customer/wallet/pc/WalletInput.jsp?t=x"
 
 
-@pytest.mark.parametrize("frames, target, admitted", [
-    ((("k", "", _KPS_URL, KPS, "m"),), "k", True),
-    ((("k", "", KPS + "/outer", KPS, "m"), ("i", "", _KPS_URL, KPS, "k")), "i", True),  # same origin nested once
-    ((("k", "", "http://kps.example/x", "http://kps.example", "m"),), "k", False),
-    ((("k", "", "https://kps.example/x", "null", "m"),), "k", False),
-    ((("k", "", "about:blank", KPS, "m"),), "k", False),
-    ((("k", "", "about:srcdoc", KPS, "m"),), "k", False),
-    ((("a", "", AD + "/slot", AD, "m"), ("k", "", _KPS_URL, KPS, "a")), "k", False),  # under an ad wrapper
-    ((("p", "", "https://www.paypal.com/smart/buttons", "https://www.paypal.com", "m"),), "p", False),  # registry
-    ((("p", "", "https://secure.pay1.de/x", "https://secure.pay1.de", "m"),), "p", False),  # registry, off (D5)
-    ((("c", "", "https://www.computop-paygate.com/x", "https://www.computop-paygate.com", "m"),), "c", False),
-    ((("k", "", "https://kps.example:443/x", "https://kps.example:443", "m"),), "k", False),
-    ((("k", "", "https://KPS.example/x", "https://KPS.example", "m"),), "k", False),
+@pytest.mark.parametrize("frames, target, review", [
+    ((("k", "", _KPS_URL, KPS, "m"),), "k", "unreviewed"),
+    ((("k", "", KPS + "/outer", KPS, "m"), ("i", "", _KPS_URL, KPS, "k")), "i", "unreviewed"),  # nested once
+    ((("k", "", "http://kps.example/x", "http://kps.example", "m"),), "k", ""),
+    ((("k", "", "https://kps.example/x", "null", "m"),), "k", ""),
+    ((("k", "", "about:blank", KPS, "m"),), "k", ""),
+    ((("k", "", "about:srcdoc", KPS, "m"),), "k", ""),
+    ((("a", "", AD + "/slot", AD, "m"), ("k", "", _KPS_URL, KPS, "a")), "k", "unreviewed"),  # inside an unknown page
+    ((("a", "", "http://ads.example/slot", "http://ads.example", "m"), ("k", "", _KPS_URL, KPS, "a")), "k", ""),
+    ((("a", "", "about:blank", AD, "m"), ("k", "", _KPS_URL, KPS, "a")), "k", ""),  # above it: no HTTPS page
+    ((("b", "", "about:blank", MERCHANT, "m"), ("k", "", _KPS_URL, KPS, "b")), "k", "unreviewed"),  # the shop's own
+    ((("p", "", "https://www.paypal.com/smart/buttons", "https://www.paypal.com", "m"),), "p", "unreviewed"),  # off
+    ((("p", "", "https://secure.pay1.de/x", "https://secure.pay1.de", "m"),), "p", "unreviewed"),
+    ((("c", "", "https://www.computop-paygate.com/x", "https://www.computop-paygate.com", "m"),), "c",
+     "unreviewed"),
+    ((("k", "", "https://kps.example:443/x", "https://kps.example:443", "m"),), "k", ""),
+    ((("k", "", "https://KPS.example/x", "https://KPS.example", "m"),), "k", ""),
     ((("k1", "", KPS + "/1", KPS, "m"), ("k2", "", KPS + "/2", KPS, "k1"), ("k3", "", KPS + "/3", KPS, "k2"),
-      ("k4", "", KPS + "/4", KPS, "k3")), "k4", False),  # depth 4
+      ("k4", "", KPS + "/4", KPS, "k3")), "k4", ""),  # depth 4
     ((("k1", "", KPS + "/1", KPS, "m"), ("k2", "", KPS + "/2", KPS, "k1"), ("k3", "", KPS + "/3", KPS, "k2")),
-     "k3", True),  # depth 3
-    ((), "m", False),  # the top document
-    ((("s", "", STRIPE + "/x", STRIPE, "m"),), "s", False),  # an allowed (reviewed) origin keeps its own path
+     "k3", "unreviewed"),  # depth 3
+    ((), "m", "reviewed"),  # the shop's own page
+    ((("s", "", STRIPE + "/v3/x", STRIPE, "m"),), "s", "reviewed"),
+    ((("w", "", WORLDPAY + "/app/hpp/1", WORLDPAY, "m"),), "w", "reviewed"),
+    ((("w", "", WORLDPAY + "/other", WORLDPAY, "m"),), "w", "unreviewed"),  # the same origin, off its reviewed path
+    ((("a", "", AD + "/slot", AD, "m"), ("s", "", STRIPE + "/v3/x", STRIPE, "a")), "s", "unreviewed"),  # misplaced
 ])
-def test_unreviewed_admission_is_structural_and_never_raises(frames, target, admitted):
+def test_frame_review_judges_each_document_and_never_raises(frames, target, review):
     rows = _rows(*frames)
-    assert sp._unreviewed_admitted(rows[target], rows, MERCHANT, (STRIPE,)) is admitted
+    assert sp.frame_review(rows[target], rows, MERCHANT, (STRIPE, WORLDPAY)) == review
+
+
+def test_a_top_page_on_a_providers_origin_is_judged_by_its_path_like_a_frame():
+    for path, review in (("/app/hpp/1", "reviewed"), ("/pay/x", "unreviewed")):
+        top = ("m", "", WORLDPAY + path, WORLDPAY, "")
+        assert sp.frame_review(top, {"m": top}, WORLDPAY, (WORLDPAY,)) == review
 
 
 # ---------------------------------------------------------------------- one-origin rule and typed ambiguity
@@ -97,9 +112,9 @@ _KPS_SET = ("cc-name", "cc-number", "cc-csc", "cc-exp-month", "cc-exp-year")
 
 
 def test_one_unreviewed_document_or_five_split_documents_are_accepted():
-    assert len(sp._discovery_documents([_candidate(KPS, *_KPS_SET)], MERCHANT, (STRIPE,), 1)) == 1
+    assert len(sp._discovery_documents([_candidate(KPS, *_KPS_SET)], MERCHANT, frozenset({KPS}), 1)) == 1
     split = [_candidate(KPS, t, frame=t) for t in _KPS_SET]
-    assert len(sp._discovery_documents(split, MERCHANT, (STRIPE,), 5)) == 5
+    assert len(sp._discovery_documents(split, MERCHANT, frozenset({KPS}), 5)) == 5
 
 
 @pytest.mark.parametrize("candidates, error_type", [
@@ -117,7 +132,7 @@ def test_one_unreviewed_document_or_five_split_documents_are_accepted():
 ])
 def test_discovery_refusals_are_typed_and_carry_origins_and_tokens_only(candidates, error_type):
     with pytest.raises(PaymentDestinationError) as caught:
-        sp._discovery_documents(candidates, MERCHANT, (STRIPE,), 3)
+        sp._discovery_documents(candidates, MERCHANT, frozenset({KPS, "https://other.example"}), 3)
     exc = caught.value
     assert exc.error_type == error_type
     if error_type == "payment_fields_unsupported":
@@ -648,6 +663,16 @@ def _fresh(sup, **kwargs):
 ])
 def test_unreviewed_freshness_binds_the_relevant_topology_only(current, exposed, scan, fresh):
     assert _fresh(_Fresh(current, exposed, scan)) is fresh
+
+
+def test_a_new_shown_frame_of_the_approved_wrapper_withdraws_the_approval():
+    tree = (_TREE[0], ("wrap", "LW", WRAPPER + "/checkout", WRAPPER, "top"), ("kps", "L2", _KPS_URL, KPS, "wrap"))
+    more = (("modal", "L5", WRAPPER + "/modal", WRAPPER, "top"),)
+    for exposed, fresh in ((set(), True), ({"modal"}, False)):
+        i = _unreviewed_inspection(tree=tree)
+        i.owner, i.absence_frames = _Fresh(tree + more, exposed=exposed), ("wrap",)
+        i.frame_owners = {"top": ("page", [("wrap", "owner-wrap")]), "wrap": ("s-wrap", [("kps", "owner-kps")])}
+        assert asyncio.run(i.owner._payment_is_current(i)) is fresh
 
 
 def test_a_reviewed_inspection_keeps_exact_tree_equality_and_no_extra_calls():
@@ -1294,16 +1319,128 @@ def test_the_reviewed_pass_never_inspects_an_unreviewed_frame():
     assert [fid for _kind, fid, _ in page.evaluated] == ["top"]
 
 
-def test_two_exposed_copies_are_ambiguous_and_nine_unreviewed_frames_exceed_the_bound():
+def test_two_exposed_copies_are_ambiguous_and_seventeen_unreviewed_frames_exceed_the_bound():
     page = _DiscoveryPage(_PAGE, exposed={"kps", "copy"}, controls={"kps": _CARD_FORM, "copy": _CARD_FORM})
     with pytest.raises(PaymentDestinationError) as caught:
         asyncio.run(page._inspect_payment("", (), (STRIPE,), unreviewed=True))
     assert caught.value.error_type == "payment_fields_ambiguous"
-    many = _PAGE[:1] + tuple((f"k{n}", "", f"{KPS}/f{n}", KPS, "top") for n in range(9))
-    page = _DiscoveryPage(many, exposed={f"k{n}" for n in range(9)}, controls={})
+    many = _PAGE[:1] + tuple((f"k{n}", "", f"{KPS}/f{n}", KPS, "top") for n in range(17))
+    page = _DiscoveryPage(many, exposed={f"k{n}" for n in range(17)}, controls={})
     with pytest.raises(PaymentDestinationError) as caught:
         asyncio.run(page._inspect_payment("", (), (STRIPE,), unreviewed=True))
     assert caught.value.error_type == "payment_fields_ambiguous"
+
+
+# ------------------------------------------------- whatever the registry says of the origin, and an unknown wrapper
+
+PAY1, COMPUTOP = "https://secure.pay1.de", "https://www.computop-paygate.com"
+
+
+def _card_page(url, origin, wrapper=False):
+    parent = (("wrap", "LW", WRAPPER + "/checkout", WRAPPER, "top"),) if wrapper else ()
+    return (_PAGE[0], *parent, ("card", "L1", url, origin, "wrap" if wrapper else "top"))
+
+
+@pytest.mark.parametrize("url, origin, wrapper", [
+    (_KPS_URL, KPS, False),
+    (WORLDPAY + "/pay/card", WORLDPAY, False),
+    (PAY1 + "/hosted/card", PAY1, False),
+    (COMPUTOP + "/payssl.aspx", COMPUTOP, False),
+    (_KPS_URL, KPS, True),
+    (STRIPE + "/v3/elements-inner-card.html", STRIPE, True),
+], ids=["unknown", "off the reviewed path", "reviewed, not enabled", "listed as unsupported",
+        "unknown form in an unknown wrapper", "reviewed form in an unknown wrapper"])
+def test_a_complete_card_form_is_offered_whatever_the_registry_says(url, origin, wrapper):
+    """The reviewed pass leaves the form to the owner-approved discovery, which finds it and names every origin: the
+    form's, and the unknown wrapper's around it."""
+    page = _DiscoveryPage(_card_page(url, origin, wrapper), exposed={"card", "wrap"}, controls={"card": _CARD_FORM})
+    with pytest.raises(PaymentPolicyError) as refused:
+        asyncio.run(page._inspect_payment("", (), (STRIPE, WORLDPAY)))
+    assert bvp._is_coverage_refusal(refused.value) and not [f for _k, f, _d in page.evaluated if f == "card"]
+    i = asyncio.run(page._inspect_payment("", (), (STRIPE, WORLDPAY), unreviewed=True,
+                                          cart=(2266, "EUR")))
+    assert [d.frame_id for d in i.documents] == ["card"] and i.unreviewed_origins == (origin,)
+    assert i.wrapper_origins == ((WRAPPER,) if wrapper else ())
+    assert i.approval_origins == ((origin, WRAPPER) if wrapper else (origin,))
+
+
+# A live checkout's shape (2026-12-25): the provider's own page shows the order and the total; two frames on another
+# origin of that provider, both off its reviewed path: an express-wallet frame, and the card form with network radios.
+HOSTED = "https://pay.provider.example"
+_LIVE = (("top", "L0", HOSTED + "/order/1", HOSTED, ""),
+         ("wallet", "L1", WORLDPAY + "/hosted/express", WORLDPAY, "top"),
+         ("card", "L2", WORLDPAY + "/hosted/card", WORLDPAY, "top"))
+_LIVE_CARD = [*(_desc(n, t) for n, t in enumerate(("cc-number", "cc-exp", "cc-csc", "cc-name"))),
+              *(_desc(n, "", type="radio", name="network ", label=f"{brand} ")
+                for n, brand in ((4, "Visa"), (5, "Mastercard")))]
+
+
+def test_the_card_form_beside_a_wallet_frame_of_the_same_origin_is_the_only_target():
+    page = _DiscoveryPage(_LIVE, exposed={"wallet", "card"}, controls={"card": _LIVE_CARD})
+    i = asyncio.run(page._inspect_payment("", (), (WORLDPAY,), unreviewed=True, cart=(2266, "EUR")))
+    assert [(d.frame_id, d.origin) for d in i.documents] == [("card", WORLDPAY)]
+    assert {c.token for c in i.documents[0].controls if c.token} == {"cc-number", "cc-exp", "cc-csc", "cc-name"}
+    assert i.unreviewed_origins == i.approval_origins == (WORLDPAY,) and i.merchant_origin == HOSTED
+    assert i.page_match == ("matched", "the merchant page and the payment form") and i.merchant_match == "matched"
+
+
+def test_a_reviewed_document_stays_reviewed_beside_an_unreviewed_one_of_its_origin():
+    """The reviewed card page fills on the reviewed pass, and the off-path page on the same origin is never read there;
+    when that one also holds a card form, discovery refuses to choose."""
+    frames = (*_LIVE[:2], ("card", "L2", WORLDPAY + "/app/hpp/card", WORLDPAY, "top"))
+    page = _DiscoveryPage(frames, exposed={"wallet", "card"}, controls={"card": _LIVE_CARD, "wallet": _LIVE_CARD})
+    i = asyncio.run(page._inspect_payment("", (), (WORLDPAY,)))
+    assert [d.frame_id for d in i.documents] == ["card"] and i.unreviewed_origins == () == i.wrapper_origins
+    assert "wallet" not in [fid for _kind, fid, _d in page.evaluated]
+    with pytest.raises(PaymentDestinationError) as caught:
+        asyncio.run(page._inspect_payment("", (), (WORLDPAY,), unreviewed=True))
+    assert caught.value.error_type == "payment_fields_ambiguous"
+
+
+def test_a_card_form_on_a_providers_own_top_page_off_its_path_needs_the_approval():
+    """The tab itself is a reviewed provider's page off its card-field path: never filled as "the merchant's own", but
+    offered with the origin named as not reviewed."""
+    page = _DiscoveryPage((("top", "L0", WORLDPAY + "/pay/1", WORLDPAY, ""),), exposed=(), controls={"top": _CARD_FORM})
+    with pytest.raises(PaymentPolicyError) as refused:
+        asyncio.run(page._inspect_payment("", (), (WORLDPAY,)))
+    assert bvp._is_coverage_refusal(refused.value) and page.evaluated == []
+    i = asyncio.run(page._inspect_payment("", (), (WORLDPAY,), unreviewed=True, cart=(2266, "EUR")))
+    assert i.merchant_origin == WORLDPAY and i.unreviewed_origins == i.approval_origins == (WORLDPAY,)
+
+
+def test_the_approval_names_the_unknown_wrapper_and_binds_it(flow):
+    """approve_origins needs the wrapper too; the owner's card says it holds the form and gets no field."""
+    from tools.payment_consent_prompt import PaymentPromptFacts, render_html
+
+    run, _events = flow
+    tree = (_TREE[0], ("wrap", "LW", WRAPPER + "/checkout", WRAPPER, "top"), ("kps", "L2", _KPS_URL, KPS, "wrap"))
+    inspected = run.state["inspection"] = _kps_inspection()
+    inspected.tree = tree
+    out = run(cart=CART, approve_origins=[KPS])
+    assert out["error_type"] == "payment_destination_changed" and out["approval_origins"] == [KPS, WRAPPER]
+    assert out["receiving"][1:] == [{"origin": WRAPPER, "reviewed": False, "fields": []}] and not run.consent_calls
+    assert run(cart=CART, approve_origins=[KPS, WRAPPER])["success"] is True
+    facts = PaymentPromptFacts.from_dict(run.consent_calls[0]["payment"])
+    assert facts.wrappers == (WRAPPER,) and [r.origin for r in facts.receiving] == [KPS]
+    line = next(x for x in render_html(facts, budget_utf16=4096).splitlines() if WRAPPER in x)
+    assert "UNREVIEWED" in line and "no card field" in line
+
+
+def test_the_owners_card_calls_a_known_provider_unreviewed_when_its_document_is():
+    from tools.payment_consent_prompt import CartItem, StatedCart, facts_for_inspection
+
+    inspected = _kps_inspection()
+    inspected.documents = (PaymentDocument("card", "s", "o", STRIPE, _controls(*_KPS_SET)),)
+    inspected.unreviewed_origins = (STRIPE,)
+    cart = StatedCart((CartItem("Adult ticket", 1),), "22.66", "EUR")
+    facts = facts_for_inspection(inspected, card_label="Synthetic Card", cart=cart)
+    assert [(r.origin, r.status) for r in facts.receiving] == [(STRIPE, "UNREVIEWED")] and facts.unreviewed
+
+
+@pytest.mark.parametrize("text", [sp.PAGE_TOO_LARGE, sp.FIELDS_UNSUPPORTED, sp.FIELDS_AMBIGUOUS, sp.PAGE_UNVERIFIABLE,
+                                  bvp._EXPIRY_UNMATCHED, bvp._EXPIRY_UNMATCHED_LOCKED, bvp._SUPERVISOR_REQUIRED])
+def test_a_refusal_never_sends_the_owner_to_type_the_card(text):
+    assert "by hand" not in text
 
 
 def test_a_hidden_frame_revealed_after_inspection_withdraws_the_approval():

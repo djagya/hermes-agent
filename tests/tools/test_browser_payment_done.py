@@ -707,6 +707,22 @@ def test_top_document_never_offered_when_it_is_a_card_frame(tree, merchant_field
     assert not sup.sent("Input.dispatchMouseEvent")
 
 
+def test_pay_on_the_approved_checkouts_own_provider_page_is_listed_and_pressed():
+    """The checkout itself runs on a payment provider's page and the owner approved a card form in a frame of it: its
+    Pay is pressed like a shop's. A provider page the tab reaches later is still never offered (the case above)."""
+    tree = (("TOP", "L0", HPP + "/order/1", HPP, ""), ("CARD", "LC", CARD_URL, STRIPE, "TOP"))
+    sup = FakeSup([tree])
+    done.record_payment(sup, SimpleNamespace(page_id="TAB", merchant_origin=HPP, tree=tree,
+                                             unreviewed_origins=(STRIPE,),
+                                             documents=(SimpleNamespace(frame_id="CARD", origin=STRIPE),)))
+    _top_controls(sup)
+    assert surface.payment_click(sup, _top_ref(sup, tree), owner_go=True)["success"] is True
+    assert len([c for c in sup.sent("Input.dispatchMouseEvent") if c[1]["type"] == "mousePressed"]) == 1
+    sup.trees = [PSP_TOP]
+    _top_controls(sup)
+    assert _top_ref(sup, PSP_TOP) is None
+
+
 @pytest.mark.parametrize("first", ["checkout", "bank"])
 def test_a_3ds_page_is_clicked_only_after_the_checkouts_pay_was_admitted(first):
     """B1: the fill bound EUR 22.66 to the checkout document (TOP, L0). Pay on it reads the total again; the bank's

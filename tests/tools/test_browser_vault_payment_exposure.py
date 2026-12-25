@@ -17,8 +17,9 @@ import json
 import pytest
 
 from agent.vault_payment_policy import PaymentDestinationError
-from tests.tools.test_browser_vault_payment_destination import (_CARD_FORM, _DOM, _KPS_SET, _KPS_URL, KPS, MERCHANT,
-                                                                STRIPE, _DiscoveryPage, _node)
+from tests.tools.test_browser_vault_payment_destination import (_CARD_FORM, _DOM, _KPS_SET, _KPS_URL, _LIVE,
+                                                                _LIVE_CARD, KPS, MERCHANT, STRIPE, WORLDPAY,
+                                                                _DiscoveryPage, _node)
 from tools import browser_supervisor_payment as sp
 from tools import browser_supervisor_payment_stop as stop
 
@@ -110,6 +111,39 @@ def test_a_covered_card_frame_fills_under_the_default_rule(on_focus):
     out = _fill(page, i)
     assert out == {"success": True, "filled_fields": len(_KPS_SET), "retention_verified": True}, out
     assert page.writes == list(_KPS_SET)
+
+
+def test_the_card_form_on_a_reviewed_origin_off_its_path_fills_and_keeps_its_values():
+    """The live shape of 2026-12-25: the provider's own top page, a wallet frame and the card form on one origin that is
+    reviewed on another path. After the approval the card frame alone is written, and every value is read back."""
+    page = _Checkout({}, frames=_LIVE, controls={"card": _LIVE_CARD})
+    i = asyncio.run(page._inspect_payment("", (), (STRIPE, WORLDPAY), unreviewed=True, cart=(2266, "EUR"),
+                                          strict_exposure=False))
+    tokens = [c.token for c in i.documents[0].controls if c.token]
+    fills = [{"index": n, "token": t, "value": "x"} for n, t in enumerate(tokens)]
+    out = asyncio.run(page._commit_payment(i, fills, None, strict=True))
+    assert out == {"success": True, "filled_fields": 4, "retention_verified": True}, out
+    assert page.writes == ["cc-number", "cc-exp", "cc-csc", "cc-name"]
+
+
+@pytest.mark.parametrize("change", ["wrapper replaced", "form replaced in the wrapper", "form moved out of the wrapper"])
+def test_a_form_in_an_unknown_wrapper_fills_only_where_it_was_approved(change):
+    """What an unknown wrapper could do after the approval: load itself again, or put another document in the form's
+    frame. Neither gets a value, and nothing is written."""
+    wrapper = "https://wrapper.example"
+    frames = (_FRAMES[0], ("wrap", "LW", wrapper + "/checkout", wrapper, "top"), ("card", "L2", _KPS_URL, KPS, "wrap"))
+    page = _Checkout({}, frames=frames)
+    i = _inspect(page, strict=False)
+    assert i.approval_origins == (KPS, wrapper) and _fill(page, i)["success"] is True
+    page = _Checkout({}, frames=frames)
+    i = _inspect(page, strict=False)
+    page.frames = {
+        "wrapper replaced": (frames[0], ("wrap", "LX", wrapper + "/other", wrapper, "top"), frames[2]),
+        "form replaced in the wrapper": (*frames[:2], ("card", "LX", _KPS_URL, KPS, "wrap")),
+        "form moved out of the wrapper": (*frames[:2], ("card", "L2", _KPS_URL, KPS, "top")),
+    }[change]
+    out = _fill(page, i)
+    assert out == {"success": False, "error_type": "payment_page_changed"} and page.writes == [], out
 
 
 def test_with_the_strict_switch_a_covered_card_frame_is_refused_as_before():

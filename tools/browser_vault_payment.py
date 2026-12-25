@@ -22,7 +22,7 @@ from agent.vault_payment_policy import (
     payment_repin_enabled,
 )
 from agent.vault_store import PAYMENT_FIELDS, revision_binding
-from tools.browser_supervisor_payment import _COVERAGE_REFUSALS, OPTIONAL_CARD_TOKENS
+from tools.browser_supervisor_payment import _COVERAGE_REFUSALS, _receiving, OPTIONAL_CARD_TOKENS
 from tools.browser_supervisor_payment_auto import clean_found
 from tools.browser_supervisor_payment_stop import admission_rule, clean_window, exposure_rule, stopped_record
 
@@ -201,8 +201,8 @@ def _set_control_capture_guard(route: dict, strict: bool = False) -> dict | None
 
 _EXPIRY_UNMATCHED = (
     "The expiry month or year list on this checkout has no single option matching the saved card, so no "
-    "card field was written and nothing was submitted. Do not retry; ask the user to fill the card by hand "
-    "or check the saved expiry."
+    "card field was written and nothing was submitted. Do not retry; ask the user to check the saved expiry, or "
+    "choose another payment method."
 )
 _CONSENT_OUTCOMES = frozenset({"refused", "timeout", "unavailable"})
 _CONSENT_MESSAGES = {
@@ -270,7 +270,7 @@ def _consent_not_given(verdict: str, reason: str | None) -> dict:
 _SUPERVISOR_REQUIRED = (
     "The card fill needs the supervised browser for this task, and it is not attached. Nothing was read or "
     "written. Open the checkout in the browser tools first, then call fill once more; if this repeats, report "
-    "it to the user instead of filling by hand."
+    "it to the user."
 )
 _NO_ORIGIN = (
     "This saved card is not bound to any merchant site, so it cannot be filled anywhere. Nothing was read or "
@@ -353,8 +353,8 @@ _LOCKED_STOP = (
 )
 _EXPIRY_UNMATCHED_LOCKED = (
     "The expiry month or year list on this checkout has no single option matching the saved card, so no card "
-    "field was written and nothing was submitted." + _LOCKED_STOP + " Ask the user to check the saved expiry or to "
-    "fill the card by hand."
+    "field was written and nothing was submitted." + _LOCKED_STOP + " Ask the user to check the saved "
+    "expiry, or choose another payment method."
 )
 _FIELDS_INCOMPLETE = (
     "The saved card has no value for a card field this checkout requires (only the holder name and the billing "
@@ -430,7 +430,7 @@ _READ_NOT_WRITTEN = " The card was read inside Hermes for this fill and dropped;
 # dlz (Track B): owner-approved fills on unreviewed hosted payment forms. Fixed texts, each naming the next step.
 _APPROVAL_REQUIRED = (
     "Card fields on this checkout go to a payment form Hermes has not reviewed (receiving lists each origin and the "
-    "fields it would get). Nothing was read or written. Tell the user which origins would receive the card. Then call "
+    "fields it would get; one with no fields is a checkout page whose frame holds the form). Nothing was read or written. Tell the user which origins would receive the card. Then call "
     "fill again with cart (the items, quantities, total and currency exactly as the checkout shows them; the user sees "
     "them marked as stated by you, next to Hermes' page check) and approve_origins set to exactly approval_origins. "
     "That shows the user one approval card naming these origins; only the user's own button approves it."
@@ -527,14 +527,12 @@ def _is_coverage_refusal(exc: PaymentPolicyError) -> bool:
 def _destination_gate(inspected, stated, approve_origins) -> dict | None:
     """dlz (B7, B8 steps 5-6): None when the stated cart is valid and ``approve_origins`` equals the one approval-origin
     set; else the typed result (no prompt, nothing read). ``approval_origins`` is EVERY origin that receives a card
-    field, the merchant included when its document holds fields, in document order."""
+    field, the merchant included when its document holds fields, in document order, then each wrapper around the form."""
     merchant = inspected.merchant_origin
-    approval_origins = list(inspected.target_origins)
-    receiving = []
-    for origin in approval_origins:
-        tokens = sorted({c.token for d in inspected.documents if d.origin == origin for c in d.controls})
-        receiving.append({"origin": origin, "reviewed": "merchant" if origin == merchant
-                          else origin not in inspected.unreviewed_origins, "fields": tokens})
+    approval_origins = list(inspected.approval_origins)
+    candidates = [(d.frame_id, d.frame_session, d.object_id, d.origin, d.controls) for d in inspected.documents]
+    receiving = _receiving(candidates, merchant, frozenset(inspected.unreviewed_origins)) + [
+        {"origin": origin, "reviewed": False, "fields": []} for origin in inspected.wrapper_origins]
     base = {"success": False, "merchant_origin": merchant, "approval_origins": approval_origins,
             "receiving": receiving, "documents": len(inspected.documents)}
     approve = _origin_set(approve_origins)
@@ -1066,7 +1064,7 @@ def _describe_result(result: dict, backend, inspected, fills: list, prompt: dict
         revision_binding=revision_binding(bound_revision),
     )
     if unreviewed:
-        result.update(destination_reviewed=False, approval_origins=list(inspected.target_origins))
+        result.update(destination_reviewed=False, approval_origins=list(inspected.approval_origins))
     if stated is not None:  # nothing after the commit may raise: the result must say what was written
         result.update(cart_stated_by="sera",
                       page_match=str((getattr(inspected, "page_match", None) or ("not_checked",))[0]))
@@ -1296,8 +1294,8 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
     before its setter. Reviewed fills keep ``strict=False``; an unreviewed destination always runs strict.
 
     dlz (Track B, design v2 B8): when the reviewed inspection refuses for coverage and
-    ``vault.payment_destination_consent`` is on, a discovery inspection also admits unreviewed hosted frames by
-    structure. Without a valid ``cart`` and ``approve_origins`` equal to its approval-origin set it returns
+    ``vault.payment_destination_consent`` is on, a discovery inspection also admits documents that are not reviewed by
+    structure (whatever the registry says of their origin: ``frame_review``). Without a valid ``cart`` and ``approve_origins`` equal to its approval-origin set it returns
     ``payment_destination_approval_required`` (nothing read, no prompt); with them, the owner's one approval card
     names every receiving origin (UNREVIEWED marked), the cart as stated by Sera and the page check, and the fill
     continues with the strict checks, the topology/cart/absence bindings and the switch re-read after the accept,
