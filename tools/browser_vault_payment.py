@@ -519,8 +519,8 @@ def _origin_set(value) -> list | None:
 
 
 def _is_coverage_refusal(exc: PaymentPolicyError) -> bool:
-    """The reviewed pass found no complete reviewed card document (coverage), as opposed to a merchant or ancestry
-    mismatch, a changed page or a typed refusal: only coverage may lead to the discovery pass."""
+    """The reviewed pass found no complete reviewed card document (coverage), as opposed to a merchant mismatch,
+    a changed page or a typed refusal: only coverage may lead to the discovery pass."""
     return type(exc) is PaymentPolicyError and str(exc).split(" (", 1)[0] in _COVERAGE_REFUSALS
 
 

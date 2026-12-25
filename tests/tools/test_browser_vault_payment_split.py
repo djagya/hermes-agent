@@ -1781,19 +1781,15 @@ def _rows(*frames):
     # The buttons page and PayPal's login/identity pages are never fill targets.
     ((("b", "", _PP + "/smart/buttons", _PP, "m"),), "b", False),
     ((("x", "", _PP + "/idapps/xauth/portal", _PP, "m"),), "x", False),
-    # A card form under a PayPal login or identity page is refused, not filled.
-    ((("x", "", _PP + "/idapps/xauth/portal", _PP, "m"), ("c", "", _PP + "/smart/card-fields", _PP, "x")), "c", "raise"),
+    # A card form under a PayPal login or identity page is never a reviewed target.
+    ((("x", "", _PP + "/idapps/xauth/portal", _PP, "m"), ("c", "", _PP + "/smart/card-fields", _PP, "x")), "c", False),
     # PAYONE: only its hosted field document, directly under the merchant page.
     ((("p", "", _PAYONE + "/client-api/js/v1/payone_iframe.html", _PAYONE, "m"),), "p", True),
     ((("p", "", _PAYONE + "/frontend/other.html", _PAYONE, "m"),), "p", False),
 ])
 def test_frame_admission_for_paypal_guest_form_and_payone(frames, target, expected):
     rows = _rows(*frames)
-    if expected == "raise":
-        with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
-            sp._frame_admitted(rows[target], rows, MERCHANT, (_PP, _PAYONE))
-    else:
-        assert sp._frame_admitted(rows[target], rows, MERCHANT, (_PP, _PAYONE)) is expected
+    assert sp._frame_admitted(rows[target], rows, MERCHANT, (_PP, _PAYONE)) is expected
 
 
 def test_payone_checkout_shape_is_five_documents_with_merchant_holder():

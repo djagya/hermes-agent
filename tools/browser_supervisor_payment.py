@@ -29,6 +29,7 @@ from tools.browser_supervisor_payment_admission import (  # re-exported: callers
     _MAX_FRAME_DEPTH,
     _frame_admitted,
     frame_review,
+    misplaced,
     wrapper_frames,
 )
 from tools.browser_supervisor_payment_amount import (  # re-exported: callers import these from this module
@@ -103,7 +104,6 @@ _COVERAGE_REFUSALS = frozenset({
     "Missing, ambiguous or split payment documents",
     "Incomplete or ambiguous card fields",
     "Missing card expiry fields",
-    "Unapproved payment frame ancestry",  # a reviewed card page inside a frame that is not (``_frame_admitted``)
 })
 # Bounded wait between the last document's write and the all-documents retention check: long enough
 # for a provider's deferred re-render, validation or brand detection to land, short enough to stay
@@ -165,8 +165,9 @@ class PaymentInspection:
     allowed_frames: tuple = ()
     # (session, object id) of each pinned card-free admissible document: it must stay card-free (B4).
     absence: tuple = field(default=(), repr=False)
-    # dlz (Codex B r1 #2): their frame ids. With the card chains these are the frames bound by pinned objects; any
-    # other admissible frame on an approved origin, new or present but hidden at inspection, must stay unexposed.
+    # dlz (Codex B r1 #2): their frame ids, and those of the frames the inspection could not read (skipped). With the
+    # card chains these are the frames the freshness check leaves alone while unchanged; any other admissible frame on
+    # an approved origin, new or present but hidden at inspection, must stay unexposed.
     absence_frames: tuple = ()
     # dlz (fill-auto): the frame ids of every admissible document this inspection looked into and found without a card
     # field (the reviewed pass releases them at once, discovery keeps them as absence witnesses): the armed fill's
@@ -237,8 +238,8 @@ class PaymentInspection:
     @property
     def frame_origin(self) -> str:
         """The hosted PSP origin when one receives fields, else the merchant."""
-        hosted = [o for o in self.target_origins if o != self.merchant_origin]
-        return hosted[0] if hosted else self.merchant_origin
+        by_name_last = sorted(self.documents, key=lambda d: all(c.token == "cc-name" for c in d.controls))
+        return next((d.origin for d in by_name_last if d.origin != self.merchant_origin), self.merchant_origin)
 
     @property
     def frame_session(self) -> str:
@@ -262,13 +263,16 @@ class PaymentInspection:
         }
 
 
-def _card_documents(candidates: list, merchant: str, unreviewed: frozenset = frozenset()) -> tuple:
+def _card_documents(candidates: list, merchant: str, unreviewed: frozenset = frozenset(), tree: tuple = ()) -> tuple:
     """The documents to fill: one, or a split checkout where every card field appears exactly once
     across documents and the fields reach at most the merchant plus ONE hosted PSP origin. Anything
     else is ambiguous and refused. ``candidates`` holds ``(frame_id, session, object_id, origin,
     controls)`` for each allowed document that has card controls. ``unreviewed``: hosted origins the
-    discovery admitted; one of them is bounded by ``_MAX_UNREVIEWED_DOCUMENTS``."""
-    hosted = {c[3] for c in candidates} - {merchant}
+    discovery admitted; one of them is bounded by ``_MAX_UNREVIEWED_DOCUMENTS``. A checkout frame around the form
+    (``wrapper_frames`` of ``tree``) may also hold the holder name, and only that: it is not a second PSP."""
+    holder_only = {c[0] for c in candidates if {control.token for control in c[4]} == {"cc-name"}}
+    around = {row[0] for row in wrapper_frames(tree, [c[0] for c in candidates if c[0] not in holder_only])}
+    hosted = {c[3] for c in candidates if c[0] not in holder_only & around} - {merchant}
     if len(hosted) > 1:
         raise PaymentPolicyError("Card fields split across payment providers")
     origin = next(iter(hosted)) if hosted else None
@@ -319,7 +323,7 @@ def _receiving(candidates: list, merchant: str, unreviewed: frozenset) -> list:
 
 
 def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset, inspected_frames: int,
-                         summary: dict | None = None) -> tuple:
+                         summary: dict | None = None, tree: tuple = ()) -> tuple:
     """``_card_documents`` for the discovery inspection, with its refusals typed: nothing complete is
     ``payment_fields_unsupported`` (a count only: ad origins are never implied as destinations; ``no_card_controls``
     when no document holds a card control at all); duplicates, two
@@ -327,7 +331,7 @@ def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset,
     The exact-once rules are ``_card_documents``' own, not weakened. ``unreviewed``: the candidates' origins with a
     document that is not reviewed."""
     try:
-        return _card_documents(candidates, merchant, unreviewed)
+        return _card_documents(candidates, merchant, unreviewed, tree)
     except PaymentPolicyError as exc:
         tokens = [control.token for c in candidates for control in c[4]]
         incomplete = str(exc) in ("Incomplete or ambiguous card fields", "Missing card expiry fields")
@@ -623,7 +627,8 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         world = operation if prior is None else prior.approval_id
         # dlz: what this inspection pins; released on any refusal below.
         # dlz (Codex B r3 #4): "pending" holds each closure from the moment it exists until it is classified.
-        found = {"candidates": [], "anchors": {}, "absence": [], "witnesses": [], "owners": {}, "pending": [], "free": []}
+        found = {"candidates": [], "anchors": {}, "absence": [], "witnesses": [], "owners": {}, "pending": [], "free": [],
+                 "skipped": [], "misplaced": []}
         try:
             tree = await self._payment_tree(sid, child_sessions)
             merchant = https_origin(tree[0][3])
@@ -638,8 +643,17 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 left[key[:2]] = ((*rows, key[2]), blank, where)
             summary = _results._summary(tree, candidates, found)
             not_reviewed = frozenset(c[3] for c in candidates if c[0] in unreviewed_frames)
+            skipped = found["skipped"]
             if unreviewed:
-                documents = _discovery_documents(candidates, merchant, not_reviewed, len(unreviewed_frames), summary)
+                try:
+                    documents = _discovery_documents(candidates, merchant, not_reviewed, len(unreviewed_frames),
+                                                     summary, tree)
+                except PaymentDestinationError as exc:
+                    # No complete form: say what could not be read. The strict pass keeps its own answer while the
+                    # shown-rule pass is still to come (``strict_then_shown`` starts on that one).
+                    if skipped and exc.error_type == "payment_fields_unsupported" and (strict or admission != "strict"):
+                        raise skipped[0][1] from None
+                    raise
                 # dlz (B4): card-free documents on the merchant, a receiving or a wrapper origin stay pinned as absence
                 # witnesses; those on other origins (ads, widgets) are released: they may churn freely.
                 receiving = {merchant, *(d.origin for d in documents),
@@ -650,6 +664,9 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 if len(absence) > _MAX_ABSENCE_WITNESSES:
                     raise _page_too_large()
             else:
+                if candidates and await self._second_card_form(tree, sid, child_sessions, world, found):
+                    # A second card form in a wrong place: the discovery pass judges every form and will not choose.
+                    raise PaymentPolicyError("Incomplete or ambiguous card fields")
                 documents = _explained_card_documents(candidates, merchant, tree, allowed_frames, summary)
             for d in documents:
                 d.clock_anchor = found["anchors"].get((d.frame_session, d.object_id))
@@ -686,6 +703,13 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             if prior is not None:
                 inspection.auto, inspection.approval, inspection.policy_check = \
                     prior.auto, prior.approval, prior.policy_check
+            if skipped:
+                # An unrelated frame is left out, now and by the freshness check; the form's and its wrappers' are not.
+                chain = _relevant_frames(inspection)
+                for fid, error in skipped:
+                    if fid in chain:
+                        raise error
+                inspection.absence_frames += tuple(fid for fid, _error in skipped)
             if inspection.unreviewed_origins and \
                     await self._shown_documents(inspection, admission=True) != {d.frame_id for d in documents}:
                 # v1 §3.2: a card form the user cannot see, over the whole owner chain, by the rule that chose it.
@@ -783,7 +807,8 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                                  unreviewed: bool, child_sessions: dict, sid: str, exposed: dict,
                                  strict: bool = False) -> str:
         """Whether a frame gets the inspect closure: "reviewed" (admitted by the reviewed rules), "unreviewed"
-        (discovery only: ``frame_review``) or "" (skipped). ``strict``: the strict exposure rule (the
+        (discovery only: ``frame_review``), "misplaced" (reviewed pass only: ``misplaced``, never filled there) or ""
+        (skipped). ``strict``: the strict exposure rule (the
         admission's: ``_inspect_payment``), else the reviewed providers' visibility rule (11-15, D-0094 "b")."""
         fid, parent = record[0], record[4]
         if unreviewed:
@@ -795,94 +820,138 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                                                              _EXPOSED if strict else _OWNER_VISIBLE) else ""
         # A PSP field frame the page keeps hidden (Shopify's Maestro-only issue date and
         # number) looks visible from inside its own document; judge its iframe element.
-        return "reviewed" if _frame_admitted(record, by_id, merchant, allowed_frames) and (
-            not parent or await self._frame_rendered(fid, parent, child_sessions.get(parent, sid))) else ""
+        if _frame_admitted(record, by_id, merchant, allowed_frames):
+            return "reviewed" if not parent or await self._frame_rendered(
+                fid, parent, child_sessions.get(parent, sid)) else ""
+        return "misplaced" if misplaced(record, by_id, merchant, allowed_frames) else ""
 
     async def _inspect_frames(self, tree: tuple, merchant: str, allowed_frames: tuple, unreviewed: bool, sid: str,
                               child_sessions: dict, operation: str, found: dict, strict: bool = False) -> set:
-        """Pin the inspect closure in every inspectable frame: ``found["candidates"]`` gets each document with card
-        controls, ``found["absence"]`` (discovery) each card-free one. Returns the ids of the unreviewed frames
-        inspected."""
+        """Pin the inspect closure in every inspectable frame (``_read_frame``). A discovery leaves a frame off the
+        merchant's origin that cannot be read or judged in ``found["skipped"]`` as ``(id, error)``; the reviewed pass
+        lists ``found["misplaced"]``. Returns the ids of the unreviewed frames inspected."""
         by_id = {f[0]: f for f in tree}
         exposed: dict = {}
         unreviewed_frames: set = set()
         script = _INSPECT_DISCOVERY if unreviewed else _INSPECT
         for record in tree:
-            fid, frame_origin = record[0], record[3]
-            kind = await self._frame_inspectable(record, by_id, merchant, allowed_frames, unreviewed,
-                                                 child_sessions, sid, exposed, strict)
-            if not kind:
+            fid = record[0]
+            try:
+                kind = await self._frame_inspectable(record, by_id, merchant, allowed_frames, unreviewed,
+                                                     child_sessions, sid, exposed, strict)
+                if kind == "unreviewed":
+                    unreviewed_frames.add(fid)
+                    if len(unreviewed_frames) > _MAX_UNREVIEWED_FRAMES:
+                        raise PaymentDestinationError("payment_fields_ambiguous", FIELDS_AMBIGUOUS,
+                                                      {"unreviewed_frames": f"more than {_MAX_UNREVIEWED_FRAMES}"})
+                if kind == "misplaced":
+                    found["misplaced"].append(record)
+                elif kind:
+                    await self._read_frame(record, record[3] == merchant, child_sessions.get(fid, sid), script,
+                                           unreviewed, operation, found)
+            except Exception as exc:  # health: allow BLE001 -- recorded or raised: ``_inspect_pass`` decides
+                if not unreviewed or record[3] == merchant or len(unreviewed_frames) > _MAX_UNREVIEWED_FRAMES:
+                    raise
+                await self._release_pending(found)
+                found["skipped"].append((fid, exc))
+        return unreviewed_frames
+
+    async def _second_card_form(self, tree: tuple, sid: str, child_sessions: dict, operation: str, found: dict) -> bool:
+        """Whether a shown frame of ``found["misplaced"]`` holds a card form too. One that cannot be read holds none:
+        the reviewed pass never fills there."""
+        by_id = {f[0]: f for f in tree}
+        exposed: dict = {}
+        for record in found["misplaced"]:
+            fid = record[0]
+            try:
+                if await self._chain_judged(fid, by_id, child_sessions, sid, exposed, _OWNER_VISIBLE):
+                    _obj, rows = await self._describe_frame(fid, child_sessions.get(fid, sid), _INSPECT, operation, found)
+                    controls = _results._card_of(_results._classified(rows), False)
+                    if {"cc-number", "cc-csc"} <= {c.token for c in controls}:
+                        return True
+            except Exception:  # health: allow BLE001 -- see the docstring
                 continue
-            if kind == "unreviewed":
-                unreviewed_frames.add(fid)
-                if len(unreviewed_frames) > _MAX_UNREVIEWED_FRAMES:
-                    raise PaymentDestinationError("payment_fields_ambiguous", FIELDS_AMBIGUOUS,
-                                                  {"unreviewed_frames": f"more than {_MAX_UNREVIEWED_FRAMES}"})
-            fsid = child_sessions.get(fid, sid)
-            context = (
-                await self._cdp(
-                    "Page.createIsolatedWorld",
-                    {"frameId": fid, "worldName": "hermes-payment-" + operation},
-                    session_id=fsid,
-                )
-            )["result"]["executionContextId"]
-            reply = await self._cdp(
-                "Runtime.evaluate",
+            finally:
+                await self._release_pending(found)
+        return False
+
+    async def _release_pending(self, found: dict) -> None:
+        for pinned in found["pending"]:
+            await self._release_payment_object(*pinned)
+        found["pending"].clear()
+
+    async def _describe_frame(self, fid: str, fsid: str, script: str, operation: str, found: dict) -> tuple:
+        """``(object id, description)`` of the inspect closure made in frame ``fid``; the object stays in
+        ``found["pending"]``."""
+        context = (
+            await self._cdp(
+                "Page.createIsolatedWorld",
+                {"frameId": fid, "worldName": "hermes-payment-" + operation},
+                session_id=fsid,
+            )
+        )["result"]["executionContextId"]
+        reply = await self._cdp(
+            "Runtime.evaluate",
+            {
+                "expression": script,
+                "contextId": context,
+                "returnByValue": False,
+            },
+            session_id=fsid,
+        )
+        anchor = time.monotonic()  # after the closure read its clock: see _renderer_deadline_ms
+        obj = reply.get("result", {}).get("result", {}).get("objectId")
+        if not obj:
+            raise PaymentPolicyError("Payment document unavailable")
+        # dlz (Codex B r2 #7): object ids are session-scoped; two frame sessions can hand out the same one.
+        found["anchors"][(fsid, obj)] = anchor
+        # dlz (Codex B r2 #6, r3 #4): the outer cleanup releases it from here on, on any exception or cancellation.
+        found["pending"].append((fsid, obj))
+        return obj, _value(
+            await self._cdp(
+                "Runtime.callFunctionOn",
                 {
-                    "expression": script,
-                    "contextId": context,
-                    "returnByValue": False,
+                    "objectId": obj,
+                    "functionDeclaration": "function(){return this.describe()}",
+                    "returnByValue": True,
                 },
                 session_id=fsid,
             )
-            anchor = time.monotonic()  # after the closure read its clock: see _renderer_deadline_ms
-            obj = reply.get("result", {}).get("result", {}).get("objectId")
-            if not obj:
-                raise PaymentPolicyError("Payment document unavailable")
-            # dlz (Codex B r2 #7): object ids are session-scoped; two frame sessions can hand out the same one.
-            found["anchors"][(fsid, obj)] = anchor
-            # dlz (Codex B r2 #6, r3 #4): the outer cleanup releases it from here on, on any exception or cancellation.
-            found["pending"].append((fsid, obj))
-            raw = _value(
-                await self._cdp(
-                    "Runtime.callFunctionOn",
-                    {
-                        "objectId": obj,
-                        "functionDeclaration": "function(){return this.describe()}",
-                        "returnByValue": True,
-                    },
-                    session_id=fsid,
-                )
-            )
-            rows = _bounded_description(raw) if unreviewed else raw
-            merchant_doc = frame_origin == merchant
-            classified = _results._classified(rows)  # a reading that is no list raises here, as it always did
-            controls = _results._card_of(classified, merchant_doc)
-            # dlz (D-0358 a, 11-18): what the fill will not write here, as counts (inspection summary, result).
-            stats = found.setdefault("stats", dict.fromkeys(_results._SUMMARY_COUNTS, 0))
-            stats["frames_inspected"] += 1
-            stats["inputs_unrecognised"] += sum(c is None for _r, c in classified)
-            # A hosted frame with fields and no card field is left for the user whole (Payrails' holder frame).
-            left = _results._left_for_user(classified, controls, merchant_doc) if controls or not merchant_doc else ()
-            # The blank state is also read for a holder or postcode field the fill may not write (one the card has no
-            # value for): a holder already typed is not one Hermes left empty.
-            if left or any(c.token in OPTIONAL_CARD_TOKENS for c in controls):
-                found.setdefault("left", {})[(fsid, obj)] = (left, await self._blanks(fsid, obj), frame_origin)
-            if classified and not controls and not merchant_doc:
-                stats["frames_cardless"] += 1
-            if controls or unreviewed:
-                found["pending"].remove((fsid, obj))  # no await between: it is always in exactly one list
-                if controls:
-                    found["candidates"].append((fid, fsid, obj, frame_origin, controls))
-                else:
-                    # dlz (B4): a card-free document; it may become an absence witness.
-                    found["absence"].append((fsid, obj, frame_origin, fid))
-                    found["free"].append(fid)
+        )
+
+    async def _read_frame(self, record: tuple, merchant_doc: bool, fsid: str, script: str, unreviewed: bool,
+                          operation: str, found: dict) -> None:
+        """Read one inspectable frame: ``found["candidates"]`` gets a document with card controls, ``found["absence"]``
+        (discovery) a card-free one."""
+        fid, frame_origin = record[0], record[3]
+        obj, raw = await self._describe_frame(fid, fsid, script, operation, found)
+        rows = _bounded_description(raw) if unreviewed else raw
+        classified = _results._classified(rows)  # a reading that is no list raises here, as it always did
+        controls = _results._card_of(classified, merchant_doc)
+        # dlz (D-0358 a, 11-18): what the fill will not write here, as counts (inspection summary, result).
+        stats = found.setdefault("stats", dict.fromkeys(_results._SUMMARY_COUNTS, 0))
+        stats["frames_inspected"] += 1
+        stats["inputs_unrecognised"] += sum(c is None for _r, c in classified)
+        # A hosted frame with fields and no card field is left for the user whole (Payrails' holder frame).
+        left = _results._left_for_user(classified, controls, merchant_doc) if controls or not merchant_doc else ()
+        # The blank state is also read for a holder or postcode field the fill may not write (one the card has no
+        # value for): a holder already typed is not one Hermes left empty.
+        if left or any(c.token in OPTIONAL_CARD_TOKENS for c in controls):
+            found.setdefault("left", {})[(fsid, obj)] = (left, await self._blanks(fsid, obj), frame_origin)
+        if classified and not controls and not merchant_doc:
+            stats["frames_cardless"] += 1
+        if controls or unreviewed:
+            found["pending"].remove((fsid, obj))  # no await between: it is always in exactly one list
+            if controls:
+                found["candidates"].append((fid, fsid, obj, frame_origin, controls))
             else:
-                await self._release_payment_object(fsid, obj)
-                found["pending"].remove((fsid, obj))
+                # dlz (B4): a card-free document; it may become an absence witness.
+                found["absence"].append((fsid, obj, frame_origin, fid))
                 found["free"].append(fid)
-        return unreviewed_frames
+        else:
+            await self._release_payment_object(fsid, obj)
+            found["pending"].remove((fsid, obj))
+            found["free"].append(fid)
 
     async def _refresh_blanks(self, i: PaymentInspection) -> None:
         """dlz (D-0358 a): after a fill that kept every value, read again which of each document's fields the fill

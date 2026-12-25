@@ -19,11 +19,8 @@ def frame_review(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> s
     ancestry), "unreviewed" (anything else the structure allows: an unknown origin, a known provider that is off,
     unsupported or on another path, a reviewed card page inside an unknown checkout's frame; filled only with the
     owner's approval naming it) or "" (no candidate). Never raises: an ad frame never breaks a checkout."""
-    try:
-        if _frame_admitted(record, by_id, merchant, allowed):
-            return "reviewed"
-    except PaymentPolicyError:
-        pass  # a reviewed card page, but not in a reviewed place
+    if _frame_admitted(record, by_id, merchant, allowed):
+        return "reviewed"
     return "unreviewed" if _unreviewed_admitted(record, by_id, merchant) else ""
 
 
@@ -31,8 +28,8 @@ def _frame_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -
     """Whether a frame ``(id, loader, url, origin, parent)`` may hold card fields: the merchant or a
     reviewed provider origin, on that provider's card-field path, under an ancestry of the same or of a
     reviewed wrapper of that provider (``PaymentProvider.wrappers``). False = not a candidate (ads, a
-    provider's wallet/login page, a wrapper frame); raises on a reviewed frame placed under an unapproved
-    ancestor. A merchant page that is itself on a provider's origin is held to that provider's paths too."""
+    provider's wallet/login page, a wrapper frame, a card page placed under any other ancestor, e.g. inside a
+    wallet page: ``misplaced``). A merchant page that is itself on a provider's origin is held to that provider's paths too."""
     def may_contain(r: tuple) -> bool:
         above = provider_for_origin(r[3])
         return above is None or above.admits_ancestor(r[2])
@@ -47,15 +44,23 @@ def _frame_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -
         above = by_id.get(ancestor)
         if above is None or not (above[3] in wrappers
                                  or (above[3] in (merchant, *allowed) and may_contain(above))):
-            raise PaymentPolicyError("Unapproved payment frame ancestry")  # e.g. inside a wallet page
+            return False
         ancestor = above[4]
     return True
 
 
+def misplaced(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool:
+    """A card page the reviewed rules would admit but for what is above it (``_frame_admitted``). The reviewed pass
+    never fills it; a complete card form in it still makes the page ambiguous."""
+    return not _frame_admitted(record, by_id, merchant, allowed) and \
+        _frame_admitted((*record[:4], ""), by_id, merchant, allowed)
+
+
 def wrapper_frames(tree: tuple, card_frames) -> list:
     """The rows of ``tree`` that hold one of the ``card_frames`` in a frame of a third origin (neither the top page's
-    nor the card document's own): the checkout frames that hold the order total and the Pay button. A reviewed fill
-    has only reviewed ones (``PaymentProvider.wrappers``: Kustom Checkout); any other is named in the approval."""
+    nor the card document's own): the checkout frames that hold the order total and the Pay button. For a reviewed
+    fill they are reviewed wrappers (``PaymentProvider.wrappers``: Kustom Checkout) or card-field pages of another
+    enabled provider; an unreviewed fill's approval names them (``PaymentInspection.wrapper_origins``)."""
     by_id = {f[0]: f for f in tree}
     out: dict = {}
     for fid in card_frames:

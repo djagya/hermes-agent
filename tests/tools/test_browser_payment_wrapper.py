@@ -58,21 +58,17 @@ KUSTOM_TREE = (("k", "", KUSTOM + "/kco/checkout?klarna-checkout-iframe", KUSTOM
     # The Kustom frames themselves are never fill targets.
     (KUSTOM_TREE, "k", False),
     (KUSTOM_TREE, "kf", False),
-    # The same Stripe frame under any other wrapper still refuses.
-    ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"), ("s", "", STRIPE + "/v3/x", STRIPE, "w")), "s", "raise"),
-    # A Kustom frame under a third unreviewed origin refuses its Stripe frame.
+    # The same Stripe frame under any other wrapper is not admitted.
+    ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"), ("s", "", STRIPE + "/v3/x", STRIPE, "w")), "s", False),
+    # Nor a Kustom frame's Stripe frame under a third unreviewed origin.
     ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"), ("k", "", KUSTOM + "/kco", KUSTOM, "w"),
-      ("s", "", STRIPE + "/v3/x", STRIPE, "k")), "s", "raise"),
+      ("s", "", STRIPE + "/v3/x", STRIPE, "k")), "s", False),
     # Kustom wraps Stripe only: another reviewed provider's frame under it refuses.
-    ((("k", "", KUSTOM + "/kco", KUSTOM, "m"), ("d", "", DATATRANS + "/upp/x", DATATRANS, "k")), "d", "raise"),
+    ((("k", "", KUSTOM + "/kco", KUSTOM, "m"), ("d", "", DATATRANS + "/upp/x", DATATRANS, "k")), "d", False),
 ])
 def test_frame_admission_through_a_reviewed_wrapper(frames, target, expected):
     rows = _rows(*frames)
-    if expected == "raise":
-        with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
-            sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS))
-    else:
-        assert sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS)) is expected
+    assert sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS)) is expected
 
 
 def test_a_reviewed_wrapper_frame_is_judged_like_any_other_page_in_discovery():
@@ -144,7 +140,7 @@ def test_stripe_under_an_unreviewed_wrapper_still_refuses_the_reviewed_inspectio
     tree = tuple((f, l, u.replace(KUSTOM, WRAPPER), o.replace(KUSTOM, WRAPPER), p)
                  for f, l, u, o, p in _KUSTOM_PAGE)
     page = _WrappedPage(tree, exposed={"k", "kf", "s"}, pins={}, controls={"s": _STRIPE_CARD})
-    with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
+    with pytest.raises(PaymentPolicyError, match="Missing, ambiguous or split payment documents"):
         asyncio.run(page._inspect_payment("", (), (STRIPE,), cart=(2266, "EUR")))
     assert not [fid for kind, fid, _ in page.evaluated if fid == "s"]
 
@@ -552,6 +548,42 @@ def test_a_wrapper_origin_frame_seen_at_the_claim_does_not_stop_the_press():
     sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN}, modal=True)
     assert surface.payment_click(sup, _top_pay(sup))["success"] is True and len(_presses(sup)) == 1
     assert ("MODAL", "S-page") not in {(c[1]["frameId"], c[2]) for c in _total_reads(sup)}
+
+
+def test_a_second_fill_in_another_checkout_frame_has_seen_the_first_ones_origin_too():
+    """A frame on the first fill's checkout origin that is on the page at the second claim was seen by that claim."""
+    sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN})
+    tree = (sup.tree[0], ("WRAP2", "LW2", WRAPPER + "/co", WRAPPER, "PAGE"),
+            ("CARD2", "L2", STRIPE + "/v3/elements-inner-card.html", STRIPE, "WRAP2"),
+            ("MODAL", "LM", KUSTOM + "/kco/fullscreen", KUSTOM, "PAGE"))
+    sup.tree = sup.listed = tree
+
+    async def payment_tree(sid, child_sessions):
+        child_sessions.update(WRAP2="S-wrap", CARD2="S-card")
+        return tree
+
+    sup._payment_tree = payment_tree
+    inspected = SimpleNamespace(documents=(SimpleNamespace(frame_id="CARD2", frame_session="S-card", origin=STRIPE),),
+                                page_session="S-page", page_id="PAGE", tree=tree, merchant_origin="https://shop.test",
+                                child_sessions={"WRAP2": "S-wrap", "CARD2": "S-card"})
+    assert surface.claim_payment_surface(sup, inspected) is None
+    surface.record_approved_total(sup, *APPROVED)
+    assert surface.payment_click(sup, _top_pay(sup))["success"] is True and len(_presses(sup)) == 1
+
+
+def test_a_shop_card_frame_inside_a_checkout_frame_does_not_make_the_shop_a_card_provider():
+    from tools.browser_payment_surface_after_pay import _provider_site
+
+    sup = FakeSup()
+    tree = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
+            ("WRAP", "LW", WRAPPER + "/kco", WRAPPER, "PAGE"),
+            ("CARD", "L1", "https://shop.test/card", "https://shop.test", "WRAP"))
+    inspected = SimpleNamespace(documents=(SimpleNamespace(frame_id="CARD", frame_session="S-card",
+                                                           origin="https://shop.test"),),
+                                page_session="S-page", page_id="PAGE", tree=tree, merchant_origin="https://shop.test",
+                                unreviewed_origins=("https://shop.test",), child_sessions={})
+    assert surface.claim_payment_surface(sup, inspected) is None
+    assert not _provider_site(sup, "https://shop.test/order/1") and _provider_site(sup, WRAPPER + "/kco")
 
 
 def test_a_recorded_frame_id_now_on_another_origin_is_neither_listed_nor_read():

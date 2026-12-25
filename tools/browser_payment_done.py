@@ -164,12 +164,12 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
             merchant=https_origin(merchant),
             loader=tree[0][1],
             documents=frozenset((d.frame_id, loaders.get(d.frame_id, "")) for d in docs),
-            receiving=frozenset(d.origin for d in hosted)
-            | frozenset(getattr(inspected, "unreviewed_origins", ()) or ()),
+            # the shop's own origin is never a provider's here (its card frame inside a checkout frame is unreviewed)
+            receiving=(frozenset(d.origin for d in hosted)
+                       | frozenset(getattr(inspected, "unreviewed_origins", ()) or ())) - {https_origin(merchant)},
             merchant_fields=len(hosted) != len(docs),
             checkouts=frozenset({_checkout_key(tree[0][2])} - {""}),
             wrappers=wrappers,
-            seen_wrappers=frozenset((r[0], r[3]) for r in frames_on(tree, {origin for _fid, origin in wrappers})),
         )
         if not (_valid_id(payment.tab) and isinstance(payment.loader, str) and payment.loader):
             raise ValueError("payment tab or loader unknown")
@@ -185,8 +185,10 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
                                *((old.amount, old.currency) if adopted is True else ()),
                                checkouts=old.checkouts | payment.checkouts,
                                wrappers=old.wrappers | payment.wrappers,
-                               seen_wrappers=old.seen_wrappers | payment.seen_wrappers)
-        tabs[payment.tab] = payment
+                               seen_wrappers=old.seen_wrappers)
+        # every frame on the tab now on an origin that is, or was, a checkout frame's: seen by this claim
+        seen = frames_on(tree, {origin for _fid, origin in payment.wrappers})
+        tabs[payment.tab] = replace(payment, seen_wrappers=payment.seen_wrappers | {(r[0], r[3]) for r in seen})
 
 
 _APPROVED_TOTAL = re.compile(r"(0|[1-9][0-9]{0,6})\.[0-9]{2}")

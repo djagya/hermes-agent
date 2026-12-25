@@ -17,13 +17,16 @@ import json
 import pytest
 
 from agent.vault_payment_policy import PaymentDestinationError
+from tests.tools.test_browser_payment_surface import FakeSup
 from tests.tools.test_browser_vault_payment_destination import (_CARD_FORM, _DOM, _KPS_SET, _KPS_URL, _LIVE,
-                                                                _LIVE_CARD, KPS, MERCHANT, STRIPE, WORLDPAY,
-                                                                _DiscoveryPage, _node)
+                                                                _LIVE_CARD, CART, KPS, MERCHANT, STRIPE, WORLDPAY,
+                                                                _DiscoveryPage, _node, flow)  # noqa: F401 (fixture)
 from tools import browser_supervisor_payment as sp
 from tools import browser_supervisor_payment_stop as stop
+from tools import browser_payment_surface as surface
 
 OTHER = "https://other-psp.example"
+_CLAIM, _RECORD = surface.claim_payment_surface, surface.record_approved_total  # before ``flow`` replaces them
 _FRAMES = (("top", "L0", MERCHANT + "/checkout", MERCHANT, ""),
            ("observer", "L1", KPS + "/observability/index.html", KPS, "top"),  # Payrails' 1px telemetry frame
            ("card", "L2", _KPS_URL, KPS, "top"))
@@ -113,17 +116,68 @@ def test_a_covered_card_frame_fills_under_the_default_rule(on_focus):
     assert page.writes == list(_KPS_SET)
 
 
-def test_the_card_form_on_a_reviewed_origin_off_its_path_fills_and_keeps_its_values():
-    """The live shape of 2026-12-25: the provider's own top page, a wallet frame and the card form on one origin that is
-    reviewed on another path. After the approval the card frame alone is written, and every value is read back."""
-    page = _Checkout({}, frames=_LIVE, controls={"card": _LIVE_CARD})
-    i = asyncio.run(page._inspect_payment("", (), (STRIPE, WORLDPAY), unreviewed=True, cart=(2266, "EUR"),
-                                          strict_exposure=False))
-    tokens = [c.token for c in i.documents[0].controls if c.token]
-    fills = [{"index": n, "token": t, "value": "x"} for n, t in enumerate(tokens)]
-    out = asyncio.run(page._commit_payment(i, fills, None, strict=True))
-    assert out == {"success": True, "filled_fields": 4, "retention_verified": True}, out
-    assert page.writes == ["cc-number", "cc-exp", "cc-csc", "cc-name"]
+class _Browser(sp.PaymentSupervisionMixin, FakeSup):
+    """One browser for the whole flow: ``page`` (the checkout's documents) answers inspection and fill, the payment
+    surface's fake answers the claim and, once the fill is over (``paying``), the calls under the payment lock."""
+
+    def __init__(self, page):
+        FakeSup.__init__(self)
+        self.page, self.paying = page, False
+        self.tree = self.listed = page.frames
+        self.pin = {"state": "matched", "labelled": [2266], "stated": 1, "unclear": False}
+
+    def default(self, method, params, session):
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == surface._DESCRIBE:
+            return {"result": {"value": [{"i": 0, "role": "button", "text": "Pay now", "disabled": False}]}}
+        return super().default(method, params, session)
+
+    async def _cdp(self, method, params=None, session_id=None, timeout=10.0):
+        if method == "Target.getTargetInfo":
+            return {"result": {"targetInfo": {"targetId": "PAGE"}}}
+        if self.paying or method.startswith("Hermes."):
+            return await FakeSup._cdp(self, method, params, session_id=session_id, timeout=timeout)
+        return await self.page._cdp(method, params, session_id)
+
+    async def _payment_tree(self, sid, child_sessions):
+        if self.paying:
+            return self.tree
+        return await sp.PaymentSupervisionMixin._payment_tree(self, sid, child_sessions)
+
+
+def test_the_card_form_on_a_reviewed_origin_off_its_path_fills_and_is_paid(flow, monkeypatch):
+    """The live shape of 2026-12-25 in one flow: the provider's own top page, a wallet frame and the card form on one
+    origin that is reviewed on another path. The approval names that origin as not reviewed, the card frame alone is
+    written and reads back every value, and Pay is pressed on the approved total."""
+    run, _events = flow
+    sup = _Browser(_Checkout({}, frames=_LIVE, controls={"card": _LIVE_CARD}))
+
+    def claim_surface(s, i):
+        s.paying = True
+        try:
+            return _CLAIM(s, i)
+        finally:
+            s.paying = False
+
+    monkeypatch.setattr("tools.browser_vault_tool._ensure_supervisor", lambda task_id: sup)
+    monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
+    monkeypatch.setattr(surface, "claim_payment_surface", claim_surface)
+    monkeypatch.setattr(surface, "record_approved_total", _RECORD)
+    monkeypatch.setattr(surface, "_managed", lambda: False)
+    monkeypatch.setattr(surface, "_SETTLE_S", 0.02)
+
+    asked = run(cart=CART)
+    assert asked["error_type"] == "payment_destination_approval_required" and not run.consent_calls
+    assert asked["approval_origins"] == [WORLDPAY]
+    out = run(cart=CART, approve_origins=[WORLDPAY])
+    assert out["success"] is True and out["destination_reviewed"] is False and out["retention_verified"] is True, out
+    assert run.consent_calls[0]["payment"]["receiving"][0]["status"] == "UNREVIEWED"
+    assert sorted(sup.page.writes) == ["cc-csc", "cc-exp", "cc-name", "cc-number"]
+
+    sup.paying = True
+    ref = next(c["ref"] for c in surface.payment_controls(sup)["controls"] if c["text"] == "Pay now")
+    pressed = surface.payment_click(sup, ref)
+    assert pressed["success"] is True and pressed["pay_pressed"] is True, pressed
+    assert len([c for c in sup.sent("Input.dispatchMouseEvent") if c[1]["type"] == "mousePressed"]) == 1
 
 
 @pytest.mark.parametrize("change", ["wrapper replaced", "form replaced in the wrapper", "form moved out of the wrapper"])
