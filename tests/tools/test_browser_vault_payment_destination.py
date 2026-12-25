@@ -1455,13 +1455,14 @@ def test_the_holder_field_on_the_wrapper_page_goes_with_the_form_inside_it():
     assert any(WRAPPER in line and "cc-name" in line for line in render_html(facts, budget_utf16=4096).splitlines())
 
 
-@pytest.mark.parametrize("parent, wrapper_fields", [
-    ("wrap", [*_HOLDER, _desc(1, "cc-number")]),  # the number stays in one origin, a wrapper's is a second one
-    ("top", _HOLDER),  # a holder field in a frame beside the form, not around it
+@pytest.mark.parametrize("parent, wrapper_fields, form_fields", [
+    # number, expiry and CVC stay in one hosted origin: an expiry on the wrapper is a second one
+    ("wrap", [*_HOLDER, _desc(1, "cc-exp")], [_desc(0, "cc-number"), _desc(1, "cc-csc")]),
+    ("top", _HOLDER, _NUMBER_FORM),  # a holder field in a frame beside the form, not around it
 ], ids=["the wrapper asks for more than the holder", "a holder frame that is no wrapper"])
-def test_only_the_holder_field_of_a_wrapper_around_the_form_is_no_second_origin(parent, wrapper_fields):
+def test_only_the_holder_field_of_a_wrapper_around_the_form_is_no_second_origin(parent, wrapper_fields, form_fields):
     frames = (*_WRAPPED[:2], ("card", "L2", _KPS_URL, KPS, parent))
-    page = _DiscoveryPage(frames, exposed={"wrap", "card"}, controls={"wrap": wrapper_fields, "card": _NUMBER_FORM})
+    page = _DiscoveryPage(frames, exposed={"wrap", "card"}, controls={"wrap": wrapper_fields, "card": form_fields})
     with pytest.raises(PaymentDestinationError) as caught:
         asyncio.run(page._inspect_payment("", (), (), unreviewed=True))
     assert caught.value.error_type == "payment_fields_ambiguous"

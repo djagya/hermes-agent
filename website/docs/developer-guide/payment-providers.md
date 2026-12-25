@@ -36,10 +36,17 @@ inspected again, and every shown document gets one judgement, `frame_review`:
   checkout tab.
 
 One complete card form is then offered: the approval names each origin that receives a field, and each unknown
-checkout page whose frame holds the form (it gets no field), and `approve_origins` must name exactly those. Such a
-wrapper cannot read the form's frame. Covering, moving or replacing it is something the merchant page around it can do
-as well, and another document in the wrapper or in the form's frame stops the fill before a value is written. A refusal
-never asks the owner to type the card: it names the agent's next step.
+checkout page whose frame holds the form, and `approve_origins` must name exactly those. Number, expiry and CVC reach
+at most the merchant plus one other origin. A checkout page around the form may also hold the holder name, and only
+that: the approval then names it as receiving that field; otherwise it gets none. Such a wrapper cannot read the form's
+frame. Covering, moving or replacing it is something the merchant page around it can do as well. Another document in the
+wrapper or in the form's frame stops the fill as inspected before a value is written; with fill-auto on, Hermes then
+inspects the page again and goes on only when the new reading matches the approval (same origins, wrappers included,
+same fields and paths), so a wrapper that reloads on its own origin is accepted.
+
+A frame off the merchant's origin that cannot be read or judged, or that describes too much, is left out unless it is
+the form or one of the frames around it; when no complete card form is found, the refusal says what could not be read.
+A refusal never asks the owner to type the card: it names the agent's next step.
 
 ## Status vocabulary
 
@@ -85,8 +92,8 @@ paths, and frames without card inputs are never targets. 3DS and device challeng
 ## Reviewed checkout wrappers
 
 Some hosted checkouts render a reviewed provider's card frames inside their own frame. A card frame is
-otherwise admitted only under the merchant page or its own provider's origin ("Unapproved payment frame
-ancestry"), so a provider row may name **wrapper origins** (`PaymentProvider.wrappers`): exact production
+otherwise admitted only under the merchant page or its own provider's origin (anywhere else the reviewed pass skips
+it, and refuses to choose when it holds a second complete card form), so a provider row may name **wrapper origins** (`PaymentProvider.wrappers`): exact production
 origins whose frames may contain that provider's card documents. A wrapper frame is never a fill target, never
 inspected for card fields on the reviewed pass, and is on exactly when its provider is. The card values still go only into the provider's own frames, with every check of the direct case
 (owner chain, visibility, freshness, document bound). A wrapper under an unreviewed origin, an unreviewed wrapper,
