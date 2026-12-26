@@ -932,7 +932,8 @@ async def _payment_tab_top(sup: Any) -> Optional[dict]:
 def _dialog_place(sup: Any, dialog: Any, top: Optional[dict]) -> tuple:
     """``(on_payment_tab_top, on_shop_page)``. On the top: raised by the recorded payment tab's top document,
     proven by a session of that tab's page (the page session, or the tab's own resolved session) and its top
-    frame's id (a dialog without a frame id is not), on that document's origin, which is not a card origin.
+    frame's id (a dialog without a frame id is not), on that document's origin, which is the approved checkout's
+    own (a provider's page too) or not a card origin.
     On the shop page: that, and the origin is the payment's merchant."""
     if top is None:
         return False, False
@@ -942,7 +943,7 @@ def _dialog_place(sup: Any, dialog: Any, top: Optional[dict]) -> tuple:
     frame = getattr(dialog, "frame_id", None)
     on_top = (payment is not None and getattr(dialog, "cdp_session_id", None) == top["sid"]
               and bool(top["frame"]) and frame == top["frame"] and bool(origin) and origin == top["origin"]
-              and origin not in _card_origins(payment))
+              and (origin == payment.merchant or origin not in _card_origins(payment)))
     return on_top, on_top and origin == payment.merchant
 
 

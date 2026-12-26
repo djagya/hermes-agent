@@ -844,6 +844,24 @@ def test_payment_dialog_answers_only_a_confirm_of_the_payment_tab_top_page(dialo
     assert not sup.sent("respond_to_dialog")
 
 
+def test_a_confirm_on_the_approved_checkouts_own_provider_page_can_be_accepted():
+    """The checkout tab is a provider's page: its confirm is the shop's. Another provider's page the tab reaches later
+    is still a card origin, whose confirm is not answered."""
+    page = HPP + "/order/1"
+    tree = (("TOP", "L0", page, HPP, ""), ("CARD", "LC", CARD_URL, STRIPE, "TOP"))
+    sups = [FakeSup([tree]), FakeSup([PSP_TOP])]
+    for sup in sups:
+        done.record_payment(sup, SimpleNamespace(page_id="TAB", merchant_origin=HPP, tree=tree, unreviewed_origins=(),
+                                                 documents=(SimpleNamespace(frame_id="CARD", origin=STRIPE),)))
+    sups[0].dialogs = [_confirm("Place order?", url=page)]
+    sups[1].dialogs = [_confirm("Place order?", url=PSP_TOP[0][2])]
+    held = surface.payment_controls(sups[0])["dialog_pending"]
+    assert (held["on_payment_tab_top"], held["on_shop_page"]) == (True, True)
+    assert done.payment_dialog(sups[0], "d-1", True)["answered"] == "accept"
+    assert done.payment_dialog(sups[1], "d-1", True)["error_type"] == "payment_dialog_not_payment_tab"
+    assert not sups[1].sent("respond_to_dialog")
+
+
 def test_dialog_text_is_redacted_of_the_card_before_masking(monkeypatch):
     from tools import browser_use_cli
 
