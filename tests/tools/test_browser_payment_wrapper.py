@@ -157,11 +157,12 @@ def _pay_check(params):
     return bool(params.get("returnByValue")) and params["expression"].startswith("(" + surface._pay_js("page"))
 
 
-def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False):
+def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False, holder=False):
     """A claimed Stripe card fill inside a checkout frame on ``wrapper`` (captured 2026-12-14 on a live merchant
     checkout: merchant page -> Kustom Checkout frame -> Stripe card frame); ``pins``: the amount reading per session,
     ``checks``: the Pay check's answer per session (default: passes); ``modal``: the checkout's fullscreen sibling
-    frame on the same origin is on the page too (it holds no card frame)."""
+    frame on the same origin is on the page too (it holds no card frame); ``holder``: the checkout frame took the
+    holder name, so it is one of the card documents too."""
     tree = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
             ("WRAP", "LW", wrapper + "/kco", wrapper, "PAGE"),
             ("CARD", "L1", STRIPE + "/v3/elements-inner-card.html", STRIPE, "WRAP"))
@@ -188,6 +189,8 @@ def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False):
 
     sup._payment_tree, sup.on = payment_tree, on
     docs = (SimpleNamespace(frame_id="CARD", frame_session="S-card", origin=STRIPE),)
+    if holder:
+        docs += (SimpleNamespace(frame_id="WRAP", frame_session="S-wrap", origin=wrapper),)
     inspected = SimpleNamespace(documents=docs, page_session="S-page", page_id="PAGE", tree=tree,
                                 merchant_origin="https://shop.test",
                                 child_sessions={"WRAP": "S-wrap", "CARD": "S-card"})
@@ -208,6 +211,12 @@ def test_the_controls_of_a_reviewed_checkout_frame_holding_the_card_are_listed()
     # An unknown wrapper, approved with the fill, is the same: its Pay is listed and pressed on its total.
     sup = _wrapped(WRAPPER)
     assert surface.payment_controls(sup)["documents"] == 2
+    assert surface.payment_click(sup, _pay_order(sup))["success"] is True and len(_presses(sup)) == 1
+
+
+def test_pay_in_a_checkout_frame_that_took_the_holder_name_is_listed_once_and_pressed():
+    sup = _wrapped(WRAPPER, holder=True)
+    assert [c["text"] for c in surface.payment_controls(sup)["controls"]].count("Pay order") == 1
     assert surface.payment_click(sup, _pay_order(sup))["success"] is True and len(_presses(sup)) == 1
 
 
