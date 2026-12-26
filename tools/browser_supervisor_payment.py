@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agent.vault_payment_policy import (
-    PAYMENT_PROVIDERS,
     PAYMENT_PSP_ORIGINS,
     PaymentDestinationError,
     PaymentPolicyError,
@@ -30,6 +29,7 @@ from tools.browser_supervisor_payment_admission import (  # re-exported: callers
     _MAX_FRAME_DEPTH,
     _frame_admitted,
     frame_review,
+    known_beside,
     misplaced,
     wrapper_frames,
 )
@@ -324,15 +324,16 @@ def _receiving(candidates: list, merchant: str, unreviewed: frozenset) -> list:
 
 
 def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset, inspected_frames: int,
-                         summary: dict | None = None, tree: tuple = (), unread: Any = ()) -> tuple:
+                         summary: dict | None = None, tree: tuple = (), unread: Any = (),
+                         aside: frozenset = frozenset(), say_unread: bool = True) -> tuple:
     """``_card_documents`` for the discovery inspection, with its refusals typed: nothing complete is
     ``payment_fields_unsupported`` (a count only: ad origins are never implied as destinations); duplicates, two
     hosted origins, too many documents or mixed expiry shapes are ``payment_fields_ambiguous`` (origins and tokens).
     The exact-once rules are ``_card_documents``' own, not weakened. ``unreviewed``: the candidates' origins with a
     document that is not reviewed. ``unread``: the skipped frames ``(id, error)``; with no complete form the first
-    error is raised typed, so the refusal says what could not be read. Every refusal says whether no document is
-    evidence of a card step (``no_card_controls``): a registry origin that is not the merchant's may hold the holder
-    name or postcode, or be unread, without being one."""
+    error is raised typed, so the refusal says what could not be read (``say_unread``). Every refusal says whether no
+    document is evidence of a card step (``no_card_controls``): only a frame of ``aside`` (``known_beside``) may hold
+    the holder name or postcode, or be unread, without being one."""
     try:
         return _card_documents(candidates, merchant, unreviewed, tree)
     except PaymentPolicyError as exc:
@@ -341,7 +342,7 @@ def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset,
         if candidates and not (incomplete and len(tokens) == len(set(tokens))):
             refused = PaymentDestinationError("payment_fields_ambiguous", FIELDS_AMBIGUOUS,
                                               {"receiving_origins": _receiving(candidates, merchant, unreviewed)})
-        elif unread:
+        elif unread and say_unread:
             refused = unread[0][1]
             if not isinstance(refused, PaymentDestinationError):  # a raw error's text is never passed on
                 refused = (PaymentDestinationError("payment_page_unverifiable", str(refused))
@@ -351,11 +352,9 @@ def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset,
             refused = PaymentDestinationError("payment_fields_unsupported", FIELDS_UNSUPPORTED,
                                               {"unreviewed_frames_inspected": inspected_frames,
                                                **({"inspection": summary} if summary else {})})
-        registry = {o for p in PAYMENT_PROVIDERS for o in (*p.origins, *p.wrappers)} - {merchant}
-        origins = {row[0]: row[3] for row in tree}
         refused.no_card_controls = all(
-            c[3] in registry and {control.token for control in c[4]} <= OPTIONAL_CARD_TOKENS for c in candidates
-        ) and all(origins.get(fid) in registry for fid, _error in unread)
+            c[0] in aside and {control.token for control in c[4]} <= OPTIONAL_CARD_TOKENS for c in candidates
+        ) and all(fid in aside for fid, _error in unread)
         raise refused from None
 
 
@@ -669,7 +668,8 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             if unreviewed:
                 # the strict pass keeps its own answer while the shown-rule pass is still to come (``strict_then_shown``)
                 documents = _discovery_documents(candidates, merchant, not_reviewed, len(unreviewed_frames), summary,
-                                                 tree, () if admission == "strict" and not strict else found["skipped"])
+                                                 tree, found["skipped"], known_beside(tree, merchant, allowed_frames),
+                                                 say_unread=admission != "strict" or strict)
                 # dlz (B4): card-free documents on the merchant, a receiving or a wrapper origin stay pinned as absence
                 # witnesses; those on other origins (ads, widgets) are released: they may churn freely.
                 receiving = {merchant, *(d.origin for d in documents),

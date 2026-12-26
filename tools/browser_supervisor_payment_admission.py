@@ -5,7 +5,13 @@ the registry."""
 
 from __future__ import annotations
 
-from agent.vault_payment_policy import PaymentPolicyError, https_origin, provider_for_origin
+from agent.vault_payment_policy import (
+    PAYMENT_PROVIDERS,
+    UNSUPPORTED_PROVIDERS,
+    PaymentPolicyError,
+    https_origin,
+    provider_for_origin,
+)
 
 # dlz (design v2 B3): nesting depth below the top document (both paths).
 _MAX_FRAME_DEPTH = 8
@@ -30,9 +36,9 @@ def _frame_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -
     reviewed wrapper of that provider (``PaymentProvider.wrappers``). False = not a candidate (ads, a
     provider's wallet/login page, a wrapper frame, a card page placed under any other ancestor, e.g. inside a
     wallet page: ``misplaced``). A document on a provider's origin, the merchant's own page too, needs that origin in
-    ``allowed`` and its card-field path; above a card document the merchant's own pages are exempt from the paths."""
+    ``allowed`` and its card-field path, and above a card document one of the provider's paths."""
     def may_contain(r: tuple) -> bool:
-        above = provider_for_origin(r[3]) if r[3] != merchant else None
+        above = provider_for_origin(r[3])
         return above is None or above.admits_ancestor(r[2])
 
     provider = provider_for_origin(record[3])
@@ -56,6 +62,15 @@ def misplaced(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool
     never fills it; a complete card form in it still makes the page ambiguous."""
     return not _frame_admitted(record, by_id, merchant, allowed) and \
         _frame_admitted((*record[:4], ""), by_id, merchant, allowed)
+
+
+def known_beside(tree: tuple, merchant: str, allowed: tuple) -> frozenset:
+    """The ids of the frames of a listed product (a provider, one of its wrappers, an unsupported one) that are no
+    reviewed card page here: wallet buttons, a checkout frame, a provider that is off. Beside a payment that is past
+    its card step they are no evidence of a card form."""
+    listed = {*UNSUPPORTED_PROVIDERS, *(o for p in PAYMENT_PROVIDERS for o in (*p.origins, *p.wrappers))} - {merchant}
+    by_id = {f[0]: f for f in tree}
+    return frozenset(r[0] for r in tree if r[3] in listed and not _frame_admitted(r, by_id, merchant, allowed))
 
 
 def wrapper_frames(tree: tuple, card_frames) -> list:

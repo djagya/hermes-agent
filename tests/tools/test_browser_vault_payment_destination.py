@@ -1416,13 +1416,15 @@ def test_a_card_form_on_a_providers_own_top_page_off_its_path_needs_the_approval
     assert i.merchant_origin == WORLDPAY and i.unreviewed_origins == i.approval_origins == (WORLDPAY,)
 
 
-def test_a_reviewed_card_frame_under_the_approved_checkouts_off_path_page_fills_on_the_reviewed_pass():
-    """The checkout tab is the enabled provider's own page off its card-field path; its own pages may hold the frame."""
+def test_a_card_frame_under_an_enabled_providers_off_path_page_needs_the_approval():
+    """The checkout tab is the provider's own page off its paths (a login page, say): never on the reviewed pass."""
     tree = (("top", "L0", WORLDPAY + "/order/1", WORLDPAY, ""), ("card", "L1", WORLDPAY + "/app/hpp/card", WORLDPAY,
                                                                     "top"))
     page = _DiscoveryPage(tree, exposed={"card"}, controls={"card": _CARD_FORM})
-    i = asyncio.run(page._inspect_payment("", (), (WORLDPAY,)))
-    assert [d.frame_id for d in i.documents] == ["card"] and i.unreviewed_origins == ()
+    with pytest.raises(PaymentPolicyError):
+        asyncio.run(page._inspect_payment("", (), (WORLDPAY,)))
+    i = asyncio.run(page._inspect_payment("", (), (WORLDPAY,), unreviewed=True))
+    assert [d.frame_id for d in i.documents] == ["card"] and i.unreviewed_origins == (WORLDPAY,)
 
 
 @pytest.mark.parametrize("enabled, consent", [(True, True), (False, True), (False, False)],

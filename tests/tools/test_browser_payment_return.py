@@ -299,14 +299,14 @@ class Flow:
     def close(self):
         return json.loads(vault_tool._payment_close_action(self.task))
 
-    def card_fill(self, answer="accept", commit=True, cart=CART, during=None, past=False, shows="matched"):
+    def card_fill(self, answer="accept", commit=True, cart=CART, during=None, past=False, shows="matched", budget=None):
         """Sera fills the card (again) through the real ``fill_payment``: ``(its result, the approval card as the
         owner saw it or None)``. ``answer``: the owner's (accept, decline, cancel: no answer in time); ``during``: runs
         while the card waits; ``commit``: whether the fill itself then succeeds; ``past``: the page has no card form
         (True: past the card step, no card control at all; "cvc": a saved card's CVC-only form in a hosted frame;
         "bank": a bank's 3-D Secure page in the payment tab, another origin than the shop's; a fake page: the real
         discovery inspection of it); ``shows``: the page check
-        of the stated total on the card page ("not_found": the card is fill-only).
+        of the stated total on the card page ("not_found": the card is fill-only); ``budget``: a fake page's, in seconds.
         The discovery pass (on by default, as live) ends as the real one does on such a page."""
         sup, cards = self.sup(), []
         inspected = SimpleNamespace(
@@ -321,7 +321,7 @@ class Flow:
             if past == "bank":
                 raise bvp.PaymentPolicyError("Merchant origin mismatch")
             if isinstance(past, sp.PaymentSupervisionMixin) and unreviewed:
-                return asyncio.run(past._inspect_payment("", (), (), unreviewed=True))  # it refuses
+                return asyncio.run(past._inspect_payment("", (), (STRIPE,), unreviewed=True, budget=budget))  # it refuses
             if past and unreviewed:
                 cvc = (("CVC", "s", "o", "https://pay.example", (SimpleNamespace(token="cc-csc"),)),)
                 sp._discovery_documents(list(cvc if past == "cvc" else ()), shop.SHOP, (), 1)
@@ -501,6 +501,7 @@ def test_incomplete_card_form_with_discovery_on_keeps_refusal(env):
 
 
 _KUSTOM, _PAYPAL = "https://js.live.kustom.co", "https://www.paypal.com"  # a reviewed wrapper; a provider that is off
+_WORLDLINE = "https://payment.direct.worldline-solutions.com"  # listed as not reviewed
 _WIDGET = "https://widget.example"  # an origin the registry does not know
 
 
@@ -512,7 +513,8 @@ def _past_card_page(origin, how="", fields=()):
 
 
 @pytest.mark.parametrize("how", ["unjudgeable", "oversized", "raw", "unreadable"])
-@pytest.mark.parametrize("origin", [_KUSTOM, _PAYPAL], ids=["reviewed wrapper", "provider that is off"])
+@pytest.mark.parametrize("origin", [_KUSTOM, _PAYPAL, _WORLDLINE],
+                         ids=["reviewed wrapper", "provider that is off", "product without a row"])
 def test_an_unread_provider_frame_after_a_return_keeps_the_press_only_card(env, origin, how):
     out, card = _returned(env).card_fill(past=_past_card_page(origin, how))
     assert out.get("press_only") is True and PRESS_ONLY in card, out
@@ -528,15 +530,23 @@ def test_a_wrapper_with_only_a_holder_field_after_a_return_keeps_the_press_only_
     (_WIDGET, "oversized", (), "payment_page_too_large"),
     (_WIDGET, "raw", (), "payment_page_unverifiable"),
     (_WIDGET, "unreadable", (), "payment_page_unverifiable"),
+    (STRIPE, "unreadable", (), "payment_page_unverifiable"),
     (_WIDGET, "", ("cc-name",), "payment_fields_unsupported"),
     (_KUSTOM, "", ("cc-csc",), "payment_fields_unsupported"),
 ], ids=["unknown unjudgeable", "unknown oversized", "unknown raw error", "unknown unreadable",
-        "unknown holder field", "wrapper CVC"])
+        "enabled provider's card page", "unknown holder field", "wrapper CVC"])
 def test_a_frame_that_may_be_a_card_step_after_a_return_offers_no_press_only_card(env, origin, how, fields, error):
     flow = _returned(env)
     out, card = flow.card_fill(past=_past_card_page(origin, how, fields))
     assert card is None and out["error_type"] == error and flow.presses() == [], out
     assert "secret" not in out["error"]  # a raw error's text is never passed on
+
+
+def test_an_unread_unknown_frame_offers_no_press_only_card_when_the_second_pass_has_no_time(env):
+    """The frame used up the inspection's time: the strict pass's own refusal stands, and it is no "past the card"."""
+    flow = _returned(env)
+    out, card = flow.card_fill(past=_past_card_page(_WIDGET, "unreadable"), budget=sp._INSPECT_CLEANUP_RESERVE_S)
+    assert card is None and out["error_type"] == "payment_fields_unsupported" and flow.presses() == [], out
 
 
 def _reload(flow):
