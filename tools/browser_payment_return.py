@@ -25,12 +25,12 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   Sera already pressed Pay in this lock, and that Approve confirms the owner has not already paid. The read only
   advises: it never refuses a press and never spends the record. The owner's tap is the answer; after it Sera presses
   what the checkout needs, as on a lock that was never returned (D-0961: no step is left to the owner). A page past
-  the card step (the fill finds no card fields; :func:`press_page`: the record's merchant shows the stated total and
-  a Pay-like control) gets the same card in its press-only form; the tap binds the total as a fill's would.
+  the card step (the fill's discovery read every shown frame and found no card field; :func:`press_page`: the record's
+  merchant shows the stated total and a Pay-like control) gets the same card in its press-only form; the tap binds the total as a fill's would.
 - **Fill-only tap** (D-2156 b, 2026-12-11). A fresh card that covers only the fill (its card page shows no total; the
   approval is ``surface.FILL_ONLY``) answers the return, but not Pay, and owner_go still does not count: after a return no
   press goes out on it, not a step, link, checkbox, radio, Pay or shop confirm (``RETURNED_FILL_ONLY``). A page that
-  shows the total and a Pay-like control gets the press-only card (his tap binds that total, so every press goes
+  shows the total and a Pay-like control gets the press-only card (as above; his tap binds that total, so every press goes
   through the total check); a card page with no total ends this checkout: payment_close and a new one. Once an order
   was detected or she pressed Pay in the lock taken back (before the take back too), the owner is asked first: every
   text of that lock says so (``RETURNED_ASKED``, D-0984 a). A later
@@ -115,7 +115,8 @@ RETURNED_FILL_ONLY = (  # D-2156 b: after a fresh card that covered only the fil
     "no step, checkbox, link, Pay or confirm dialog; every press needs a card that covers Pay. If this page shows the "
     "order total and a Pay-like control, fill the card again with the current cart: past the card step the fill asks "
     "him only to approve the Pay press against that total (press_only true); after his Approve press what the "
-    "checkout needs. Otherwise press nothing more on this checkout: " + _NEW_CHECKOUT)
+    "checkout needs. Otherwise, or when this page already refused that fill with the current cart, press nothing more "
+    "on this checkout: " + _NEW_CHECKOUT)
 RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
     "An order may already have gone through in this payment (one was detected, or you pressed Pay on this checkout, "
     "before or after it came back). Press nothing on this checkout (owner_go too), do not fill the card again here and do not buy again: ask "

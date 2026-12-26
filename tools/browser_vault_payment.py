@@ -22,7 +22,7 @@ from agent.vault_payment_policy import (
     payment_repin_enabled,
 )
 from agent.vault_store import PAYMENT_FIELDS, revision_binding
-from tools.browser_supervisor_payment import _COVERAGE_REFUSALS, OPTIONAL_CARD_TOKENS
+from tools.browser_supervisor_payment import _COVERAGE_REFUSALS, _receiving, OPTIONAL_CARD_TOKENS
 from tools.browser_supervisor_payment_auto import clean_found
 from tools.browser_supervisor_payment_stop import admission_rule, clean_window, exposure_rule, stopped_record
 
@@ -201,8 +201,8 @@ def _set_control_capture_guard(route: dict, strict: bool = False) -> dict | None
 
 _EXPIRY_UNMATCHED = (
     "The expiry month or year list on this checkout has no single option matching the saved card, so no "
-    "card field was written and nothing was submitted. Do not retry; ask the user to fill the card by hand "
-    "or check the saved expiry."
+    "card field was written and nothing was submitted. Do not retry; ask the user to check the saved expiry, or "
+    "choose another payment method."
 )
 _CONSENT_OUTCOMES = frozenset({"refused", "timeout", "unavailable"})
 _CONSENT_MESSAGES = {
@@ -270,7 +270,7 @@ def _consent_not_given(verdict: str, reason: str | None) -> dict:
 _SUPERVISOR_REQUIRED = (
     "The card fill needs the supervised browser for this task, and it is not attached. Nothing was read or "
     "written. Open the checkout in the browser tools first, then call fill once more; if this repeats, report "
-    "it to the user instead of filling by hand."
+    "it to the user."
 )
 _NO_ORIGIN = (
     "This saved card is not bound to any merchant site, so it cannot be filled anywhere. Nothing was read or "
@@ -289,8 +289,10 @@ _LOCKED_NEXT = (
     "it shows a new approval prompt. If the fill stops like this a second time, stop and tell the user."
 )
 # D-0878: the inspection refused a fill in a lock that came back after a return, and no press-only card applies
-_RETURNED_STOP = ("This page takes no card fill and has no Pay press the owner can be asked to approve, so nothing was "
-                  "read or written. ")
+_RETURNED_STOP = ("This page takes no card fill now, and the owner cannot be asked to approve only the Pay press: that "
+                  "needs vault.payment_destination_consent on, vault.payment_consent_strict_exposure off and a page "
+                  "Hermes could read in every shown frame, with no card field left, the stated total and a Pay button. "
+                  "No card was read and nothing was written. ")
 _PAGE_CHANGED_LOCKED = (
     "The checkout changed after it was inspected (navigation, re-render or a different frame), so no card "
     "field was written and nothing was submitted. " + _LOCKED_NEXT
@@ -353,8 +355,8 @@ _LOCKED_STOP = (
 )
 _EXPIRY_UNMATCHED_LOCKED = (
     "The expiry month or year list on this checkout has no single option matching the saved card, so no card "
-    "field was written and nothing was submitted." + _LOCKED_STOP + " Ask the user to check the saved expiry or to "
-    "fill the card by hand."
+    "field was written and nothing was submitted." + _LOCKED_STOP + " Ask the user to check the saved "
+    "expiry, or choose another payment method."
 )
 _FIELDS_INCOMPLETE = (
     "The saved card has no value for a card field this checkout requires (only the holder name and the billing "
@@ -430,7 +432,7 @@ _READ_NOT_WRITTEN = " The card was read inside Hermes for this fill and dropped;
 # dlz (Track B): owner-approved fills on unreviewed hosted payment forms. Fixed texts, each naming the next step.
 _APPROVAL_REQUIRED = (
     "Card fields on this checkout go to a payment form Hermes has not reviewed (receiving lists each origin and the "
-    "fields it would get). Nothing was read or written. Tell the user which origins would receive the card. Then call "
+    "fields it would get; one with no fields is a checkout page whose frame holds the form). Nothing was read or written. Tell the user which origins would receive the card. Then call "
     "fill again with cart (the items, quantities, total and currency exactly as the checkout shows them; the user sees "
     "them marked as stated by you, next to Hermes' page check) and approve_origins set to exactly approval_origins. "
     "That shows the user one approval card naming these origins; only the user's own button approves it."
@@ -519,22 +521,20 @@ def _origin_set(value) -> list | None:
 
 
 def _is_coverage_refusal(exc: PaymentPolicyError) -> bool:
-    """The reviewed pass found no complete reviewed card document (coverage), as opposed to a merchant or ancestry
-    mismatch, a changed page or a typed refusal: only coverage may lead to the discovery pass."""
+    """The reviewed pass found no complete reviewed card document (coverage), as opposed to a merchant mismatch,
+    a changed page or a typed refusal: only coverage may lead to the discovery pass."""
     return type(exc) is PaymentPolicyError and str(exc).split(" (", 1)[0] in _COVERAGE_REFUSALS
 
 
 def _destination_gate(inspected, stated, approve_origins) -> dict | None:
     """dlz (B7, B8 steps 5-6): None when the stated cart is valid and ``approve_origins`` equals the one approval-origin
     set; else the typed result (no prompt, nothing read). ``approval_origins`` is EVERY origin that receives a card
-    field, the merchant included when its document holds fields, in document order."""
+    field, the merchant included when its document holds fields, in document order, then each wrapper around the form."""
     merchant = inspected.merchant_origin
-    approval_origins = list(inspected.target_origins)
-    receiving = []
-    for origin in approval_origins:
-        tokens = sorted({c.token for d in inspected.documents if d.origin == origin for c in d.controls})
-        receiving.append({"origin": origin, "reviewed": "merchant" if origin == merchant
-                          else origin not in inspected.unreviewed_origins, "fields": tokens})
+    approval_origins = list(inspected.approval_origins)
+    candidates = [(d.frame_id, d.frame_session, d.object_id, d.origin, d.controls) for d in inspected.documents]
+    receiving = _receiving(candidates, merchant, frozenset(inspected.unreviewed_origins)) + [
+        {"origin": origin, "reviewed": False, "fields": []} for origin in inspected.wrapper_origins]
     base = {"success": False, "merchant_origin": merchant, "approval_origins": approval_origins,
             "receiving": receiving, "documents": len(inspected.documents)}
     approve = _origin_set(approve_origins)
@@ -1066,7 +1066,7 @@ def _describe_result(result: dict, backend, inspected, fills: list, prompt: dict
         revision_binding=revision_binding(bound_revision),
     )
     if unreviewed:
-        result.update(destination_reviewed=False, approval_origins=list(inspected.target_origins))
+        result.update(destination_reviewed=False, approval_origins=list(inspected.approval_origins))
     if stated is not None:  # nothing after the commit may raise: the result must say what was written
         result.update(cart_stated_by="sera",
                       page_match=str((getattr(inspected, "page_match", None) or ("not_checked",))[0]))
@@ -1208,11 +1208,11 @@ def _claim_and_readmit(vault, task_id: str, supervisor, inspected, lease: str) -
 
 def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple, frame_origins: tuple, witness: dict):
     """The fill's inspection: ``(inspection, policy)`` (policy None on the reviewed pass), or a typed result dict
-    (discovery's, or D-0961's press-only card when there is no card form at all and the payment came back after a
-    return: the reviewed pass found none and the discovery is off, found no unreviewed form, or found no card control
-    at all). Raises the inspection's refusal otherwise; a coverage refusal in a lock that came back with the way on
-    as its text (``way_out``). First, on a managed browser, a lock whose Hermes connection is gone is closed or asked
-    about (``browser_payment_orphan.meet``: its result dict)."""
+    (discovery's, or D-0961's press-only card when the payment came back after a return and the discovery read every
+    shown frame it looks at and found no card field: ``no_card_controls``; the reviewed pass reads too few frames to
+    say so, so with the discovery off there is no such card). Raises the inspection's refusal otherwise; a coverage refusal in a lock that came back with
+    the way on as its text (``way_out``). First, on a managed browser, a lock whose Hermes connection is gone is closed
+    or asked about (``browser_payment_orphan.meet``: its result dict)."""
     from tools import browser_payment_orphan as orphan
 
     met = orphan.meet(supervisor) if vault._is_managed() else None
@@ -1227,14 +1227,13 @@ def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple
         except PaymentPolicyError as refused:
             if not _is_coverage_refusal(exc):  # a merchant mismatch (a bank page) or a changed page: as it is
                 raise
-            past = type(refused) is PaymentPolicyError or getattr(refused, "no_card_controls", False) is True
-            pressed = _press_only(supervisor, meta, stated) if past else None
+            pressed = _press_only(supervisor, meta, stated) if refused.no_card_controls else None
             if pressed is not None:
                 return pressed
             from tools.browser_payment_return import way_out
 
             text = way_out(supervisor, _RETURNED_STOP)
-            if not text:  # never returned, or an order was detected: the refusal as it is
+            if not text:  # never returned: the refusal as it is
                 raise
             raise PaymentDestinationError(getattr(refused, "error_type", "payment_policy_refused"), text,
                                           getattr(refused, "detail", None)) from None
@@ -1296,8 +1295,8 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
     before its setter. Reviewed fills keep ``strict=False``; an unreviewed destination always runs strict.
 
     dlz (Track B, design v2 B8): when the reviewed inspection refuses for coverage and
-    ``vault.payment_destination_consent`` is on, a discovery inspection also admits unreviewed hosted frames by
-    structure. Without a valid ``cart`` and ``approve_origins`` equal to its approval-origin set it returns
+    ``vault.payment_destination_consent`` is on, a discovery inspection also admits documents that are not reviewed by
+    structure (whatever the registry says of their origin: ``frame_review``). Without a valid ``cart`` and ``approve_origins`` equal to its approval-origin set it returns
     ``payment_destination_approval_required`` (nothing read, no prompt); with them, the owner's one approval card
     names every receiving origin (UNREVIEWED marked), the cart as stated by Sera and the page check, and the fill
     continues with the strict checks, the topology/cart/absence bindings and the switch re-read after the accept,

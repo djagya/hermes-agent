@@ -172,7 +172,9 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
     Pay's own document is read: a box it marks required and that is not ticked refuses the press
     (``payment_required_unchecked``), except, on a press the owner's card covered (D-2371 a: an approved total, or a
     fill-only card's approval with the owner's go; every card names the tick) while the top document is on the
-    merchant's own site (never a bank's or provider's page), the one box whose caption names the shop's terms. That box,
+    merchant's own site or the approved checkout's own page, a provider's too when the checkout runs there (never a
+    bank's or another provider page: ``_shop_page``), the one box whose caption names the shop's terms (its state is
+    read only where ``state_readable`` allows: not on a card origin's page). That box,
     when not ticked, is ticked first by one trusted click through the same click path and must read back ticked; then
     Pay is pressed once and the answer names it (``ticked_terms``). ``payment_terms_not_ticked`` (Pay not pressed,
     ``terms_not_ticked`` names the boxes): when no plain terms box is ticked or about to be, a box that names the shop's

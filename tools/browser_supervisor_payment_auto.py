@@ -38,6 +38,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agent.vault_payment_policy import PaymentDestinationError, PaymentPolicyError
+from tools.browser_supervisor_payment_results import _retention_result
 from tools.browser_supervisor_payment_stop import ReinspectLog, _stopped, clean_window
 
 
@@ -391,7 +392,7 @@ class PaymentAutoMixin:
             before = await self._shown_documents(i)
             answers = [(d, f, await self._payment_retention(i, d)) for d, f in written]
             after = await self._shown_documents(i)
-            result = _sp()._retention_result([(f, a if d.frame_id in before and d.frame_id in after else None)
+            result = _retention_result([(f, a if d.frame_id in before and d.frame_id in after else None)
                                         for d, f, a in answers])
             if result.get("success"):
                 await self._refresh_blanks(i)
@@ -418,7 +419,7 @@ def _roles(controls: Any) -> list:
 def _approval_facts(i: Any) -> dict:
     """dlz (fill-auto): what the owner's approval binds, read off the inspection the approval card was built from:
     the tab and its top document (frame, loader, URL, origin), the card field tokens each origin receives, how many
-    card documents each origin has and at which paths, the unreviewed origins, the cart readings, the card documents
+    card documents each origin has and at which paths, the unreviewed and wrapper origins, the cart readings, the card documents
     whose field roles are recorded so far (``documents``) and the admissible documents that held no card field
     (``free``: a document that held none, in this or any adopted reading of the approval, may not become card-bearing
     later; a card document that an adopted reading found card-free stays in it)."""
@@ -434,7 +435,7 @@ def _approval_facts(i: Any) -> dict:
     return {"page": i.page_id, "top": i.tree[0] if i.tree else None,
             "fields": {origin: frozenset(tokens) for origin, tokens in fields.items()},
             "counts": counts, "paths": {origin: frozenset(p) for origin, p in paths.items()},
-            "unreviewed": frozenset(i.unreviewed_origins), "cart": _cart_reading(i),
+            "unreviewed": frozenset((*i.unreviewed_origins, *i.wrapper_origins)), "cart": _cart_reading(i),
             "documents": {(d.frame_id, loaders.get(d.frame_id)) for d in i.documents},
             "free": _free_documents(i) - {(d.frame_id, loaders.get(d.frame_id)) for d in i.documents}}
 

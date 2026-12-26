@@ -25,8 +25,8 @@ class PaymentProvider:
     # guest card form renders inside its /smart/buttons frame). Never fill targets themselves.
     ancestor_paths: tuple = ()
     # Exact production origins of reviewed third-party checkouts that render this provider's card-field
-    # documents inside their own frame (a wrapper). A wrapper frame may only CONTAIN them: it is never a fill
-    # target, never inspected for card fields, and on when this provider is.
+    # documents inside their own frame (a wrapper). A wrapper frame may only CONTAIN them: it is never a reviewed fill
+    # target, and on when this provider is.
     wrappers: tuple = ()
 
     @staticmethod
@@ -74,14 +74,13 @@ OPT_IN_PROVIDERS = (
                     ("/client-api/js/v1/payone_iframe.html",)),
 )
 PAYMENT_PROVIDERS = DEFAULT_PROVIDERS + OPT_IN_PROVIDERS
-# Hosted card-field products reviewed and found unsupported (payment-providers.md). Never admitted;
-# named in a refusal so the cause reads as the payment provider, not the shop.
+# Hosted card-field products looked at without a reviewed row (payment-providers.md): filled only as an unreviewed
+# destination, with the owner's approval naming the origin. Card origins for ``payment_done``.
 UNSUPPORTED_PROVIDERS = {
-    "https://payment.direct.worldline-solutions.com": "Worldline Direct Hosted Tokenization Page, not supported",
-    "https://www.computop-paygate.com": "Computop Paygate, not supported",
+    "https://payment.direct.worldline-solutions.com": "Worldline Direct Hosted Tokenization Page, not reviewed",
+    "https://www.computop-paygate.com": "Computop Paygate, not reviewed",
 }
 PAYMENT_PSP_ORIGINS = tuple(o for p in DEFAULT_PROVIDERS for o in p.origins)
-WRAPPER_ORIGINS = frozenset(o for p in PAYMENT_PROVIDERS for o in p.wrappers)
 
 
 def enabled_providers() -> tuple:
@@ -127,8 +126,7 @@ def coverage_hint(tree: tuple, merchant: str, allowed: tuple, paths: bool = True
             notes.append(f"{origin} is reviewed provider {provider.name}, not enabled in vault.payment_providers")
         elif provider is not None and not provider.admits(url):
             path = re.sub(r"[^A-Za-z0-9/_.-]", "", urlsplit(url).path)[:40] if paths else ""
-            notes.append(f"{origin}{path} is not a {provider.name} card-field document "
-                         "(wallet, buttons and guest-checkout pages are out of scope)")
+            notes.append(f"{origin}{path} is not a reviewed {provider.name} card-field page")
         elif wrapped is not None and any(o in allowed for o in wrapped.origins):
             # a reviewed checkout frame shows its card form only after its add-card button (fixed text, registry origin)
             notes.append(f"card form inside the checkout frame of {origin} is not open yet: "
@@ -148,17 +146,18 @@ def effective_frame_origins(override: tuple = ()) -> tuple:
 
 
 class PaymentPolicyError(ValueError):
-    """Fixed-message refusal; never include supplied metadata or values."""
+    """Fixed-message refusal; never include supplied metadata or values. ``no_card_controls`` (D-0961: a page past its
+    card step): the discovery's shown-rule pass read every shown frame it looks at and no document holds a card field. Any
+    other refusal, the reviewed pass's too, says no such thing."""
+
+    no_card_controls = False
 
 
 class PaymentDestinationError(PaymentPolicyError):
     """dlz: a typed refusal with a fixed ``error_type``, a fixed message and a sanitized ``detail`` (origins,
     field tokens and counts only; never a frame URL, label or page text). Raised for the unreviewed-destination
     discovery (``payment_fields_unsupported`` / ``payment_fields_ambiguous``) and for a page over the traversal
-    bounds on either path (``payment_page_too_large``). ``no_card_controls``: the discovery found no card control in
-    any document (D-0961: a page past the card step), as opposed to a form it cannot fill."""
-
-    no_card_controls = False
+    bounds on either path (``payment_page_too_large``)."""
 
     def __init__(self, error_type: str, message: str, detail: dict | None = None):
         super().__init__(message)

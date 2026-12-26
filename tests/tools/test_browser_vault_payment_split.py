@@ -16,6 +16,7 @@ import pytest
 from agent.vault_login_classifier import LoginControl, classify_checkout_control
 from agent.vault_payment_policy import PAYMENT_PSP_ORIGINS, PaymentPolicyError, https_origin
 from tools import browser_supervisor_payment as sp
+from tools import browser_supervisor_payment_results as rs
 from tools.browser_supervisor_payment import (
     PaymentDocument,
     PaymentInspection,
@@ -709,14 +710,14 @@ def test_retention_result_keeps_only_tokens_states_and_bounded_lengths():
     fills = [{"token": "cc-number", "value": "4242424242424242"}, {"token": "cc-csc", "value": "837"}]
     answer = [{"token": "cc-number", "state": "changed", "length": 19, "value": "4242424242424242"},
               {"token": "cc-csc", "state": "4242", "length": "837"}]
-    out = sp._retention_result([(fills, answer)])
+    out = rs._retention_result([(fills, answer)])
     assert out["field_retention"] == {"cc-csc": "replaced", "cc-number": "changed"}
     assert out["field_lengths"] == {"cc-csc": 0, "cc-number": 19}
     assert "4242" not in json.dumps(out) and "837" not in json.dumps(out)
     # Missing, extra or mismatched answers are never read as held.
     for bad in (None, [], answer + [{"token": "cc-name", "state": "held"}], "junk",
                 [{"token": "cc-csc", "state": "held"}, {"token": "cc-number", "state": "held"}]):
-        assert sp._retention_result([(fills, bad)])["field_retention"] == {"cc-csc": "replaced", "cc-number": "replaced"}
+        assert rs._retention_result([(fills, bad)])["field_retention"] == {"cc-csc": "replaced", "cc-number": "replaced"}
 
 
 def _fill_with_consent(monkeypatch, verdict, reason, on_consent=None, expires_in=None, on_current=None):
@@ -1781,19 +1782,15 @@ def _rows(*frames):
     # The buttons page and PayPal's login/identity pages are never fill targets.
     ((("b", "", _PP + "/smart/buttons", _PP, "m"),), "b", False),
     ((("x", "", _PP + "/idapps/xauth/portal", _PP, "m"),), "x", False),
-    # A card form under a PayPal login or identity page is refused, not filled.
-    ((("x", "", _PP + "/idapps/xauth/portal", _PP, "m"), ("c", "", _PP + "/smart/card-fields", _PP, "x")), "c", "raise"),
+    # A card form under a PayPal login or identity page is never a reviewed target.
+    ((("x", "", _PP + "/idapps/xauth/portal", _PP, "m"), ("c", "", _PP + "/smart/card-fields", _PP, "x")), "c", False),
     # PAYONE: only its hosted field document, directly under the merchant page.
     ((("p", "", _PAYONE + "/client-api/js/v1/payone_iframe.html", _PAYONE, "m"),), "p", True),
     ((("p", "", _PAYONE + "/frontend/other.html", _PAYONE, "m"),), "p", False),
 ])
 def test_frame_admission_for_paypal_guest_form_and_payone(frames, target, expected):
     rows = _rows(*frames)
-    if expected == "raise":
-        with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
-            sp._frame_admitted(rows[target], rows, MERCHANT, (_PP, _PAYONE))
-    else:
-        assert sp._frame_admitted(rows[target], rows, MERCHANT, (_PP, _PAYONE)) is expected
+    assert sp._frame_admitted(rows[target], rows, MERCHANT, (_PP, _PAYONE)) is expected
 
 
 def test_payone_checkout_shape_is_five_documents_with_merchant_holder():

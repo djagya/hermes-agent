@@ -199,7 +199,8 @@ class PaymentPromptFacts:
     ``ref`` is the full operation id; ``merchant_origin`` the top-level page; ``receiving`` every
     origin that gets card fields; ``cart`` Sera's stated cart (None on the reviewed path, which then
     needs ``page_match.state == "not_checked"``); ``expires_in_s`` the seconds left in the one-use
-    window; ``unreviewed`` whether any receiving origin is UNREVIEWED."""
+    window; ``unreviewed`` whether any receiving origin is UNREVIEWED; ``wrappers`` the origins of
+    unreviewed checkout frames around the card form (they get no card field)."""
     ref: str
     card_label: str
     merchant_origin: str
@@ -224,6 +225,7 @@ class PaymentPromptFacts:
     new_checkout: bool = False
     # D-0984 a: that new checkout carries another task's orphaned lock, not a payment of this one that came back
     other_task: bool = False
+    wrappers: tuple = ()
     # the earlier locks that card names (their ``claimed_at`` in browser control's record,
     # ``browser_payment_return.observe``): his tap answers exactly those. In-process only: not part of the wire form.
     named: tuple = field(default=(), repr=False, compare=False)
@@ -251,6 +253,10 @@ class PaymentPromptFacts:
             raise FactsInvalid("a stated cart needs a page check, and no cart means not_checked")
         if bool(self.unreviewed) != any(r.status == "UNREVIEWED" for r in receiving):
             raise FactsInvalid("unreviewed must match the receiving origins")
+        object.__setattr__(self, "wrappers", tuple(self.wrappers))
+        if len(self.wrappers) > MAX_ORIGINS or self.wrappers and not self.unreviewed \
+                or any(not isinstance(o, str) for o in self.wrappers):
+            raise FactsInvalid(f"wrappers must be up to {MAX_ORIGINS} origins around an unreviewed form")
         if type(self.pay_once_on) is not bool:
             raise FactsInvalid("pay_once_on must be a bool")
         supplied = tuple(self.supplied_fields or ())
@@ -289,6 +295,7 @@ class PaymentPromptFacts:
             "press_only": self.press_only,
             "new_checkout": self.new_checkout,
             "other_task": self.other_task,
+            "wrappers": list(self.wrappers),
         }
 
     @classmethod
@@ -298,14 +305,14 @@ class PaymentPromptFacts:
         expected = {"ref", "card_label", "merchant_origin", "receiving", "expires_in_s", "cart", "page_match",
                     "unreviewed", "pay_once_on"}
         if set(data) - {"supplied_fields", "returned", "pay_presses", "press_only", "new_checkout",
-                        "other_task"} != expected:
+                        "other_task", "wrappers"} != expected:
             raise FactsInvalid("payment facts have missing or unknown keys")
         return cls(**{**data, "receiving": tuple(data["receiving"] or ()),
                       "supplied_fields": tuple(data.get("supplied_fields") or ())})
 
 
 def _check_origins(facts: PaymentPromptFacts) -> None:
-    for origin in (facts.merchant_origin, *(r.origin for r in facts.receiving)):
+    for origin in (facts.merchant_origin, *(r.origin for r in facts.receiving), *facts.wrappers):
         if not _ORIGIN_RE.fullmatch(origin):
             raise PromptIncomplete("an origin is not a plain https origin")
 
@@ -464,6 +471,9 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
         lines.append("Card fields go to:")
     for r in facts.receiving:
         lines.append(f"• {code(r.origin)} ({r.status}): {esc(', '.join(r.fields))}")
+    if facts.wrappers:
+        lines.append("The card form sits inside a checkout frame of (UNREVIEWED, gets no card field): "
+                     + ", ".join(code(o) for o in facts.wrappers))
     if supplied := supplied_line(facts):
         lines.append(esc(supplied))
     lines.append("")
@@ -603,15 +613,13 @@ def facts_for_inspection(inspected, *, card_label: str, cart: Optional[StatedCar
     cart), the page check the inspection pinned (``inspected.page_match``: state and where it looked) goes with it;
     without one the card says no cart was stated. ``returned``, ``pay_presses``, ``new_checkout``, ``other_task``,
     ``named``: ``PaymentPromptFacts``'."""
-    from agent.vault_payment_policy import provider_for_origin
-
-    merchant = inspected.merchant_origin
+    merchant, unreviewed = inspected.merchant_origin, getattr(inspected, "unreviewed_origins", ())
     by_origin: dict[str, list] = {}
     for document in inspected.documents:
         by_origin.setdefault(document.origin, []).extend(c.token for c in document.controls)
     receiving = tuple(
-        ReceivingOrigin(origin, "merchant" if origin == merchant
-                        else "reviewed" if provider_for_origin(origin) is not None else "UNREVIEWED",
+        ReceivingOrigin(origin, "UNREVIEWED" if origin in unreviewed
+                        else "merchant" if origin == merchant else "reviewed",
                         tuple(dict.fromkeys(tokens)))
         for origin, tokens in by_origin.items())
     return PaymentPromptFacts(
@@ -621,4 +629,4 @@ def facts_for_inspection(inspected, *, card_label: str, cart: Optional[StatedCar
         page_match=_page_check(inspected) if cart is not None else PageMatch(),
         unreviewed=any(r.status == "UNREVIEWED" for r in receiving), supplied_fields=tuple(supplied),
         returned=returned, pay_presses=pay_presses, new_checkout=new_checkout, other_task=other_task,
-        named=named)
+        wrappers=getattr(inspected, "wrapper_origins", ()), named=named)

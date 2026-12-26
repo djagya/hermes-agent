@@ -56,7 +56,7 @@ from tools.browser_payment_checkboxes import review_back
 from tools.browser_payment_order_evidence import order_evidence
 # parse_lock_status is re-exported: the one lock-state reader lives in browser_payment_surface.
 from tools.browser_payment_surface import _wait, lock_status, parse_lock_status, pay_press
-from tools.browser_supervisor_payment_admission import wrapper_frames, wrapper_origin_frames
+from tools.browser_supervisor_payment_admission import frames_on, wrapper_frames
 
 logger = logging.getLogger(__name__)
 
@@ -93,11 +93,11 @@ class _Payment:
     # build F: origin + path of the checkout's top document at each fill (``_checkout_key``): a document there is not
     # a confirmation by itself
     checkouts: frozenset = frozenset()
-    # frame ids of the reviewed wrapper frames (``wrapper_frames``) above a card document when the card was claimed:
+    # (frame id, origin) of the wrapper frames (``wrapper_frames``) above a card document when the card was claimed:
     # the checkout frames whose total is read. They outlive the card frames (a checkout script removes them after
     # tokenization), so the total check and Pay still find them.
     wrappers: frozenset = frozenset()
-    # frame ids of every non-top frame on a reviewed wrapper origin at the claim (the checkout frames above, and
+    # (frame id, origin) of every non-top frame on those wrappers' origins at the claim (the checkout frames above, and
     # siblings such as a modal frame): a wrapper-origin frame not among them is new since the claim.
     seen_wrappers: frozenset = frozenset()
 
@@ -158,17 +158,18 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
         loaders = {row[0]: row[1] for row in tree}
         docs = tuple(inspected.documents)
         hosted = [d for d in docs if d.origin != merchant]
+        wrappers = frozenset((r[0], r[3]) for r in wrapper_frames(tree, [d.frame_id for d in docs]))
         payment = _Payment(
             tab=inspected.page_id,
             merchant=https_origin(merchant),
             loader=tree[0][1],
             documents=frozenset((d.frame_id, loaders.get(d.frame_id, "")) for d in docs),
-            receiving=frozenset(d.origin for d in hosted)
-            | frozenset(getattr(inspected, "unreviewed_origins", ()) or ()),
+            # the shop's own origin is never a provider's here (its card frame inside a checkout frame is unreviewed)
+            receiving=(frozenset(d.origin for d in hosted)
+                       | frozenset(getattr(inspected, "unreviewed_origins", ()) or ())) - {https_origin(merchant)},
             merchant_fields=len(hosted) != len(docs),
             checkouts=frozenset({_checkout_key(tree[0][2])} - {""}),
-            wrappers=frozenset(r[0] for r in wrapper_frames(tree, [d.frame_id for d in docs])),
-            seen_wrappers=frozenset(r[0] for r in wrapper_origin_frames(tree)),
+            wrappers=wrappers,
         )
         if not (_valid_id(payment.tab) and isinstance(payment.loader, str) and payment.loader):
             raise ValueError("payment tab or loader unknown")
@@ -184,8 +185,10 @@ def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> No
                                *((old.amount, old.currency) if adopted is True else ()),
                                checkouts=old.checkouts | payment.checkouts,
                                wrappers=old.wrappers | payment.wrappers,
-                               seen_wrappers=old.seen_wrappers | payment.seen_wrappers)
-        tabs[payment.tab] = payment
+                               seen_wrappers=old.seen_wrappers)
+        # every frame on the tab now on an origin that is, or was, a checkout frame's: seen by this claim
+        seen = frames_on(tree, {origin for _fid, origin in payment.wrappers})
+        tabs[payment.tab] = replace(payment, seen_wrappers=payment.seen_wrappers | {(r[0], r[3]) for r in seen})
 
 
 _APPROVED_TOTAL = re.compile(r"(0|[1-9][0-9]{0,6})\.[0-9]{2}")
@@ -403,7 +406,7 @@ def card_frame_ids(supervisor: Any) -> frozenset:
 
 
 def wrapper_documents(supervisor: Any) -> tuple:
-    """``(checkout, seen)``: frame ids of the reviewed checkout frames of every payment this supervisor claimed, and
+    """``(checkout, seen)``: (frame id, origin) of the checkout frames of every payment this supervisor claimed, and
     of every wrapper-origin frame the claims saw."""
     with _LOCK:
         tabs = list((_PAYMENTS.get(supervisor) or {}).values())
@@ -413,9 +416,10 @@ def wrapper_documents(supervisor: Any) -> tuple:
 
 async def top_document(sup: Any, page_sid: str, tree: tuple) -> Optional[tuple]:
     """For payment_controls / payment_click while the slot is locked: ``(frame id, session, ref key)`` of
-    the supervised page's top document when that page is a recorded payment tab and its top document is
-    not a card frame (not on a provider or card-receiving origin, not one of this payment's card
-    documents, not a provider card-field path). A 3-D Secure page on the bank's own origin qualifies.
+    the supervised page's top document when that page is a recorded payment tab and its top document is on
+    the approved checkout's own origin (a provider's own payment page too) or not a card frame (not on a provider or
+    card-receiving origin, not one of this payment's card documents). A 3-D Secure page on the bank's own
+    origin qualifies.
     The ref key binds refs to this document (its loader). None otherwise, and on any failure."""
     try:
         with _LOCK:
@@ -427,9 +431,7 @@ async def top_document(sup: Any, page_sid: str, tree: tuple) -> Optional[tuple]:
         fid, loader, url, origin, parent = tree[0]
         if payment is None or parent or not (isinstance(loader, str) and loader and _valid_id(fid)):
             return None
-        if not origin or origin != _url_origin(url) or origin in _card_origins(payment):
-            return None
-        if _card_frame(tree[0], payment):
+        if not origin or origin != _url_origin(url) or (origin != payment.merchant and _card_frame(tree[0], payment)):
             return None
         return fid, page_sid, f"{fid}|{loader}"
     except Exception as exc:  # health: allow BLE001 -- fail closed: the top document is not offered
@@ -930,7 +932,8 @@ async def _payment_tab_top(sup: Any) -> Optional[dict]:
 def _dialog_place(sup: Any, dialog: Any, top: Optional[dict]) -> tuple:
     """``(on_payment_tab_top, on_shop_page)``. On the top: raised by the recorded payment tab's top document,
     proven by a session of that tab's page (the page session, or the tab's own resolved session) and its top
-    frame's id (a dialog without a frame id is not), on that document's origin, which is not a card origin.
+    frame's id (a dialog without a frame id is not), on that document's origin, which is the approved checkout's
+    own (a provider's page too) or not a card origin.
     On the shop page: that, and the origin is the payment's merchant."""
     if top is None:
         return False, False
@@ -940,7 +943,7 @@ def _dialog_place(sup: Any, dialog: Any, top: Optional[dict]) -> tuple:
     frame = getattr(dialog, "frame_id", None)
     on_top = (payment is not None and getattr(dialog, "cdp_session_id", None) == top["sid"]
               and bool(top["frame"]) and frame == top["frame"] and bool(origin) and origin == top["origin"]
-              and origin not in _card_origins(payment))
+              and (origin == payment.merchant or origin not in _card_origins(payment)))
     return on_top, on_top and origin == payment.merchant
 
 
