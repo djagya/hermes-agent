@@ -29,11 +29,13 @@ reviewed set; an item naming an unreviewed origin is refused.
 With `vault.payment_destination_consent` on (managed browser only), a checkout the reviewed pass cannot fill is
 inspected again, and every shown document gets one judgement, `frame_review`:
 
-- **reviewed**: the merchant's own page, or a card-field page of an enabled row in a reviewed place;
-- **not reviewed**: any other HTTPS page, at most three levels below the top. That is an unknown origin, a known
+- **reviewed**: the merchant's own page (on a registry provider's origin: only a card-field page of an enabled row), or
+  a card-field page of an enabled row in a reviewed place;
+- **not reviewed**: any other HTTPS page, at most three levels below the top, under frames with an HTTPS origin
+  (`about:blank` and `srcdoc` frames count; a sandboxed or `data:` one refuses). That is an unknown origin, a known
   provider that is off or not supported below, another path of an enabled provider's origin (two frames of one origin
-  can differ), a reviewed card page inside a frame that is not its reviewed wrapper, and a provider's own page as the
-  checkout tab.
+  can differ), a reviewed card page inside a frame that is not its reviewed wrapper, and, as the checkout tab, the page
+  of a provider that is off or another path of its origin.
 
 One complete card form is then offered: the approval names each origin that receives a field, and each unknown
 checkout page whose frame holds the form, and `approve_origins` must name exactly those. Number, expiry and CVC reach

@@ -77,7 +77,14 @@ _KPS_URL = KPS + "/customer/wallet/pc/WalletInput.jsp?t=x"
     ((("k", "", "about:srcdoc", KPS, "m"),), "k", ""),
     ((("a", "", AD + "/slot", AD, "m"), ("k", "", _KPS_URL, KPS, "a")), "k", "unreviewed"),  # inside an unknown page
     ((("a", "", "http://ads.example/slot", "http://ads.example", "m"), ("k", "", _KPS_URL, KPS, "a")), "k", ""),
-    ((("a", "", "about:blank", AD, "m"), ("k", "", _KPS_URL, KPS, "a")), "k", ""),  # above it: no HTTPS page
+    ((("a", "", "about:blank", AD, "m"), ("k", "", _KPS_URL, KPS, "a")), "k", "unreviewed"),  # inside a blank frame
+    ((("a", "", "about:srcdoc", AD, "m"), ("k", "", _KPS_URL, KPS, "a")), "k", "unreviewed"),
+    ((("a", "", "about:blank", "://", "m"), ("k", "", _KPS_URL, KPS, "a")), "k", ""),  # above it: opaque (sandbox)
+    ((("a", "", "data:text/html,x", "null", "m"), ("k", "", _KPS_URL, KPS, "a")), "k", ""),
+    # the guest card form under a blank frame under the buttons page, PayPal off
+    ((("b", "", "https://www.paypal.com/smart/buttons", "https://www.paypal.com", "m"),
+      ("a", "", "about:blank", "https://www.paypal.com", "b"),
+      ("p", "", "https://www.paypal.com/smart/card-fields", "https://www.paypal.com", "a")), "p", "unreviewed"),
     ((("b", "", "about:blank", MERCHANT, "m"), ("k", "", _KPS_URL, KPS, "b")), "k", "unreviewed"),  # the shop's own
     ((("p", "", "https://www.paypal.com/smart/buttons", "https://www.paypal.com", "m"),), "p", "unreviewed"),  # off
     ((("p", "", "https://secure.pay1.de/x", "https://secure.pay1.de", "m"),), "p", "unreviewed"),
@@ -100,10 +107,11 @@ def test_frame_review_judges_each_document_and_never_raises(frames, target, revi
     assert sp.frame_review(rows[target], rows, MERCHANT, (STRIPE, WORLDPAY)) == review
 
 
-def test_a_top_page_on_a_providers_origin_is_judged_by_its_path_like_a_frame():
-    for path, review in (("/app/hpp/1", "reviewed"), ("/pay/x", "unreviewed")):
+def test_a_top_page_on_a_providers_origin_is_judged_like_a_frame():
+    for path, allowed, review in (("/app/hpp/1", (WORLDPAY,), "reviewed"), ("/pay/x", (WORLDPAY,), "unreviewed"),
+                                  ("/app/hpp/1", (STRIPE,), "unreviewed")):  # the provider is off
         top = ("m", "", WORLDPAY + path, WORLDPAY, "")
-        assert sp.frame_review(top, {"m": top}, WORLDPAY, (WORLDPAY,)) == review
+        assert sp.frame_review(top, {"m": top}, WORLDPAY, allowed) == review
 
 
 # ---------------------------------------------------------------------- one-origin rule and typed ambiguity
@@ -1406,6 +1414,47 @@ def test_a_card_form_on_a_providers_own_top_page_off_its_path_needs_the_approval
     assert bvp._is_coverage_refusal(refused.value) and page.evaluated == []
     i = asyncio.run(page._inspect_payment("", (), (WORLDPAY,), unreviewed=True, cart=(2266, "EUR")))
     assert i.merchant_origin == WORLDPAY and i.unreviewed_origins == i.approval_origins == (WORLDPAY,)
+
+
+def test_a_reviewed_card_frame_under_the_approved_checkouts_off_path_page_fills_on_the_reviewed_pass():
+    """The checkout tab is the enabled provider's own page off its card-field path; its own pages may hold the frame."""
+    tree = (("top", "L0", WORLDPAY + "/order/1", WORLDPAY, ""), ("card", "L1", WORLDPAY + "/app/hpp/card", WORLDPAY,
+                                                                    "top"))
+    page = _DiscoveryPage(tree, exposed={"card"}, controls={"card": _CARD_FORM})
+    i = asyncio.run(page._inspect_payment("", (), (WORLDPAY,)))
+    assert [d.frame_id for d in i.documents] == ["card"] and i.unreviewed_origins == ()
+
+
+@pytest.mark.parametrize("enabled, consent", [(True, True), (False, True), (False, False)],
+                         ids=["on", "off, approval on", "off, approval off"])
+def test_a_providers_own_top_page_is_reviewed_only_while_the_provider_is_on(monkeypatch, enabled, consent):
+    """The tab is the provider's card-field page itself. Off: the approval names it as not reviewed, or with owner
+    approval of destinations off the fill refuses."""
+    from tools.payment_consent_prompt import facts_for_inspection
+
+    page = _DiscoveryPage((("top", "L0", WORLDPAY + "/app/hpp/pay", WORLDPAY, ""),), exposed=(),
+                          controls={"top": _CARD_FORM})
+    monkeypatch.setattr(bvp, "destination_policy", lambda: (consent, "g", False))
+    sup = SimpleNamespace(inspect_payment=lambda origin, bound_origins, frame_origins, **kwargs: asyncio.run(
+        page._inspect_payment(origin, bound_origins, frame_origins, **kwargs)))
+    managed = SimpleNamespace(_is_managed=lambda: True)
+    allowed = (WORLDPAY,) if enabled else ()
+
+    def inspect():
+        try:
+            return sup.inspect_payment("", (), allowed), None
+        except PaymentPolicyError as reviewed:
+            return bvp._discover(sup, managed, reviewed, "", (), allowed, {})
+
+    if not consent:
+        with pytest.raises(PaymentPolicyError, match="vault.payment_destination_consent"):
+            inspect()
+        return
+    i, policy = inspect()
+    assert [d.frame_id for d in i.documents] == ["top"]
+    assert i.unreviewed_origins == (() if enabled else (WORLDPAY,)) and (policy is None) is enabled
+    facts = facts_for_inspection(i, card_label="Synthetic Card", cart=None)
+    assert [(r.origin, r.status) for r in facts.receiving] == [(WORLDPAY, "merchant" if enabled else "UNREVIEWED")]
 
 
 def test_the_approval_names_the_unknown_wrapper_and_binds_it(flow):

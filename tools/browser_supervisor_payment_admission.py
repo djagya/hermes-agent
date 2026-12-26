@@ -21,7 +21,7 @@ def frame_review(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> s
     owner's approval naming it) or "" (no candidate). Never raises: an ad frame never breaks a checkout."""
     if _frame_admitted(record, by_id, merchant, allowed):
         return "reviewed"
-    return "unreviewed" if _unreviewed_admitted(record, by_id, merchant) else ""
+    return "unreviewed" if _unreviewed_admitted(record, by_id) else ""
 
 
 def _frame_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool:
@@ -29,13 +29,15 @@ def _frame_admitted(record: tuple, by_id: dict, merchant: str, allowed: tuple) -
     reviewed provider origin, on that provider's card-field path, under an ancestry of the same or of a
     reviewed wrapper of that provider (``PaymentProvider.wrappers``). False = not a candidate (ads, a
     provider's wallet/login page, a wrapper frame, a card page placed under any other ancestor, e.g. inside a
-    wallet page: ``misplaced``). A merchant page that is itself on a provider's origin is held to that provider's paths too."""
+    wallet page: ``misplaced``). A document on a provider's origin, the merchant's own page too, needs that origin in
+    ``allowed`` and its card-field path; above a card document the merchant's own pages are exempt from the paths."""
     def may_contain(r: tuple) -> bool:
-        above = provider_for_origin(r[3])
+        above = provider_for_origin(r[3]) if r[3] != merchant else None
         return above is None or above.admits_ancestor(r[2])
 
     provider = provider_for_origin(record[3])
-    if record[3] not in (merchant, *allowed) or not (provider is None or provider.admits(record[2])):
+    if record[3] not in (allowed if provider else (merchant, *allowed)) \
+            or not (provider is None or provider.admits(record[2])):
         return False
     https_origin(record[3])
     wrappers = provider.wrappers if provider else ()
@@ -78,22 +80,26 @@ def frames_on(tree: tuple, origins) -> list:
     return [r for r in tree if r[4] and r[3] in origins]
 
 
-def _https_page(row: tuple) -> bool:
-    """A canonical HTTPS origin with a document URL on it (no about:blank, srcdoc, data: or blob:)."""
+def _https_origin_of(row: tuple) -> str:
+    """The row's security origin when it is a canonical HTTPS one, else "" (opaque: sandbox, data:; http)."""
     try:
-        return str(row[2]).startswith(https_origin(row[3]) + "/")
+        return https_origin(row[3])
     except PaymentPolicyError:
-        return False
+        return ""
 
 
-def _unreviewed_admitted(record: tuple, by_id: dict, merchant: str) -> bool:
+def _unreviewed_admitted(record: tuple, by_id: dict) -> bool:
     """dlz (v1 §3.2, v2 B1): whether a document that is not reviewed is a STRUCTURAL candidate for the discovery: it
-    and every document above it are HTTPS pages (``_https_page``; the merchant's own frames above it may be blank), at
-    most ``_MAX_UNREVIEWED_DEPTH`` levels below the top. The origins above it do not matter here: an unknown checkout's
-    frame around the form can do no more to it than the merchant page can, and the approval names it."""
+    is an HTTPS page (no about:blank, srcdoc, data: or blob:), every document above it has a canonical HTTPS security
+    origin (blank or not; an opaque one refuses), at most ``_MAX_UNREVIEWED_DEPTH`` levels below the top. Which origins
+    are above it does not matter here: an unknown checkout's frame around the form can do no more to it than the
+    merchant page can, and the approval names it."""
+    origin = _https_origin_of(record)
+    if not origin or not str(record[2]).startswith(origin + "/"):
+        return False
     row, depth = record, 0
     while row is not None and depth <= _MAX_UNREVIEWED_DEPTH:
-        if not _https_page(row) and (row is record or row[3] != merchant):
+        if not _https_origin_of(row):
             return False
         if not row[4]:
             return True
