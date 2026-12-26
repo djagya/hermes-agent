@@ -92,15 +92,17 @@ def _merchant(gate: Any) -> Optional[str]:
 def _shop_page(sup: Any, gate: Any, url: Any) -> bool:
     """A document positively on the merchant's site (build G2): both sites known and equal, else the exact merchant
     origin. An unknown site (an IP address, localhost, http, a single-label host) is never the shop unless it is the
-    merchant's own origin; never a provider's or card origin."""
+    merchant's own origin; never a provider's or card origin, except the approved checkout's own (``top_document``
+    accepts it: a checkout on a provider's own page)."""
     from tools.browser_payment_surface_after_pay import _origin_of, _provider_site, _site
 
     merchant = _merchant(gate)
     if not merchant or not isinstance(url, str) or not url.startswith(("https://", "http://")):
         return False
     a, b = _site(url), _site(merchant)
-    same = a == b if a is not None and b is not None else bool(_origin_of(url)) and _origin_of(url) == _origin_of(merchant)
-    return same and not _provider_site(sup, url)
+    own = bool(_origin_of(url)) and _origin_of(url) == _origin_of(merchant)
+    same = a == b if a is not None and b is not None else own
+    return same and (own or not _provider_site(sup, url))
 
 
 async def _still_the_shop(sup: Any, gate: Any, sid: str, row: tuple) -> bool:

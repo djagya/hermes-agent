@@ -893,9 +893,12 @@ def test_a_shop_page_is_a_positive_match_with_the_merchant(url, merchant, shop):
     assert detect._shop_page(done_tests.FakeSup([CHECKOUT]), _Gate(merchant), url) is shop
 
 
-def test_a_provider_origin_is_never_the_shop_page():
+def test_a_provider_origin_is_the_shop_page_only_as_the_approved_checkouts_own():
+    """A checkout on a provider's own top page: a confirmation there is read, as ``top_document`` lists it. Another
+    provider origin of that site still is no shop page."""
     sup = _sunday()
-    assert detect._shop_page(sup, _Gate("https://js.stripe.com"), "https://js.stripe.com/hosted/pay") is False
+    assert detect._shop_page(sup, _Gate("https://js.stripe.com"), "https://js.stripe.com/hosted/pay") is True
+    assert detect._shop_page(sup, _Gate("https://hooks.stripe.com"), "https://js.stripe.com/hosted/pay") is False
 
 
 def test_an_unrecorded_page_on_an_ip_address_never_spends_the_approval():

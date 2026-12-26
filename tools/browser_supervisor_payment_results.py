@@ -168,3 +168,44 @@ def _page_match_reasons(pins: list, cents: int) -> dict:
                                       ("unlabelled", not labelled), ("other_total", bool(labelled - {cents}))) if hit]
     return {"reasons": reasons, "labelled": len(labelled), "other": len(labelled - {cents}),
             "stated": sum(pin["stated"] for _place, pin in pins), "documents": len(pins)}
+
+
+_RETENTION_STATES = frozenset({"held", "empty", "changed", "replaced"})
+
+
+def _retention_result(documents: list) -> dict:
+    """Success only when every written field of every document still holds its value after settling.
+    ``documents`` pairs each document's fills with its ``retained()`` answer (None: unreadable). The
+    result names tokens, states and lengths only. dlz (D-1152 a): ``fields_invalid`` (only when not empty) maps each
+    written token the payment provider flags to the signal that fired, the closure's fixed code: ``aria`` (the
+    field's aria-invalid) or ``class`` (a provider invalid class); any other code is not invalid."""
+    states: dict = {}
+    lengths: dict = {}
+    invalid: dict = {}
+    held = total = 0
+    for fills, answer in documents:
+        answer = answer if isinstance(answer, list) and len(answer) == len(fills) else [None] * len(fills)
+        for f, entry in zip(fills, answer):  # the closure answers in fill order
+            token = str(f.get("token") or "")
+            entry = entry if isinstance(entry, dict) and entry.get("token") == token else {}
+            state = entry.get("state") if entry.get("state") in _RETENTION_STATES else "replaced"
+            total += 1
+            held += state == "held"
+            states[token] = state
+            if entry.get("validity") in ("aria", "class"):
+                invalid[token] = entry["validity"]
+            if state != "held":
+                length = entry.get("length")
+                lengths[token] = length if type(length) is int and 0 <= length <= 256 else 0
+    marked = {"fields_invalid": dict(sorted(invalid.items()))} if invalid else {}
+    if total and held == total:
+        return {"success": True, "filled_fields": held, "retention_verified": True, **marked}
+    return {
+        "success": False,
+        "error_type": "payment_fields_not_retained",
+        "filled_fields": held,
+        "partially_filled": True,
+        "field_retention": dict(sorted(states.items())),
+        "field_lengths": dict(sorted(lengths.items())),
+        **marked,
+    }

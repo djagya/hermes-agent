@@ -20,8 +20,8 @@ def _origin_of(url: Any) -> str:
 
 
 def _providers(sup: Any) -> frozenset:
-    """The card origins of the recorded payments and the reviewed checkout wrappers of the providers that received
-    this payment's card fields (Kustom around Stripe): the wrapper is the provider's page, no bank's."""
+    """The card origins of the recorded payments, the wrappers recorded with them and the reviewed wrappers of the
+    providers that received this payment's card fields (Kustom around Stripe): the checkout's page, no bank's."""
     from agent.vault_payment_policy import PAYMENT_PROVIDERS
     from tools import browser_payment_done as done
 
@@ -29,7 +29,7 @@ def _providers(sup: Any) -> frozenset:
         payments = list((done._PAYMENTS.get(sup) or {}).values())
     return frozenset(o for p in payments for o in done._card_origins(p)) | frozenset(
         w for p in payments for prov in PAYMENT_PROVIDERS if p.receiving.intersection(prov.origins)
-        for w in prov.wrappers)
+        for w in prov.wrappers) | frozenset(origin for p in payments for _fid, origin in p.wrappers)
 
 
 def _provider_site(sup: Any, url: Any) -> bool:

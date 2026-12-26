@@ -599,6 +599,7 @@ def payment_browser(tmp_path, record_property):
     origins.update(
         merchant=f"https://localhost:{srv.server_port}",
         psp=f"https://127.0.0.1:{srv.server_port}",
+        wrapper=f"https://wrapper.localhost:{srv.server_port}",  # Chromium resolves *.localhost to the loopback
     )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     profile = tmp_path / "chrome-profile"
@@ -1338,7 +1339,9 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
         return reply["result"]["result"]["value"]
 
     refused = fill(row)
-    assert refused["success"] is False and "ancestry" in refused["error"].lower(), refused
+    # the card frame is in a wrong place: skipped, so the reviewed pass finds no form (approvals are off here)
+    assert refused["success"] is False and refused["error_type"] == "payment_policy_refused", refused
+    assert "vault.payment_destination_consent" in refused["error"], refused
     assert form_values()["n"] == ""
 
     out = fill(replace(row, ancestor_paths=("/smart/buttons",)))
@@ -1348,6 +1351,13 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
     assert values["n"] == CARD["card_number"] and values["c"] == CARD["cvc"] and values["e"]
     assert values["email"] == "a@b.example" and values["p"] == ""
     assert sup.evaluate_runtime("!!window.submitted")["result"] is False
+
+
+def _without_ports(text, origins):
+    """``text`` without the fixture origins' random ports, whose digits can spell the synthetic CVC."""
+    for origin in origins.values():
+        text = text.replace(":" + origin.rsplit(":", 1)[1], "")
+    return text
 
 
 def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True, page="/kps-merchant",
@@ -1678,7 +1688,7 @@ def test_datatrans_shaped_re_render_stops_the_fill_while_re_pin_is_switched_off(
             out = json.loads(browser_vault_fill(item.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert consent.call_count == 1 and out["submitted"] is False, (variant, out)
         for secret in (CARD["card_number"], CARD["cvc"], "07/35"):
-            assert secret not in json.dumps(out) and secret not in caplog.text, (variant, secret)
+            assert secret not in _without_ports(json.dumps(out) + caplog.text, origins), (variant, secret)
         assert sup.evaluate_runtime("!!window.submitted")["result"] is False
         values = _dtx_values(sup)
         written = sorted(k for k, v in values.items() if v)

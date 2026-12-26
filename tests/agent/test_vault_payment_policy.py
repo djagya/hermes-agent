@@ -94,7 +94,7 @@ def _tree(*frames):
     (("https://js.mollie.com/v1/component/card", "https://js.mollie.com"), (),
      "https://js.mollie.com is reviewed provider mollie-components, not enabled in vault.payment_providers"),
     (("https://www.paypal.com/smart/buttons<b>?q=1", "https://www.paypal.com"), ("https://www.paypal.com",),
-     "https://www.paypal.com/smart/buttonsb is not a paypal-card-fields card-field document"),
+     "https://www.paypal.com/smart/buttonsb is not a reviewed paypal-card-fields card-field page"),
     (("https://www.paypal.com/smart/card-field/x", "https://www.paypal.com"), ("https://www.paypal.com",), ""),
     (("https://ads.example/frame", "https://ads.example"), (), ""),
 ])

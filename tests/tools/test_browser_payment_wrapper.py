@@ -58,36 +58,33 @@ KUSTOM_TREE = (("k", "", KUSTOM + "/kco/checkout?klarna-checkout-iframe", KUSTOM
     # The Kustom frames themselves are never fill targets.
     (KUSTOM_TREE, "k", False),
     (KUSTOM_TREE, "kf", False),
-    # The same Stripe frame under any other wrapper still refuses.
-    ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"), ("s", "", STRIPE + "/v3/x", STRIPE, "w")), "s", "raise"),
-    # A Kustom frame under a third unreviewed origin refuses its Stripe frame.
+    # The same Stripe frame under any other wrapper is not admitted.
+    ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"), ("s", "", STRIPE + "/v3/x", STRIPE, "w")), "s", False),
+    # Nor a Kustom frame's Stripe frame under a third unreviewed origin.
     ((("w", "", WRAPPER + "/checkout", WRAPPER, "m"), ("k", "", KUSTOM + "/kco", KUSTOM, "w"),
-      ("s", "", STRIPE + "/v3/x", STRIPE, "k")), "s", "raise"),
+      ("s", "", STRIPE + "/v3/x", STRIPE, "k")), "s", False),
     # Kustom wraps Stripe only: another reviewed provider's frame under it refuses.
-    ((("k", "", KUSTOM + "/kco", KUSTOM, "m"), ("d", "", DATATRANS + "/upp/x", DATATRANS, "k")), "d", "raise"),
+    ((("k", "", KUSTOM + "/kco", KUSTOM, "m"), ("d", "", DATATRANS + "/upp/x", DATATRANS, "k")), "d", False),
 ])
 def test_frame_admission_through_a_reviewed_wrapper(frames, target, expected):
     rows = _rows(*frames)
-    if expected == "raise":
-        with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
-            sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS))
-    else:
-        assert sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS)) is expected
+    assert sp._frame_admitted(rows[target], rows, MERCHANT, (STRIPE, DATATRANS)) is expected
 
 
-def test_a_wrapper_frame_is_never_a_discovery_candidate():
-    """With owner-approved destinations on, the Kustom frame is still never inspected for card fields."""
+def test_a_reviewed_wrapper_frame_is_judged_like_any_other_page_in_discovery():
+    """The Kustom frame is never a reviewed fill target; a card form of its own needs the owner's approval."""
     rows = _rows(*KUSTOM_TREE)
-    assert sp._unreviewed_admitted(rows["k"], rows, MERCHANT, (STRIPE,)) is False
-    other = _rows(("w", "", WRAPPER + "/checkout", WRAPPER, "m"))
-    assert sp._unreviewed_admitted(other["w"], other, MERCHANT, (STRIPE,)) is True  # the rule it narrows
+    assert sp.frame_review(rows["k"], rows, MERCHANT, (STRIPE,)) == "unreviewed"
+    assert sp.frame_review(rows["s"], rows, MERCHANT, (STRIPE,)) == "reviewed"
 
 
-def test_wrapper_frames_are_the_reviewed_wrappers_holding_the_card_frames():
+def test_wrapper_frames_are_the_third_origin_frames_holding_the_card_frames():
     rows = _rows(*KUSTOM_TREE, ("w", "", WRAPPER + "/x", WRAPPER, "m"), ("s3", "", STRIPE + "/v3/y", STRIPE, "w"))
     tree = tuple(rows.values())
     assert [r[0] for r in sp.wrapper_frames(tree, {"s"})] == ["k"]  # not the sibling fullscreen frame
-    assert sp.wrapper_frames(tree, {"s3"}) == []  # an unreviewed wrapper is no checkout frame
+    assert [r[0] for r in sp.wrapper_frames(tree, {"s3"})] == ["w"]  # any origin: the fill needed his approval of it
+    nested = _rows(("s", "", STRIPE + "/v3/a", STRIPE, "m"), ("s2", "", STRIPE + "/v3/b", STRIPE, "s"))
+    assert sp.wrapper_frames(tuple(nested.values()), {"s2"}) == []  # the form's own origin around it
     assert sp.wrapper_frames(tree, {"m"}) == []
     hosted = (("k", "", KUSTOM + "/hpp", KUSTOM, ""), ("s", "", STRIPE + "/v3/x", STRIPE, "k"))
     assert sp.wrapper_frames(hosted, {"s"}) == []  # a checkout on the wrapper's own top page: the top, not a frame
@@ -139,11 +136,11 @@ def test_a_wrapped_stripe_card_fills_in_stripe_and_the_total_is_read_in_the_chec
     assert "k" in i.frame_owners["top"][1][0] and "s" in i.frame_owners["k"][1][0]  # the chain stays pinned
 
 
-def test_stripe_under_an_unreviewed_wrapper_still_refuses_the_inspection():
+def test_stripe_under_an_unreviewed_wrapper_still_refuses_the_reviewed_inspection():
     tree = tuple((f, l, u.replace(KUSTOM, WRAPPER), o.replace(KUSTOM, WRAPPER), p)
                  for f, l, u, o, p in _KUSTOM_PAGE)
     page = _WrappedPage(tree, exposed={"k", "kf", "s"}, pins={}, controls={"s": _STRIPE_CARD})
-    with pytest.raises(PaymentPolicyError, match="Unapproved payment frame ancestry"):
+    with pytest.raises(PaymentPolicyError, match="Missing, ambiguous or split payment documents"):
         asyncio.run(page._inspect_payment("", (), (STRIPE,), cart=(2266, "EUR")))
     assert not [fid for kind, fid, _ in page.evaluated if fid == "s"]
 
@@ -160,11 +157,12 @@ def _pay_check(params):
     return bool(params.get("returnByValue")) and params["expression"].startswith("(" + surface._pay_js("page"))
 
 
-def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False):
+def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False, holder=False):
     """A claimed Stripe card fill inside a checkout frame on ``wrapper`` (captured 2026-12-14 on a live merchant
     checkout: merchant page -> Kustom Checkout frame -> Stripe card frame); ``pins``: the amount reading per session,
     ``checks``: the Pay check's answer per session (default: passes); ``modal``: the checkout's fullscreen sibling
-    frame on the same origin is on the page too (it holds no card frame)."""
+    frame on the same origin is on the page too (it holds no card frame); ``holder``: the checkout frame took the
+    holder name, so it is one of the card documents too."""
     tree = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
             ("WRAP", "LW", wrapper + "/kco", wrapper, "PAGE"),
             ("CARD", "L1", STRIPE + "/v3/elements-inner-card.html", STRIPE, "WRAP"))
@@ -191,6 +189,8 @@ def _wrapped(wrapper=KUSTOM, pins=None, checks=None, modal=False):
 
     sup._payment_tree, sup.on = payment_tree, on
     docs = (SimpleNamespace(frame_id="CARD", frame_session="S-card", origin=STRIPE),)
+    if holder:
+        docs += (SimpleNamespace(frame_id="WRAP", frame_session="S-wrap", origin=wrapper),)
     inspected = SimpleNamespace(documents=docs, page_session="S-page", page_id="PAGE", tree=tree,
                                 merchant_origin="https://shop.test",
                                 child_sessions={"WRAP": "S-wrap", "CARD": "S-card"})
@@ -208,8 +208,16 @@ def test_the_controls_of_a_reviewed_checkout_frame_holding_the_card_are_listed()
     out = surface.payment_controls(sup)
     assert out["documents"] == 2 and {"I accept the terms", "Pay order"} <= {c["text"] for c in out["controls"]}
     assert ("WRAP", "S-wrap") in [(c[1]["frameId"], c[2]) for c in sup.sent("Page.createIsolatedWorld")]
-    # A frame on any other origin above the card frame is no checkout frame: its controls are never listed.
-    assert surface.payment_controls(_wrapped(WRAPPER))["documents"] == 1
+    # An unknown wrapper, approved with the fill, is the same: its Pay is listed and pressed on its total.
+    sup = _wrapped(WRAPPER)
+    assert surface.payment_controls(sup)["documents"] == 2
+    assert surface.payment_click(sup, _pay_order(sup))["success"] is True and len(_presses(sup)) == 1
+
+
+def test_pay_in_a_checkout_frame_that_took_the_holder_name_is_listed_once_and_pressed():
+    sup = _wrapped(WRAPPER, holder=True)
+    assert [c["text"] for c in surface.payment_controls(sup)["controls"]].count("Pay order") == 1
+    assert surface.payment_click(sup, _pay_order(sup))["success"] is True and len(_presses(sup)) == 1
 
 
 @pytest.mark.parametrize("pins, admitted", [
@@ -331,8 +339,25 @@ def test_a_returned_checkout_frame_with_pay_offers_the_press_only_card_on_its_to
     assert not _presses(sup)  # offering the card presses nothing
 
 
-def test_a_returned_checkout_frame_on_an_unreviewed_wrapper_offers_nothing():
-    assert _press_page(_past_the_card_step(_wrapped(WRAPPER))) is None
+def test_a_returned_checkout_frame_on_an_approved_unknown_wrapper_is_offered_like_a_reviewed_one():
+    assert _press_page(_past_the_card_step(_wrapped(WRAPPER))) is not None
+    unread = {"S-page": NOT_FOUND_PIN, "S-wrap": NOT_FOUND_PIN}
+    assert _press_page(_past_the_card_step(_wrapped(WRAPPER, pins=unread))) is None  # no total: no card
+
+
+def test_a_wrapper_frame_that_moved_to_another_wrappers_origin_is_new_and_presses_nothing():
+    """Its document is not the one the owner approved there, so its total was never recorded."""
+    import dataclasses
+
+    from tools import browser_payment_done as done
+
+    sup = _wrapped(WRAPPER)
+    with done._LOCK:
+        payment = done._PAYMENTS[sup]["PAGE"]
+        moved = frozenset({("WRAP", KUSTOM), ("OUTER", WRAPPER)})
+        done._PAYMENTS[sup]["PAGE"] = dataclasses.replace(payment, wrappers=moved, seen_wrappers=moved)
+    checkout = asyncio.run(surface._documents(sup))[4]
+    assert [(fid, loader) for fid, _sid, loader in checkout] == [("WRAP", None)]
 
 
 def test_a_returned_page_with_no_pay_anywhere_offers_nothing():
@@ -425,7 +450,12 @@ def test_a_wrapper_of_another_provider_is_no_provider_site_of_the_payment():
     with done._LOCK:
         payment = done._PAYMENTS[sup]["PAGE"]
         done._PAYMENTS[sup]["PAGE"] = dataclasses.replace(payment, receiving=frozenset({DATATRANS}))
+    assert _provider_site(sup, KUSTOM + "/hpp") is True  # still the wrapper recorded with this payment
+    with done._LOCK:
+        done._PAYMENTS[sup]["PAGE"] = dataclasses.replace(payment, receiving=frozenset({DATATRANS}),
+                                                          wrappers=frozenset())
     assert _provider_site(sup, KUSTOM + "/hpp") is False  # Kustom wraps Stripe, which this payment did not use
+    assert _provider_site(_wrapped(WRAPPER), WRAPPER + "/hpp") is True  # an unknown one the owner approved
 
 
 # ---------------------------------------------- the checkout script removes its card frames after the card was taken
@@ -529,6 +559,42 @@ def test_a_wrapper_origin_frame_seen_at_the_claim_does_not_stop_the_press():
     assert ("MODAL", "S-page") not in {(c[1]["frameId"], c[2]) for c in _total_reads(sup)}
 
 
+def test_a_second_fill_in_another_checkout_frame_has_seen_the_first_ones_origin_too():
+    """A frame on the first fill's checkout origin that is on the page at the second claim was seen by that claim."""
+    sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN})
+    tree = (sup.tree[0], ("WRAP2", "LW2", WRAPPER + "/co", WRAPPER, "PAGE"),
+            ("CARD2", "L2", STRIPE + "/v3/elements-inner-card.html", STRIPE, "WRAP2"),
+            ("MODAL", "LM", KUSTOM + "/kco/fullscreen", KUSTOM, "PAGE"))
+    sup.tree = sup.listed = tree
+
+    async def payment_tree(sid, child_sessions):
+        child_sessions.update(WRAP2="S-wrap", CARD2="S-card")
+        return tree
+
+    sup._payment_tree = payment_tree
+    inspected = SimpleNamespace(documents=(SimpleNamespace(frame_id="CARD2", frame_session="S-card", origin=STRIPE),),
+                                page_session="S-page", page_id="PAGE", tree=tree, merchant_origin="https://shop.test",
+                                child_sessions={"WRAP2": "S-wrap", "CARD2": "S-card"})
+    assert surface.claim_payment_surface(sup, inspected) is None
+    surface.record_approved_total(sup, *APPROVED)
+    assert surface.payment_click(sup, _top_pay(sup))["success"] is True and len(_presses(sup)) == 1
+
+
+def test_a_shop_card_frame_inside_a_checkout_frame_does_not_make_the_shop_a_card_provider():
+    from tools.browser_payment_surface_after_pay import _provider_site
+
+    sup = FakeSup()
+    tree = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
+            ("WRAP", "LW", WRAPPER + "/kco", WRAPPER, "PAGE"),
+            ("CARD", "L1", "https://shop.test/card", "https://shop.test", "WRAP"))
+    inspected = SimpleNamespace(documents=(SimpleNamespace(frame_id="CARD", frame_session="S-card",
+                                                           origin="https://shop.test"),),
+                                page_session="S-page", page_id="PAGE", tree=tree, merchant_origin="https://shop.test",
+                                unreviewed_origins=("https://shop.test",), child_sessions={})
+    assert surface.claim_payment_surface(sup, inspected) is None
+    assert not _provider_site(sup, "https://shop.test/order/1") and _provider_site(sup, WRAPPER + "/kco")
+
+
 def test_a_recorded_frame_id_now_on_another_origin_is_neither_listed_nor_read():
     """The recorded id is no checkout frame once its document is on an origin that is no reviewed wrapper's."""
     sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN})
@@ -556,7 +622,7 @@ def test_the_press_only_page_says_where_its_total_was_read():
     wrapped = _past_the_card_step(_wrapped())
     got = asyncio.run(ret._press_page(wrapped, APPROVED[0], APPROVED[1], "https://shop.test"))
     assert got[1] == "the merchant page and the checkout frame"
-    plain = _wrapped(WRAPPER, pins={"S-page": MATCHED_PIN})  # no checkout frame: the merchant page's own Pay
+    plain = _wrapped("https://shop.test", pins={"S-page": MATCHED_PIN})  # the shop's own frame: no checkout frame: the merchant page's own Pay
     _top_pay(plain)
     got = asyncio.run(ret._press_page(plain, APPROVED[0], APPROVED[1], "https://shop.test"))
     assert got[1] == "the merchant page"

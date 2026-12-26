@@ -707,6 +707,22 @@ def test_top_document_never_offered_when_it_is_a_card_frame(tree, merchant_field
     assert not sup.sent("Input.dispatchMouseEvent")
 
 
+def test_pay_on_the_approved_checkouts_own_provider_page_is_listed_and_pressed():
+    """The checkout itself runs on a payment provider's page and the owner approved a card form in a frame of it: its
+    Pay is pressed like a shop's. A provider page the tab reaches later is still never offered (the case above)."""
+    tree = (("TOP", "L0", HPP + "/order/1", HPP, ""), ("CARD", "LC", CARD_URL, STRIPE, "TOP"))
+    sup = FakeSup([tree])
+    done.record_payment(sup, SimpleNamespace(page_id="TAB", merchant_origin=HPP, tree=tree,
+                                             unreviewed_origins=(STRIPE,),
+                                             documents=(SimpleNamespace(frame_id="CARD", origin=STRIPE),)))
+    _top_controls(sup)
+    assert surface.payment_click(sup, _top_ref(sup, tree), owner_go=True)["success"] is True
+    assert len([c for c in sup.sent("Input.dispatchMouseEvent") if c[1]["type"] == "mousePressed"]) == 1
+    sup.trees = [PSP_TOP]
+    _top_controls(sup)
+    assert _top_ref(sup, PSP_TOP) is None
+
+
 @pytest.mark.parametrize("first", ["checkout", "bank"])
 def test_a_3ds_page_is_clicked_only_after_the_checkouts_pay_was_admitted(first):
     """B1: the fill bound EUR 22.66 to the checkout document (TOP, L0). Pay on it reads the total again; the bank's
@@ -826,6 +842,24 @@ def test_payment_dialog_answers_only_a_confirm_of_the_payment_tab_top_page(dialo
     assert reported.get("on_payment_tab_top", False) is (dialog.type == "beforeunload")
     assert done.payment_dialog(sup, "d-1", True)["error_type"] == error
     assert not sup.sent("respond_to_dialog")
+
+
+def test_a_confirm_on_the_approved_checkouts_own_provider_page_can_be_accepted():
+    """The checkout tab is a provider's page: its confirm is the shop's. Another provider's page the tab reaches later
+    is still a card origin, whose confirm is not answered."""
+    page = HPP + "/order/1"
+    tree = (("TOP", "L0", page, HPP, ""), ("CARD", "LC", CARD_URL, STRIPE, "TOP"))
+    sups = [FakeSup([tree]), FakeSup([PSP_TOP])]
+    for sup in sups:
+        done.record_payment(sup, SimpleNamespace(page_id="TAB", merchant_origin=HPP, tree=tree, unreviewed_origins=(),
+                                                 documents=(SimpleNamespace(frame_id="CARD", origin=STRIPE),)))
+    sups[0].dialogs = [_confirm("Place order?", url=page)]
+    sups[1].dialogs = [_confirm("Place order?", url=PSP_TOP[0][2])]
+    held = surface.payment_controls(sups[0])["dialog_pending"]
+    assert (held["on_payment_tab_top"], held["on_shop_page"]) == (True, True)
+    assert done.payment_dialog(sups[0], "d-1", True)["answered"] == "accept"
+    assert done.payment_dialog(sups[1], "d-1", True)["error_type"] == "payment_dialog_not_payment_tab"
+    assert not sups[1].sent("respond_to_dialog")
 
 
 def test_dialog_text_is_redacted_of_the_card_before_masking(monkeypatch):
