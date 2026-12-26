@@ -478,6 +478,11 @@ def test_returned_card_names_earlier_press(env):
     assert flow.press("JETZT KAUFEN", owner_go=True)["error_type"] == surface.GO_REQUIRED and len(flow.presses()) == 3
 
 
+def test_press_only_card_offered_on_a_page_without_any_frame(env):
+    out, card = _returned(env).card_fill(past=_ShopPage())
+    assert out["success"] is True and out["press_only"] is True and PRESS_ONLY in card
+
+
 def test_press_only_card_offered_with_discovery_on(env):
     """D-0961, with the live config (discovery on: it finds no card control at all on this page): after the return
     the page is past the card step (no card form; the total and Pay on the shop's page). The fill gives the same card
@@ -574,6 +579,17 @@ def test_no_press_only_card_with_discovery_off(env, case):
     _no_press_only_card(env, _DISCOVERY_OFF[case](), "payment_policy_refused")
 
 
+def test_a_refused_fill_after_a_fill_only_tap_never_sends_her_back_to_the_same_fill(env):
+    """The owner moved the page on to the total and Pay, but with the discovery off no Pay-only card comes: the way on
+    is a new checkout."""
+    flow = _returned(env, shows=CARD_STEP)
+    assert flow.card_fill(shows="not_found")[0]["success"] is True
+    _page_is(flow, REVIEW)
+    env.monkeypatch.setattr(bvp, "destination_policy", lambda: (False, "gen", False))
+    out, card = flow.card_fill(past=True)
+    assert card is None and ret.RETURNED_REFILL in out["error"] and ret.RETURNED_FILL_ONLY not in out["error"], out
+
+
 def _reload(flow):
     """The shop's page loads again as a new top document (same frame, new loader)."""
     old = flow.ctl.page.tree
@@ -633,7 +649,7 @@ def test_a_returned_checkout_whose_card_page_shows_no_total_goes_on_through_a_ne
         out = flow.press("Weiter", owner_go=owner_go)
         assert out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY and not flow.presses(), out
     out, card = flow.card_fill(past=True)  # the page has no press-only card: a new checkout, not a fill here
-    assert card is None and out["error"].endswith(ret.RETURNED_FILL_ONLY) and not flow.presses(), out
+    assert card is None and out["error"].endswith(ret.RETURNED_REFILL) and not flow.presses(), out
     out = json.loads(vault_tool._payment_done_action(flow.task, ""))  # no confirmation: a new checkout
     assert out["error"] == done._NOT_REACHED + ret.RETURNED_FILL_ONLY and ret.RETURNED_REFILL not in out["error"], out
     closed = flow.close()  # and closing the tab points to the new checkout's card

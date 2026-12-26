@@ -25,12 +25,12 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
   Sera already pressed Pay in this lock, and that Approve confirms the owner has not already paid. The read only
   advises: it never refuses a press and never spends the record. The owner's tap is the answer; after it Sera presses
   what the checkout needs, as on a lock that was never returned (D-0961: no step is left to the owner). A page past
-  the card step (the fill finds no card fields; :func:`press_page`: the record's merchant shows the stated total and
-  a Pay-like control) gets the same card in its press-only form; the tap binds the total as a fill's would.
+  the card step (the fill's discovery read every shown frame and found no card field; :func:`press_page`: the record's
+  merchant shows the stated total and a Pay-like control) gets the same card in its press-only form; the tap binds the total as a fill's would.
 - **Fill-only tap** (D-2156 b, 2026-12-11). A fresh card that covers only the fill (its card page shows no total; the
   approval is ``surface.FILL_ONLY``) answers the return, but not Pay, and owner_go still does not count: after a return no
   press goes out on it, not a step, link, checkbox, radio, Pay or shop confirm (``RETURNED_FILL_ONLY``). A page that
-  shows the total and a Pay-like control gets the press-only card (his tap binds that total, so every press goes
+  shows the total and a Pay-like control gets the press-only card (as above; his tap binds that total, so every press goes
   through the total check); a card page with no total ends this checkout: payment_close and a new one. Once an order
   was detected or she pressed Pay in the lock taken back (before the take back too), the owner is asked first: every
   text of that lock says so (``RETURNED_ASKED``, D-0984 a). A later
@@ -426,10 +426,13 @@ def close_note(sup: Any) -> str:
 
 
 def way_out(sup: Any, stop: str) -> str:
-    """``stop``, payment_done for an order confirmation or a bank step, and :func:`way_on`; "" when that is ""."""
+    """``stop``, payment_done for an order confirmation or a bank step, and :func:`way_on` ("" when that is ""): after
+    a fill-only tap too it is a new checkout, never the fill this page just refused."""
     nxt = way_on(sup)
     if not nxt:
         return ""
+    if nxt is RETURNED_FILL_ONLY:
+        nxt = RETURNED_REFILL
     return stop + ("If the page shows an order confirmation or a bank or 3-D Secure step, call browser_vault "
                    "payment_done. " + ("Otherwise " + nxt if nxt is RETURNED_REFILL else nxt))
 
