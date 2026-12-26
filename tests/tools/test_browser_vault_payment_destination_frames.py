@@ -149,15 +149,16 @@ def test_an_unread_frame_of_a_receiving_origin_leaves_the_form_report_incomplete
     assert report.get("fields_left_empty", {}).get("frames_without_card_fields", 0) == left
 
 
+@pytest.mark.parametrize("strict", [False, True], ids=["shown rule", "strict rule"])
 @pytest.mark.parametrize("how", _UNREAD)
 @pytest.mark.parametrize("frames, bad, controls", [
     (_BESIDE, "other", {}),  # no complete form: what could not be read is said
     (_WRAPPED, "wrap", {"card": _CARD_FORM}),  # the form's own wrapper
 ], ids=["no form elsewhere", "the wrapper of the form"])
-def test_a_frame_that_matters_and_cannot_be_read_still_ends_the_inspection(how, frames, bad, controls):
+def test_a_frame_that_matters_and_cannot_be_read_still_ends_the_inspection(how, frames, bad, controls, strict):
     page = _BadFrame(frames, controls, how, bad)
     with pytest.raises(PaymentPolicyError) as caught:
-        asyncio.run(page._inspect_payment("", (), (), unreviewed=True))
+        asyncio.run(page._inspect_payment("", (), (), unreviewed=True, strict_exposure=strict))
     if bad == "other" and how == "unreadable":  # the raw refusal names no next step
         assert str(caught.value) == sp.PAGE_UNVERIFIABLE and caught.value.error_type == "payment_page_unverifiable"
     else:

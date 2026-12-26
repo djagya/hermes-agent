@@ -290,8 +290,9 @@ _LOCKED_NEXT = (
 )
 # D-0878: the inspection refused a fill in a lock that came back after a return, and no press-only card applies
 _RETURNED_STOP = ("This page takes no card fill now, and the owner cannot be asked to approve only the Pay press: that "
-                  "needs vault.payment_destination_consent on and a page Hermes could read in every shown frame, with "
-                  "no card field left, the stated total and a Pay button. No card was read and nothing was written. ")
+                  "needs vault.payment_destination_consent on, vault.payment_consent_strict_exposure off and a page "
+                  "Hermes could read in every shown frame, with no card field left, the stated total and a Pay button. "
+                  "No card was read and nothing was written. ")
 _PAGE_CHANGED_LOCKED = (
     "The checkout changed after it was inspected (navigation, re-render or a different frame), so no card "
     "field was written and nothing was submitted. " + _LOCKED_NEXT
