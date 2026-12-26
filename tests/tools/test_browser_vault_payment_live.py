@@ -1353,6 +1353,13 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
     assert sup.evaluate_runtime("!!window.submitted")["result"] is False
 
 
+def _without_ports(text, origins):
+    """``text`` without the fixture origins' random ports, whose digits can spell the synthetic CVC."""
+    for origin in origins.values():
+        text = text.replace(origin.rsplit(":", 1)[1], "")
+    return text
+
+
 def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True, page="/kps-merchant",
               frames="/WalletInput.jsp", approve=("psp",)):
     """:func:`managed_seams` around a real Chromium page; the unreviewed-destination switch on. Returns (first
@@ -1681,7 +1688,7 @@ def test_datatrans_shaped_re_render_stops_the_fill_while_re_pin_is_switched_off(
             out = json.loads(browser_vault_fill(item.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert consent.call_count == 1 and out["submitted"] is False, (variant, out)
         for secret in (CARD["card_number"], CARD["cvc"], "07/35"):
-            assert secret not in json.dumps(out) and secret not in caplog.text, (variant, secret)
+            assert secret not in _without_ports(json.dumps(out) + caplog.text, origins), (variant, secret)
         assert sup.evaluate_runtime("!!window.submitted")["result"] is False
         values = _dtx_values(sup)
         written = sorted(k for k, v in values.items() if v)

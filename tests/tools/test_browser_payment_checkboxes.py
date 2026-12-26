@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,9 +22,10 @@ from tests.tools.test_browser_payment_detect import (
     _on_review,
     _review,
 )
-from tests.tools.test_browser_payment_done import CHECKOUT, LOCKED_TAB
+from tests.tools.test_browser_payment_done import CARD_URL, CHECKOUT, LOCKED_TAB, STRIPE
 from tests.tools.test_browser_payment_surface_honesty import _row
 from tools import browser_payment_checkboxes as boxes
+from tools import browser_payment_done as done
 from tools import browser_payment_point as point
 from tools import browser_payment_surface as surface
 
@@ -391,6 +393,37 @@ def test_on_a_page_off_the_merchants_site_no_box_is_ticked():
     out = surface.payment_click(sup, refs[BUY], owner_go=True)
     assert out["error_type"] == boxes.REQUIRED_UNCHECKED and "ticked_terms" not in out, out
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
+
+
+_HOSTED = "https://js.live.kustom.co"  # a provider's reviewed wrapper: here the checkout's own top page
+_OTHER = "https://checkout.kustom.co"  # another provider page of that site: it held the card frame
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["the approved checkout's own page", "another provider page"])
+def test_on_a_checkout_on_a_providers_own_page_the_terms_box_is_ticked_only_there(moved):
+    tree = (("TOP", "L0", _HOSTED + "/order/1", _HOSTED, ""), ("WRAP", "LW", _OTHER + "/w", _OTHER, "TOP"),
+            ("CARD", "LC", CARD_URL, STRIPE, "WRAP"))
+    inspected = SimpleNamespace(page_id="TAB", merchant_origin=_HOSTED, tree=tree, unreviewed_origins=(),
+                                documents=(SimpleNamespace(frame_id="CARD", origin=STRIPE),))
+    sup = TickSup()
+    sup.trees = [tree]
+    assert surface.claim_payment_surface(sup, inspected) is None
+    done.record_payment(sup, inspected)
+    surface.record_fill_only(sup)
+    sup.rows = _review((AGB, False, True))
+    top = ("TOP", "L0")
+    if moved:
+        top = ("TOP", "L9")
+        sup.trees = [((*top, _OTHER + "/confirm", _OTHER, ""),)]
+    surface.payment_controls(sup)
+    with surface._LOCK:
+        refs = {spec[1]: ref for ref, spec in surface._ISSUED[sup].items() if spec[0] == "|".join(top)}
+    out = surface.payment_click(sup, refs[BUY], owner_go=True)
+    if moved:
+        assert out["error_type"] == boxes.REQUIRED_UNCHECKED and sup.pressed == [], out
+    else:
+        assert out["success"] is True and out["ticked_terms"] == [AGB], out
+        assert sup.pressed == [("arr", BOX), ("arr", BUY)]
 
 
 def test_a_tick_the_click_path_refuses_answers_that_refusal_and_buy_is_not_pressed():

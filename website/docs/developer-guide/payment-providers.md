@@ -37,8 +37,8 @@ inspected again, and every shown document gets one judgement, `frame_review`:
 
 One complete card form is then offered: the approval names each origin that receives a field, and each unknown
 checkout page whose frame holds the form, and `approve_origins` must name exactly those. Number, expiry and CVC reach
-at most the merchant plus one other origin. A checkout page around the form may also hold the holder name, and only
-that: the approval then names it as receiving that field; otherwise it gets none. Such a wrapper cannot read the form's
+at most the merchant plus one other origin. A checkout page around the form may also hold the holder name and the
+billing postcode, and only those: the approval then names it as receiving them; otherwise it gets none. Such a wrapper cannot read the form's
 frame. Covering, moving or replacing it is something the merchant page around it can do as well. Another document in the
 wrapper or in the form's frame stops the fill as inspected before a value is written; with fill-auto on, Hermes then
 inspects the page again and goes on only when the new reading matches the approval (same origins, wrappers included,
@@ -46,6 +46,7 @@ same fields and paths), so a wrapper that reloads on its own origin is accepted.
 
 A frame off the merchant's origin that cannot be read or judged, or that describes too much, is left out unless it is
 the form or one of the frames around it; when no complete card form is found, the refusal says what could not be read.
+A frame whose renderer does not answer while the frame tree is read still ends the inspection.
 A refusal never asks the owner to type the card: it names the agent's next step.
 
 ## Status vocabulary

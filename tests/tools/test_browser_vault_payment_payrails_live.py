@@ -413,13 +413,14 @@ def test_a_card_frame_already_under_the_sticky_bar_at_discovery(payment_browser,
 
 
 # Another hosted shape, on no provider's SDK: an unknown checkout page around the form, the holder name on it.
-def _wrapped_page(path, origins):
+def _wrapped_page(path, origins, postcode):
     path = path.split("?")[0]
     if path == "/kps-wrapped":
         return (f'<meta charset="utf-8"><p>Gesamtbetrag 22,66 €</p><iframe src="{origins["wrapper"]}/kps-wrapper?ref=wrap"'
                 ' style="width:600px;height:320px"></iframe>')
     if path == "/kps-wrapper":
-        return ('<script>var seen=[]</script><label>Name on card <input autocomplete="cc-name"></label>'
+        extra = '<label>Postcode <input autocomplete="postal-code"></label>' if postcode else ""
+        return ('<script>var seen=[]</script><label>Name on card <input autocomplete="cc-name"></label>' + extra +
                 f'<iframe src="{origins["psp"]}/kps-inner?ref=inner" style="width:560px;height:200px"></iframe>')
     if path == "/kps-inner":
         return ('<script>var seen=[]</script><label>Card number <input autocomplete="cc-number"></label>'
@@ -428,12 +429,14 @@ def _wrapped_page(path, origins):
     return None
 
 
+@pytest.mark.parametrize("postcode", [False, True], ids=["holder name", "holder name and billing postcode"])
 def test_the_holder_field_on_the_checkout_page_around_the_form_fills_with_it(payment_browser, tmp_path, monkeypatch,
-                                                                            caplog):
+                                                                            caplog, postcode):
     """Shop -> unknown checkout frame holding "Name on card" -> payment frame with number, expiry, CVC: the approval
-    names both origins, and the checkout page gets the name and nothing else."""
+    names both origins, and the checkout page gets the name and nothing else (the card holds no billing postcode)."""
     original = live._provider_page
-    monkeypatch.setattr(live, "_provider_page", lambda path, o: _wrapped_page(path, o) or original(path, o))
+    monkeypatch.setattr(live, "_provider_page",
+                        lambda path, o: _wrapped_page(path, o, postcode) or original(path, o))
     first, raw, asked, state, _sup, _control = live._kps_fill(
         payment_browser, tmp_path, monkeypatch, page="/kps-wrapped", frames="?ref=", approve=("wrapper", "psp"))
     _sup, origins = payment_browser
@@ -443,8 +446,9 @@ def test_the_holder_field_on_the_checkout_page_around_the_form_fills_with_it(pay
     assert out["success"] and out["retention_verified"] is True and out["destination_reviewed"] is False, out
     assert out["page_match"] == "matched" and out["target_origin"] == origins["psp"]
     assert {r["origin"]: r["fields"] for r in asked[0]["payment"]["receiving"]} == {
-        origins["wrapper"]: ["cc-name"], origins["psp"]: ["cc-number", "cc-exp", "cc-csc"]}
-    assert state["wrap"][0] == ["Ada Lovelace"]
+        origins["wrapper"]: ["cc-name", *(["postal-code"] if postcode else [])],
+        origins["psp"]: ["cc-number", "cc-exp", "cc-csc"]}
+    assert state["wrap"][0] == ["Ada Lovelace", *([""] if postcode else [])]
     assert state["inner"][0] == [CARD["card_number"], "07/35", CARD["cvc"]]
     for secret in (CARD["card_number"], CARD["cvc"]):
-        assert secret not in raw and secret not in caplog.text
+        assert secret not in live._without_ports(raw + caplog.text, origins)

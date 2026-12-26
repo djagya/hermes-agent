@@ -237,9 +237,9 @@ class PaymentInspection:
 
     @property
     def frame_origin(self) -> str:
-        """The hosted PSP origin when one receives fields, else the merchant."""
-        by_name_last = sorted(self.documents, key=lambda d: all(c.token == "cc-name" for c in d.controls))
-        return next((d.origin for d in by_name_last if d.origin != self.merchant_origin), self.merchant_origin)
+        """The hosted origin of a document holding a number, expiry or CVC, else the merchant."""
+        return next((d.origin for d in self.documents if d.origin != self.merchant_origin
+                     and any(c.token not in OPTIONAL_CARD_TOKENS for c in d.controls)), self.merchant_origin)
 
     @property
     def frame_session(self) -> str:
@@ -269,10 +269,11 @@ def _card_documents(candidates: list, merchant: str, unreviewed: frozenset = fro
     else is ambiguous and refused. ``candidates`` holds ``(frame_id, session, object_id, origin,
     controls)`` for each allowed document that has card controls. ``unreviewed``: hosted origins the
     discovery admitted; one of them is bounded by ``_MAX_UNREVIEWED_DOCUMENTS``. A checkout frame around the form
-    (``wrapper_frames`` of ``tree``) may also hold the holder name, and only that: it is not a second PSP."""
-    holder_only = {c[0] for c in candidates if {control.token for control in c[4]} == {"cc-name"}}
-    around = {row[0] for row in wrapper_frames(tree, [c[0] for c in candidates if c[0] not in holder_only])}
-    hosted = {c[3] for c in candidates if c[0] not in holder_only & around} - {merchant}
+    (``wrapper_frames`` of ``tree``) may also hold ``OPTIONAL_CARD_TOKENS`` (holder name, billing postcode), and only
+    those: it is not a second PSP."""
+    optional_only = {c[0] for c in candidates if {control.token for control in c[4]} <= OPTIONAL_CARD_TOKENS}
+    around = {row[0] for row in wrapper_frames(tree, [c[0] for c in candidates if c[0] not in optional_only])}
+    hosted = {c[3] for c in candidates if c[0] not in optional_only & around} - {merchant}
     if len(hosted) > 1:
         raise PaymentPolicyError("Card fields split across payment providers")
     origin = next(iter(hosted)) if hosted else None
@@ -681,6 +682,8 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             hosted_origins = {d.origin for d in documents if d.origin != merchant}
             cardless = sum(1 for key, (rows, blank, where) in left.items() if key not in pinned and rows
                            and where in hosted_origins and (blank is None or any(n in blank for n in rows)))
+            unread = {fid for fid, _error in found["skipped"]}  # one of a receiving origin may hold an empty field too
+            cardless += sum(1 for r in tree if r[0] in unread and r[3] in hosted_origins)
             if await self._payment_tree(sid, child_sessions) != tree:
                 raise PaymentPolicyError("Payment page changed during inspection")
             found["owners"] = await self._pin_frame_owners(documents, tree, sid, child_sessions, found["owners"])
@@ -857,23 +860,22 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         return unreviewed_frames
 
     async def _second_card_form(self, tree: tuple, sid: str, child_sessions: dict, operation: str, found: dict) -> bool:
-        """Whether a shown frame of ``found["misplaced"]`` holds a card form too. One that cannot be read holds none:
-        the reviewed pass never fills there."""
+        """Whether the shown frames of ``found["misplaced"]`` hold a card form too, in one frame or split over several.
+        One that cannot be read holds none: the reviewed pass never fills there."""
         by_id = {f[0]: f for f in tree}
         exposed: dict = {}
+        tokens: set = set()
         for record in found["misplaced"]:
             fid = record[0]
             try:
                 if await self._chain_judged(fid, by_id, child_sessions, sid, exposed, _OWNER_VISIBLE):
                     _obj, rows = await self._describe_frame(fid, child_sessions.get(fid, sid), _INSPECT, operation, found)
-                    controls = _results._card_of(_results._classified(rows), False)
-                    if {"cc-number", "cc-csc"} <= {c.token for c in controls}:
-                        return True
+                    tokens.update(c.token for c in _results._card_of(_results._classified(rows), False))
             except Exception:  # health: allow BLE001 -- see the docstring
                 continue
             finally:
                 await self._release_pending(found)
-        return False
+        return {"cc-number", "cc-csc"} <= tokens
 
     async def _release_pending(self, found: dict) -> None:
         for pinned in found["pending"]:

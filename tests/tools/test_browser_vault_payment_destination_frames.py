@@ -26,11 +26,20 @@ def test_a_misplaced_provider_helper_frame_does_not_refuse_the_good_form(card):
     assert [d.frame_id for d in i.documents] == [card] and i.unreviewed_origins == ()
 
 
+_NUMBER_FORM = [_desc(n, t) for n, t in enumerate(("cc-number", "cc-exp", "cc-csc"))]
+# the same provider's split fields, one frame each, inside the widget
+_SPLIT = (_WIDGET[0], *((t, "LS", _STRIPE_PAGE, STRIPE, "widget") for t in ("cc-number", "cc-exp", "cc-csc")))
+
+
+@pytest.mark.parametrize("second", ["one frame", "split"])
 @pytest.mark.parametrize("card", ["card", "top"], ids=["beside the provider's form", "beside the shop's own form"])
-def test_a_second_shown_card_form_in_a_misplaced_frame_still_refuses(card):
+def test_a_second_shown_card_form_in_a_misplaced_frame_still_refuses(card, second):
     provider = (("card", "L2", _STRIPE_PAGE, STRIPE, "top"),) if card == "card" else ()
-    controls = {card: _CARD_FORM, "helper": _CARD_FORM}
-    page = _DiscoveryPage((_PAGE[0], *provider, *_WIDGET), exposed={"card", "widget", "helper"}, controls=controls)
+    frames = _WIDGET if second == "one frame" else _SPLIT
+    misplaced = {"helper": _CARD_FORM} if second == "one frame" else {
+        f[0]: [_desc(0, f[0])] for f in frames[1:]}
+    page = _DiscoveryPage((_PAGE[0], *provider, *frames), exposed={"card", "widget", *misplaced},
+                          controls={card: _CARD_FORM, **misplaced})
     with pytest.raises(PaymentPolicyError) as refused:
         asyncio.run(page._inspect_payment("", (), (STRIPE,)))
     assert bvp._is_coverage_refusal(refused.value)
@@ -39,32 +48,46 @@ def test_a_second_shown_card_form_in_a_misplaced_frame_still_refuses(card):
     assert caught.value.error_type == "payment_fields_ambiguous"
 
 
-_NUMBER_FORM = [_desc(n, t) for n, t in enumerate(("cc-number", "cc-exp", "cc-csc"))]
 _HOLDER = [_desc(0, "cc-name")]
 _WRAPPED = (_PAGE[0], ("wrap", "LW", WRAPPER + "/checkout", WRAPPER, "top"), ("card", "L2", _KPS_URL, KPS, "wrap"))
 
 
-def test_the_holder_field_on_the_wrapper_page_goes_with_the_form_inside_it():
-    """The approval names the wrapper as receiving the holder name, and nothing else."""
+@pytest.mark.parametrize("extra", [(), ("postal-code",)], ids=["holder name", "holder name and billing postcode"])
+def test_the_holder_field_on_the_wrapper_page_goes_with_the_form_inside_it(extra):
+    """The approval names the wrapper as receiving the holder name (and postcode), and nothing else."""
     from tools.payment_consent_prompt import CartItem, StatedCart, facts_for_inspection, render_html
 
-    page = _DiscoveryPage(_WRAPPED, exposed={"wrap", "card"}, controls={"wrap": _HOLDER, "card": _NUMBER_FORM})
+    wrapper = ("cc-name", *extra)
+    page = _DiscoveryPage(_WRAPPED, exposed={"wrap", "card"}, controls={
+        "wrap": [_desc(n, t) for n, t in enumerate(wrapper)], "card": _NUMBER_FORM})
     i = asyncio.run(page._inspect_payment("", (), (), unreviewed=True, cart=(2266, "EUR")))
-    assert {d.frame_id: [c.token for c in d.controls] for d in i.documents} == {
-        "wrap": ["cc-name"], "card": ["cc-number", "cc-exp", "cc-csc"]}
+    assert {d.frame_id: tuple(c.token for c in d.controls) for d in i.documents} == {
+        "wrap": wrapper, "card": ("cc-number", "cc-exp", "cc-csc")}
     assert set(i.approval_origins) == {WRAPPER, KPS} and i.wrapper_origins == () and i.frame_origin == KPS
     facts = facts_for_inspection(i, card_label="Synthetic Card",
                                  cart=StatedCart((CartItem("Adult ticket", 1),), "22.66", "EUR"))
     assert {(r.origin, r.status, r.fields) for r in facts.receiving} == {
-        (WRAPPER, "UNREVIEWED", ("cc-name",)), (KPS, "UNREVIEWED", ("cc-number", "cc-exp", "cc-csc"))}
-    assert any(WRAPPER in line and "cc-name" in line for line in render_html(facts, budget_utf16=4096).splitlines())
+        (WRAPPER, "UNREVIEWED", wrapper), (KPS, "UNREVIEWED", ("cc-number", "cc-exp", "cc-csc"))}
+    assert any(WRAPPER in line and all(t in line for t in wrapper)
+               for line in render_html(facts, budget_utf16=4096).splitlines())
+
+
+def test_the_result_names_the_cards_origin_not_the_wrapper_that_took_the_holder_name():
+    """The card form is on the shop's own origin inside another checkout's frame that holds "Name on card"."""
+    frames = (*_WRAPPED[:2], ("card", "L2", MERCHANT + "/card", MERCHANT, "wrap"))
+    page = _DiscoveryPage(frames, exposed={"wrap", "card"}, controls={"wrap": _HOLDER, "card": _NUMBER_FORM})
+    i = asyncio.run(page._inspect_payment("", (), (), unreviewed=True))
+    assert set(i.target_origins) == {WRAPPER, MERCHANT} and i.frame_origin == MERCHANT
 
 
 @pytest.mark.parametrize("parent, wrapper_fields, form_fields", [
     # number, expiry and CVC stay in one hosted origin: an expiry on the wrapper is a second one
     ("wrap", [*_HOLDER, _desc(1, "cc-exp")], [_desc(0, "cc-number"), _desc(1, "cc-csc")]),
     ("top", _HOLDER, _NUMBER_FORM),  # a holder field in a frame beside the form, not around it
-], ids=["the wrapper asks for more than the holder", "a holder frame that is no wrapper"])
+    ("wrap", [*_HOLDER, _desc(1, "cc-number")], [_desc(0, "cc-exp"), _desc(1, "cc-csc")]),
+    ("wrap", [*_HOLDER, _desc(1, "cc-csc")], [_desc(0, "cc-number"), _desc(1, "cc-exp")]),
+], ids=["the wrapper asks for the expiry", "a holder frame that is no wrapper", "the wrapper asks for the number",
+        "the wrapper asks for the CVC"])
 def test_only_the_holder_field_of_a_wrapper_around_the_form_is_no_second_origin(parent, wrapper_fields, form_fields):
     frames = (*_WRAPPED[:2], ("card", "L2", _KPS_URL, KPS, parent))
     page = _DiscoveryPage(frames, exposed={"wrap", "card"}, controls={"wrap": wrapper_fields, "card": form_fields})
@@ -110,6 +133,17 @@ def test_an_unrelated_frame_that_cannot_be_read_does_not_stop_the_good_form(how)
     assert [d.frame_id for d in i.documents] == ["card"]
     i.owner = page
     assert asyncio.run(page._payment_is_current(i)) is True, i.stale
+
+
+@pytest.mark.parametrize("origin, left", [(KPS, 1), (AD, 0)], ids=["the card's origin", "another origin"])
+def test_an_unread_frame_of_a_receiving_origin_leaves_the_form_report_incomplete(origin, left):
+    """It may be the provider's separate holder frame, with an empty field."""
+    frames = (_PAGE[0], ("other", "L1", origin + "/holder", origin, "top"), _BESIDE[2])
+    page = _BadFrame(frames, {"card": _CARD_FORM}, "unreadable")
+    i = asyncio.run(page._inspect_payment("", (), (), unreviewed=True))
+    report = bvp._form_report({"success": True}, i, [], False)
+    assert report["form_complete"] is not left
+    assert report.get("fields_left_empty", {}).get("frames_without_card_fields", 0) == left
 
 
 @pytest.mark.parametrize("how", _UNREAD)
