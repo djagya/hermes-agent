@@ -41,6 +41,7 @@ from tools.browser_supervisor_payment_auto import AUTO_BUDGET_SECONDS, PaymentAu
 from tools.browser_supervisor_payment_closure import _DRAWN, _INSPECT_TEMPLATE
 from tools.browser_supervisor_payment_repin import MAX_REPINS, located, repin_pins, valid_check, valid_pause
 from tools import browser_supervisor_payment_results as _results
+from tools.browser_supervisor_payment_results import _retention_result  # re-exported
 from tools.browser_supervisor_payment_stop import admission_strict as _admission_strict
 from tools.browser_supervisor_payment_stop import strict_exposure as _strict_exposure
 from tools.browser_supervisor_payment_stop import await_cleanup, release_object, strict_then_shown
@@ -116,7 +117,6 @@ _COMMIT_BUDGET_SECONDS = 20.0
 INSPECTION_WINDOW_S = 300
 # r9: discovery's wrapper; cleanup bound (``discard_payment``'s); r10: what a pass's cleanup leaves the wrapper
 _INSPECT_WRAPPER_S, _INSPECT_CLEANUP_RESERVE_S, _INSPECT_MARGIN_S = 25, 12, 2
-_RETENTION_STATES = frozenset({"held", "empty", "changed", "replaced"})
 # Card fields a saved card may lack: left empty for the user instead of refusing the whole fill.
 OPTIONAL_CARD_TOKENS = frozenset({"cc-name", "postal-code"})
 
@@ -323,19 +323,22 @@ def _receiving(candidates: list, merchant: str, unreviewed: frozenset) -> list:
 
 
 def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset, inspected_frames: int,
-                         summary: dict | None = None, tree: tuple = ()) -> tuple:
+                         summary: dict | None = None, tree: tuple = (), unread: Any = ()) -> tuple:
     """``_card_documents`` for the discovery inspection, with its refusals typed: nothing complete is
     ``payment_fields_unsupported`` (a count only: ad origins are never implied as destinations; ``no_card_controls``
     when no document holds a card control at all); duplicates, two
     hosted origins, too many documents or mixed expiry shapes are ``payment_fields_ambiguous`` (origins and tokens).
     The exact-once rules are ``_card_documents``' own, not weakened. ``unreviewed``: the candidates' origins with a
-    document that is not reviewed."""
+    document that is not reviewed. ``unread``: the skipped frames ``(id, error)``; with no complete form the first
+    error is raised, so the refusal says what could not be read."""
     try:
         return _card_documents(candidates, merchant, unreviewed, tree)
     except PaymentPolicyError as exc:
         tokens = [control.token for c in candidates for control in c[4]]
         incomplete = str(exc) in ("Incomplete or ambiguous card fields", "Missing card expiry fields")
         if not candidates or (incomplete and len(tokens) == len(set(tokens))):
+            if unread:
+                raise unread[0][1] from None
             # dlz (11-18): with what the inspection saw (counts and card field tokens only, ``_summary``).
             refused = PaymentDestinationError("payment_fields_unsupported", FIELDS_UNSUPPORTED,
                                               {"unreviewed_frames_inspected": inspected_frames,
@@ -415,6 +418,16 @@ def _relevant_frames(i: PaymentInspection) -> set:
             fid, hops = by_id[fid][4], hops + 1
         out.add(fid)  # a chain that does not reach a known top stays relevant, and then fails the comparison
     return out
+
+
+def _leave_out(i: PaymentInspection, skipped: list) -> None:
+    """An unrelated frame that could not be read is left out, now and by the freshness check (``absence_frames``); one
+    that holds the form, itself or as a wrapper, ends the inspection with its error."""
+    chain = _relevant_frames(i)
+    for fid, error in skipped:
+        if fid in chain:
+            raise error
+    i.absence_frames += tuple(fid for fid, _error in skipped)
 
 
 def _fills_by_document(i: PaymentInspection, fills: list) -> list:
@@ -643,26 +656,10 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 left[key[:2]] = ((*rows, key[2]), blank, where)
             summary = _results._summary(tree, candidates, found)
             not_reviewed = frozenset(c[3] for c in candidates if c[0] in unreviewed_frames)
-            skipped = found["skipped"]
             if unreviewed:
-                try:
-                    documents = _discovery_documents(candidates, merchant, not_reviewed, len(unreviewed_frames),
-                                                     summary, tree)
-                except PaymentDestinationError as exc:
-                    # No complete form: say what could not be read. The strict pass keeps its own answer while the
-                    # shown-rule pass is still to come (``strict_then_shown`` starts on that one).
-                    if skipped and exc.error_type == "payment_fields_unsupported" and (strict or admission != "strict"):
-                        raise skipped[0][1] from None
-                    raise
-                # dlz (B4): card-free documents on the merchant, a receiving or a wrapper origin stay pinned as absence
-                # witnesses; those on other origins (ads, widgets) are released: they may churn freely.
-                receiving = {merchant, *(d.origin for d in documents),
-                             *(r[3] for r in wrapper_frames(tree, [d.frame_id for d in documents]))}
-                for fsid, obj, _origin, _fid in [a for a in absence if a[2] not in receiving]:
-                    await self._release_payment_object(fsid, obj)
-                absence[:] = [a for a in absence if a[2] in receiving]
-                if len(absence) > _MAX_ABSENCE_WITNESSES:
-                    raise _page_too_large()
+                # the strict pass keeps its own answer while the shown-rule pass is still to come (``strict_then_shown``)
+                documents = _discovery_documents(candidates, merchant, not_reviewed, len(unreviewed_frames), summary,
+                                                 tree, () if admission == "strict" and not strict else found["skipped"])
             else:
                 if candidates and await self._second_card_form(tree, sid, child_sessions, world, found):
                     # A second card form in a wrong place: the discovery pass judges every form and will not choose.
@@ -703,13 +700,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             if prior is not None:
                 inspection.auto, inspection.approval, inspection.policy_check = \
                     prior.auto, prior.approval, prior.policy_check
-            if skipped:
-                # An unrelated frame is left out, now and by the freshness check; the form's and its wrappers' are not.
-                chain = _relevant_frames(inspection)
-                for fid, error in skipped:
-                    if fid in chain:
-                        raise error
-                inspection.absence_frames += tuple(fid for fid, _error in skipped)
+            _leave_out(inspection, found["skipped"])
             if inspection.unreviewed_origins and \
                     await self._shown_documents(inspection, admission=True) != {d.frame_id for d in documents}:
                 # v1 §3.2: a card form the user cannot see, over the whole owner chain, by the rule that chose it.
@@ -1930,44 +1921,6 @@ def _commit_order(i: PaymentInspection, groups: list) -> list:
     later write would correctly see as a changed document."""
     pairs = [(d, g) for d, g in zip(i.documents, groups) if g]
     return sorted(pairs, key=lambda p: any(c.token == "cc-number" for c in p[0].controls))
-
-
-def _retention_result(documents: list) -> dict:
-    """Success only when every written field of every document still holds its value after settling.
-    ``documents`` pairs each document's fills with its ``retained()`` answer (None: unreadable). The
-    result names tokens, states and lengths only. dlz (D-1152 a): ``fields_invalid`` (only when not empty) maps each
-    written token the payment provider flags to the signal that fired, the closure's fixed code: ``aria`` (the
-    field's aria-invalid) or ``class`` (a provider invalid class); any other code is not invalid."""
-    states: dict = {}
-    lengths: dict = {}
-    invalid: dict = {}
-    held = total = 0
-    for fills, answer in documents:
-        answer = answer if isinstance(answer, list) and len(answer) == len(fills) else [None] * len(fills)
-        for f, entry in zip(fills, answer):  # the closure answers in fill order
-            token = str(f.get("token") or "")
-            entry = entry if isinstance(entry, dict) and entry.get("token") == token else {}
-            state = entry.get("state") if entry.get("state") in _RETENTION_STATES else "replaced"
-            total += 1
-            held += state == "held"
-            states[token] = state
-            if entry.get("validity") in ("aria", "class"):
-                invalid[token] = entry["validity"]
-            if state != "held":
-                length = entry.get("length")
-                lengths[token] = length if type(length) is int and 0 <= length <= 256 else 0
-    marked = {"fields_invalid": dict(sorted(invalid.items()))} if invalid else {}
-    if total and held == total:
-        return {"success": True, "filled_fields": held, "retention_verified": True, **marked}
-    return {
-        "success": False,
-        "error_type": "payment_fields_not_retained",
-        "filled_fields": held,
-        "partially_filled": True,
-        "field_retention": dict(sorted(states.items())),
-        "field_lengths": dict(sorted(lengths.items())),
-        **marked,
-    }
 
 
 # The error types a document's commit closure answers with (_INSPECT_TEMPLATE's commit and steps).

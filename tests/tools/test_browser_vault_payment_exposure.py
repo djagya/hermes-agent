@@ -20,7 +20,7 @@ from agent.vault_payment_policy import PaymentDestinationError
 from tests.tools.test_browser_payment_surface import FakeSup
 from tests.tools.test_browser_vault_payment_destination import (_CARD_FORM, _DOM, _KPS_SET, _KPS_URL, _LIVE,
                                                                 _LIVE_CARD, CART, KPS, MERCHANT, STRIPE, WORLDPAY,
-                                                                _DiscoveryPage, _node, flow)  # noqa: F401 (fixture)
+                                                                _DiscoveryPage, _node, flow)
 from tools import browser_supervisor_payment as sp
 from tools import browser_supervisor_payment_stop as stop
 from tools import browser_payment_surface as surface
@@ -144,11 +144,11 @@ class _Browser(sp.PaymentSupervisionMixin, FakeSup):
         return await sp.PaymentSupervisionMixin._payment_tree(self, sid, child_sessions)
 
 
-def test_the_card_form_on_a_reviewed_origin_off_its_path_fills_and_is_paid(flow, monkeypatch):
+def test_the_card_form_on_a_reviewed_origin_off_its_path_fills_and_is_paid(request, monkeypatch):
     """The live shape of 2026-12-25 in one flow: the provider's own top page, a wallet frame and the card form on one
     origin that is reviewed on another path. The approval names that origin as not reviewed, the card frame alone is
     written and reads back every value, and Pay is pressed on the approved total."""
-    run, _events = flow
+    run, _events = request.getfixturevalue("flow")
     sup = _Browser(_Checkout({}, frames=_LIVE, controls={"card": _LIVE_CARD}))
 
     def claim_surface(s, i):

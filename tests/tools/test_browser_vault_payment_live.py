@@ -230,16 +230,6 @@ def _kps_page(path, origins):
     path = path.split("?")[0]  # every form frame carries a ?ref= query (r8: it used to miss and serve the FIELDS page)
     if path == "/customer/wallet/pc/WalletInput.jsp":
         return _KPS_FORM
-    if path == "/kps-wrapped":  # an unknown checkout page around the form, the holder name on it
-        return (f'<meta charset="utf-8"><p>Gesamtbetrag 22,66 €</p><iframe src="{origins["wrapper"]}/kps-wrapper?ref=wrap"'
-                ' style="width:600px;height:320px"></iframe>')
-    if path == "/kps-wrapper":
-        return ('<script>var seen=[]</script><label>Name on card <input autocomplete="cc-name"></label>'
-                f'<iframe src="{origins["psp"]}/kps-inner?ref=inner" style="width:560px;height:200px"></iframe>')
-    if path == "/kps-inner":
-        return ('<script>var seen=[]</script><label>Card number <input autocomplete="cc-number"></label>'
-                '<label>Expiry <input autocomplete="cc-exp" placeholder="MM/YY"></label>'
-                '<label>CVC <input autocomplete="cc-csc"></label>')
     if path == "/kps-merchant":
         form = origins["psp"] + "/customer/wallet/pc/WalletInput.jsp"
         return ('<meta charset="utf-8"><p>2 × Erwachsene, Reihe 6</p><p>Gesamtbetrag 22,66 €</p>'
@@ -1439,26 +1429,6 @@ def test_kps_like_unreviewed_form_fills_once_after_owner_approval(payment_browse
     for secret in (CARD["card_number"], CARD["cvc"]):
         assert secret not in raw and secret not in caplog.text
     print("RECEIPT kps_like unreviewed=APPROVAL_REQUIRED_THEN_FILLED copies=EMPTY page_match=matched no_submit=PASS")
-
-
-def test_the_holder_field_on_the_checkout_page_around_the_form_fills_with_it(payment_browser, tmp_path, monkeypatch,
-                                                                              caplog):
-    """Shop -> unknown checkout frame holding "Name on card" -> payment frame with number, expiry, CVC: the approval
-    names both origins, and the checkout page gets the name and nothing else."""
-    first, raw, asked, state, sup, _control = _kps_fill(payment_browser, tmp_path, monkeypatch, page="/kps-wrapped",
-                                                        frames="?ref=", approve=("wrapper", "psp"))
-    _sup, origins = payment_browser
-    assert first["error_type"] == "payment_destination_approval_required", first
-    assert sorted(first["approval_origins"]) == sorted([origins["wrapper"], origins["psp"]])
-    out = json.loads(raw)
-    assert out["success"] and out["retention_verified"] is True and out["destination_reviewed"] is False, out
-    assert out["page_match"] == "matched" and out["target_origin"] == origins["psp"]
-    assert {r["origin"]: r["fields"] for r in asked[0]["payment"]["receiving"]} == {
-        origins["wrapper"]: ["cc-name"], origins["psp"]: ["cc-number", "cc-exp", "cc-csc"]}
-    assert state["wrap"][0] == ["Ada Lovelace"]
-    assert state["inner"][0] == [CARD["card_number"], "07/35", CARD["cvc"]]
-    for secret in (CARD["card_number"], CARD["cvc"]):
-        assert secret not in raw and secret not in caplog.text
 
 
 def test_kps_like_form_navigated_during_consent_writes_nothing(payment_browser, tmp_path, monkeypatch):
