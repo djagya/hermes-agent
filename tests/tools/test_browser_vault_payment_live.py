@@ -1356,7 +1356,7 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
 def _without_ports(text, origins):
     """``text`` without the fixture origins' random ports, whose digits can spell the synthetic CVC."""
     for origin in origins.values():
-        text = text.replace(origin.rsplit(":", 1)[1], "")
+        text = text.replace(":" + origin.rsplit(":", 1)[1], "")
     return text
 
 
