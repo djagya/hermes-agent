@@ -660,6 +660,15 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 # the strict pass keeps its own answer while the shown-rule pass is still to come (``strict_then_shown``)
                 documents = _discovery_documents(candidates, merchant, not_reviewed, len(unreviewed_frames), summary,
                                                  tree, () if admission == "strict" and not strict else found["skipped"])
+                # dlz (B4): card-free documents on the merchant, a receiving or a wrapper origin stay pinned as absence
+                # witnesses; those on other origins (ads, widgets) are released: they may churn freely.
+                receiving = {merchant, *(d.origin for d in documents),
+                             *(r[3] for r in wrapper_frames(tree, [d.frame_id for d in documents]))}
+                for fsid, obj, _origin, _fid in [a for a in absence if a[2] not in receiving]:
+                    await self._release_payment_object(fsid, obj)
+                absence[:] = [a for a in absence if a[2] in receiving]
+                if len(absence) > _MAX_ABSENCE_WITNESSES:
+                    raise _page_too_large()
             else:
                 if candidates and await self._second_card_form(tree, sid, child_sessions, world, found):
                     # A second card form in a wrong place: the discovery pass judges every form and will not choose.
