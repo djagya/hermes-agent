@@ -97,8 +97,8 @@ def test_only_the_holder_field_of_a_wrapper_around_the_form_is_no_second_origin(
 
 
 class _BadFrame(_DiscoveryPage):
-    """One frame (``bad``) that cannot be read ("unreadable"), describes too many fields ("oversized") or has an owner
-    that cannot be judged ("unjudgeable"); the other documents' pinned state holds."""
+    """One frame (``bad``) that cannot be read ("unreadable"), describes too many fields ("oversized"), has an owner
+    that cannot be judged ("unjudgeable") or whose call fails ("raw"); the other documents' pinned state holds."""
 
     def __init__(self, frames, controls, how, bad="other"):
         super().__init__(frames, exposed={"wrap", "other", "card"}, controls=controls)
@@ -109,6 +109,8 @@ class _BadFrame(_DiscoveryPage):
         if self.how == "unjudgeable" and method == "DOM.getFrameOwner" and params["frameId"] == self.bad:
             return {"result": {}}
         if "describe()" in fn and obj == "doc-" + self.bad:
+            if self.how == "raw":
+                raise RuntimeError("secret CDP detail")
             if self.how == "unreadable":
                 return {"result": {"exceptionDetails": {"text": "page threw"}}}
             if self.how == "oversized":

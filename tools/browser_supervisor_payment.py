@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agent.vault_payment_policy import (
+    PAYMENT_PROVIDERS,
     PAYMENT_PSP_ORIGINS,
     PaymentDestinationError,
     PaymentPolicyError,
@@ -41,7 +42,6 @@ from tools.browser_supervisor_payment_auto import AUTO_BUDGET_SECONDS, PaymentAu
 from tools.browser_supervisor_payment_closure import _DRAWN, _INSPECT_TEMPLATE
 from tools.browser_supervisor_payment_repin import MAX_REPINS, located, repin_pins, valid_check, valid_pause
 from tools import browser_supervisor_payment_results as _results
-from tools.browser_supervisor_payment_results import _retention_result  # re-exported
 from tools.browser_supervisor_payment_stop import admission_strict as _admission_strict
 from tools.browser_supervisor_payment_stop import strict_exposure as _strict_exposure
 from tools.browser_supervisor_payment_stop import await_cleanup, release_object, strict_then_shown
@@ -326,28 +326,37 @@ def _receiving(candidates: list, merchant: str, unreviewed: frozenset) -> list:
 def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset, inspected_frames: int,
                          summary: dict | None = None, tree: tuple = (), unread: Any = ()) -> tuple:
     """``_card_documents`` for the discovery inspection, with its refusals typed: nothing complete is
-    ``payment_fields_unsupported`` (a count only: ad origins are never implied as destinations; ``no_card_controls``
-    when no document holds a card control at all); duplicates, two
+    ``payment_fields_unsupported`` (a count only: ad origins are never implied as destinations); duplicates, two
     hosted origins, too many documents or mixed expiry shapes are ``payment_fields_ambiguous`` (origins and tokens).
     The exact-once rules are ``_card_documents``' own, not weakened. ``unreviewed``: the candidates' origins with a
     document that is not reviewed. ``unread``: the skipped frames ``(id, error)``; with no complete form the first
-    error is raised, so the refusal says what could not be read."""
+    error is raised typed, so the refusal says what could not be read. Every refusal says whether no document is
+    evidence of a card step (``no_card_controls``): a registry origin that is not the merchant's may hold the holder
+    name or postcode, or be unread, without being one."""
     try:
         return _card_documents(candidates, merchant, unreviewed, tree)
     except PaymentPolicyError as exc:
         tokens = [control.token for c in candidates for control in c[4]]
         incomplete = str(exc) in ("Incomplete or ambiguous card fields", "Missing card expiry fields")
-        if not candidates or (incomplete and len(tokens) == len(set(tokens))):
-            if unread:
-                raise unread[0][1] from None
+        if candidates and not (incomplete and len(tokens) == len(set(tokens))):
+            refused = PaymentDestinationError("payment_fields_ambiguous", FIELDS_AMBIGUOUS,
+                                              {"receiving_origins": _receiving(candidates, merchant, unreviewed)})
+        elif unread:
+            refused = unread[0][1]
+            if not isinstance(refused, PaymentDestinationError):  # a raw error's text is never passed on
+                refused = (PaymentDestinationError("payment_page_unverifiable", str(refused))
+                           if isinstance(refused, PaymentPolicyError) else _unverifiable())
+        else:
             # dlz (11-18): with what the inspection saw (counts and card field tokens only, ``_summary``).
             refused = PaymentDestinationError("payment_fields_unsupported", FIELDS_UNSUPPORTED,
                                               {"unreviewed_frames_inspected": inspected_frames,
                                                **({"inspection": summary} if summary else {})})
-            refused.no_card_controls = not candidates
-            raise refused from None
-        raise PaymentDestinationError("payment_fields_ambiguous", FIELDS_AMBIGUOUS,
-                                      {"receiving_origins": _receiving(candidates, merchant, unreviewed)}) from None
+        registry = {o for p in PAYMENT_PROVIDERS for o in (*p.origins, *p.wrappers)} - {merchant}
+        origins = {row[0]: row[3] for row in tree}
+        refused.no_card_controls = all(
+            c[3] in registry and {control.token for control in c[4]} <= OPTIONAL_CARD_TOKENS for c in candidates
+        ) and all(origins.get(fid) in registry for fid, _error in unread)
+        raise refused from None
 
 
 def _bounded_description(raw: Any) -> list:
@@ -1394,7 +1403,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             before = await self._shown_documents(i)
             answers = [(d, f, await self._payment_retention(i, d)) for d, f in written]
             after = await self._shown_documents(i)
-            result = _retention_result([(f, a if d.frame_id in before and d.frame_id in after else None)
+            result = _results._retention_result([(f, a if d.frame_id in before and d.frame_id in after else None)
                                         for d, f, a in answers])
             if result.get("success"):
                 await self._refresh_blanks(i)

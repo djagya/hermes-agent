@@ -38,6 +38,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agent.vault_payment_policy import PaymentDestinationError, PaymentPolicyError
+from tools.browser_supervisor_payment_results import _retention_result
 from tools.browser_supervisor_payment_stop import ReinspectLog, _stopped, clean_window
 
 
@@ -391,7 +392,7 @@ class PaymentAutoMixin:
             before = await self._shown_documents(i)
             answers = [(d, f, await self._payment_retention(i, d)) for d, f in written]
             after = await self._shown_documents(i)
-            result = _sp()._retention_result([(f, a if d.frame_id in before and d.frame_id in after else None)
+            result = _retention_result([(f, a if d.frame_id in before and d.frame_id in after else None)
                                         for d, f, a in answers])
             if result.get("success"):
                 await self._refresh_blanks(i)

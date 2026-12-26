@@ -221,14 +221,14 @@ def test_retention_maps_each_flagged_token_to_the_signal_that_fired():
     answer = [{"token": "cc-number", "state": "held", "length": 16, "validity": "valid"},
               {"token": "cc-exp", "state": "held", "length": 5, "validity": "class"},
               {"token": "cc-csc", "state": "held", "length": 3, "validity": "aria"}]
-    result = sp._retention_result([(fills, answer)])
+    result = rs._retention_result([(fills, answer)])
     assert result == {"success": True, "filled_fields": 3, "retention_verified": True,
                       "fields_invalid": {"cc-csc": "aria", "cc-exp": "class"}}
     assert list(result["fields_invalid"]) == ["cc-csc", "cc-exp"]  # sorted keys
     # anything but the provider codes is not invalid and never echoed: the old collapsed code, unknown, markup
     for code in ("invalid", "unknown", "<b>bad</b>"):
         answer[1]["validity"] = answer[2]["validity"] = code
-        assert sp._retention_result([(fills, answer)]) == {"success": True, "filled_fields": 3,
+        assert rs._retention_result([(fills, answer)]) == {"success": True, "filled_fields": 3,
                                                          "retention_verified": True}
 
 
@@ -353,7 +353,7 @@ def test_a_native_constraint_alone_leaves_the_form_complete_and_a_provider_flag_
     fills = [{"token": "cc-number"}]
 
     def fill_result(**field):
-        return sp._retention_result([(fills, _retained(**field)[:1])])
+        return rs._retention_result([(fills, _retained(**field)[:1])])
 
     native = fill_result(**_PATTERN_ONLY, form={"noValidate": False})
     assert native == {"success": True, "filled_fields": 1, "retention_verified": True}

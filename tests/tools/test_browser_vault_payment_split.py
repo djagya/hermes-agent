@@ -16,6 +16,7 @@ import pytest
 from agent.vault_login_classifier import LoginControl, classify_checkout_control
 from agent.vault_payment_policy import PAYMENT_PSP_ORIGINS, PaymentPolicyError, https_origin
 from tools import browser_supervisor_payment as sp
+from tools import browser_supervisor_payment_results as rs
 from tools.browser_supervisor_payment import (
     PaymentDocument,
     PaymentInspection,
@@ -709,14 +710,14 @@ def test_retention_result_keeps_only_tokens_states_and_bounded_lengths():
     fills = [{"token": "cc-number", "value": "4242424242424242"}, {"token": "cc-csc", "value": "837"}]
     answer = [{"token": "cc-number", "state": "changed", "length": 19, "value": "4242424242424242"},
               {"token": "cc-csc", "state": "4242", "length": "837"}]
-    out = sp._retention_result([(fills, answer)])
+    out = rs._retention_result([(fills, answer)])
     assert out["field_retention"] == {"cc-csc": "replaced", "cc-number": "changed"}
     assert out["field_lengths"] == {"cc-csc": 0, "cc-number": 19}
     assert "4242" not in json.dumps(out) and "837" not in json.dumps(out)
     # Missing, extra or mismatched answers are never read as held.
     for bad in (None, [], answer + [{"token": "cc-name", "state": "held"}], "junk",
                 [{"token": "cc-csc", "state": "held"}, {"token": "cc-number", "state": "held"}]):
-        assert sp._retention_result([(fills, bad)])["field_retention"] == {"cc-csc": "replaced", "cc-number": "replaced"}
+        assert rs._retention_result([(fills, bad)])["field_retention"] == {"cc-csc": "replaced", "cc-number": "replaced"}
 
 
 def _fill_with_consent(monkeypatch, verdict, reason, on_consent=None, expires_in=None, on_current=None):
