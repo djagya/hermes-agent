@@ -507,11 +507,12 @@ def test_press_only_card_offered_with_discovery_on(env):
         assert card is None and out["error_type"] == "payment_fields_unsupported" and other.presses() == [], out
 
 
-def test_press_only_card_offered_with_discovery_off(env):
-    """The same card with discovery off: the reviewed pass's coverage refusal leads to it."""
+@pytest.mark.parametrize("page", [_past_card, _ShopPage], ids=["provider's frames still there", "no frame at all"])
+def test_press_only_card_offered_with_discovery_off(env, page):
+    """The same card with discovery off: the reviewed pass's coverage refusal leads to it, with a provider hint or not."""
     env.monkeypatch.setattr(bvp, "destination_policy", lambda: (False, "gen", False))
     flow = _returned(env)
-    out, card = flow.card_fill(past=True)
+    out, card = flow.card_fill(past=page())
     assert out["success"] is True and out["press_only"] is True and PRESS_ONLY in card
     assert flow.press("JETZT KAUFEN")["pay_pressed"] is True and len(flow.presses()) == 1
 
