@@ -141,8 +141,9 @@ def test_an_unread_frame_of_a_receiving_origin_leaves_the_form_report_incomplete
     frames = (_PAGE[0], ("other", "L1", origin + "/holder", origin, "top"), _BESIDE[2])
     page = _BadFrame(frames, {"card": _CARD_FORM}, "unreadable")
     i = asyncio.run(page._inspect_payment("", (), (), unreviewed=True))
-    report = bvp._form_report({"success": True}, i, [], False)
-    assert report["form_complete"] is not left
+    fills = [{"document": 0, "index": c.control.index} for c in i.documents[0].controls]
+    report = bvp._form_report({"success": True}, i, fills, False)
+    assert report["form_complete"] is (left == 0)
     assert report.get("fields_left_empty", {}).get("frames_without_card_fields", 0) == left
 
 
