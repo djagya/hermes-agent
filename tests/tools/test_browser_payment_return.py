@@ -507,16 +507,6 @@ def test_press_only_card_offered_with_discovery_on(env):
         assert card is None and out["error_type"] == "payment_fields_unsupported" and other.presses() == [], out
 
 
-@pytest.mark.parametrize("page", [_past_card, _ShopPage], ids=["provider's frames still there", "no frame at all"])
-def test_press_only_card_offered_with_discovery_off(env, page):
-    """The same card with discovery off: the reviewed pass's coverage refusal leads to it, with a provider hint or not."""
-    env.monkeypatch.setattr(bvp, "destination_policy", lambda: (False, "gen", False))
-    flow = _returned(env)
-    out, card = flow.card_fill(past=page())
-    assert out["success"] is True and out["press_only"] is True and PRESS_ONLY in card
-    assert flow.press("JETZT KAUFEN")["pay_pressed"] is True and len(flow.presses()) == 1
-
-
 _NOT_PAST = {  # the page after the return, the refusal's error_type
     "complete form, its unknown wrapper unread": (
         lambda: _ShopPage(_frame("wrap", _WIDGET + "/checkout"), _frame("card", _KPS_URL, "wrap"),
@@ -552,10 +542,11 @@ _NOT_PAST = {  # the page after the return, the refusal's error_type
        for how, error in (("unjudgeable", "payment_page_unverifiable"), ("oversized", "payment_page_too_large"),
                           ("raw", "payment_page_unverifiable"))},
 }
-_NOT_PAST_DISCOVERY_OFF = {
-    "CVC-only reviewed frame": lambda: _ShopPage(_frame("other", STRIPE + "/v3/cvc"), controls={"other": _CVC}),
-    "provider's card page in an unknown checkout, which this pass does not read": lambda: _ShopPage(
-        _frame("wrap", _WIDGET + "/checkout"), _frame("card", STRIPE + "/v3/card", "wrap"), controls={"card": _CARD_FORM}),
+_DISCOVERY_OFF = {
+    "no card field": _past_card,
+    "holder name in a reviewed wrapper": lambda: _ShopPage(
+        _frame("other", _KUSTOM + "/checkout"), controls={"other": [_desc(0, "cc-name")]}),
+    "complete form in an unknown frame": lambda: _ShopPage(_frame("card", _WIDGET + "/pay"), controls={"card": _CARD_FORM}),
 }
 
 
@@ -576,10 +567,11 @@ def test_a_frame_that_may_be_a_card_step_after_a_return_offers_no_press_only_car
     _no_press_only_card(env, page(), error)
 
 
-@pytest.mark.parametrize("case", list(_NOT_PAST_DISCOVERY_OFF))
-def test_with_discovery_off_the_reviewed_pass_decides_whether_the_page_is_past_its_card_step(env, case):
+@pytest.mark.parametrize("case", list(_DISCOVERY_OFF))
+def test_no_press_only_card_with_discovery_off(env, case):
+    """The reviewed pass does not read unknown frames, so it never says the page is past its card step."""
     env.monkeypatch.setattr(bvp, "destination_policy", lambda: (False, "gen", False))
-    _no_press_only_card(env, _NOT_PAST_DISCOVERY_OFF[case](), "payment_policy_refused")
+    _no_press_only_card(env, _DISCOVERY_OFF[case](), "payment_policy_refused")
 
 
 def _reload(flow):

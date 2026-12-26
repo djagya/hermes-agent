@@ -147,8 +147,8 @@ def effective_frame_origins(override: tuple = ()) -> tuple:
 
 class PaymentPolicyError(ValueError):
     """Fixed-message refusal; never include supplied metadata or values. ``no_card_controls`` (D-0961: a page past its
-    card step): the last inspection pass read every shown frame it looks at and no document holds a card field. Any
-    other refusal, for whatever reason, says no such thing."""
+    card step): the discovery's last pass read every shown frame it looks at and no document holds a card field. Any
+    other refusal, the reviewed pass's too, says no such thing."""
 
     no_card_controls = False
 

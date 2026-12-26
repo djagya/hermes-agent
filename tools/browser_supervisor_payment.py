@@ -295,23 +295,18 @@ def _explained_card_documents(candidates: list, merchant: str, tree: tuple, allo
                               summary: dict | None = None) -> tuple:
     """``_card_documents``, with a coverage refusal naming the provider-level cause it can see in the
     frame tree (an unsupported PSP, a reviewed one not enabled, a non-card-field page). dlz (11-18): a refusal
-    carries ``summary`` (``_summary``: counts and tokens) for the re-inspection's stop record. ``no_card_controls``: a
-    frame that cannot be read raised before this; a ``misplaced`` card page is not read here, so it is never "none"."""
+    carries ``summary`` (``_summary``: counts and tokens) for the re-inspection's stop record."""
     try:
         return _card_documents(candidates, merchant)
     except PaymentPolicyError as exc:
-        by_id = {r[0]: r for r in tree}
-        past = not candidates and not any(misplaced(r, by_id, merchant, allowed) for r in tree)
         hint = coverage_hint(tree, merchant, allowed) if str(exc) in _COVERAGE_REFUSALS else ""
         if hint:
             explained = PaymentPolicyError(f"{exc} ({hint})")
             # dlz (Codex B r1 #8): the same cause without page-controlled paths, for typed results.
             explained.coverage = f"{exc} ({coverage_hint(tree, merchant, allowed, paths=False)})"
             explained.summary = summary or {}
-            explained.no_card_controls = past
             raise explained from None
         exc.summary = summary or {}
-        exc.no_card_controls = past
         raise
 
 
