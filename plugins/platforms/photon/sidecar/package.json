@@ -17,6 +17,7 @@
   },
   "overrides": {
     "undici": "7.30.1",
+    "parse5": "8.1.1",
     "protobufjs": "8.8.0",
     "@opentelemetry/otlp-transformer": "0.223.0",
     "@opentelemetry/otlp-exporter-base": "0.223.0",

@@ -50,3 +50,13 @@ CVE-2026-140249 exp:2027-01-07
 CVE-2026-140250 exp:2027-01-07
 CVE-2026-140251 exp:2027-01-07
 CVE-2026-140252 exp:2027-01-07
+
+# domutils 3.2.2 (photon sidecar only: spectrum-ts > open-graph-scraper >
+# cheerio 1.2.0). Fixed only in 4.1.0, which cheerio's css-select 5 cannot use
+# (domutils 4 has no isTag export: "adapter.isTag is not a function"), and no
+# cheerio release takes domutils 4. Denial of service: 145164 is in getFeed(),
+# which nothing in the sidecar calls; 145165 is in removeSubsets(), reached
+# when a link preview page is parsed. Only a configured Photon platform runs
+# this code. Re-check when cheerio moves to domutils 4, then drop the rows.
+CVE-2026-145164 exp:2027-01-07
+CVE-2026-145165 exp:2027-01-07
