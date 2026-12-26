@@ -178,9 +178,9 @@ def test_a_returned_page_that_takes_no_fill_asks_the_owner_once_pay_was_pressed_
 
 @pytest.mark.parametrize("approval", ["none", "fill_only"])
 def test_a_returned_page_that_takes_no_fill_goes_to_a_new_checkout_after_a_fill_only_tap(approval):
-    """D-2156 b, D-2320 c: the way out of a page that takes no fill is payment_close and a new checkout, after a
-    fill-only tap too (its own text would send her back to the fill just refused). Either way an order confirmation
-    goes to payment_done."""
+    """D-2156 b, D-2320 c: a page that takes no fill after the fill-only tap gets the fill-only text (nothing more is
+    pressed on it: payment_close and a new checkout); without that tap the way out stays close and fill again. Either
+    way an order confirmation goes to payment_done."""
     sup = _claimed(approved=None)
     with surface._LOCK:
         surface._GENS[sup].returned = True
@@ -188,4 +188,4 @@ def test_a_returned_page_that_takes_no_fill_goes_to_a_new_checkout_after_a_fill_
         surface.record_fill_only(sup)
     out = ret.way_out(sup, "Stop. ")
     assert out.startswith("Stop. ") and "payment_done" in out
-    assert out.endswith(ret.RETURNED_REFILL) and ret.RETURNED_FILL_ONLY not in out
+    assert out.endswith(ret.RETURNED_FILL_ONLY if approval == "fill_only" else ret.RETURNED_REFILL)

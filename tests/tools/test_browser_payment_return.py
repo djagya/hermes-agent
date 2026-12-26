@@ -579,15 +579,16 @@ def test_no_press_only_card_with_discovery_off(env, case):
     _no_press_only_card(env, _DISCOVERY_OFF[case](), "payment_policy_refused")
 
 
-def test_a_refused_fill_after_a_fill_only_tap_never_sends_her_back_to_the_same_fill(env):
-    """The owner moved the page on to the total and Pay, but with the discovery off no Pay-only card comes: the way on
-    is a new checkout."""
+def test_a_refused_fill_after_a_fill_only_tap_is_not_repeated(env):
+    """The owner moved the page on to the total and Pay, but with the discovery off no Pay-only card comes: every text
+    she can ask for says that a refused fill means a new checkout."""
     flow = _returned(env, shows=CARD_STEP)
     assert flow.card_fill(shows="not_found")[0]["success"] is True
     _page_is(flow, REVIEW)
     env.monkeypatch.setattr(bvp, "destination_policy", lambda: (False, "gen", False))
     out, card = flow.card_fill(past=True)
-    assert card is None and ret.RETURNED_REFILL in out["error"] and ret.RETURNED_FILL_ONLY not in out["error"], out
+    for text in (out["error"], flow.act()["next"], json.loads(vault_tool._payment_done_action(flow.task, ""))["error"]):
+        assert card is None and "when this page already refused that fill" in text and "payment_close" in text, text
 
 
 def _reload(flow):
@@ -649,7 +650,7 @@ def test_a_returned_checkout_whose_card_page_shows_no_total_goes_on_through_a_ne
         out = flow.press("Weiter", owner_go=owner_go)
         assert out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY and not flow.presses(), out
     out, card = flow.card_fill(past=True)  # the page has no press-only card: a new checkout, not a fill here
-    assert card is None and out["error"].endswith(ret.RETURNED_REFILL) and not flow.presses(), out
+    assert card is None and out["error"].endswith(ret.RETURNED_FILL_ONLY) and not flow.presses(), out
     out = json.loads(vault_tool._payment_done_action(flow.task, ""))  # no confirmation: a new checkout
     assert out["error"] == done._NOT_REACHED + ret.RETURNED_FILL_ONLY and ret.RETURNED_REFILL not in out["error"], out
     closed = flow.close()  # and closing the tab points to the new checkout's card

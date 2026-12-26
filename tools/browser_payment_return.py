@@ -115,7 +115,8 @@ RETURNED_FILL_ONLY = (  # D-2156 b: after a fresh card that covered only the fil
     "no step, checkbox, link, Pay or confirm dialog; every press needs a card that covers Pay. If this page shows the "
     "order total and a Pay-like control, fill the card again with the current cart: past the card step the fill asks "
     "him only to approve the Pay press against that total (press_only true); after his Approve press what the "
-    "checkout needs. Otherwise press nothing more on this checkout: " + _NEW_CHECKOUT)
+    "checkout needs. Otherwise, or when this page already refused that fill with the current cart, press nothing more "
+    "on this checkout: " + _NEW_CHECKOUT)
 RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
     "An order may already have gone through in this payment (one was detected, or you pressed Pay on this checkout, "
     "before or after it came back). Press nothing on this checkout (owner_go too), do not fill the card again here and do not buy again: ask "
@@ -426,13 +427,10 @@ def close_note(sup: Any) -> str:
 
 
 def way_out(sup: Any, stop: str) -> str:
-    """``stop``, payment_done for an order confirmation or a bank step, and :func:`way_on` ("" when that is ""): after
-    a fill-only tap too it is a new checkout, never the fill this page just refused."""
+    """``stop``, payment_done for an order confirmation or a bank step, and :func:`way_on`; "" when that is ""."""
     nxt = way_on(sup)
     if not nxt:
         return ""
-    if nxt is RETURNED_FILL_ONLY:
-        nxt = RETURNED_REFILL
     return stop + ("If the page shows an order confirmation or a bank or 3-D Secure step, call browser_vault "
                    "payment_done. " + ("Otherwise " + nxt if nxt is RETURNED_REFILL else nxt))
 

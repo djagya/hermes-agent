@@ -1232,7 +1232,7 @@ def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple
             from tools.browser_payment_return import way_out
 
             text = way_out(supervisor, _RETURNED_STOP)
-            if not text:  # never returned, or an order was detected: the refusal as it is
+            if not text:  # never returned: the refusal as it is
                 raise
             raise PaymentDestinationError(getattr(refused, "error_type", "payment_policy_refused"), text,
                                           getattr(refused, "detail", None)) from None
