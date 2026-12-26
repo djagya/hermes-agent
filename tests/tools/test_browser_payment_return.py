@@ -542,6 +542,18 @@ def test_a_frame_that_may_be_a_card_step_after_a_return_offers_no_press_only_car
     assert "secret" not in out["error"]  # a raw error's text is never passed on
 
 
+@pytest.mark.parametrize("how, fields", [("unreadable", ()), ("unjudgeable", ()), ("", ("cc-name",))],
+                         ids=["unreadable", "unjudgeable", "holder field"])
+@pytest.mark.parametrize("around", [_WIDGET, _PAYPAL], ids=["unknown checkout", "provider that is off"])
+def test_an_enabled_providers_card_page_inside_another_checkout_offers_no_press_only_card(env, around, how, fields):
+    frames = (_PAGE[0], ("wrap", "L1", around + "/checkout", around, "top"),
+              ("other", "L2", STRIPE + "/v3/card", STRIPE, "wrap"))
+    page = _BadFrame(frames, {"other": [_desc(n, token) for n, token in enumerate(fields)]}, how, "other")
+    flow = _returned(env)
+    out, card = flow.card_fill(past=page)
+    assert card is None and out["success"] is False and flow.presses() == [], out
+
+
 def test_an_unread_unknown_frame_offers_no_press_only_card_when_the_second_pass_has_no_time(env):
     """The frame used up the inspection's time: the strict pass's own refusal stands, and it is no "past the card"."""
     flow = _returned(env)

@@ -66,11 +66,11 @@ def misplaced(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool
 
 def known_beside(tree: tuple, merchant: str, allowed: tuple) -> frozenset:
     """The ids of the frames of a listed product (a provider, one of its wrappers, an unsupported one) that are no
-    reviewed card page here: wallet buttons, a checkout frame, a provider that is off. Beside a payment that is past
-    its card step they are no evidence of a card form."""
+    enabled provider's card page, wherever they sit: wallet buttons, a checkout frame, a provider that is off. Beside a
+    payment that is past its card step they are no evidence of a card form."""
     listed = {*UNSUPPORTED_PROVIDERS, *(o for p in PAYMENT_PROVIDERS for o in (*p.origins, *p.wrappers))} - {merchant}
-    by_id = {f[0]: f for f in tree}
-    return frozenset(r[0] for r in tree if r[3] in listed and not _frame_admitted(r, by_id, merchant, allowed))
+    return frozenset(r[0] for r in tree if r[3] in listed
+                     and not _frame_admitted((*r[:4], ""), {}, merchant, allowed))
 
 
 def wrapper_frames(tree: tuple, card_frames) -> list:
