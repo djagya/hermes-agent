@@ -656,7 +656,9 @@ def _discover(supervisor, vault, reviewed: PaymentPolicyError, merchant_origin: 
         raise reviewed
     policy = destination_policy()
     if not policy[0]:
-        raise PaymentPolicyError(f"{reviewed}; {DESTINATION_OFF_HINT}") from None
+        off = PaymentPolicyError(f"{reviewed}; {DESTINATION_OFF_HINT}")
+        off.no_card_controls = reviewed.no_card_controls  # the reviewed pass was the last one
+        raise off from None
     if not vault._is_managed():
         return {"success": False, "error_type": "payment_destination_requires_managed_browser",
                 "error": _REQUIRES_MANAGED}
@@ -673,8 +675,10 @@ def _discover(supervisor, vault, reviewed: PaymentPolicyError, merchant_origin: 
             found.detail["reviewed_refusal"] = coverage
         raise
     if not inspected.unreviewed_origins:
-        # Discovery found no unreviewed receiving origin: the reviewed refusal stands as it was.
+        # Discovery found no unreviewed receiving origin: the reviewed refusal stands, but the page does hold a card
+        # form (a reviewed one, complete only since the reviewed pass).
         supervisor.discard_payment(inspected)
+        reviewed.no_card_controls = False
         raise reviewed from None
     return inspected, policy
 
@@ -1206,11 +1210,11 @@ def _claim_and_readmit(vault, task_id: str, supervisor, inspected, lease: str) -
 
 def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple, frame_origins: tuple, witness: dict):
     """The fill's inspection: ``(inspection, policy)`` (policy None on the reviewed pass), or a typed result dict
-    (discovery's, or D-0961's press-only card when there is no card form at all and the payment came back after a
-    return: the reviewed pass found none and the discovery is off, found no unreviewed form, or found no card control
-    at all). Raises the inspection's refusal otherwise; a coverage refusal in a lock that came back with the way on
-    as its text (``way_out``). First, on a managed browser, a lock whose Hermes connection is gone is closed or asked
-    about (``browser_payment_orphan.meet``: its result dict)."""
+    (discovery's, or D-0961's press-only card when the payment came back after a return and the last pass (the
+    discovery, or the reviewed one with the discovery off) read every shown frame it looks at and found no card field:
+    ``no_card_controls``). Raises the inspection's refusal otherwise; a coverage refusal in a lock that came back with
+    the way on as its text (``way_out``). First, on a managed browser, a lock whose Hermes connection is gone is closed
+    or asked about (``browser_payment_orphan.meet``: its result dict)."""
     from tools import browser_payment_orphan as orphan
 
     met = orphan.meet(supervisor) if vault._is_managed() else None
@@ -1225,8 +1229,7 @@ def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple
         except PaymentPolicyError as refused:
             if not _is_coverage_refusal(exc):  # a merchant mismatch (a bank page) or a changed page: as it is
                 raise
-            past = type(refused) is PaymentPolicyError or getattr(refused, "no_card_controls", False) is True
-            pressed = _press_only(supervisor, meta, stated) if past else None
+            pressed = _press_only(supervisor, meta, stated) if refused.no_card_controls else None
             if pressed is not None:
                 return pressed
             from tools.browser_payment_return import way_out

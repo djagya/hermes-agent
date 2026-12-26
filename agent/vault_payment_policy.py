@@ -146,17 +146,18 @@ def effective_frame_origins(override: tuple = ()) -> tuple:
 
 
 class PaymentPolicyError(ValueError):
-    """Fixed-message refusal; never include supplied metadata or values."""
+    """Fixed-message refusal; never include supplied metadata or values. ``no_card_controls`` (D-0961: a page past its
+    card step): the last inspection pass read every shown frame it looks at and no document holds a card field. Any
+    other refusal, for whatever reason, says no such thing."""
+
+    no_card_controls = False
 
 
 class PaymentDestinationError(PaymentPolicyError):
     """dlz: a typed refusal with a fixed ``error_type``, a fixed message and a sanitized ``detail`` (origins,
     field tokens and counts only; never a frame URL, label or page text). Raised for the unreviewed-destination
     discovery (``payment_fields_unsupported`` / ``payment_fields_ambiguous``) and for a page over the traversal
-    bounds on either path (``payment_page_too_large``). ``no_card_controls``: no document of the discovery is evidence
-    of a card step (D-0961: a page past it), as opposed to a form it cannot fill or read."""
-
-    no_card_controls = False
+    bounds on either path (``payment_page_too_large``)."""
 
     def __init__(self, error_type: str, message: str, detail: dict | None = None):
         super().__init__(message)

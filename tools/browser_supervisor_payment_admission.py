@@ -6,8 +6,6 @@ the registry."""
 from __future__ import annotations
 
 from agent.vault_payment_policy import (
-    PAYMENT_PROVIDERS,
-    UNSUPPORTED_PROVIDERS,
     PaymentPolicyError,
     https_origin,
     provider_for_origin,
@@ -62,15 +60,6 @@ def misplaced(record: tuple, by_id: dict, merchant: str, allowed: tuple) -> bool
     never fills it; a complete card form in it still makes the page ambiguous."""
     return not _frame_admitted(record, by_id, merchant, allowed) and \
         _frame_admitted((*record[:4], ""), by_id, merchant, allowed)
-
-
-def known_beside(tree: tuple, merchant: str, allowed: tuple) -> frozenset:
-    """The ids of the frames of a listed product (a provider, one of its wrappers, an unsupported one) that are no
-    enabled provider's card page, wherever they sit: wallet buttons, a checkout frame, a provider that is off. Beside a
-    payment that is past its card step they are no evidence of a card form."""
-    listed = {*UNSUPPORTED_PROVIDERS, *(o for p in PAYMENT_PROVIDERS for o in (*p.origins, *p.wrappers))} - {merchant}
-    return frozenset(r[0] for r in tree if r[3] in listed
-                     and not _frame_admitted((*r[:4], ""), {}, merchant, allowed))
 
 
 def wrapper_frames(tree: tuple, card_frames) -> list:

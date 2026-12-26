@@ -31,7 +31,7 @@ from tests.tools import test_browser_payment_detect as shop
 from tests.tools.test_browser_payment_done import STRIPE
 from tests.tools.test_browser_payment_native_recovery import FakeWS
 from tests.tools.test_browser_payment_surface_honesty import _row
-from tests.tools.test_browser_vault_payment_destination import _PAGE, _desc
+from tests.tools.test_browser_vault_payment_destination import _CARD_FORM, _KPS_URL, _PAGE, _desc
 from tests.tools.test_browser_vault_payment_destination_frames import _BadFrame
 from tests.waiting import wait_until
 from tools import browser_payment_detect as detect
@@ -243,6 +243,37 @@ class Control:
     def adoptions(self):
         return [c for c in self.calls if c[1] == ADOPT]
 
+_KUSTOM, _PAYPAL = "https://js.live.kustom.co", "https://www.paypal.com"  # a reviewed wrapper; a provider that is off
+_WIDGET = "https://widget.example"  # an origin the registry does not know
+
+
+def _frame(fid, url, parent="top"):
+    return fid, "L-" + fid, url, "/".join(url.split("/")[:3]), parent
+
+
+class _ShopPage(_BadFrame):
+    """What both inspection passes read after a return, for real: the shop's page and ``frames`` (a frame "covered" is
+    shown but not exposed) holding the card fields ``controls``; one frame cannot be read (``_BadFrame``). ``later``:
+    what changes once the discovery starts; ``budget``: the discovery's, in seconds."""
+
+    def __init__(self, *frames, controls=None, how="", bad="other", later=None, budget=None):
+        super().__init__((_PAGE[0], *frames), controls or {}, how, bad)
+        self.shown, self.later, self.budget = {"covered"}, later or {}, budget
+
+    async def _inspect_payment(self, *args, unreviewed=False, **kwargs):
+        if unreviewed:
+            vars(self).update(self.later)
+            kwargs["budget"] = self.budget
+        return await super()._inspect_payment(*args, unreviewed=unreviewed, **kwargs)
+
+
+_CVC = [_desc(0, "cc-csc")]
+
+
+def _past_card():
+    """A page past its card step: the provider's frame in its checkout frame is still there, without a card field."""
+    return _ShopPage(_frame("wrap", _KUSTOM + "/checkout"), _frame("other", STRIPE + "/v3/helper", "wrap"))
+
 
 class Flow:
     """One purchase of one task: Sera's fill, the owner's take and return, Sera's payment calls."""
@@ -299,15 +330,13 @@ class Flow:
     def close(self):
         return json.loads(vault_tool._payment_close_action(self.task))
 
-    def card_fill(self, answer="accept", commit=True, cart=CART, during=None, past=False, shows="matched", budget=None):
+    def card_fill(self, answer="accept", commit=True, cart=CART, during=None, past=False, shows="matched"):
         """Sera fills the card (again) through the real ``fill_payment``: ``(its result, the approval card as the
         owner saw it or None)``. ``answer``: the owner's (accept, decline, cancel: no answer in time); ``during``: runs
         while the card waits; ``commit``: whether the fill itself then succeeds; ``past``: the page has no card form
-        (True: past the card step, no card control at all; "cvc": a saved card's CVC-only form in a hosted frame;
-        "bank": a bank's 3-D Secure page in the payment tab, another origin than the shop's; a fake page: the real
-        discovery inspection of it); ``shows``: the page check
-        of the stated total on the card page ("not_found": the card is fill-only); ``budget``: a fake page's, in seconds.
-        The discovery pass (on by default, as live) ends as the real one does on such a page."""
+        (a ``_ShopPage``, which both real passes inspect; True: ``_past_card``; "bank": a bank's 3-D Secure page in the
+        payment tab, another origin than the shop's); ``shows``: the page check of the stated total on the card page
+        ("not_found": the card is fill-only)."""
         sup, cards = self.sup(), []
         inspected = SimpleNamespace(
             **vars(INSPECTED), consumed=False, owner=sup, frame_origin=STRIPE, operation_id="f" * 32,
@@ -320,13 +349,9 @@ class Flow:
                 raise bvp.PaymentPolicyError("Supervised browser required")
             if past == "bank":
                 raise bvp.PaymentPolicyError("Merchant origin mismatch")
-            if isinstance(past, sp.PaymentSupervisionMixin) and unreviewed:
-                return asyncio.run(past._inspect_payment("", (), (STRIPE,), unreviewed=True, budget=budget))  # it refuses
-            if past and unreviewed:
-                cvc = (("CVC", "s", "o", "https://pay.example", (SimpleNamespace(token="cc-csc"),)),)
-                sp._discovery_documents(list(cvc if past == "cvc" else ()), shop.SHOP, (), 1)
             if past:
-                raise bvp.PaymentPolicyError("Missing, ambiguous or split payment documents")
+                page = _past_card() if past is True else past
+                return asyncio.run(page._inspect_payment("", (), (STRIPE,), unreviewed=unreviewed))
             return inspected
 
         sup.inspect_payment, sup.payment_is_current = inspect, lambda i: True
@@ -491,74 +516,69 @@ def test_press_only_card_offered_with_discovery_off(env):
     assert flow.press("JETZT KAUFEN")["pay_pressed"] is True and len(flow.presses()) == 1
 
 
-def test_incomplete_card_form_with_discovery_on_keeps_refusal(env):
-    """A form discovery finds but cannot fill (a saved card's CVC-only form) is not a page past the card step: no
-    press-only card, its refusal stands, nothing is bound or pressed."""
+_NOT_PAST = {  # the page after the return, the refusal's error_type
+    "complete form, its unknown wrapper unread": (
+        lambda: _ShopPage(_frame("wrap", _WIDGET + "/checkout"), _frame("card", _KPS_URL, "wrap"),
+                          controls={"card": _CARD_FORM}, how="unreadable", bad="wrap"), "payment_policy_refused"),
+    "reviewed form complete only since the reviewed pass": (
+        lambda: _ShopPage(_frame("card", STRIPE + "/v3/card"), later={"controls": {"card": _CARD_FORM}}),
+        "payment_policy_refused"),
+    "shop's page unread in the discovery": (
+        lambda: _ShopPage(bad="top", later={"how": "unreadable"}), "payment_policy_refused"),
+    "shop's frame unread under an unknown frame": (
+        lambda: _ShopPage(_frame("wrap", _WIDGET + "/ad"), _frame("other", _PAGE[0][3] + "/pay", "wrap"),
+                          how="unreadable"), "payment_policy_refused"),
+    "covered form, no time for the shown pass": (
+        lambda: _ShopPage(_frame("covered", _KPS_URL), controls={"covered": _CARD_FORM},
+                          budget=sp._INSPECT_CLEANUP_RESERVE_S), "payment_fields_unsupported"),
+    "covered form, a hung provider frame took the time": (
+        lambda: _ShopPage(_frame("other", _PAYPAL + "/smart/buttons"), _frame("covered", _KPS_URL), how="raw",
+                          controls={"covered": _CARD_FORM}, budget=sp._INSPECT_CLEANUP_RESERVE_S),
+        "payment_fields_unsupported"),
+    "covered CVC, seen by the shown pass": (
+        lambda: _ShopPage(_frame("covered", _KPS_URL), controls={"covered": _CVC}), "payment_fields_unsupported"),
+    "card page of a provider that is off, unread": (
+        lambda: _ShopPage(_frame("other", _PAYPAL + "/smart/card-field"), how="unreadable"),
+        "payment_page_unverifiable"),
+    "CVC-only frame of a provider that is off": (
+        lambda: _ShopPage(_frame("other", _PAYPAL + "/smart/card-field"), controls={"other": _CVC}),
+        "payment_fields_unsupported"),
+    "holder and postcode in a reviewed wrapper": (
+        lambda: _ShopPage(_frame("other", _KUSTOM + "/checkout"),
+                          controls={"other": [_desc(0, "cc-name"), _desc(1, "postal-code")]}),
+        "payment_fields_unsupported"),
+    **{f"{how} frame": (lambda how=how: _ShopPage(_frame("other", _KUSTOM + "/checkout"), how=how), error)
+       for how, error in (("unjudgeable", "payment_page_unverifiable"), ("oversized", "payment_page_too_large"),
+                          ("raw", "payment_page_unverifiable"))},
+}
+_NOT_PAST_DISCOVERY_OFF = {
+    "CVC-only reviewed frame": lambda: _ShopPage(_frame("other", STRIPE + "/v3/cvc"), controls={"other": _CVC}),
+    "provider's card page in an unknown checkout, which this pass does not read": lambda: _ShopPage(
+        _frame("wrap", _WIDGET + "/checkout"), _frame("card", STRIPE + "/v3/card", "wrap"), controls={"card": _CARD_FORM}),
+}
+
+
+def _no_press_only_card(env, page, error):
     flow = _returned(env)
-    out, card = flow.card_fill(past="cvc")
-    assert card is None and out["error_type"] == "payment_fields_unsupported", out
+    out, card = flow.card_fill(past=page)
+    assert card is None and out["error_type"] == error, out
+    assert "takes no card fill" in out["error"] and "payment_close" in out["error"]  # what was seen, the next step
+    assert "secret" not in out["error"] and not _HANDS_OFF.search(out["error"])  # no raw error, no step for the owner
     assert flow.press("JETZT KAUFEN")["error_type"] == surface.GO_REQUIRED and flow.presses() == []
 
 
-_KUSTOM, _PAYPAL = "https://js.live.kustom.co", "https://www.paypal.com"  # a reviewed wrapper; a provider that is off
-_WORLDLINE = "https://payment.direct.worldline-solutions.com"  # listed as not reviewed
-_WIDGET = "https://widget.example"  # an origin the registry does not know
+@pytest.mark.parametrize("case", list(_NOT_PAST))
+def test_a_frame_that_may_be_a_card_step_after_a_return_offers_no_press_only_card(env, case):
+    """The page is past its card step only when the last pass read every shown frame it looks at and none holds a card
+    field, whatever origin it is on."""
+    page, error = _NOT_PAST[case]
+    _no_press_only_card(env, page(), error)
 
 
-def _past_card_page(origin, how="", fields=()):
-    """A checkout page with no card form and one frame on ``origin``: unread (``how``) or holding ``fields``."""
-    frames = (_PAGE[0], ("other", "L1", origin + "/smart/buttons", origin, "top"))
-    controls = {"other": [_desc(n, token) for n, token in enumerate(fields)]}
-    return _BadFrame(frames, controls, how, "other")
-
-
-@pytest.mark.parametrize("how", ["unjudgeable", "oversized", "raw", "unreadable"])
-@pytest.mark.parametrize("origin", [_KUSTOM, _PAYPAL, _WORLDLINE],
-                         ids=["reviewed wrapper", "provider that is off", "product without a row"])
-def test_an_unread_provider_frame_after_a_return_keeps_the_press_only_card(env, origin, how):
-    out, card = _returned(env).card_fill(past=_past_card_page(origin, how))
-    assert out.get("press_only") is True and PRESS_ONLY in card, out
-
-
-def test_a_wrapper_with_only_a_holder_field_after_a_return_keeps_the_press_only_card(env):
-    out, card = _returned(env).card_fill(past=_past_card_page(_KUSTOM, fields=("cc-name", "postal-code")))
-    assert out.get("press_only") is True and PRESS_ONLY in card, out
-
-
-@pytest.mark.parametrize("origin, how, fields, error", [
-    (_WIDGET, "unjudgeable", (), "payment_page_unverifiable"),
-    (_WIDGET, "oversized", (), "payment_page_too_large"),
-    (_WIDGET, "raw", (), "payment_page_unverifiable"),
-    (_WIDGET, "unreadable", (), "payment_page_unverifiable"),
-    (STRIPE, "unreadable", (), "payment_page_unverifiable"),
-    (_WIDGET, "", ("cc-name",), "payment_fields_unsupported"),
-    (_KUSTOM, "", ("cc-csc",), "payment_fields_unsupported"),
-], ids=["unknown unjudgeable", "unknown oversized", "unknown raw error", "unknown unreadable",
-        "enabled provider's card page", "unknown holder field", "wrapper CVC"])
-def test_a_frame_that_may_be_a_card_step_after_a_return_offers_no_press_only_card(env, origin, how, fields, error):
-    flow = _returned(env)
-    out, card = flow.card_fill(past=_past_card_page(origin, how, fields))
-    assert card is None and out["error_type"] == error and flow.presses() == [], out
-    assert "secret" not in out["error"]  # a raw error's text is never passed on
-
-
-@pytest.mark.parametrize("how, fields", [("unreadable", ()), ("unjudgeable", ()), ("", ("cc-name",))],
-                         ids=["unreadable", "unjudgeable", "holder field"])
-@pytest.mark.parametrize("around", [_WIDGET, _PAYPAL], ids=["unknown checkout", "provider that is off"])
-def test_an_enabled_providers_card_page_inside_another_checkout_offers_no_press_only_card(env, around, how, fields):
-    frames = (_PAGE[0], ("wrap", "L1", around + "/checkout", around, "top"),
-              ("other", "L2", STRIPE + "/v3/card", STRIPE, "wrap"))
-    page = _BadFrame(frames, {"other": [_desc(n, token) for n, token in enumerate(fields)]}, how, "other")
-    flow = _returned(env)
-    out, card = flow.card_fill(past=page)
-    assert card is None and out["success"] is False and flow.presses() == [], out
-
-
-def test_an_unread_unknown_frame_offers_no_press_only_card_when_the_second_pass_has_no_time(env):
-    """The frame used up the inspection's time: the strict pass's own refusal stands, and it is no "past the card"."""
-    flow = _returned(env)
-    out, card = flow.card_fill(past=_past_card_page(_WIDGET, "unreadable"), budget=sp._INSPECT_CLEANUP_RESERVE_S)
-    assert card is None and out["error_type"] == "payment_fields_unsupported" and flow.presses() == [], out
+@pytest.mark.parametrize("case", list(_NOT_PAST_DISCOVERY_OFF))
+def test_with_discovery_off_the_reviewed_pass_decides_whether_the_page_is_past_its_card_step(env, case):
+    env.monkeypatch.setattr(bvp, "destination_policy", lambda: (False, "gen", False))
+    _no_press_only_card(env, _NOT_PAST_DISCOVERY_OFF[case](), "payment_policy_refused")
 
 
 def _reload(flow):
@@ -775,7 +795,7 @@ _STATES = {  # what the tab shows at the return, Sera pressed Pay before it, the
     "thank-you page": (THANKS, False, True, None),
     "shipping step": (SHIPPING, True, True, None),
     "discovery off": (SHIPPING, False, True, None),
-    "CVC-only form": (None, False, "cvc", None),
+    "CVC-only form": (None, False, _ShopPage(_frame("other", STRIPE + "/v3/cvc"), controls={"other": _CVC}), None),
     "total changed after a press": (None, False, True, _total_gone),
     "payment_done tried on the shipping step": (SHIPPING, True, True, _done_tried),
     "second return while a card waits": (None, False, False, _second_return),
