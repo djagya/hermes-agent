@@ -158,4 +158,7 @@ def test_a_frame_that_matters_and_cannot_be_read_still_ends_the_inspection(how, 
     page = _BadFrame(frames, controls, how, bad)
     with pytest.raises(PaymentPolicyError) as caught:
         asyncio.run(page._inspect_payment("", (), (), unreviewed=True))
-    assert str(caught.value) == _UNREAD[how]
+    if bad == "other" and how == "unreadable":  # the raw refusal names no next step
+        assert str(caught.value) == sp.PAGE_UNVERIFIABLE and caught.value.error_type == "payment_page_unverifiable"
+    else:
+        assert str(caught.value) == _UNREAD[how]

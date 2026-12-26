@@ -324,14 +324,15 @@ def _receiving(candidates: list, merchant: str, unreviewed: frozenset) -> list:
 
 def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset, inspected_frames: int,
                          summary: dict | None = None, tree: tuple = (), unread: Any = (),
-                         last: bool = True) -> tuple:
+                         shown: bool = True) -> tuple:
     """``_card_documents`` for the discovery inspection, with its refusals typed: nothing complete is
     ``payment_fields_unsupported`` (a count only: ad origins are never implied as destinations); duplicates, two
     hosted origins, too many documents or mixed expiry shapes are ``payment_fields_ambiguous`` (origins and tokens).
     The exact-once rules are ``_card_documents``' own, not weakened. ``unreviewed``: the candidates' origins with a
     document that is not reviewed. ``unread``: the skipped frames ``(id, error)``; with no complete form the first
-    error is raised typed, so the refusal says what could not be read. ``last``: no pass is still to come; only its
-    refusal may say ``no_card_controls``, and only with every shown frame read."""
+    error is raised typed, so the refusal says what could not be read. ``shown``: the pass by the shown rule; only
+    its refusal may say ``no_card_controls``, and only with every shown frame read (the strict rule leaves a covered
+    form out)."""
     try:
         return _card_documents(candidates, merchant, unreviewed, tree)
     except PaymentPolicyError as exc:
@@ -340,17 +341,16 @@ def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset,
         if candidates and not (incomplete and len(tokens) == len(set(tokens))):
             refused = PaymentDestinationError("payment_fields_ambiguous", FIELDS_AMBIGUOUS,
                                               {"receiving_origins": _receiving(candidates, merchant, unreviewed)})
-        elif unread and last:
+        elif unread and shown:
             refused = unread[0][1]
-            if not isinstance(refused, PaymentDestinationError):  # a raw error's text is never passed on
-                refused = (PaymentDestinationError("payment_page_unverifiable", str(refused))
-                           if isinstance(refused, PaymentPolicyError) else _unverifiable())
+            if not isinstance(refused, PaymentDestinationError):  # another error's text gives no next step
+                refused = _unverifiable()
         else:
             # dlz (11-18): with what the inspection saw (counts and card field tokens only, ``_summary``).
             refused = PaymentDestinationError("payment_fields_unsupported", FIELDS_UNSUPPORTED,
                                               {"unreviewed_frames_inspected": inspected_frames,
                                                **({"inspection": summary} if summary else {})})
-        refused.no_card_controls = last and not candidates and not unread
+        refused.no_card_controls = shown and not candidates and not unread
         raise refused from None
 
 
@@ -664,7 +664,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             if unreviewed:
                 # the strict pass keeps its own answer while the shown-rule pass is still to come (``strict_then_shown``)
                 documents = _discovery_documents(candidates, merchant, not_reviewed, len(unreviewed_frames), summary,
-                                                 tree, found["skipped"], last=admission != "strict" or strict)
+                                                 tree, found["skipped"], shown=admission != "strict")
                 # dlz (B4): card-free documents on the merchant, a receiving or a wrapper origin stay pinned as absence
                 # witnesses; those on other origins (ads, widgets) are released: they may churn freely.
                 receiving = {merchant, *(d.origin for d in documents),

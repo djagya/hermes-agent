@@ -254,16 +254,16 @@ def _frame(fid, url, parent="top"):
 class _ShopPage(_BadFrame):
     """What both inspection passes read after a return, for real: the shop's page and ``frames`` (a frame "covered" is
     shown but not exposed) holding the card fields ``controls``; one frame cannot be read (``_BadFrame``). ``later``:
-    what changes once the discovery starts; ``budget``: the discovery's, in seconds."""
+    what changes once the discovery starts; ``budget``: the discovery's, in seconds; ``strict``: its strict rule."""
 
-    def __init__(self, *frames, controls=None, how="", bad="other", later=None, budget=None):
+    def __init__(self, *frames, controls=None, how="", bad="other", later=None, budget=None, strict=False):
         super().__init__((_PAGE[0], *frames), controls or {}, how, bad)
-        self.shown, self.later, self.budget = {"covered"}, later or {}, budget
+        self.shown, self.later, self.budget, self.strict = {"covered"}, later or {}, budget, strict
 
     async def _inspect_payment(self, *args, unreviewed=False, **kwargs):
         if unreviewed:
             vars(self).update(self.later)
-            kwargs["budget"] = self.budget
+            kwargs.update(budget=self.budget, strict_exposure=self.strict)
         return await super()._inspect_payment(*args, unreviewed=unreviewed, **kwargs)
 
 
@@ -530,6 +530,9 @@ _NOT_PAST = {  # the page after the return, the refusal's error_type
     "covered form, a hung provider frame took the time": (
         lambda: _ShopPage(_frame("other", _PAYPAL + "/smart/buttons"), _frame("covered", _KPS_URL), how="raw",
                           controls={"covered": _CARD_FORM}, budget=sp._INSPECT_CLEANUP_RESERVE_S),
+        "payment_fields_unsupported"),
+    "covered form, the strict rule leaves it out": (
+        lambda: _ShopPage(_frame("covered", _KPS_URL), controls={"covered": _CARD_FORM}, strict=True),
         "payment_fields_unsupported"),
     "covered CVC, seen by the shown pass": (
         lambda: _ShopPage(_frame("covered", _KPS_URL), controls={"covered": _CVC}), "payment_fields_unsupported"),
