@@ -3,6 +3,7 @@ live in pm/lock.json (written by `pm lock`), never here."""
 
 from __future__ import annotations
 
+import filecmp
 import logging
 import os
 import shutil
@@ -40,6 +41,7 @@ from pm.update import (
     martin_riedl_versions,
     node_latest_versions,
     npm_dist_tags,
+    PBS_FLAVOR,
     pbs_versions,
 )
 
@@ -324,7 +326,7 @@ class Python(_BionicDebArm, BinaryPackage, DebPackage):
         triple = _RUST_TRIPLE[target]
         return (
             "https://github.com/astral-sh/python-build-standalone/releases/download/"
-            f"{tag}/cpython-{pyver}+{tag}-{triple}-install_only.tar.gz"
+            f"{tag}/cpython-{pyver}+{tag}-{triple}-{PBS_FLAVOR}.tar.gz"
         )
 
     def latest_versions(self, target: str, locked=None) -> list[str]:
@@ -369,13 +371,16 @@ def _layout_digest(root: Path) -> bytes:
 
 
 def _copy_seed_file(src: str | os.PathLike, dst: str | os.PathLike) -> str | os.PathLike:
-    """Copy one payload cache file unless an earlier seed already copied it whole.
+    """Copy one payload cache file unless the machine cache already holds the same bytes.
 
-    A copy cut short leaves the file in place with too few bytes, so a matching
-    size is what counts as done; a finished file is not rewritten.
+    A matching size is not enough: a failed sdist build leaves a ``revision.http``
+    the same size as the seed's, but pointing at a revision without the built
+    wheel. Keeping it rebuilds the sdist on the next sync. An identical file is
+    not rewritten.
     """
     try:
-        if os.stat(dst).st_size == os.stat(src).st_size:
+        # Different sizes return before reading; equal sizes compare every byte.
+        if filecmp.cmp(src, dst, shallow=False):
             return dst
     except FileNotFoundError:
         pass
