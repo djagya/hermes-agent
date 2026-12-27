@@ -11,7 +11,7 @@ from persistence.sqlite._schema_ddl import (
 )
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
 from persistence.sqlite.conversation._store.messages import append_message
-from persistence.sqlite.conversation._store.search import rebuild_fts, search_messages
+from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
 
 
@@ -115,17 +115,14 @@ def test_reopen_keeps_bounded_rows_consistent_without_a_marker(tmp_path):
         reopened.close()
 
 
-def test_full_rebuild_keeps_every_tool_row_bounded(db):
-    """A rebuild fills the index from the same stable projection as the triggers,
+def test_backfill_keeps_every_tool_row_bounded(db):
+    """The backfill fills the index from the same stable projection as the triggers,
     so it cannot introduce full-content tokens for tool rows again."""
     before_id = append_message(db,
         "session",
         role="tool",
         content=_long_message("before-prefix-token", "before-tail-token"),
     )
-    assert search_messages(db, "before-tail-token") == []
-
-    assert rebuild_fts(db) >= 1
     assert search_messages(db, "before-tail-token") == []
 
     after_id = append_message(db,

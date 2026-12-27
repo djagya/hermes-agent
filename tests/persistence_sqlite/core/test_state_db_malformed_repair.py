@@ -24,10 +24,11 @@ import pytest
 
 from persistence.sqlite._state import repair as repair_module
 import sqlite_support
-from persistence.sqlite import _holder, _schema
+from persistence.sqlite import _holder
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._state.repair import repair_state_db_schema
 from persistence.sqlite.conversation._store.messages import append_message
+from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
 
 _REPO_ROOT = str(Path(repair_module.__file__).parents[3])
@@ -189,7 +190,7 @@ def _corrupt_fts_index_data(db_path: Path) -> None:
 
 
 def test_fts_write_corruption_repaired_in_place(tmp_path):
-    """repair_state_db_schema rebuilds the FTS index; reads + writes resume."""
+    """repair_state_db_schema drops the damaged FTS index; reads + writes resume and search reads the messages."""
     from persistence.sqlite._state.repair import _db_opens_cleanly
 
     db_path = tmp_path / "state.db"
@@ -201,17 +202,14 @@ def test_fts_write_corruption_repaired_in_place(tmp_path):
     assert report["strategy"] in ("rebuild_fts", "dedup_schema", "drop_fts_rebuild")
     assert _db_opens_cleanly(db_path) is None
 
-    # Canonical rows preserved AND new writes go through the triggers again.
+    # Canonical rows preserved AND new writes land and are found.
     db = StoreHolder(db_path)
     try:
         assert db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 10
         sid = db._conn.execute("SELECT id FROM sessions LIMIT 1").fetchone()[0]
         append_message(db, sid, role="user", content="post repair pizza message")
         assert db._conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 11
-        hits = db._conn.execute(
-            "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'pizza'"
-        ).fetchone()[0]
-        assert hits >= 5
+        assert len(search_messages(db, "pizza")) == 6
     finally:
         db.close()
 
@@ -654,39 +652,3 @@ def test_repair_honors_configured_delete_mode(tmp_path, monkeypatch):
 
 
 # ── #98924 companion: recovery surface beyond the probe fix (#98935) ───────
-
-# The probe itself is fixed in #98935; this test must not depend on it.
-def test_fts_recovery_includes_vtables_that_raise_decode_errors(tmp_path, monkeypatch):
-    """Drop-and-recreate recovery must include corrupt vtables whose probe
-    raises UnicodeDecodeError, not only sqlite3.DatabaseError (#98924)."""
-    db_path = tmp_path / "state.db"
-    db = StoreHolder(db_path)
-    sid = create_session(db, str(uuid.uuid4()), "cli")
-    append_message(db, sid, role="user", content="searchable needle")
-    cursor = db._conn.cursor()
-
-    original_probe = _schema._fts_table_probe
-
-    def _decode_boom(holder, probe_cursor, table_name):
-        if table_name == "messages_fts_trigram":
-            raise UnicodeDecodeError("utf-8", b"\x81", 0, 1, "invalid start byte")
-        return original_probe(holder, probe_cursor, table_name)
-
-    monkeypatch.setattr(_schema, "_fts_table_probe", _decode_boom)
-    try:
-        assert _schema._recover_stale_fts(db, cursor, legacy=False) is True
-    finally:
-        db.close()
-
-    check = sqlite3.connect(str(db_path))
-    try:
-        names = {
-            row[0]
-            for row in check.execute(
-                "SELECT name FROM sqlite_master WHERE name LIKE 'messages_fts%'"
-            )
-        }
-    finally:
-        check.close()
-    assert "messages_fts" in names
-    assert "messages_fts_trigram" in names

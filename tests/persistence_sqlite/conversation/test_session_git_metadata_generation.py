@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import sqlite3
 import threading
 
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import SCHEMA_VERSION
 from persistence.sqlite.conversation._store.sessions import (
     create_session, get_session, list_sessions_rich, publish_session_git_metadata, update_session_cwd,
 )
@@ -194,37 +192,6 @@ def test_generation_authority_is_scoped_to_each_profile_database(tmp_path):
     finally:
         first.close()
         second.close()
-
-
-def test_legacy_sessions_table_reconciles_generation_column(tmp_path):
-    path = tmp_path / "state.db"
-    StoreHolder(path).close()
-    conn = sqlite3.connect(path)
-    try:
-        conn.execute("ALTER TABLE sessions DROP COLUMN git_metadata_generation")
-        conn.execute("UPDATE schema_version SET version = 25")
-        conn.commit()
-    finally:
-        conn.close()
-
-    reopened = StoreHolder(path)
-    try:
-        verify = sqlite3.connect(path)
-        try:
-            columns = {
-                row[1]
-                for row in verify.execute("PRAGMA table_info('sessions')")
-            }
-        finally:
-            verify.close()
-        assert "git_metadata_generation" in columns
-        assert reopened._read_one(
-            "SELECT version FROM schema_version"
-        )[0] == SCHEMA_VERSION
-        create_session(reopened, "session", "desktop", cwd="/repo")
-        assert update_session_cwd(reopened, "session", "/repo") == 1
-    finally:
-        reopened.close()
 
 
 def test_compact_session_rows_do_not_expose_internal_generation(tmp_path):

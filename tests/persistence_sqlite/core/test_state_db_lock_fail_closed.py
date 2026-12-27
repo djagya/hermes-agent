@@ -37,7 +37,6 @@ from persistence.sqlite._state import common as common_module
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._state.repair import repair_state_db_schema
 from persistence.sqlite.conversation._store.messages import append_message
-from persistence.sqlite.conversation._store.search import rebuild_fts
 from persistence.sqlite.conversation._store.sessions import create_session
 
 
@@ -65,32 +64,6 @@ def test_fts_admission_still_admits_a_pathless_db(tmp_path):
     """
     with common_module.fts_rebuild_admission(None) as admitted:
         assert admitted is True
-
-
-@pytest.mark.skip(reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)")
-def test_rebuild_fts_defers_when_lock_file_is_unopenable(tmp_path):
-    """Behavior: the rebuild entry point reports no progress and rebuilds nothing."""
-    db = StoreHolder(tmp_path / "state.db")
-    if not db._fts_enabled:
-        db.close()
-        pytest.skip("FTS5 unavailable in this build")
-    try:
-        create_session(db, "s1", "test")
-        append_message(db, "s1", "user", "hello world")
-
-        # Sanity: with an openable lock the rebuild really runs, so a 0 below
-        # is the deferral and not an unrelated no-op.
-        assert rebuild_fts(db) >= 1
-
-        _make_unopenable(
-            db.db_path.with_name(db.db_path.name + ".fts_rebuild.lock")
-        )
-        assert rebuild_fts(db) == 0
-    finally:
-        try:
-            db.close()
-        except Exception:
-            pass
 
 
 # ── Schema-surgery authority ────────────────────────────────────────────────

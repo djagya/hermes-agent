@@ -1,11 +1,8 @@
-"""``rebuild_fts()`` must catch the corruption class it exists to recover from (#133375).
+"""The per-index FTS merge must catch the corruption class (#133375).
 
 SQLITE_CORRUPT — ``sqlite3.DatabaseError("database disk image is malformed")`` — is not an
-``OperationalError`` (its subclass); it is a sibling. The in-place FTS rebuild is the recovery
-path for a corrupt index, so a failing ``'rebuild'`` command raises precisely the class the
-except arm must cover. Catching only ``OperationalError`` let the error escape the per-index
-loop, and callers could not distinguish "rebuild attempted and hit structural
-corruption" from deferral. These tests pin the caught-and-reported behavior.
+``OperationalError`` (its subclass); it is a sibling. Catching only ``OperationalError`` let the
+error of one damaged index escape the loop over all of them.
 """
 
 import sqlite3
@@ -16,7 +13,6 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _present_fts_tables
 from persistence.sqlite.admin._maintenance import _optimize_fts
 from persistence.sqlite.conversation._store.messages import append_message
-from persistence.sqlite.conversation._store.search import rebuild_fts
 from persistence.sqlite.conversation._store.sessions import create_session
 
 
@@ -34,57 +30,17 @@ def db(tmp_path):
 
 _MALFORMED = sqlite3.DatabaseError("database disk image is malformed")
 
-_FTS_COMMANDS = {"rebuild_fts": rebuild_fts, "optimize_fts": _optimize_fts}
 
-
-def _corrupting_execute(match, command="rebuild", error=_MALFORMED):
-    """Wrap ``execute`` so FTS *command* statements whose SQL satisfies *match* raise *error*
-    (default: the corruption-class error); every other statement passes through."""
-
-    def wrap(real_execute):
-        def execute(sql, *args, **kwargs):
-            if f"VALUES('{command}')" in sql and match(sql):
-                raise error
-            return real_execute(sql, *args, **kwargs)
-
-        return execute
-
-    return wrap
-
-
-@pytest.mark.skip(reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)")
-@pytest.mark.parametrize(
-    "error,repair_hint",
-    [(_MALFORMED, True), (sqlite3.IntegrityError("UNIQUE constraint failed"), False)],
-)
-def test_corruption_class_error_is_caught_and_reported(
-    db, monkeypatch, caplog, error, repair_hint
-):
-    """The exact production failure (#133375): every index rebuild raises DatabaseError.
-    The call must return 0 (no progress) rather than propagate, and only a malformed-image
-    error earns the offline-repair hint — an IntegrityError is not corruption."""
-    monkeypatch.setattr(
-        db._conn, "execute", _corrupting_execute(lambda sql: True, error=error)(db._conn.execute)
-    )
-    with caplog.at_level("WARNING"):
-        assert rebuild_fts(db) == 0
-    assert any("hermes sessions repair" in rec.message for rec in caplog.records) is repair_hint
-
-
-@pytest.mark.parametrize("method,command", [
-    pytest.param("rebuild_fts", "rebuild", marks=pytest.mark.skip(reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)")),
-    ("optimize_fts", "optimize"),
-])
-def test_one_corrupt_index_does_not_stop_the_remaining_indexes(db, monkeypatch, method, command):
-    """Only messages_fts is corrupt; trigram/cjk must still be processed — the loop survives
-    a corruption-class failure on one index. The trailing ``(`` keeps the match off
-    ``messages_fts_trigram``/``_cjk``. ``_optimize_fts`` shares the per-index loop shape."""
+def test_one_corrupt_index_does_not_stop_the_remaining_indexes(db, monkeypatch):
+    """Only messages_fts is corrupt; the trigram index must still be processed. The trailing ``(``
+    keeps the match off ``messages_fts_trigram``."""
     expected = len(_present_fts_tables(db)) - 1
-    monkeypatch.setattr(
-        db._conn,
-        "execute",
-        _corrupting_execute(lambda sql: sql.startswith("INSERT INTO messages_fts("), command)(
-            db._conn.execute
-        ),
-    )
-    assert _FTS_COMMANDS[method](db) == expected
+    real_execute = db._conn.execute
+
+    def execute(sql, *args, **kwargs):
+        if sql.startswith("INSERT INTO messages_fts(") and "VALUES('optimize')" in sql:
+            raise _MALFORMED
+        return real_execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(db._conn, "execute", execute)
+    assert _optimize_fts(db) == expected
