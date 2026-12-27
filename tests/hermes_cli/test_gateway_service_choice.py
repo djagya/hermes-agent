@@ -603,7 +603,8 @@ def test_recorded_choice_honours_env_refs_and_the_managed_overlay(supervisor, mo
     from hermes_cli import managed_scope
 
     profile, _calls = supervisor
-    (profile / "config.yaml").write_text("gateway:\n  service_install_choice: ${SERVICE_CHOICE}\n", encoding="utf-8")
+    recorded = profile / "config.yaml"
+    recorded.write_text("gateway:\n  service_install_choice: ${SERVICE_CHOICE}\n", encoding="utf-8")
     monkeypatch.setenv("SERVICE_CHOICE", "decline")
     assert setup_service._recorded_choice() == "decline"
     managed = tmp_path / "managed"
@@ -612,6 +613,8 @@ def test_recorded_choice_honours_env_refs_and_the_managed_overlay(supervisor, mo
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     managed_scope.invalidate_managed_cache()
     try:
+        assert setup_service._recorded_choice() == "decline"  # a managed value is a default: the recorded one wins
+        recorded.write_text("gateway: {}\n", encoding="utf-8")
         assert setup_service._recorded_choice() == "install"
     finally:
         managed_scope.invalidate_managed_cache()

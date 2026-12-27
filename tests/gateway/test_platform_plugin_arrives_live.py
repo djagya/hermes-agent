@@ -100,7 +100,10 @@ def test_credentials_set_on_a_running_gateway_for_a_missing_plugin_say_how_it_ar
         lines = [line for line in done.stdout.splitlines() if line.strip()]
         assert lines[0].startswith("✓ Set HASS_TOKEN"), done.stdout
         said = "\n".join(lines[1:])
-        assert "installing the plugin" in said or f"hermes {arrival_command('homeassistant')}" in said, (done.stdout, tail(mux))
+        answers = ["installing the plugin", f"hermes {arrival_command('homeassistant')}"]
+        if arrival_command("homeassistant").startswith("plugins enable"):  # shipped here: nothing has to arrive
+            answers.append("started homeassistant")
+        assert any(answer in said for answer in answers), (done.stdout, tail(mux))
         assert _accepts(port) and proc.poll() is None, tail(mux)  # nothing else went down meanwhile
     finally:
         stop(proc, expect=None)

@@ -341,7 +341,7 @@ def _recorded_choice():
     path = get_config_path()
     raw = read_config_doc(path) if config_exists(path) else {}
     base = _expand_choice_from_dotenv(raw) if isinstance(raw, dict) else {}
-    # Same order as load_config: user ${VAR} expansion first, then the managed overlay wins.
+    # Same order as load_config: user ${VAR} expansion first, then the managed values under it.
     data = apply_managed_overlay(_expand_env_vars(base))
     gateway_cfg = data.get("gateway")
     return gateway_cfg.get("service_install_choice") if isinstance(gateway_cfg, dict) else None
