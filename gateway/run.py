@@ -4113,6 +4113,10 @@ def _start_gateway_housekeeping(
         # PID alive — the thread (or a chore blocked on the loop) wedged (#113372). Runs first so a
         # wedged chore stops the NEXT stamp instead of a slow one delaying this tick's.
         (1, "Runtime heartbeat", _write_runtime_status_quiet)]
+    if runner is not None and loop is not None:
+        # A late worker or a delegation that ends, and ``WORKER_LIMIT_S``, lower the active-work count with no
+        # turn boundary to write it. Counted on the loop, which owns the maps it reads.
+        chores.append((1, "Active work recount", lambda: loop.call_soon_threadsafe(runner._persist_active_agents)))
     if adapters is not None or runner is not None:
         # Restart-safe cron workers run outside the gateway cgroup and queue their final send for
         # whichever gateway is live; drained here (not the scheduler tick) so external providers get it too.

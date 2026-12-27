@@ -136,6 +136,20 @@ def _active_async_delegation_count() -> int:
         return 0
 
 
+# A worker still going after this long never returns, so it stops counting as active work. The longest
+# deferred one, a hygiene compression, gives up at its 600 s ceiling; a managed one sends a frame at
+# least every ``ACTIVITY_FRAME_SECONDS`` while its agent does anything.
+WORKER_LIMIT_S = 1800.0
+
+
+def _stuck_deferred_worker_count(runner: Any) -> int:
+    """Deferred workers tracked for ``WORKER_LIMIT_S`` and still running. Only the active-work total and the
+    restart wait leave them out: the drain and the SessionDB close gate still see a thread that may write."""
+    now = time.monotonic()
+    return sum(1 for future, since in list(getattr(runner, "_deferred_worker_since", {}).items())
+               if not future.done() and now - since >= WORKER_LIMIT_S)
+
+
 class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixin):
     """Stop/drain/restart, scale-to-zero and active-work accounting methods for GatewayRunner."""
 
@@ -168,6 +182,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             + self._active_api_run_count()
             + self._active_deferred_agent_worker_count()
             + _active_async_delegation_count()
+            - _stuck_deferred_worker_count(self)
+            - wedged_managed_turn_count(self, WORKER_LIMIT_S)
         )
 
     @staticmethod
@@ -255,10 +271,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         workers = getattr(self, "_deferred_agent_workers", None)
         if workers is None:
             workers = self._deferred_agent_workers = {}
+            self._deferred_worker_since = {}
         workers[future] = agent
+        self._deferred_worker_since.setdefault(future, time.monotonic())
 
         def _discard_worker(done_future: asyncio.Future) -> None:
             workers.pop(done_future, None)
+            self._deferred_worker_since.pop(done_future, None)
             # Workers that outlive their starting coroutine have no later waiter: consume the
             # terminal exception so asyncio emits no unhandled-future warning.
             # See #98973.
@@ -1420,7 +1439,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             + self._active_deferred_agent_worker_count()
         )
         return (
-            max(0, non_cron - self._wedged_chat_agent_count())
+            max(0, non_cron - self._wedged_chat_agent_count() - _stuck_deferred_worker_count(self))
             + _active_async_delegation_count()
             + self._restart_wait_cron_counts()["awaitable"]
         )
