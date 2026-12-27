@@ -322,11 +322,11 @@ class GatewayBusySessionMixin:
         self, result: Any, pending_event: Optional[MessageEvent], pending: Optional[str],
     ) -> tuple[Optional[MessageEvent], Optional[str]]:
         """Safety net: a pending slash command is never passed to the agent as user input. A leftover
-        /steer and a literal event (``allow_gateway_control=False``) are the person's text, never a
-        command, so they pass whatever they start with."""
+        /steer, a literal event (``allow_gateway_control=False``) and the caption of a voice note are the
+        person's text, never a command, so they pass whatever they start with."""
         if not (pending and pending.strip().startswith("/")):
             return pending_event, pending
-        if pending_event is not None and not pending_event.allow_gateway_control:
+        if pending_event and (not pending_event.allow_gateway_control or self._pending_event_audio_paths(pending_event)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return pending_event, pending
         leftover_steer = (result.get("pending_steer") or "").strip() if result else ""
         if pending_event is None and leftover_steer and pending == leftover_steer:

@@ -10,7 +10,7 @@ import pytest
 from agent.interrupt_control import InterruptControlMixin
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import AsyncSessionStore, SessionSource, SessionStore, build_session_key
 from persistence_assembly import close_stores_under
@@ -90,6 +90,17 @@ async def test_queued_slash_command_text_is_still_discarded():
     runner, adapter, source, key = _drain_runner()
     runner._enqueue_fifo(key, MessageEvent(text="/help", source=source, message_id="m1"), adapter)
     assert await _drain_all(runner, adapter, source, key, {"final_response": "ok"}) == []
+
+
+@pytest.mark.asyncio
+async def test_queued_voice_note_whose_caption_is_a_command_keeps_its_clip():
+    """The caption of a voice note is the person's text: dropping it would lose the recording."""
+    runner, adapter, source, key = _drain_runner()
+    note = MessageEvent(text="/help", source=source, message_id="m1", message_type=MessageType.VOICE,
+                        media_urls=["/tmp/note.ogg"], media_types=["audio/ogg"])
+    runner._enqueue_fifo(key, note, adapter)
+    event, text = await runner._run_agent_drain_pending({"final_response": "ok"}, adapter, source, key)
+    assert event is note and text == "/help"
 
 
 @pytest.mark.asyncio

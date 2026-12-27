@@ -271,15 +271,26 @@ def mark_failed(obligation_id: str, error: str = "") -> None:
         store.coordination.mark_obligation_failed(obligation_id=obligation_id, error=error)
 
 
-def mark_refused(obligation_id: str, result: Any, error: str = "", *, resent: bool = False) -> bool:
+_MAY_HAVE_LANDED = " (may have landed)"
+
+
+def _may_have_landed(claim: dict[str, Any]) -> bool:
+    """Whether the send before *claim* may have reached the chat: it timed out, or died without an answer."""
+    earlier = claim.get("last_error") or ""
+    return bool(claim.get("needs_marker")) and (not earlier or earlier.endswith(_MAY_HAVE_LANDED))
+
+
+def mark_refused(obligation_id: str, result: Any, error: str = "", *, claim: Optional[dict[str, Any]] = None) -> bool:
     """Settle a failed send from its result: ``abandoned``, which no sweep or timer sends again, when the
-    adapter says the platform refused it for good, whatever the error text, or when it was the marked copy
-    already (``resent``) and may have landed (``delivery_uncertain``: a timeout after the request left);
-    else ``failed``. Returns whether the row is abandoned."""
+    adapter says the platform refused it for good, whatever the error text, or when this send and the one
+    before it (*claim*, the swept row) may both have landed; else ``failed``. A send that may have landed
+    (``delivery_uncertain``: a timeout after the request left) says so in the row, for the next one.
+    Returns whether the row is abandoned."""
     raw = getattr(result, "raw_response", None)
-    second_copy = resent and isinstance(raw, dict) and bool(raw.get("delivery_uncertain"))
+    uncertain = isinstance(raw, dict) and bool(raw.get("delivery_uncertain"))
+    second_copy = uncertain and claim is not None and _may_have_landed(claim)
     if not second_copy and not refused_for_good(result):
-        mark_failed(obligation_id, error)
+        mark_failed(obligation_id, error + _MAY_HAVE_LANDED if uncertain else error)
         return False
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error)
