@@ -312,7 +312,7 @@ def _tick_one(job_id, tmp_path, deliveries, *, resolve=None, mcp_reason=None):
         # A run that passes preflight reaches the owner seam; run it in-process (as the
         # cron_owner fixture does) instead of dialling a real gateway with a stub store.
         patch("cron.scheduler_authority.run_canonical_job", owner_execution_runner()),
-        patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]),
+        patch("tools.mcp.manager.discover_mcp_tools", return_value=[]),
         patch.object(sched, "_deliver_result", side_effect=fake_deliver),
         patch.object(sched, "_empty_requested_mcp_toolsets", return_value=mcp_reason),
     ]
