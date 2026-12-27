@@ -63,7 +63,7 @@ import urllib.request
 from pathlib import Path
 
 
-EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.DOTALL)  # a folded `run:` keeps an expression's newlines
 SKIPPED_ACTIONS = (
     "actions/checkout@",
     "docker/setup-buildx-action@",

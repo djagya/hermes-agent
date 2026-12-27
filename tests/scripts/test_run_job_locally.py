@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+import hermes_yaml as yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location(
     "run_job_locally", ROOT / "scripts/ci/run_job_locally.py"
@@ -17,6 +19,13 @@ spec = importlib.util.spec_from_file_location(
 rjl = importlib.util.module_from_spec(spec)
 sys.modules["run_job_locally"] = rjl
 spec.loader.exec_module(rjl)
+
+
+@pytest.fixture(autouse=True)
+def _yaml_for_the_runner(monkeypatch):
+    """The runner imports PyYAML from the gate host; the test environment has only ours
+    (same YAML 1.1 rules). Skipping without PyYAML hid nine of these tests."""
+    monkeypatch.setitem(sys.modules, "yaml", yaml)
 
 
 @pytest.fixture
@@ -63,6 +72,9 @@ def test_render_and_conditions(repo):
         ctx.condition("fromJSON(github.ref)")
     with pytest.raises(rjl.StepError):
         ctx.render("${{ format('{0}', 1) }}")
+    # v1.1.1's lint.yml folds one expression over three lines; it reached the shell as text.
+    folded = "just check ${{ github.ref_name\n  && '--full'\n  || '--changed' }} --only x"
+    assert ctx.render(folded) == "just check --full --only x"
 
 
 def test_run_step_outputs_and_env_flow(repo):
@@ -141,8 +153,6 @@ def test_build_push_translation_never_pushes(repo, monkeypatch):
 
 def test_real_workflow_uses_only_supported_steps():
     """Every step in the fork's gated jobs must be runnable locally, or the gate lies."""
-    yaml = pytest.importorskip("yaml")
-
     wf = yaml.safe_load((ROOT / ".github/workflows/fork-release-image.yml").read_text())
     supported = rjl.SKIPPED_ACTIONS + (
         "docker/build-push-action@",
@@ -161,8 +171,6 @@ def test_real_workflow_uses_only_supported_steps():
 
 def test_real_workflow_build_inputs_are_all_translated():
     """An unknown build-push/setup-uv input would build or set up differently than CI."""
-    yaml = pytest.importorskip("yaml")
-
     wf = yaml.safe_load((ROOT / ".github/workflows/fork-release-image.yml").read_text())
     known_with = {
         "docker/build-push-action@": rjl.BUILD_PUSH_KEYS | rjl.BUILD_PUSH_IGNORED,
@@ -200,8 +208,6 @@ def test_unknown_build_push_input_fails_loudly(repo):
 
 def test_publish_promotes_the_image_build_test_tested():
     """publish must push build-test's image, not a rebuild the gate never saw."""
-    yaml = pytest.importorskip("yaml")
-
     wf = yaml.safe_load((ROOT / ".github/workflows/fork-release-image.yml").read_text())
     build, publish = wf["jobs"]["build-test"], wf["jobs"]["publish"]
     builds = [
@@ -332,7 +338,6 @@ def _write_action(repo, rel, text):
 
 
 def test_composite_action_runs_its_steps_with_inputs_path_and_outputs(repo):
-    pytest.importorskip("yaml")
     _write_action(
         repo,
         ".github/actions/tool",
@@ -417,7 +422,6 @@ runs:
 
 
 def test_composite_failure_and_continue_on_error(repo):
-    pytest.importorskip("yaml")
     _write_action(
         repo,
         ".github/actions/broken",
@@ -451,24 +455,20 @@ runs:
 
 
 def test_lint_workflow_blocking_jobs_are_supported():
-    """The job PRs into fork main require must run locally, setup-pm included.
-
-    dlz: upstream v0.23.1 merged windows-footguns and ruff-blocking into one `lint` job."""
-    yaml = pytest.importorskip("yaml")
-
+    """The job PRs into fork main require must run locally, setup-pm included."""
     wf = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))
     steps = wf["jobs"]["lint"]["steps"]
-    assert rjl.unsupported_steps(steps, ROOT) == []
+    # setup-pm calls the PowerShell action only on Windows ARM64; the next test sees it skipped.
+    unsupported = rjl.unsupported_steps(steps, ROOT)
+    assert [b for b in unsupported if "/setup-windows-build-deps > " not in b] == []
     assert "./.github/actions/setup-pm" in [s.get("uses") for s in steps]
     names = [s.get("name") for s in steps]
-    assert "Run footgun checker" in names and "ruff check  ." in names
+    assert "Run static guards" in names and "ruff check --config ruff.toml ." in names
 
 
 def test_setup_pm_under_lint_inputs_runs_the_pinned_toolchain_steps(repo, monkeypatch):
     """setup-pm as lint.yml calls it: prepare + install run, caches miss, prune skips,
     dependency steps stay off, and a push renders the job's PR-only steps skipped."""
-    yaml = pytest.importorskip("yaml")
-
     wf = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))
     ran = []
 
@@ -487,22 +487,22 @@ def test_setup_pm_under_lint_inputs_runs_the_pinned_toolchain_steps(repo, monkey
     pm = "./.github/actions/setup-pm > "
     assert outcomes[pm + "Read PM pins with the runner bootstrap Python"] == "success"
     assert outcomes[pm + "Install and verify tools through PM"] == "success"
-    # dlz: the fork's PM tools cache always restores (the miss) and saves only on main/release pushes.
-    assert outcomes[pm + "Restore verified PM tools"] == "success"
     assert outcomes[pm + "Log PM cache restore results and save policy"] == "success"  # toJSON contexts
     for off in (
-        "Save verified PM tools",
+        "Cache verified PM tools",
+        "Restore verified PM tools without saving",
         "Preserve and retrieve the pinned toolchain",
         "Cache uv dependency downloads and builds",
         "Register uv cache pruning",
         "Require a dependency lock for caching",
+        "Set up native ARM64 build dependencies",
         "Install the requested Python dependencies through PM",
     ):
         assert outcomes[pm + off] == "skipped", off
     assert outcomes["Profile-scope patterns on added lines (advisory)"] == "skipped"
     assert outcomes["Public-surface diff vs base (advisory)"] == "skipped"
-    assert outcomes["Run footgun checker"] == "success"
-    assert outcomes["ruff check  ."] == "success"
+    assert outcomes["Run static guards"] == "success"
+    assert outcomes["ruff check --config ruff.toml ."] == "success"
     assert outcomes["Ratchet the PR against the base branch tip"] == "skipped"  # PR-only
     assert not ctx.failed
     prepare, install = ran[0], ran[1]
@@ -510,13 +510,14 @@ def test_setup_pm_under_lint_inputs_runs_the_pinned_toolchain_steps(repo, monkey
     assert prepare[2]["_PM_ACTION"] == str(ROOT / ".github/actions/setup-pm")
     assert install[0] == "install" and install[2]["_PM_BOOTSTRAP"] == "/usr/bin/python3"
     assert "pm_cache_log.py" in ran[2][1]  # the cache log step, then the job's own steps
-    assert next(s for _, s, _ in ran[3:]) == "just check --only footguns"
+    guards = ran[3][1]
+    assert guards.startswith("just check --full --only footguns,") and guards.endswith(",shims")
+    assert not [s for _, s, _ in ran if "${{" in s]
 
 
 def test_a_jobs_untracked_outputs_do_not_reach_the_next_job(repo, monkeypatch):
     """GitHub gives every job a fresh checkout. build-test's install-stamp.json once
     leaked into the lint lane, where PM took the checkout for a Docker install."""
-    pytest.importorskip("yaml")
     (repo / ".gitignore").write_text("install-stamp.json\n", encoding="utf-8")
     (repo / "mine.txt").write_text("pre-existing, not the job's\n", encoding="utf-8")
     (repo / ".github/workflows").mkdir(parents=True)
@@ -546,7 +547,6 @@ def test_tojson_renders_whole_contexts_for_the_setup_pm_cache_log(repo, capsys):
     # failed that step with "unsupported function: toJSON()".
     ctx = ctx_for(repo)
     # Every declared setup-pm input, as run_composite fills them (defaults + with:).
-    yaml = pytest.importorskip("yaml")
     action = yaml.safe_load((ROOT / ".github/actions/setup-pm/action.yml").read_text(encoding="utf-8"))
     ctx.inputs = {k: rjl._input_str((spec or {}).get("default", "")) for k, spec in action["inputs"].items()}
     ctx.inputs.update({"save-tools-cache": "true", "cache": "true"})
