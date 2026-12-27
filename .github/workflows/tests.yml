@@ -429,6 +429,10 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # dlz: the fork carries few release tags, and without upstream's the suite starts from a months-old release.
+      - name: Fetch upstream's release tags
+        run: git fetch --quiet https://github.com/NousResearch/hermes-agent 'refs/tags/v*:refs/tags/v*'
+
       - name: Set up Node
         # `hermes update` builds the web UI / TUI workspaces.
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # 7.0.0
