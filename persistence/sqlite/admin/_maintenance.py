@@ -465,7 +465,7 @@ class _FtsStorageOptimizer:
 
         def _stage(conn):
             hw = self._demote_fts_tables(conn, tag)
-            _delete_meta(conn, "fts_optimize_available", FTS_STALE_KEY)
+            _delete_meta(conn, "fts_optimize_available", "fts_tool_full_content_high_water", FTS_STALE_KEY)
             return hw
 
         hw = int(holder._execute_write(_stage))
