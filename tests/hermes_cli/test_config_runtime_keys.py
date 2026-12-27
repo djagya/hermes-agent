@@ -214,13 +214,13 @@ def test_enabled_project_plugin_declares_its_config_keys(hermes_home, tmp_path, 
     assert not _set_notice("display.widget.size", "4", capsys)
 
 
-_FORK_KEYS = [  # dlz: fork-owned keys the runtime reads but DEFAULT_CONFIG leaves unseeded (its line cap)
+_FORK_KEYS = [  # keys the runtime reads but DEFAULT_CONFIG leaves unseeded
     ("cron.quiet_network_failures", "true"), ("cron.retry_unreachable", "false"),
     ("cron.cleanup_timeout_seconds", "5"), ("cron.misfire_grace_minutes", "20"),
     ("cron.standalone_send_timeout_seconds", "30"), ("vault.payment_pay_once", "false"),
     ("vault.payment_fill_auto", "false"), ("vault.payment_repin", "true"),
     ("vault.payment_providers", "[]"), ("vault.payment_consent_strict_exposure", "true"),
-    ("vault.letter_intake.enabled", "true"),
+    ("vault.letter_intake.enabled", "true"), ("vault.letter_intake.ttl_hours", "12"),
 ]
 
 
