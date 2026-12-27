@@ -11,7 +11,7 @@ from typing import Optional
 from hermes_cli.memory_provider_migration import _install_command
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
-    _host_isolated, _installed_for_good, _isolation_remedy, _plugin_lists, plugin_present,
+    _host_isolated, _installed_for_good, _plugin_lists, plugin_present,
 )
 from hermes_cli.left_core_migration.provider_use import _at_host
 from hermes_cli.left_core_migration.rows import LeftCoreFeature
@@ -204,7 +204,7 @@ def moved_command_hint(prog: str, value: str, action: str = "") -> str:
     if plugin_present(feature.plugin, home) and _host_isolated(home):
         # The plugin loads in the plugin host, which registers no CLI commands: enabling changes nothing.
         return (f"{label} moved out of core into the '{feature.plugin}' plugin, whose commands are not available "
-                f"with plugins.isolation: host; {_isolation_remedy()}.")
+                f"with plugins.isolation: host; set plugins.isolation: in_process to keep it.")
     return f"{label} moved out of core into the '{feature.plugin}' plugin, which is not loaded.{get}"
 
 
