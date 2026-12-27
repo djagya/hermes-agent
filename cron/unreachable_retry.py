@@ -15,8 +15,12 @@ retry (see PR #16512), which has to answer for one-shot dispatch accounting and 
 side effects. Recurring jobs only: finite one-shots are pre-claimed by
 ``claim_dispatch`` (at-most-times, #38758) and must not regain a consumed dispatch here.
 
-While a retry is pending the failure notice is suppressed (Cowork re-runs silently); a
-run that gets past the transient gate — success or not — resets the ladder. Disable with
+While a retry is pending the failure notice is held (``scheduler._save_compose_deliver``); the
+failure still counts toward the streak (Cowork re-runs silently). Only while ``will_retry`` holds:
+once the ladder is exhausted the next failure alerts normally. With the experimental
+``cron.quiet_network_failures`` on, a pending rung is also ledgered as ``transient_network``
+(``scheduler._is_transient_network_run``). A run that gets past the transient gate — success or
+not — resets the ladder. Disable with
 ``cron.retry_unreachable: false`` in config.yaml.
 """
 

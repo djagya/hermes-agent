@@ -268,59 +268,23 @@ def _terminal_retention_hours() -> float:
 _PRUNABLE_STATUSES = "('completed','failed','unknown','cancelled','missed')"
 
 
-def _unsettled_queued_ids(conn: sqlite3.Connection) -> list[str]:
-    """dlz: CRON-2 — terminal runs whose queued delivery is not settled yet; retention keeps them.
-
-    A run whose delivery is queued is not history yet: settlement (``delivery_outcome``) writes the
-    job record AND this row, fenced on this row being the job's latest attempt, so pruning it first
-    strands the job ``delivery_queued``. A queue entry that is already terminal (the drain's
-    write-back crashed) stays exempt until ``reconcile_queued_deliveries`` settles both — never
-    resent; that settles the ledger row unconditionally, so it then ages out. A run the queue never
-    saw (Bot Chat deferral, lost queue) can never settle and gets no exemption, or retention would
-    grow without bound. An unreadable queue keeps every queued row this pass. Lock order stays
-    ledger -> queue (the queue never takes the ledger lock)."""
-    queued = queued_execution_ids(conn)
-    if not queued:
-        return []
-    from cron.delivery_queue import statuses
-
-    found = statuses([i for i, _ in queued])
-    if found is None:
-        return [i for i, _ in queued]
-    return [i for i, _ in queued if i in found]
-
-
-def queued_execution_ids(conn: Optional[sqlite3.Connection] = None) -> list[tuple[str, str]]:
-    """``(execution_id, job_id)`` of terminal runs whose delivery outcome is still ``queued``."""
-    query = f"SELECT id, job_id FROM executions WHERE delivery_outcome='queued' AND status IN {_PRUNABLE_STATUSES}"
-    if conn is not None:
-        return [(r[0], r[1]) for r in conn.execute(query)]
-    with _transaction() as own:
-        return [(r[0], r[1]) for r in own.execute(query)]
-
-
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
-    import json
-
-    keep = json.dumps(_unsettled_queued_ids(conn))
     cutoff = (_hermes_now() - timedelta(hours=_terminal_retention_hours())).isoformat()
     conn.execute(
-        # dlz: cancelled/missed rows age out too, or the time prune never drops them (only the cap).
+        # Cancelled/missed rows age out too, or the time prune never drops them (only the cap).
         f"""DELETE FROM executions
            WHERE status IN {_PRUNABLE_STATUSES}
-             AND id NOT IN (SELECT value FROM json_each(?))
              AND julianday(COALESCE(finished_at, claimed_at)) < julianday(?)""",
-        (keep, cutoff),
+        (cutoff,),
     )
     conn.execute(
         f"""DELETE FROM executions WHERE id IN (
              SELECT id FROM executions
              WHERE status IN {_PRUNABLE_STATUSES}
-               AND id NOT IN (SELECT value FROM json_each(?))
              ORDER BY julianday(finished_at) DESC, finished_at DESC,
                       julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
            )""",
-        (keep, max(0, int(MAX_TERMINAL_EXECUTIONS))),
+        (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
     )
 
 
