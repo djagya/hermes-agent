@@ -116,8 +116,11 @@ def _runner(calls):
         async def lookup_by_session_id(self, sid):
             return SimpleNamespace(session_key="telegram:dm:1") if sid == "s-1" else None
 
-    return SimpleNamespace(async_session_store=Store(),
-                           _schedule_plugin_message_injection=lambda **kw: (calls.append(kw), True)[1])
+    async def dispatch(**kw):
+        calls.append(kw)
+        return True
+
+    return SimpleNamespace(async_session_store=Store(), _dispatch_plugin_message_injection=dispatch)
 
 
 def _confirms(monkeypatch, *records, asked=None):

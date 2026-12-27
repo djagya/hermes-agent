@@ -59,7 +59,7 @@ async def test_active_agents_count_rewritten_when_late_worker_ends():
 
 @pytest.mark.asyncio
 async def test_active_agents_count_rewritten_when_delegation_ends():
-    import agent.subagents.background as background
+    from agent.subagents import background
 
     runner, _adapter = make_restart_runner()
     release = threading.Event()
