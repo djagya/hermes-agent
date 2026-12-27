@@ -16,6 +16,7 @@
 # stdin/stdout/stderr access and handles arg parsing there.
 
 set -eu
+umask 002
 
 # This hook runs as root: resolve its own commands from system directories
 # only, never from the inherited PATH. Commands run as hermes get the inherited
@@ -103,6 +104,20 @@ fi
 # denied` and the cont-init hook exits non-zero. Idempotent — `mkdir -p`
 # is a no-op if the dir already exists. (#18482, salvages #18488)
 mkdir -p "$HERMES_HOME"
+
+# Refuse boot when the data volume is too tight for a config/DB migration.
+# Override with HERMES_MIN_FREE_KB (default 2 GiB). Logic + 3× SQLite/WAL
+# + SELECT 1 openability live in disk-gate.sh.
+DISK_GATE="/opt/hermes/docker/sera-toolbox/disk-gate.sh"
+if [ ! -f "$DISK_GATE" ]; then
+    echo "[stage2] ERROR: missing $DISK_GATE" >&2
+    exit 1
+fi
+sh "$DISK_GATE" --check "$HERMES_HOME" || exit 1
+if [ "${HERMES_REQUIRE_DATA_MOUNT:-}" = "1" ] && ! mountpoint -q "$HERMES_HOME"; then
+    echo "[stage2] ERROR: $HERMES_HOME is not an explicit bind/named mount. Use docker compose or docker run -v …:${HERMES_HOME}" >&2
+    exit 1
+fi
 
 # Numeric UID/GID validation: must be digits only, non-root, 1-65534.
 # NAS hosts such as Unraid commonly use low non-root IDs (99:100).
@@ -718,21 +733,31 @@ fi
 # migrates the fetched document in memory and never writes it back, so a leftover config.yaml must
 # not be migrated or treated as live. The backend is decided by the agent's own selection (same
 # dotenv parser and precedence as at boot: container env, $HERMES_HOME/.env, managed .env), never
-# by a second grammar here. If it cannot be decided, nothing is migrated: the agent still decides
-# at boot, and a file-mode migration simply waits for the next boot.
+# by a second grammar here.
+# dlz: a failed migration, or a backend that cannot be decided, stops the boot instead of letting
+# new code run on an unmigrated config; HERMES_SKIP_CONFIG_MIGRATION=1 is the operator override
+# (it leaves .migration-skipped, which keeps the healthcheck red). The probe's stderr stays in the
+# boot log so the stop explains itself.
 _config_backend=$(drop_to_hermes "$INSTALL_DIR/.venv/bin/python" -c '
 import sys
 from pathlib import Path
 from hermes_cli.env_loader import selected_config_backend_name
 print(selected_config_backend_name(Path(sys.argv[1])))
-' "$HERMES_HOME" 2>/dev/null) || _config_backend=""
+' "$HERMES_HOME") || _config_backend=""
+rm -f "$HERMES_HOME/.migration-skipped"
 if [ "$_config_backend" = "remote" ]; then
     echo "[stage2] HERMES_CONFIG_BACKEND=remote: skipping docker_config_migrate.py"
+elif [ "${HERMES_SKIP_CONFIG_MIGRATION:-}" = "1" ]; then
+    if [ -f "$HERMES_HOME/config.yaml" ]; then
+        echo "[stage2] HERMES_SKIP_CONFIG_MIGRATION=1; skipping docker_config_migrate.py"
+        drop_to_hermes touch "$HERMES_HOME/.migration-skipped"
+    fi
 elif [ -z "$_config_backend" ]; then
-    echo "[stage2] Warning: could not determine the config backend; skipping docker_config_migrate.py"
+    echo "[stage2] ERROR: could not determine the config backend; refusing to boot unmigrated (set HERMES_SKIP_CONFIG_MIGRATION=1 to override)" >&2
+    exit 1
 elif [ -f "$HERMES_HOME/config.yaml" ]; then
     drop_to_hermes "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/docker_config_migrate.py" \
-        || echo "[stage2] Warning: docker_config_migrate.py failed; continuing"
+        || { echo "[stage2] ERROR: docker_config_migrate.py failed" >&2; exit 1; }
 fi
 
 # --- Refresh the dependency generation for this image ---

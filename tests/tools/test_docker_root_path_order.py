@@ -227,8 +227,12 @@ def test_stage2_hook_never_runs_a_command_from_the_inherited_path(tmp_path: Path
     remap_record = h.home / ".hermes-uid-remap"
     remap_record.write_text("4242\n", encoding="utf-8")
 
-    proc = h.run(DOCKER / "stage2-hook.sh", env={"HERMES_UID": "4242", "HERMES_GID": "4242"},
-                 rewrite={"cat /etc/hermes/build-uid": f"cat {build_uid}",
+    # dlz: the disk gate runs from the checkout, and the recorded drop answers no config backend,
+    # which stops the boot unless the migration is skipped.
+    proc = h.run(DOCKER / "stage2-hook.sh",
+                 env={"HERMES_UID": "4242", "HERMES_GID": "4242", "HERMES_SKIP_CONFIG_MIGRATION": "1"},
+                 rewrite={"DISK_GATE=\"/opt/hermes/": f"DISK_GATE=\"{ROOT}/",
+                          "cat /etc/hermes/build-uid": f"cat {build_uid}",
                           "mktemp -d /tmp/hermes-uid-remap.XXXXXX": f"mktemp -d {tmp_path}/uid-remap.XXXXXX"})
 
     assert h.planted_runs() == [], f"root context ran planted commands: {h.planted_runs()}\n{proc.stderr}"

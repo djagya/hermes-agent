@@ -34,15 +34,7 @@ docker run --rm --network none \
   ghcr.io/djagya/hermes-agent:local
 ```
 
-Builder stage keeps compilers. Do not publish `builder`.
-
-BuildKit cache mounts (CI and the command above). They must not leak
-into the published `runtime` layer:
-
-- apt: `Dockerfile` `RUN --mount=type=cache,target=/var/cache/apt`
-  and `/var/lib/apt` on the snapshot + toolbox apt lines
-- npm: `target=/root/.npm` on `npm ci` and the web/`ui-tui` build
-- uv: `target=/root/.cache/uv` on `uv sync` and later `uv pip`
+Compilers and headers stay in `runtime_base` and `assembled_build`. Publish only `runtime`.
 
 Runtime writes go to `/opt/data/cache/npm` (`NPM_CONFIG_CACHE`) and
 `/opt/data/cache/uv`. Those are bind-mount state, not image layers.
@@ -75,10 +67,9 @@ Board `kanban.db` files are still checked. Archive
 wrappers inspect zip and tar members (`check-archive-members.py`).
 Debian snapshot date (`DEBIAN_SNAPSHOT`) is the apt version lock —
 no floating sid, no per-package `pkg=ver` pins (those rot on every
-snapshot bump). Login shells source `/etc/profile.d/hermes-path.sh`
-so PATH prefixes match image ENV (`/opt/hermes/bin`, venv,
-`/command`) and `umask 002`. Compose may still put
-`/opt/data/.local/bin` first until overlay retirement.
+snapshot bump). Login shells get `umask 002` and `/command` from
+`/etc/profile.d/hermes-path.sh`, and the hermes folders from upstream's
+`/etc/profile.d/hermes.sh`. The image PATH lists no `/opt/data` folder.
 CI also runs `adversarial/tar-slip.sh`,
 `adversarial/imagemagick-url.sh`, and
 `adversarial/office-macro.sh` (VBA/AutoOpen + external OLE;

@@ -4,6 +4,9 @@
 # on existing *.db files only. Never walks cache/model trees.
 set -eu
 
+# The image's own sqlite3 by full path: the start hook's PATH has only system folders.
+SQLITE3=/usr/local/bin/sqlite3
+
 file_bytes() {
     [ -f "$1" ] || { echo 0; return 0; }
     if stat -c %s "$1" >/dev/null 2>&1; then
@@ -94,8 +97,8 @@ open_sqlite() {
     case "$db" in
         *.db-wal|*.db-shm) return 0 ;;
     esac
-    if ! command -v sqlite3 >/dev/null 2>&1; then
-        echo "[disk-gate] ERROR: sqlite3 missing; cannot preflight $db" >&2
+    if [ ! -x "$SQLITE3" ]; then
+        echo "[disk-gate] ERROR: $SQLITE3 missing; cannot preflight $db" >&2
         return 1
     fi
     # Empty file = not initialized yet (docker-exec touch / first
@@ -116,7 +119,7 @@ open_sqlite() {
             return 1
             ;;
     esac
-    if ! sqlite3 "$db" "SELECT 1;" >/dev/null 2>&1; then
+    if ! "$SQLITE3" "$db" "SELECT 1;" >/dev/null 2>&1; then
         echo "[disk-gate] ERROR: cannot open SQLite $db" >&2
         return 1
     fi
@@ -181,12 +184,12 @@ self_test() {
         echo "self-test: need_backup_kb 4096 != 12" >&2
         return 1
     }
-    if ! command -v sqlite3 >/dev/null 2>&1; then
-        echo "self-test: sqlite3 missing" >&2
+    if [ ! -x "$SQLITE3" ]; then
+        echo "self-test: $SQLITE3 missing" >&2
         return 1
     fi
     rm -f "$tmp/state.db"
-    sqlite3 "$tmp/state.db" "CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1);"
+    "$SQLITE3" "$tmp/state.db" "CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1);"
     db_open_check "$tmp" || {
         echo "self-test: expected open pass on valid state.db" >&2
         return 1
