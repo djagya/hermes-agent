@@ -579,6 +579,8 @@ class _FtsStorageOptimizer:
         Refuses while optimize work remains; an empty base index against non-empty messages
         also refuses (settling there meant permanent search-index loss)."""
         holder = self._holder
+        if _meta_row(conn, FTS_STALE_KEY) is not None:
+            return "index_detached"  # another process detached it while this run was rebuilding
         if _meta_row(conn, "fts_rebuild_high_water") is not None:
             return "backfill_incomplete"
         if _has_fts_trash(holder, conn):

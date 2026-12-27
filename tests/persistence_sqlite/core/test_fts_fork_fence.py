@@ -238,6 +238,23 @@ def test_optimize_storage_resumes_a_detached_index_it_did_not_finish(path, monke
     assert _query(path, "SELECT name FROM sqlite_master WHERE name LIKE 'fts_v22_trash_%'") == []
 
 
+def test_optimize_storage_does_not_settle_a_detached_index(path, monkeypatch):
+    """Another process opens the store between the demote commit and the new tables, and detaches."""
+    _detach(path)
+    ensure = _FtsStorageOptimizer._ensure_v23_fts_tables
+
+    def peer_opens_first(self, failure_message):
+        StoreHolder(path).close()
+        ensure(self, failure_message)
+
+    monkeypatch.setattr(_FtsStorageOptimizer, "_ensure_v23_fts_tables", peer_opens_first)
+    result = SQLiteStoreAdmin(path, read_only=False).optimize_fts_storage()
+    assert (result["ok"], result["reason"]) == (False, "index_detached")
+    monkeypatch.setattr(_FtsStorageOptimizer, "_ensure_v23_fts_tables", ensure)
+    assert SQLiteStoreAdmin(path, read_only=False).optimize_fts_storage()["ok"] is True
+    assert _query(path, "SELECT key FROM state_meta WHERE key = ?", FTS_STALE_KEY) == []
+
+
 @pytest.mark.skipif(sqlite3.sqlite_version_info < (3, 44), reason="SQLite before 3.44 skips FTS5 checks")
 def test_repair_drops_a_damaged_index_and_optimize_storage_rebuilds_it(path):
     """The two commands the gateway's damage report names, in that order."""
