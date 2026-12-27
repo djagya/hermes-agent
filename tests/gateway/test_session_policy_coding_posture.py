@@ -4,15 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
-@pytest.fixture(autouse=True)
-def _upstream_plugin_inventory(monkeypatch):
-    # dlz: the fork image bundles the Home Assistant catalog plugin (plugins/homeassistant), so its
-    # toolset is discovered and on by default; these tests assume upstream's inventory without it.
-    # Runtime keeps HA in CLI/TUI sessions (D22). Only the isolated fixtures treat it as default-off.
-    from hermes_cli import tools_config
-    monkeypatch.setattr(tools_config, "_DEFAULT_OFF_TOOLSETS", tools_config._DEFAULT_OFF_TOOLSETS | {"homeassistant"})
-
 FOCUS = {'agent': {'coding_context': 'focus'}, 'platform_toolsets': {'cli': ['terminal'], 'acp': ['terminal']}}
 
 
