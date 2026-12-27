@@ -4901,6 +4901,9 @@ class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramH
             return SendResult(success=False, error="Not connected")
         if not images:
             return SendResult(success=False, error="no images to send")
+        if (metadata or {}).get("_require_native_media_group"):
+            from plugins.platforms.telegram.telegram_album import send_required_album
+            return await send_required_album(self, chat_id, images, metadata, human_delay)
         try:
             from telegram import InputMediaPhoto
         except Exception as exc:  # pragma: no cover - missing SDK
