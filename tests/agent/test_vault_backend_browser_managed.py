@@ -1,4 +1,4 @@
-"""dlz: the real-profile ``browser:`` login source never runs in monolith managed browser mode.
+"""dlz: the real-profile ``browser:`` login source never runs in the operator's repository managed browser mode.
 
 Its reads launch or attach the user's local Chromium over direct CDP, outside browser-control leases
 and handoff admission; managed mode allows no browser except a leased slot. Fail closed: a broken
@@ -31,8 +31,8 @@ def managed(monkeypatch):
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://browser-control:8080")
     with patch("agent.vault_backends.base._browser_profile_enabled", return_value=True), \
          patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
-         patch("tools.browser_session_real_profile.real_profile_cdp", side_effect=_boom), \
-         patch("tools.browser_session_real_profile.terminate_real_profile_browser", side_effect=_boom):
+         patch("browser.session_real_profile.real_profile_cdp", side_effect=_boom), \
+         patch("browser.session_real_profile.terminate_real_profile_browser", side_effect=_boom):
         yield
 
 
@@ -55,7 +55,7 @@ def test_broken_managed_probe_fails_closed(monkeypatch):
     with patch("agent.vault_backends.base._browser_profile_enabled", return_value=True), \
          patch("tools.browser_control_route.is_managed", side_effect=RuntimeError("probe broke")), \
          patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
-         patch("tools.browser_session_real_profile.real_profile_cdp", side_effect=_boom):
+         patch("browser.session_real_profile.real_profile_cdp", side_effect=_boom):
         assert "browser" not in [b.name for b in enabled_backends()]
         with pytest.raises(RuntimeError, match="managed"):
             BrowserProfileLoginBackend().resolve_password(_HANDLE)

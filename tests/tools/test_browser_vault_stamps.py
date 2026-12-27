@@ -59,14 +59,14 @@ def test_every_exit_after_the_inspection_removes_its_stamps(store, path, control
         if "removeAttribute(slot)" in expression and "unstamped" in expression:
             if expected == "unstamp_failed":
                 return {"success": False, "error": "the page went away"}
-            if f'"data-hermes-vault-slot-{page["nonce"]}"' in expression:  # this inspection's own stamps
+            if f'const nonce = "{page["nonce"]}"' in expression:  # this inspection's own stamps
                 page["stamped"] = False
             return {"success": True, "result": {"unstamped": True}}
         if "location.href" in expression:
             return {"success": True, "result": "https://example.com/login"}
-        if "filled }" in expression and expected == "origin_changed":
+        if "filled, reasons }" in expression and expected == "origin_changed":
             return {"success": True, "result": {"refused": "origin_changed", "found": "https://evil.test"}}
-        if "filled }" in expression:
+        if "filled, reasons }" in expression:
             return {"success": True, "result": {"filled": 1}}
         if "reverted" in expression:
             return {"success": True, "result": {"landed": 1, "reverted": 0, "missing": []}}
@@ -89,7 +89,7 @@ def test_every_exit_after_the_inspection_removes_its_stamps(store, path, control
         unlock_mod.set_code_prompt_callback(None)
     assert out["success"] is False, out
     if expected == "unstamp_failed":  # the removal failed: the fill's own refusal is still the result
-        assert out["error"].startswith("No fillable login field"), out
+        assert out["error_type"] == "no_matching_field", out
         return
     if path == "enter_code" or expected == "origin_changed":
         assert out["error_type"] == expected
@@ -110,7 +110,7 @@ def test_an_operation_that_raises_after_the_inspection_removes_its_stamps(store)
             page["stamped"] = True
             page["nonce"] = re.search(r'const nonce = "(\w+)"', expression).group(1)
             return {"success": True, "result": json.dumps([_USER_BOX, _PW_BOX])}
-        if "removeAttribute(slot)" in expression and f'"data-hermes-vault-slot-{page["nonce"]}"' in expression:
+        if "removeAttribute(slot)" in expression and f'const nonce = "{page["nonce"]}"' in expression:
             page["stamped"] = False
             return {"success": True, "result": {"unstamped": True}}
         if "location.href" in expression:

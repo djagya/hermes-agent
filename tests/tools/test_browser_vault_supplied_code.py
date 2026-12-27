@@ -193,7 +193,7 @@ class TestExplicitCodeMode:
 
     def test_supplied_code_registered_for_redaction_and_scrubbed_from_persistence(self):
         """The pre-dispatch hook registers the code; redact_sensitive_text then scrubs
-        it from request dumps, logs and any tool_calls row projection. r9: a pure-digit code the model
+        it from request dumps, logs and any tool_calls row projection. a pure-digit code the model
         typed is never registered (masking it would answer "is my guess the PIN?")."""
         from agent.redact import clear_vault_redaction_values, redact_sensitive_text
         from agent.tool_executor import _register_supplied_otp_for_redaction
@@ -220,7 +220,7 @@ class TestExplicitCodeMode:
 
         try:
             register_vault_redaction_value("A7K2Q9")
-            register_vault_redaction_value("042172")  # r9: pure digits stay as the model wrote them (valid JSON)
+            register_vault_redaction_value("042172")  # pure digits stay as the model wrote them (valid JSON)
             row = [{"function": {"name": "browser_vault_enter_code",
                                  "arguments": "{\"code\": \"A7K2Q9\", \"pin\": \"042172\", \"expected_origin\": \"https://x\"}"}}]
             out = _durable_tool_calls(row)
@@ -342,9 +342,10 @@ class TestExplicitCodeMode:
 
         assert mask_supplied_otps(name, raw) is raw
 
-    def test_code_is_masked_in_the_staged_row_and_live_in_the_call(self, monkeypatch):
+    def test_code_is_masked_in_the_staged_row_and_live_in_the_call(self, monkeypatch, caplog):
         """The row run_tool_round flushes BEFORE dispatch, and replays later, holds the placeholder;
-        the call object the tool runs from still holds the code."""
+        the call object the tool runs from still holds the code. The verbose log shows the placeholder too."""
+        import logging
         from types import SimpleNamespace
 
         import agent.turn_tool_round as round_module
@@ -367,12 +368,12 @@ class TestExplicitCodeMode:
         agent.provider, agent.model, agent.session_id, agent.tools = "nous", "m", "s1", []
         agent.base_url, agent.api_mode = "https://api.example", "chat_completions"
         agent.valid_tool_names = {"browser_vault"}
-        agent.log_prefix, agent.quiet_mode, agent.verbose_logging = "", True, False
+        agent.log_prefix, agent.quiet_mode, agent.verbose_logging = "", True, True
         agent.reasoning_callback = agent.stream_delta_callback = agent._stream_callback = None
         agent._invalid_tool_retries = agent._invalid_json_retries = 0
         tool_call = SimpleNamespace(id="call_0", type="function", function=SimpleNamespace(
             name="browser_vault", arguments=json.dumps(self.CODE_ARGS)))
-        with pytest.raises(_Staged):
+        with pytest.raises(_Staged), caplog.at_level(logging.DEBUG):
             round_module.run_tool_round(
                 agent, assistant_message=SimpleNamespace(content="", tool_calls=[tool_call]),
                 finish_reason="tool_calls", messages=[], conversation_history=[], api_call_count=1,
@@ -381,6 +382,7 @@ class TestExplicitCodeMode:
                 _turn_exit_reason=None, truncated_tool_call_retries=0, current_turn_user_idx=0,
             )
         assert "042172" not in json.dumps(staged["row"], default=str)
+        assert "Tool call: browser_vault with args" in caplog.text and "042172" not in caplog.text
         assert json.loads(staged["live"])["code"] == "042172"
 
     def test_a_run_of_backslashes_is_read_once(self):
@@ -442,7 +444,7 @@ class TestExplicitCodeMode:
             browser_vault_tool._handle_vault(
                 {"action": "fill", "handle": "op:card", "merchant_origin": "https://shop.example",
                  "cart": {"items": []}, "approve_origins": ["https://psp.example"]}, task_id="t")
-        # dlz (Track B): the stated cart and approve_origins go through unchanged; fill_payment validates them.
+        # dlz: the stated cart and approve_origins go through unchanged; fill_payment validates them.
         assert seen == {"handle": "op:card", "task_id": "t", "merchant_origin": "https://shop.example", "purpose": "login",
                         "cart": {"items": []}, "approve_origins": ["https://psp.example"]}
 

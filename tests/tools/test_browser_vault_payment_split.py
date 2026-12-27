@@ -224,7 +224,7 @@ def test_fill_payment_names_every_target_tags_fills_and_redacts_only_card_secret
     assert f"{MERCHANT}, {DATATRANS}" in consent_text[0]
     assert sorted((f["document"], f["token"]) for f in committed) == [
         (0, "cc-exp-month"), (0, "cc-exp-year"), (0, "cc-name"), (1, "cc-number"), (2, "cc-csc")]
-    # r8: no card value goes to the exact-match registry; the payment window takes the number and CVC (masked
+    # no card value goes to the exact-match registry; the payment window takes the number and CVC (masked
     # by length until the release) and the holder, never the expiry
     assert windows == [(("4242424242424242", "837"), ("Ada Lovelace",))] and not registered, (windows, registered)
 
@@ -577,7 +577,7 @@ def test_a_holder_cue_on_a_zip_field_never_plans_the_holder_name_there():
             for n, (name, label) in enumerate([("ccnum ", "Card number"), ("expiry ", "Expiry date"),
                                                ("cvc ", "CVC"), ("zip ", "Card holder ZIP code")])]
     controls = sp._card_controls(sp._bounded_description(rows))
-    # D-0359 a (11-18): the ZIP is the card's billing postcode field now, never the holder's
+    # the ZIP is the card's billing postcode field now, never the holder's
     assert [c.token for c in controls] == ["cc-number", "cc-exp", "cc-csc", "postal-code"]
     docs = _card_documents([("f", "s", "o", MERCHANT, controls)], MERCHANT)
     docs[0].blank = frozenset({3})  # the ZIP field was empty at inspection (a merchant postcode is written only then)
@@ -911,6 +911,26 @@ def test_four_hosted_frames_cost_one_visibility_call_per_parent_per_pass():
     assert sup.calls.count("Runtime.callFunctionOn") == 2 + 4 + 4  # owner checks + commits + retention reads
 
 
+def test_card_values_are_never_sent_as_keystrokes():
+    """A card value reaches a provider's frame only by the script on its pinned document: a typed key lands
+    wherever focus is, which another frame of the checkout can take."""
+    tree = (("top", "", "", MERCHANT, ""),) + tuple((f"f{n}", "", "", _PAYPAL, "top") for n in range(4))
+    docs = [PaymentDocument(f"f{n}", f"s{n}", f"o{n}", _PAYPAL, _controls(t))
+            for n, t in enumerate(("cc-name", "cc-exp", "cc-csc", "cc-number"))]
+    sup, sent = _OwnerSupervisor(lambda n, f: True), []
+    answer = sup._cdp
+
+    async def recording(method, params=None, session_id=None, timeout=None):
+        sent.append((method, json.dumps(params, default=str), session_id))
+        return await answer(method, params, session_id, timeout)
+
+    sup._cdp = recording
+    asyncio.run(sup._commit_payment(_owned_inspection(tree, docs), _four_fills()))
+    carried = {(method, sid) for method, params, sid in sent if any(f["value"] in params for f in _four_fills())}
+    assert carried == {("Runtime.callFunctionOn", f"s{n}") for n in range(4)}  # each on its own document
+    assert not [m for m, _params, _sid in sent if m.startswith("Input.")]
+
+
 @pytest.mark.parametrize("consent_s, expected_ms", [(30, 20_000), (5, 5_000)])
 def test_renderer_deadline_is_the_earlier_of_consent_and_commit_budget(consent_s, expected_ms):
     """A write dispatched just inside the 20 s commit budget must not land after it once the host has
@@ -1079,7 +1099,7 @@ _PAN = CARD["card_number"]
     ({"title": "Card number"}, {}), ({"aria-labelledby": "pan-label"}, {"pan-label": "Card number"}),
 ])
 def test_a_title_or_labelledby_card_number_on_a_phone_input_never_receives_the_card_number(phone_attrs, texts):
-    # Codex r2 F1: the phone input beside expiry and CVC is refused as an incomplete card form; nothing is written.
+    # the phone input beside expiry and CVC is refused as an incomplete card form; nothing is written.
     phone = {**_PHONE, "attrs": phone_attrs}
     assert _pipeline([phone, _EXPIRY, _CVC], texts) == ("Incomplete or ambiguous card fields", None)
     # Beside a real number field the card number goes there, never into the phone input.
@@ -1093,7 +1113,7 @@ def test_a_title_or_labelledby_card_number_on_a_phone_input_never_receives_the_c
 
 
 def test_a_passport_validity_field_never_receives_the_card_expiry():
-    # Codex r2 F2: with number and CVC only, the passport field is no expiry: refused, nothing written ...
+    # with number and CVC only, the passport field is no expiry: refused, nothing written ...
     passport = {"name": "passport_validity", "id": "pv", "label": "Passport valid until"}
     assert _pipeline([_NUMBER, _CVC, passport]) == ("Missing card expiry fields", None)
     # ... and beside the card's own expiry the form is not a duplicate: three writes, none into the passport field.
@@ -1108,8 +1128,8 @@ def test_a_passport_validity_field_never_receives_the_card_expiry():
     {"name": "cardholder", "id": "cardholder-id", "label": "Name on card"},
     {"name": "customerCardholder", "id": "h", "label": "Name on card"},
 ])
-def test_codex_r2_holders_are_planned_and_written_again(holder):
-    # Codex r2 F3/F4: these holders were dropped (no cc-name, three writes); the holder name goes into the holder.
+def test_unusual_holder_fields_are_planned_and_written_again(holder):
+    # these holders were dropped (no cc-name, three writes); the holder name goes into the holder.
     fields = [_NUMBER, _EXPIRY, _CVC, holder]
     fills, writes = _pipeline(fields)
     assert [f["value"] for f in fills if f["token"] == "cc-name"] == [CARD["cardholder_name"]]
@@ -1287,7 +1307,7 @@ def test_a_focus_handler_that_changes_the_pinned_set_stops_the_next_setter(focus
 ])
 def test_a_re_render_is_written_only_after_an_accepted_re_pin(focus, writes, repins):
     """dlz (re-pin): the supervisor's answer moves the pins; every check then runs again before the setter, and a
-    re-pinned field pauses after its focus for the owner-chain check though the fill is not strict (Codex r1 P1-1)."""
+    re-pinned field pauses after its focus for the owner-chain check though the fill is not strict."""
     out = _setter_harness({"focus": focus, "strict": False, "pins": "auto", "repin": True})
     off = _setter_harness({"focus": focus, "strict": False, "pins": "auto"})  # switched off: stops, never asks
     assert off["writes"] == ["c"] and off["repins"] == [] and off["paused"] == []
@@ -1302,7 +1322,7 @@ def test_a_re_render_is_written_only_after_an_accepted_re_pin(focus, writes, rep
 
 @pytest.mark.parametrize("paused, writes", [("none", ["c", "n"]), ("hide", ["c"])])
 def test_a_paced_commit_pauses_after_each_focus_and_rechecks_before_the_setter(paused, writes):
-    """Codex A2 r3 #1 (closure side): paced, the commit stops after each focus with no setter run yet, and
+    """Paced, the commit stops after each focus with no setter run yet, and
     resume() re-runs the local checks first: a field hidden while the supervisor checked the parents is not
     written."""
     out = _setter_harness({"focus": "none", "strict": True, "paced": True, "paused": paused})
@@ -1419,7 +1439,7 @@ class _PayPalPage(sp.PaymentSupervisionMixin):
 
 
 def test_a_four_frame_split_fill_stays_well_inside_the_budget_at_180_ms_per_round_trip(monkeypatch):
-    """Codex A2 r2 #4: between documents the pinned chain is re-checked without OOPIF rediscovery. With
+    """Between documents the pinned chain is re-checked without OOPIF rediscovery. With
     every CDP round trip at 180 ms (and the real 2 s settle), all four PayPal frames are written and verified
     with a wide margin to the 20 s commit budget; a full rescan per document did not reach the number."""
     page = _PayPalPage(latency=0.18)
@@ -1433,7 +1453,7 @@ def test_a_four_frame_split_fill_stays_well_inside_the_budget_at_180_ms_per_roun
 
 
 @pytest.mark.parametrize("change", ["owner_hidden", "frame_navigated", "frame_gone", "top_navigated",
-                                    # Codex A2 r3 #2: the frame that already received its fields changed
+                                    # the frame that already received its fields changed
                                     "earlier_owner_hidden", "earlier_frame_navigated", "earlier_frame_gone"])
 def test_a_later_document_is_not_written_once_the_page_changed_after_the_first(monkeypatch, change):
     """Split checkout: the first document's handlers hide or navigate the next card frame (or the one just
@@ -1459,7 +1479,7 @@ def test_a_later_document_is_not_written_once_the_page_changed_after_the_first(m
 @pytest.mark.parametrize("on_focus", ["none", "own_iframe_transparent", "merchant_url_changed", "field_covered",
                                       "later_iframe_transparent"])
 def test_a_strict_frame_fill_checks_the_owner_chain_from_the_parent_after_each_focus(monkeypatch, on_focus):
-    """Codex A2 r3 #1: a cross-origin parent is out of the card frame's reach, and focusing the field can blur a
+    """A cross-origin parent is out of the card frame's reach, and focusing the field can blur a
     merchant input whose handler makes the iframe transparent, covers it or rewrites the merchant URL. Strict
     fills pause after each focus; the supervisor checks the chain from the parent and the field is written only
     if it holds. Stops before that field's setter, earlier fields reported."""
@@ -1803,7 +1823,7 @@ def test_payone_checkout_shape_is_five_documents_with_merchant_holder():
 
 
 # Round 4 (redesign): the new reach (separated holder, hint, document veto) counts only on positive evidence, and
-# the holders base already filled are filled again. Regressions from the round-3 final reviews (Codex P1-P3, Opus
+# the holders base already filled are filled again. Regressions (
 # M1, M2, L1, L2).
 _M2_SEPARATED_LABELS = [
     "Card holder nationality", "Card holder IBAN", "Card holder contact", "Card holder initials",
@@ -1818,7 +1838,7 @@ _M2_SEPARATED_LABELS = [
 
 
 @pytest.mark.parametrize("control, token", [
-    # Codex P1: a hint never names a field whose own words are not generic ids ...
+    # a hint never names a field whose own words are not generic ids ...
     *(({"name": "f1 ", "label": "ID", "hint": hint}, None) for hint in ("Card number", "CVC", "Expiry date", "Name on card")),
     ({"name": "f1 ", "label": "Contact number", "hint": "Card number"}, None),
     ({"name": "f1 f1", "label": "Phone", "hint": "Card number"}, None),
@@ -1828,16 +1848,16 @@ _M2_SEPARATED_LABELS = [
     ({"name": "f_3a9 ", "hint": "Card number"}, "cc-number"), ({"name": ":r1: input-12", "hint": "CVC"}, "cc-csc"),
     ({"name": "3f2a9c1e-8b7d-4c1a-9e2f-1a2b3c4d5e6f ", "hint": "Expiry date"}, "cc-exp"),
     ({"name": "el7 ", "label": "  1234 5678 9012 3456", "hint": "Card number"}, "cc-number"),
-    # Opus L2: a group legend naming several card roles names none of the fields.
+    # a group legend naming several card roles names none of the fields.
     ({"name": " ", "hint": "Enter card number, expiry date and security code Expiry date"}, None),
     ({"name": " ", "hint": "Card number, expiry date and CVC"}, None), ({"name": " ", "hint": "Card details Expiry date"}, None),
-    # Codex P2: other holder attributes, separated and joined
+    # other holder attributes, separated and joined
     ({"label": "Card holder fax", "type": "tel"}, None), ({"label": "Card holder VAT number"}, None),
     ({"label": "Card holder title"}, None), ({"name": "cardholder ", "label": "Cardholder fax"}, None),
     ({"name": "cardholder ", "label": "Cardholder VAT number"}, None), ({"name": "cardholder ", "label": "Cardholder title"}, None),
     ({"name": "cardholder ", "label": "Cardholder house number"}, None),
     ({"name": "card-holder", "label": "Card holder initials"}, None),  # one neutral source is not enough
-    # Opus M1: the holders base filled, with anti-autofill autocomplete, full-name placeholders, an alternative ...
+    # the holders base filled, with anti-autofill autocomplete, full-name placeholders, an alternative ...
     *(({"name": "cardholder ", "label": "Name on card", "autocomplete": ac}, "cc-name")
       for ac in ("nope", "chrome-off", "new-password", "false", "disabled", "none")),
     ({"name": "cardholder ", "label": "Cardholder name  Name Surname"}, "cc-name"),
@@ -1850,7 +1870,7 @@ _M2_SEPARATED_LABELS = [
       for ac in ("given-name", "cc-family-name", "tel-national", "organization", "honorific-prefix", "bday-day",
                  "current-password", "one-time-code", "username")),
     ({"name": "cardholder ", "label": "Cardholder company"}, None), ({"name": "cardholder ", "label": "Cardholder ID"}, None),
-    # Codex P3, Opus L1: "Visa" is the brand, a DOM id is no document, a card field's own name is never vetoed
+    # "Visa" is the brand, a DOM id is no document, a card field's own name is never vetoed
     ({"name": "cvc cvc", "label": "Visa CVC"}, "cc-csc"), ({"name": "f2 document-card-number", "label": "Card number"}, "cc-number"),
     ({"name": "cvv ", "label": "CVV (3 digits on the back of your Visa)"}, "cc-csc"),
     ({"label": "CVV (3 digits on the back of your Visa)"}, "cc-csc"),
@@ -1876,7 +1896,7 @@ def test_round_4_new_reach_needs_positive_evidence(control, token):
 
 @pytest.mark.parametrize("label", _M2_SEPARATED_LABELS)
 def test_round_4_a_holder_attribute_is_never_the_holder(label):
-    # Opus M2: a separated holder phrase beside another word never makes the holder, in any source combination.
+    # a separated holder phrase beside another word never makes the holder, in any source combination.
     for extra in ({}, {"type": "tel"}, {"name": "card-holder"}):
         assert _token(label=label, **extra) != "cc-name", extra
 
@@ -1900,7 +1920,7 @@ def test_round_4_holder_attribute_fields_never_receive_the_holder_name(field):
     ({"aria-labelledby": "role"}, {"role": "Card number"}),
 ])
 def test_round_4_an_id_or_contact_input_titled_as_a_card_field_never_receives_it(label, attrs, texts):
-    # Codex P1: beside a complete card form the suspect input is no card field (three writes, none into it) ...
+    # beside a complete card form the suspect input is no card field (three writes, none into it) ...
     suspect = {"name": "f1", "id": "f1", "label": label, "attrs": attrs}
     fills, writes = _pipeline([suspect, _NUMBER, _EXPIRY, _CVC], texts)
     assert sorted(f["token"] for f in fills) == ["cc-csc", "cc-exp", "cc-number"]
@@ -1924,7 +1944,7 @@ _ZZ_HOLDERS = [
 
 @pytest.mark.parametrize("holder", _ZZ_HOLDERS)
 def test_round_4_base_filled_holders_are_written_again(holder):
-    # Opus M1 (adapted from the review's test_zz_review_holder_drop.py): round 3 dropped these; base wrote them.
+    # an earlier version dropped these.
     fills, writes = _pipeline([_NUMBER, _EXPIRY, _CVC, holder])
     assert [f["value"] for f in fills if f["token"] == "cc-name"] == [CARD["cardholder_name"]]
     assert ["h", CARD["cardholder_name"]] in writes and len(writes) == 4
@@ -1938,7 +1958,7 @@ def test_round_4_base_filled_holders_are_written_again(holder):
     ([_NUMBER, {"name": "exp", "id": "v", "label": "Expiry date (Visa)"}, _CVC], "v", None),
 ])
 def test_round_4_visa_branded_and_document_id_card_fields_are_written(fields, element, value):
-    # Codex P3, Opus L1: round 3 vetoed these as documents, and the complete form was refused.
+    # round 3 vetoed these as documents, and the complete form was refused.
     _fills, writes = _pipeline(fields)
     assert len(writes) == 3 and element in [e for e, _v in writes]
     if value is not None:
@@ -1946,7 +1966,7 @@ def test_round_4_visa_branded_and_document_id_card_fields_are_written(fields, el
 
 
 def test_round_4_a_group_legend_in_aria_labelledby_names_no_field():
-    # Opus L2: three hosted inputs whose aria-labelledby is the group legend plus their own label: the legend names
+    # three hosted inputs whose aria-labelledby is the group legend plus their own label: the legend names
     # every card role, so no field is classified from it and the form is refused before any write ...
     legend = "Enter card number, expiry date and security code"
     texts = {"legend": legend, "ln": "Card number", "le": "Expiry date", "lc": "Security code"}

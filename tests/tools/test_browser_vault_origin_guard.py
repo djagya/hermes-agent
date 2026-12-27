@@ -199,7 +199,7 @@ class TestFill:
         consent.assert_not_called()
 
     def test_two_merchant_tabs_are_a_typed_refusal_with_the_way_on(self, vault):
-        """Build C6 (2026-11-18): two tabs on the shop's origin used to read "request fresh consent"; the supervisor's
+        """Two tabs on the shop's origin used to read "request fresh consent"; the supervisor's
         typed refusal now reaches the agent as it is, with the one way on, before anything is resolved."""
         from agent.vault_payment_policy import PaymentDestinationError
         from tools import browser_vault_tool
@@ -300,7 +300,7 @@ def test_with_no_browser_open_yet_the_vault_asks_for_the_login_page(vault):
         outs = [json.loads(op()) for op in (lambda: browser_vault_tool.browser_vault_fill(meta.id, task_id="t"),
                                             lambda: browser_vault_tool.browser_vault_save_login(task_id="t"),
                                             lambda: browser_vault_tool.browser_vault_enter_code(task_id="t"))]
-    assert [(o["success"], o.get("error_type")) for o in outs] == [(False, None)] * 3
+    assert [(o["success"], o.get("error_type")) for o in outs] == [(False, "no_page")] * 3
     assert "Navigate to the login page first" in outs[0]["error"]
     assert backend.resolved == []
 

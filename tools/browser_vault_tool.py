@@ -1463,7 +1463,7 @@ def _new_password_page(raw_controls: list) -> bool:
                for r in raw_controls if isinstance(r, dict))
 
 
-def _no_match_hint(kind: str, raw_controls: list) -> str:
+def _no_match_hint(kind: str, raw_controls: list, classified: list) -> str:
     """What to do when no control took the saved item, read from the page's controls (never values)."""
     if kind == "login":
         if _new_password_page(raw_controls):
@@ -1471,6 +1471,11 @@ def _no_match_hint(kind: str, raw_controls: list) -> str:
                     "purpose=signup; on a choose/reset-a-new-password page (emailed link) of a non-bank account use "
                     "action=reset_password (a new password, saved first); for a change-password form that also asks "
                     "for the old password, ask the user.")
+        tokens = {c.token for c in classified}
+        if tokens & {"username", "email", "tel"} and "current-password" not in tokens:
+            return ("This step asks only for the identifier, and this login has none saved that fits: type it yourself "
+                    "with the browser's input tool (ask the user for it), continue, then call fill again on the "
+                    "password step.")
     return "Read the form: the right page or step may not be open yet. Do not retry the same fill unchanged."
 
 
@@ -1493,6 +1498,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     the backend's fill_context after the origin guard passed. ``with_identifier`` also writes the
     login's (non-secret) identifier; a signup / reset write targets the new-password controls alone."""
     from agent.vault_backends import BackendError, UnlockRequired
+    from agent.vault_backends.plugin import PluginBackendError
     from agent.vault_login_classifier import LoginControl, select_checkout_fills, select_password_fill_detailed
     from agent.vault_store import ADDRESS_FIELDS
     from tools import browser_vault_signup as signup
@@ -1511,7 +1517,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
         return json.dumps(frames_refusal(effective_task_id, meta) or {
             "success": False, "error_type": "no_matching_field",
             "error": f"No {meta.kind} field on the current page matches the saved item. Nothing was written.",
-            "next": _no_match_hint(meta.kind, raw_controls)})
+            "next": _no_match_hint(meta.kind, raw_controls, classified)})
 
     if not classified and target is None:
         return no_match()
@@ -1536,8 +1542,8 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     except UnlockRequired:
         return json.dumps({"success": False, "error_type": "unlock_required",
                            "error": f"{backend.display_name} locked again; call browser_vault action=unlock."})
-    except BackendError:
-        raise  # typed manager failures carry advice and no secret; typed_page_op turns them into results
+    except (BackendError, PluginBackendError):
+        raise  # typed failures carry advice and no secret; the callers' wrappers turn them into results
     except Exception:  # health: allow BLE001 -- an untyped backend error can carry secret bytes: never echoed
         return json.dumps({"success": False, "error_type": "secret_resolution_failed",
                            "error": "Could not resolve the saved item. Nothing was written."})
