@@ -28,6 +28,8 @@ from urllib.error import HTTPError
 
 import pytest
 
+from tests.tools.docker_root_script_harness import records, redirect_root_tools, write_fake_id, write_recorders
+
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = ROOT / "docker/sera-toolbox/himalaya-guard.sh"
 _spec = importlib.util.spec_from_file_location("mail_broker", ROOT / "docker/sera-toolbox/mail-broker.py")
@@ -1094,23 +1096,19 @@ def test_the_s6_service_runs_the_broker_as_mailsend(tmp_path):
     """The broker must run as its own user: as root it would be more than needed, as hermes
     the credentials would be Sera's again."""
     log = tmp_path / "calls.log"
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    for name, out in {"id": "0", "install": "", "s6-setuidgid": ""}.items():
-        (bindir / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\necho {out}\n')
-        (bindir / name).chmod(0o755)
-    run = ROOT / "docker/s6-rc.d/mail-broker/run"
-    done = subprocess.run(
-        ["sh", str(run)], env={"PATH": f"{bindir}:/usr/bin:/bin"},
-        capture_output=True, text=True, timeout=10, check=False,
-    )
+    bindir = write_recorders(tmp_path / "bin", log, {"install": "", "s6-setuidgid": "", "sleep": ""})
+    write_fake_id(bindir)  # root
+    run = tmp_path / "run"
+    source = (ROOT / "docker/s6-rc.d/mail-broker/run").read_text(encoding="utf-8")
+    run.write_text(redirect_root_tools(source, bindir), encoding="utf-8")
+    done = subprocess.run(["sh", str(run)], capture_output=True, text=True, timeout=10, check=False)
     assert done.returncode == 0, done.stderr
-    calls = log.read_text().splitlines()
-    assert "install -d -o mailsend -g mailsend -m 0755 /run/hermes-mail" in calls
-    assert calls[-1] == (  # its own HOME and -I: nothing Sera can write is imported
-        "s6-setuidgid mailsend env HOME=/opt/mail-broker /opt/hermes/.venv/bin/python3 -I "
-        "/usr/local/libexec/hermes-mail-broker"
-    )
+    assert records(log) == [
+        ["install", "-d", "-o", "mailsend", "-g", "mailsend", "-m", "0755", "/run/hermes-mail"],
+        # its own HOME and -I: nothing Sera can write is imported
+        ["s6-setuidgid", "mailsend", "/usr/bin/env", "HOME=/opt/mail-broker", "/opt/hermes/.venv/bin/python3", "-I",
+         "/usr/local/libexec/hermes-mail-broker"],
+    ]
     assert (ROOT / "docker/user-bundles.d/user/contents.d/mail-broker").exists()
 
 
@@ -1426,7 +1424,8 @@ def test_policy_accounts_are_the_commissioned_names(monkeypatch, tmp_path):
     assert REAL_POLICY_ACCOUNTS() == set()  # no policy: no -a passes
 
 
-def test_run_child_gives_the_guard_only_the_broker_env(tmp_path):
+def test_run_child_gives_the_guard_only_the_broker_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS")  # or the suite's fence adds it to every child's env
     program = tmp_path / "env.sh"
     program.write_text("#!/bin/sh\nenv\n")
     program.chmod(0o755)
