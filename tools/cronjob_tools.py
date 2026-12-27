@@ -36,6 +36,7 @@ from cron.jobs import (
     is_job_runnable,
     list_jobs,
     mark_job_run,
+    oneshot_dispatch_exhausted,
     parse_schedule,
     pause_job,
     remove_job,
@@ -261,6 +262,12 @@ def _claim_for_manual_run(job_id: str, log_label: str):
         refreshed = get_job(job_id)
         if refreshed is None:
             reason = "Job no longer exists; nothing to run."
+        elif oneshot_dispatch_exhausted(refreshed):
+            repeat = refreshed.get("repeat") or {}
+            reason = (
+                f"One-shot job already used its dispatch budget "
+                f"({repeat.get('completed')}/{repeat.get('times')}); re-arm it with "
+                f"'hermes cron resume {job_id} --run-now' (or '--at <ISO-8601>') to run it again.")
         elif not is_job_runnable(refreshed):
             reason = NOT_RUNNABLE_ERROR
         else:
@@ -781,6 +788,7 @@ def _action_create(a: dict[str, Any]) -> str:
             monitor_url=_normalize_optional_job_value(a["monitor_url"]),
             # CLI-only lane: absent from CRONJOB_SCHEMA and the model dispatch (models don't pick models).
             reasoning_effort=a["reasoning_effort"], interpreter=a["interpreter"],
+            script_timeout_seconds=a["script_timeout_seconds"],
             timezone=_normalize_optional_job_value(a["timezone"]),
             grace_minutes=a["grace_minutes"],
             jitter_seconds=a["jitter_seconds"],
@@ -818,7 +826,13 @@ def _action_create(a: dict[str, Any]) -> str:
 
 
 def _action_list(a: dict[str, Any]) -> str:
-    jobs = [_format_job(job) for job in list_jobs(include_disabled=a["include_disabled"], include_paused=True)]
+    if a["job_id"]:
+        job, error = _resolve_job_or_error(a["job_id"])
+        if error:
+            return error
+        jobs = [_format_job(job)]
+    else:
+        jobs = [_format_job(job) for job in list_jobs(include_disabled=a["include_disabled"], include_paused=True)]
     _result = {"success": True, "count": len(jobs), "jobs": jobs}
     # Same inert-job class as create; an empty list has nothing inert.
     if jobs:
@@ -974,6 +988,10 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
     if a["interpreter"] is not None:
         # CLI-only lane like reasoning_effort; update_job trims, empty string clears.
         updates["interpreter"] = a["interpreter"]
+    for key in ("script_timeout_seconds", "alert_after_consecutive_failures"):
+        # CLI-only lane too; update_job validates, 0 clears.
+        if a[key] is not None:
+            updates[key] = a[key]
     # Re-validate the EFFECTIVE provider/base_url on EVERY update: a job persisted before
     # this guard may hold an unsafe pair, and editing an unrelated field must not leave it
     # schedulable. Merging this update over the stored job lets an operator remediate.
@@ -1209,6 +1227,8 @@ def cronjob(
     paused_reason: Optional[str] = None,
     pinned: Optional[bool] = None,
     interpreter: Optional[str] = None,
+    script_timeout_seconds: Optional[int] = None,
+    alert_after_consecutive_failures: Optional[int] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int | str] = None,
     jitter_seconds: Optional[int | str] = None,
@@ -1272,7 +1292,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             },
             "job_id": {
                 "type": "string",
-                "description": "Required for update/pause/resume/remove/run/cancel."
+                "description": "Required for update/pause/resume/remove/run/cancel. With list: show only that job."
             },
             "pinned": {
                 "type": "boolean",

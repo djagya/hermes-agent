@@ -228,7 +228,7 @@ class TestUnifiedCronjobTool:
         assert listing["jobs"][0]["state"] == "scheduled"
 
     def test_list_with_job_id_answers_for_that_one_job(self):
-        # dlz (R-op-20261109-A7): a one-job repair read the whole ~185 KB registry.
+        # A one-job repair read the whole ~185 KB registry.
         ids = [json.loads(cronjob(action="create", prompt=f"p{n}", schedule="every 1h", name=f"Job {n}"))["job_id"]
                for n in range(3)]
         one = json.loads(cronjob(action="list", job_id=ids[1]))
