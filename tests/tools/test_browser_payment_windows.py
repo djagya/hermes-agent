@@ -1,4 +1,4 @@
-"""Payment windows (tools/browser_payment_card_values.py) r9: releases fenced by the window generation they
+"""Payment windows (tools/browser_payment_card_values.py): releases fenced by the window generation they
 observed, slot-less supervisors kept apart, browser results masked until the mark clears, a slot clear
 drops every supervisor's values, every browser_cdp branch redacted, payment_done redacted before release.
 Fake supervisors and fake CDP only; synthetic data."""
@@ -24,7 +24,7 @@ LOCKED = {"locked": True, "native": True, "tabs": ["TAB"], "unverified": False}
 UNLOCKED = {"locked": False, "native": False, "tabs": [], "unverified": False}
 PROBE = "printed 737 by Ada Testperson"
 MASKED = "printed ••• by «redacted-card»"
-MASKED_FOR_MODEL = "printed ••• by Ada Testperson"  # owner decision B: the holder masks in browser and log output only
+MASKED_FOR_MODEL = "printed ••• by Ada Testperson"  # the holder masks in browser and log output only
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +56,7 @@ def _paying(task_id, card=CARD):
 
 
 def test_a_stale_unlock_never_closes_a_window_reopened_meanwhile(monkeypatch):
-    # Codex P1: another supervisor on the slot claimed and filled while this one's status read was on the
+    # another supervisor on the slot claimed and filled while this one's status read was on the
     # wire; the old "unlocked" answer closed the new payment's window
     _routes(monkeypatch, t1={"slot_id": "shopping"}, t2={"slot_id": "shopping"})
     old = _paying("t1")
@@ -74,7 +74,7 @@ def test_a_stale_unlock_never_closes_a_window_reopened_meanwhile(monkeypatch):
 
 
 def test_an_old_marks_prune_keeps_the_live_payments_window(monkeypatch):
-    # peer P3-1: a wiped OLD mark on the slot closed the window and the dialog values of the payment in progress
+    # a wiped OLD mark on the slot closed the window and the dialog values of the payment in progress
     import tools.browser_control_route as control
 
     _routes(monkeypatch, t1={"slot_id": "shopping"})
@@ -96,7 +96,7 @@ def test_an_old_marks_prune_keeps_the_live_payments_window(monkeypatch):
 
 
 def test_slotless_supervisors_keep_their_own_windows(monkeypatch):
-    # peer P3-2: two supervisors without a slot route shared the window key "", so one's release closed both
+    # two supervisors without a slot route shared the window key "", so one's release closed both
     _routes(monkeypatch)
     _paying("a")
     other = _paying("b", {**CARD, "cvc": "1234", "card_number": "378282246310005", "cardholder_name": "Bo Other"})
@@ -106,7 +106,7 @@ def test_slotless_supervisors_keep_their_own_windows(monkeypatch):
 
 
 def test_after_the_release_browser_results_stay_masked_until_the_mark_clears(monkeypatch):
-    # Codex P2: the page can still show card text after the unlock; terminal output stops masking there
+    # the page can still show card text after the unlock; terminal output stops masking there
     _routes(monkeypatch, t1={"slot_id": "shopping"})
     privacy.mark_payment_session("checkout", {"slot_id": "shopping", "browser_generation": "g1"})
     sup = _paying("t1")
@@ -119,7 +119,7 @@ def test_after_the_release_browser_results_stay_masked_until_the_mark_clears(mon
 
 
 def test_a_slot_clear_drops_every_supervisors_dialog_values(monkeypatch):
-    # Codex P3: the slot clear kept the paying supervisor's own values, so its ordinary dialogs stayed masked
+    # the slot clear kept the paying supervisor's own values, so its ordinary dialogs stayed masked
     from tools.browser_payment_done import payment_text_exposed
 
     _routes(monkeypatch, t1={"slot_id": "shopping"})
@@ -133,7 +133,7 @@ def test_a_slot_clear_drops_every_supervisors_dialog_values(monkeypatch):
 
 
 def test_every_browser_cdp_branch_and_number_is_redacted(monkeypatch):
-    # Codex P2: the frame route returned its result raw, and a numeric leaf kept a login PIN (no payment lock)
+    # the frame route returned its result raw, and a numeric leaf kept a login PIN (no payment lock)
     redact.register_vault_redaction_value("4711")
     assert cdp_tool._redact_cdp_output({"result": {"type": "number", "value": 4711}}) == \
         {"result": {"type": "number", "value": "••••"}}
@@ -147,7 +147,7 @@ def test_every_browser_cdp_branch_and_number_is_redacted(monkeypatch):
 
 
 def test_payment_done_redacts_its_confirmation_before_the_window_narrows(monkeypatch):
-    # peer P3-5: the confirmation snapshot went back after the release closed the window, and unredacted
+    # the confirmation snapshot went back after the release closed the window, and unredacted
     _routes(monkeypatch)
     sup = _paid([CHECKOUT, CONFIRM])
     sup.page = {**sup.page, "text": "Thank you Ada Testperson, card 4000 0566 5566 5556",
@@ -167,7 +167,7 @@ def done_payment(sup):
 
 
 def test_payment_done_opens_the_raw_confirmation_url_and_returns_the_masked_one(monkeypatch):
-    # r9 Codex P1: the masked URL was what the new tab opened ("/c/•••e7d••••bc/..."): a dead page
+    # the masked URL was what the new tab opened ("/c/•••e7d••••bc/..."): a dead page
     _routes(monkeypatch)
     sup = _paid([CHECKOUT, CONFIRM])
     raw = "https://shop.test/c/9f8e7d123abc/thank-you"
@@ -182,7 +182,7 @@ def test_payment_done_opens_the_raw_confirmation_url_and_returns_the_masked_one(
 
 
 def test_browser_cdp_guard_refusals_are_redacted(monkeypatch):
-    # r9 Codex P2: the page-URL refusal quoted a registered password sitting in the page URL
+    # the page-URL refusal quoted a registered password sitting in the page URL
     import tools.browser_url_policy as policy
 
     redact.register_vault_redaction_value("hunter-42-pw")
@@ -196,7 +196,7 @@ def test_browser_cdp_guard_refusals_are_redacted(monkeypatch):
 
 
 def test_origins_and_vault_errors_shown_to_the_model_are_scrubbed(monkeypatch):
-    # r10 Codex/peer P2: a planted tab at a card-number subdomain came back raw in the locked tab list and
+    # a planted tab at a card-number subdomain came back raw in the locked tab list and
     # in payment_done refusals; a page-quoting vault error returned a registered password verbatim
     from tools import browser_payment_done as done
     from tools import browser_vault_tool as vault
@@ -213,7 +213,7 @@ def test_origins_and_vault_errors_shown_to_the_model_are_scrubbed(monkeypatch):
 
 
 def test_vault_page_fields_and_raised_errors_are_scrubbed(monkeypatch):
-    # r11 Codex P2: receiving_origins / origin returned raw; a raised error was quoted by the registry fallback
+    # receiving_origins / origin returned raw; a raised error was quoted by the registry fallback
     from tools import browser_vault_tool as vault
 
     redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
@@ -234,7 +234,7 @@ def test_vault_page_fields_and_raised_errors_are_scrubbed(monkeypatch):
 
 
 def test_exec_dialog_origins_are_scrubbed(monkeypatch):
-    # r11 Codex P2: pending dialog url/page at a digit host came back raw after the window narrowed
+    # pending dialog url/page at a digit host came back raw after the window narrowed
     from tools import browser_exec_dialogs as dialogs
 
     redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
@@ -249,7 +249,7 @@ def test_exec_dialog_origins_are_scrubbed(monkeypatch):
 
 
 def test_bridge_kinds_echo_fields_and_dotted_card_groups(monkeypatch):
-    # r12 Codex P2: a page-chosen bridge `kind` became the dialog type verbatim; r11 peer: masking the echoed
+    # a page-chosen bridge `kind` became the dialog type verbatim; masking the echoed
     # approval fields refused every fill on a slot with an open window; dotted card groups were not masked
     import asyncio
 
@@ -279,7 +279,7 @@ def test_bridge_kinds_echo_fields_and_dotted_card_groups(monkeypatch):
 
 
 def test_cdp_protocol_ids_survive_a_mask_window_but_page_values_do_not():
-    # r13 Codex P2: targetId "A1234…" / nodeId 1234 were masked during a PIN window, breaking the next call
+    # targetId "A1234…" / nodeId 1234 were masked during a PIN window, breaking the next call
     redact.register_vault_redaction_value("4711")
     tid = "A1234" + "B" * 27
     out = cdp_tool._redact_cdp_output({"targetInfos": [{"targetId": tid, "title": "pin 4711"}], "nodeId": 1234,
@@ -291,7 +291,7 @@ def test_cdp_protocol_ids_survive_a_mask_window_but_page_values_do_not():
 
 
 def test_dotted_card_groups_are_masked():
-    # r13 peer P3 was a display-only cost (long decimals); r17/r18 showed narrower rules leak card numbers
+    # long decimals: a display-only cost; narrower rules leak card numbers
     redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     assert "4000" not in redact.redact_sensitive_text("4000.0566.5566.5556", force=True)
     assert redact.redact_sensitive_text("x 87.1234", force=True) == "x 87.1234"
@@ -300,7 +300,7 @@ def test_dotted_card_groups_are_masked():
 
 
 def test_cdp_ids_are_exempt_only_with_chrome_shapes():
-    # r14 Codex P2: header "id" and appId kept page text; PropertyDescriptor.value objectId was corrupted
+    # header "id" and appId kept page text; PropertyDescriptor.value objectId was corrupted
     redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     redact.register_vault_redaction_value("4711")
     oid = "1162551095705784180.1.1"
@@ -309,7 +309,7 @@ def test_cdp_ids_are_exempt_only_with_chrome_shapes():
         "result": [{"name": "x", "value": {"type": "object", "objectId": oid}}],
         "targetId": "0123456789ABCDEF0123456789ABCDEF"}, ids=True)
     assert out["resource"]["headers"]["id"] == "••••" and "4711" not in out["appId"]
-    # r15 Codex P2: server headers in Network.loadNetworkResource are id-shaped at will: no exemption there
+    # server headers in Network.loadNetworkResource are id-shaped at will: no exemption there
     net = cdp_tool._redact_cdp_output({"resource": {"headers": {"id": "4711" + "A" * 28, "x": "4711.1.1"}}},
                                       ids="Network.loadNetworkResource" in cdp_tool._ID_METHODS)
     assert "4711" not in json.dumps(net), net
@@ -317,13 +317,13 @@ def test_cdp_ids_are_exempt_only_with_chrome_shapes():
 
 
 def test_doctype_ids_and_mixed_separator_card_groups_are_scrubbed():
-    # r16 Codex P2: DOM publicId/systemId are page text; "4000.0566-5566.5556" escaped the group rule
+    # DOM publicId/systemId are page text; "4000.0566-5566.5556" escaped the group rule
     redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     redact.register_vault_redaction_value("4711")
     out = cdp_tool._redact_cdp_output({"root": {"nodeId": 1, "publicId": "4711" + "A" * 28, "systemId": "4711.1.1"}},
                                       ids=True)
     assert "4711" not in json.dumps(out) and out["root"]["nodeId"] == 1
-    import itertools  # r17 Codex P2: every mix of space / dot / dash between the four groups
+    import itertools  # every mix of space / dot / dash between the four groups
 
     for seps in itertools.product(" .-", repeat=3):
         text = "4000{}0566{}5566{}5556".format(*seps)
@@ -333,7 +333,7 @@ def test_doctype_ids_and_mixed_separator_card_groups_are_scrubbed():
 
 
 def test_script_ids_stay_and_free_form_metadata_is_page_data():
-    # r17 Codex P3/notes: decimal scriptId kept; exceptionMetaData / embedderData are unconstrained page dictionaries
+    # decimal scriptId kept; exceptionMetaData / embedderData are unconstrained page dictionaries
     redact.register_vault_redaction_value("4711")
     out = cdp_tool._redact_cdp_output({"exceptionDetails": {"scriptId": "4711", "exceptionMetaData": {"id": "4711"}},
                                        "frameTree": {"frame": {"id": "0123456789ABCDEF0123456789ABCDEF",

@@ -1,4 +1,4 @@
-"""Build C round 2 (P5/P6, Codex P2, Opus LOW3/LOW4): the real CDPSupervisor ``_run`` loop on a fake browser-control
+"""The real CDPSupervisor ``_run`` loop on a fake browser-control
 socket, reached through the vault tool's entry (``surface_action``). After a known native-socket change the
 supervisor serves the lock status-only until control proves an unlock (an unanswered or malformed status never makes
 it attach), then attaches as usual; a fresh supervisor on a slot another connection locked starts without attaching

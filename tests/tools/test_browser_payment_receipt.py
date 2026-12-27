@@ -13,7 +13,7 @@ from tools import browser_payment_receipt as rcpt
 
 PRESSED = {"success": True, "role": "button", "text": "Pay", "pay_pressed": True, "payment_detected": False}
 UNCLEAR = {"success": False, "error_type": "payment_click_uncertain", "payment_detected": False,
-           "error": "unclear whether Pay was pressed: do not press again, check the order and tell Danil; once it is "
+           "error": "unclear whether Pay was pressed: do not press again, check the order and tell the user; once it is "
                     "checked, call browser_vault payment_done to see where the payment tab ended up"}
 REFUSED = {"success": False, "error_type": "payment_control_changed", "error": "nothing was pressed"}
 

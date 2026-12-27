@@ -82,11 +82,11 @@ class FakeSup:
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 7}
         if method == "Runtime.evaluate":
-            if params.get("returnByValue") and params["expression"].endswith(".pin()"):  # B1: the total at Pay
+            if params.get("returnByValue") and params["expression"].endswith(".pin()"):  # the total at Pay
                 return {"result": {"type": "object", "value": dict(self.pin)}}
             if params.get("returnByValue") and params["expression"].startswith("(" + surface._pay_js("page")):
-                return {"result": {"type": "object", "value": {"ok": True, "why": "ok"}}}  # r4 C1: the Pay check
-            if params["expression"] == evidence.SCAN_JS:  # build F r2: the order/failure wording scan (booleans)
+                return {"result": {"type": "object", "value": {"ok": True, "why": "ok"}}}  # the Pay check
+            if params["expression"] == evidence.SCAN_JS:  # the order/failure wording scan (booleans)
                 full = getattr(self, "full_text", None) or self.page["text"]  # the whole text, past the excerpt
                 return {"result": {"type": "object", "value": evidence.wording(self.page["title"], full)}}
             if params["expression"] != done.SNAPSHOT_JS:  # the payment_controls lister
@@ -99,7 +99,7 @@ class FakeSup:
                                    or [{"i": 0, "role": "button", "text": "Pay 22.66 EUR", "disabled": False}]}}
             if fn == point._AIM:  # the point a click lands on: the centre of the quad below
                 return {"result": {"value": {"x": 20.0, "y": 20.0, "left": 10, "top": 10, "width": 20, "height": 20}}}
-            if fn in (surface._HIT, surface._pay_js("caption"), receipt._READ):  # r4 C1: the caption check
+            if fn in (surface._HIT, surface._pay_js("caption"), receipt._READ):  # the caption check
                 return {"result": {"value": True}}  # pay-press-receipt: the control saw the press
             return {"result": {"objectId": "el"}}
         if method == "DOM.getContentQuads":
@@ -169,7 +169,7 @@ def _fast(monkeypatch):
     monkeypatch.setattr(done, "_WAIT_S", 0.4)
     monkeypatch.setattr(done, "_RELEASE_WAIT_S", 0.2)
     monkeypatch.setattr(done, "_RELEASE_POLL_S", 0.01)
-    monkeypatch.setattr(surface, "_SETTLE_S", 0.02)  # build C3: the post-click settle
+    monkeypatch.setattr(surface, "_SETTLE_S", 0.02)  # the post-click settle
     from agent import redact
     from tools import browser_payment_card_values as card_values
 
@@ -203,7 +203,7 @@ def test_waits_through_3ds_and_provider_pages_then_hands_over():
     assert out["success"] is True and out["lock_released"] is True and out["payment_tab_closed"] is True
     assert (out["url"], out["title"], out["text"]) == (SHOP + "/thanks?order=77", "Thank you", "Order 77 confirmed")
     assert out["links"] == SNAPSHOT["links"] and out["new_tab"] == "NEWTAB" and "note" not in out
-    # build F: why this is the confirmation, and which tab holds it (browser_exec does not follow it)
+    # why this is the confirmation, and which tab holds it (browser_exec does not follow it)
     assert out["order_evidence"] == "new_document" and "switch_tab(new_tab)" in out["next"]
     # the snapshot was read only from the confirmation, never from the checkout, 3-D Secure or provider page
     assert {c[3] for c in sup.sent("Runtime.evaluate")} == {CONFIRM}
@@ -233,7 +233,7 @@ SAME_DOC_CARD = (SAME_DOC[0], ("CARD", "LC2", STRIPE + "/v3/loading.html", STRIP
     (ACS, None),                         # 3-D Secure never finishes
     (PSP_TOP, None),                     # top document on a payment provider
     (CARD_AGAIN, None),
-    # Codex P2: a replacement card frame on a default provider at another path, and any other provider frame
+    # a replacement card frame on a default provider at another path, and any other provider frame
     ((CONFIRM[0], ("CARD2", "LZ", STRIPE + "/v3/elements-inner-cvc-77.html", STRIPE, "TOP")), None),
     ((CONFIRM[0], ("DT", "LD", "https://pay.datatrans.com/upp/payment/x", "https://pay.datatrans.com", "TOP")), None),
     ((CONFIRM[0], ("FAKE", "LF", STRIPE + "/v3/controller-x.html/../card.html", STRIPE, "TOP")), None),
@@ -254,7 +254,7 @@ def test_no_handover_until_a_safe_confirmation_and_the_lock_stays(tree, snapshot
     assert out["error_type"] == "payment_confirmation_not_reached" and out["success"] is False
     assert out["lock_released"] is False and set(out) == {"success", "error_type", "error", "url", "title",
                                                           "reason", "lock_released"}
-    # build F r2: a fixed code for what the tab showed last (never page text)
+    # a fixed code for what the tab showed last (never page text)
     assert out["reason"] == ("not_shop_page" if snapshot is None else "loading")
     # still locked: the tab's site only, never its title or path (exfil via document.title / location)
     assert out["url"] == done._url_origin(tree[0][2]) and out["title"] == ""
@@ -303,7 +303,7 @@ def test_single_page_shop_confirmation_once_the_card_frames_are_gone(rows, reach
     sup.page.update(url=SHOP + "/thanks")
     sup.rows = rows
     out = done.payment_done(sup)
-    # build F: the checkout's own document needs order wording ("Order 77 confirmed") and no enabled purchase button
+    # the checkout's own document needs order wording ("Order 77 confirmed") and no enabled purchase button
     if not reached:
         assert out["error_type"] == "payment_confirmation_not_reached" and out["reason"] == "purchase_button_shown"
         assert out["lock_released"] is False and not sup.sent("Target.closeTarget")
@@ -364,7 +364,7 @@ def test_expected_origin_is_ignored_on_a_shop_checkout_and_says_so(origin):
     assert "expected_origin_ignored" not in done.payment_done(_paid([CONFIRM]))
 
 
-# payment-done-paylink (OTTO 12-06): the shop's checkout submit sends the tab to a provider's pay-by-link page (not a
+# a pay-by-link page: the shop's checkout submit sends the tab to a provider's pay-by-link page (not a
 # card origin; the card fields sit in the provider's frames); after Pay the provider sends the same tab back to the shop.
 PAYLINK = "https://pay.link.test"
 LINK_CARDS = "https://cards.link.test"
@@ -407,7 +407,7 @@ def _not_done(sup, reason, *args):
 
 
 def test_a_pay_link_checkout_is_confirmed_on_the_shop_that_sent_the_tab_there(monkeypatch):
-    # the OTTO call: Sera named the shop; the checkout's own origin is no card origin, so expected_origin is ignored
+    # the agent named the shop; the checkout's own origin is no card origin, so expected_origin is ignored
     sup = _paid_on_pay_link([LINK_CHECKOUT, ACS, SHOP_RETURN], monkeypatch)
     out = done.payment_done(sup, SHOP)
     assert out["success"] is True and out["lock_released"] is True and out["payment_tab_closed"] is True
@@ -437,7 +437,7 @@ def test_a_pay_link_return_to_the_shop_without_an_order_is_not_done(monkeypatch,
 @pytest.mark.parametrize("lang", ["de", "en"])
 @pytest.mark.parametrize("landing", ["/checkout?paymentError=1", "/cart", "/thanks?order=77"])
 def test_a_decline_back_on_the_shops_pages_with_checkout_service_text_is_not_done(monkeypatch, lang, landing):
-    # review r1 HIGH: a decline or cancel returns to the shop's checkout or cart; "Nach Absenden der Bestellung
+    # a decline or cancel returns to the shop's checkout or cart; "Nach Absenden der Bestellung
     # erhalten Sie eine E-Mail" and "Your payment is processed securely" read as order wording but are no order
     history = _history(SHOP + "/cart", SHOP + "/checkout", PAYLINK + "/p/tok", SHOP + landing)
     back = (("TOP", "L5", SHOP + landing, SHOP, ""),)
@@ -548,7 +548,7 @@ def test_a_shop_hosted_checkout_is_unchanged_by_the_sender_rule(monkeypatch):
 
 
 def test_a_bank_page_after_a_same_tab_retry_on_a_shop_hosted_checkout_is_never_the_shop(monkeypatch):
-    # review r1 MEDIUM: SHOP/cart, SHOP/checkout, BANK, SHOP/checkout?retry=1, BANK: the bank is no sender
+    # SHOP/cart, SHOP/checkout, BANK, SHOP/checkout?retry=1, BANK: the bank is no sender
     sup = _paid([CHECKOUT, ACS])
     sup.history = _history(SHOP + "/cart", SHOP + "/checkout", "https://acs.bank.test/challenge",
                            SHOP + "/checkout?retry=1", "https://acs.bank.test/challenge")
@@ -667,7 +667,7 @@ def _top_ref(sup, tree):
 @pytest.mark.parametrize("tree", [CHECKOUT, ACS])  # the merchant checkout, a 3-D Secure redirect page
 def test_locked_payment_tab_top_document_is_listed_and_clicked_natively(tree):
     sup = _paid([tree])
-    # r7 P1: captions run through the dialog redactor; the one amount they may show is the approved total
+    # captions run through the dialog redactor; the one amount they may show is the approved total
     done.record_approved_amount(sup, "TAB", "22.66", "EUR")
     out = _top_controls(sup)
     assert out["success"] is True
@@ -675,7 +675,7 @@ def test_locked_payment_tab_top_document_is_listed_and_clicked_natively(tree):
     assert {"ref": ref, "role": "button", "text": "Pay 22.66 EUR", "disabled": False} in out["controls"]
     worlds = [c for c in sup.sent("Page.createIsolatedWorld") if c[1]["frameId"] == "TOP"]
     assert len(worlds) == 1 and worlds[0][2] == "S-page"
-    # no claim of this process, so no approved total is bound: the press needs the owner's go (B1)
+    # no claim of this process, so no approved total is bound: the press needs the owner's go
     assert surface.payment_click(sup, ref)["error_type"] == "payment_go_required"
     assert surface.payment_click(sup, ref, owner_go=True)["success"] is True
     assert [c[1]["type"] for c in sup.sent("Input.dispatchMouseEvent")] == [
@@ -684,7 +684,7 @@ def test_locked_payment_tab_top_document_is_listed_and_clicked_natively(tree):
 
 
 def test_a_caption_amount_stays_masked_without_an_approved_total():
-    # r7 P1: every amount but an owner-approved total is masked in a caption, like in dialog text
+    # every amount but an owner-approved total is masked in a caption, like in dialog text
     sup = _paid([CHECKOUT])
     assert _top_controls(sup)["controls"][0]["text"] == "Pay ••.•• EUR"
 
@@ -725,7 +725,7 @@ def test_pay_on_the_approved_checkouts_own_provider_page_is_listed_and_pressed()
 
 @pytest.mark.parametrize("first", ["checkout", "bank"])
 def test_a_3ds_page_is_clicked_only_after_the_checkouts_pay_was_admitted(first):
-    """B1: the fill bound EUR 22.66 to the checkout document (TOP, L0). Pay on it reads the total again; the bank's
+    """The fill bound EUR 22.66 to the checkout document (TOP). Pay on it reads the total again; the bank's
     3-D Secure page (same tab, another document) has no merchant total and is clickable only after that press."""
     sup = _claimed(_Unlocking([CHECKOUT] if first == "checkout" else [ACS], status=dict(LOCKED_TAB)))
     surface.record_approved_total(sup, 2266, "EUR", ("TOP", "L0"), SHOP)
@@ -739,12 +739,12 @@ def test_a_3ds_page_is_clicked_only_after_the_checkouts_pay_was_admitted(first):
     assert out["success"] is True and len(presses()) == 1
     sup.trees = [ACS]  # redirected to the bank's challenge page
     _top_controls(sup)
-    # r3 Q1: the bank's own step on its challenge page is pressed whatever its caption says (no merchant total)
+    # the bank's own step on its challenge page is pressed whatever its caption says (no merchant total)
     assert surface.payment_click(sup, _top_ref(sup, ACS))["success"] is True and len(presses()) == 2
     sup.rows = [{"i": 0, "role": "button", "text": "Continue", "disabled": False}]
     _top_controls(sup)
     assert surface.payment_click(sup, _top_ref(sup, ACS))["success"] is True and len(presses()) == 3
-    # G1 (owner 2026-11-19): back on the merchant's checkout with no payment detected (its Pay still offered), Pay
+    # back on the merchant's checkout with no payment detected (its Pay still offered), Pay
     # goes again, its total read again (a retry after a declined challenge)
     sup.rows = [{"i": 0, "role": "button", "text": "Pay 22.66 EUR", "disabled": False}]
     sup.trees = [CHECKOUT]
@@ -876,13 +876,13 @@ def test_dialog_text_is_redacted_of_the_card_before_masking(monkeypatch):
     probe = "CVC 735 736 737 738? Ada Testperson?"
     assert done._dialog_text(probe, other) == "CVC ••• ••• ••• •••? Ada Testperson?"
     assert done._dialog_text(probe, sup) == "CVC ••• ••• ••• •••? «redacted-card»?"
-    # Codex r5 P3: a date-like prefix never leaves the tail of a longer run visible
+    # a date-like prefix never leaves the tail of a longer run visible
     masked = done._dialog_text("Order 03/12345, ref 03/123456", other)
     assert not any(ch.isdigit() for ch in masked), masked
 
 
 def test_a_registered_vault_secret_with_digits_is_scrubbed_whole_and_pure_digits_leave_no_oracle():
-    # r5 P2: the digit mask ran before the exact-value scrub, so a registered secret
+    # the digit mask ran before the exact-value scrub, so a registered secret
     # with a digit run inside it reached the model with only its digits masked
     from agent import redact
 
@@ -901,7 +901,7 @@ def test_a_registered_vault_secret_with_digits_is_scrubbed_whole_and_pure_digits
 
 
 def test_a_confirm_on_the_payment_tab_is_reported_while_the_page_session_is_elsewhere():
-    # r5 P3: a reconnect re-attached the supervisor's page session to another tab, so the
+    # a reconnect re-attached the supervisor's page session to another tab, so the
     # payment tab's own held confirm showed only as other_dialogs_pending, and payment_dialog
     # refused it
     sup = _paid([CHECKOUT])
@@ -927,7 +927,7 @@ def test_a_confirm_on_the_payment_tab_is_reported_while_the_page_session_is_else
     held = out["dialog_pending"]
     assert (held["id"], held["type"], held["origin"]) == ("d-1", "confirm", SHOP)
     assert (held["on_payment_tab_top"], held["on_shop_page"]) == (True, True)
-    # no approved total recorded: the amount stays masked (r5 P3)
+    # no approved total recorded: the amount stays masked
     assert held["text"] == "Place order for ••.•• EUR?"
     assert done.payment_dialog(sup, "d-1", True)["answered"] == "accept"
     # the refusals stand here too: a card-frame confirm is never accepted
@@ -936,7 +936,7 @@ def test_a_confirm_on_the_payment_tab_is_reported_while_the_page_session_is_else
 
 
 def test_only_the_shop_page_confirm_can_be_accepted():
-    # peer r4 P3-A: a confirm on a bank (3-D Secure) page at the top of the payment tab may only be dismissed
+    # a confirm on a bank (3-D Secure) page at the top of the payment tab may only be dismissed
     sup = _paid([ACS])
     sup.dialogs = [_confirm("Approve 922.66 EUR to Other Merchant?", url="https://acs.bank.test/challenge")]
     held = done.payment_done(sup)["dialog_pending"]
@@ -947,7 +947,7 @@ def test_only_the_shop_page_confirm_can_be_accepted():
 
 
 def test_dialogs_on_other_tabs_never_hold_up_the_handover():
-    # peer r4 P3-B: an older confirm on another tab is counted only; the payment tab's own dialog is reported
+    # an older confirm on another tab is counted only; the payment tab's own dialog is reported
     sup = _paid([CHECKOUT])
     sup.dialogs = [_confirm("Other?", opened=0.5, did="d-0", url="https://x.test/", session="S-other"),
                    _confirm("Place order?", did="d-1")]
@@ -966,7 +966,7 @@ def test_a_beforeunload_is_allowed_only_while_payment_done_closes_the_tab():
 
 
 def test_a_closed_recorded_tab_never_makes_payment_done_ambiguous():
-    # peer r2 P2-a: tab A was paid and closed outside payment_done; the retry on tab TAB is handed over
+    # tab A was paid and closed outside payment_done; the retry on tab TAB is handed over
     sup = _paid([CONFIRM])
     done.record_payment(sup, SimpleNamespace(page_id="TABA", merchant_origin=SHOP, tree=CHECKOUT,
                                              documents=(SimpleNamespace(frame_id="CARD", origin=STRIPE),),
@@ -989,7 +989,7 @@ def test_only_the_owner_approved_total_is_shown_in_a_dialog():
 
 
 def test_a_second_record_of_the_same_tab_keeps_the_approved_total():
-    """11-13 (fill-auto, Codex P3-7): an armed fill records each reading it continues on; the merge of the document
+    """11-13: an armed fill records each reading it continues on; the merge of the document
     history must not drop the total the owner approved, or the dialog masks it."""
     sup = _paid([CHECKOUT])
     done.record_approved_amount(sup, "TAB", "122.66", "EUR")
@@ -1002,7 +1002,7 @@ def test_a_second_record_of_the_same_tab_keeps_the_approved_total():
 
 
 def test_a_second_fill_on_the_same_tab_without_a_cart_resets_the_total_as_before():
-    """fill-auto r3 G5 (peer P3-3): only an armed fill's adoption keeps the approved total; a second fill of its own
+    """Only an armed fill's adoption keeps the approved total; a second fill of its own
     (another approval, no cart total) records the tab as it did before 11-13: the earlier total is not shown."""
     sup = _paid([CHECKOUT])
     done.record_approved_amount(sup, "TAB", "122.66", "EUR")
@@ -1015,7 +1015,7 @@ def test_a_second_fill_on_the_same_tab_without_a_cart_resets_the_total_as_before
 
 
 def test_other_amounts_stay_masked_and_only_the_approved_total_shows():
-    # r5 P3: "9.99", "12.34" and "9,99" carried no 3+ digit run and passed verbatim,
+    # "9.99", "12.34" and "9,99" carried no 3+ digit run and passed verbatim,
     # while the shipped schema text promises every amount but the total stays masked
     sup = _paid([CHECKOUT])
     done.record_approved_amount(sup, "TAB", "22.66", "EUR")
@@ -1027,7 +1027,7 @@ def test_other_amounts_stay_masked_and_only_the_approved_total_shows():
 
 
 def test_the_card_window_lasts_until_the_lock_release_is_confirmed(monkeypatch):
-    # r8 (owner decision): the length masking of card digits holds only for the payment window. An unlocked
+    # the length masking of card digits holds only for the payment window. An unlocked
     # answer without a lock this process saw closes nothing; a locked-then-unlocked one (payment_done's
     # lock_released, a recovery close followed by any status read) does, and a mark clear ends a slot's.
     from agent import redact
@@ -1073,7 +1073,7 @@ class _Unlocking(FakeSup):
 
 
 def test_payment_close_closes_only_the_owning_tab_natively_and_proves_the_unlock():
-    """dlz (11-12): the lock exit after a stopped fill, with no snapshot and no page read."""
+    """dlz: the lock exit after a stopped fill, with no snapshot and no page read."""
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
     _paid([CHECKOUT])  # another supervisor's record never widens what this one closes
     out = done.payment_close(sup)
@@ -1082,12 +1082,12 @@ def test_payment_close_closes_only_the_owning_tab_natively_and_proves_the_unlock
                    "note": done._CLOSE_DONE[False], "pressed_in_lock": False}
     assert [c[1] for c in sup.sent("Target.closeTarget")] == [{"targetId": "TAB"}]  # never OTHER
     assert not sup.sent("Runtime.evaluate") and not sup.sent("Runtime.callFunctionOn")
-    # Codex r2 P2-5, r3 P2: the supervisor was on the closed tab. After the unlock it moves to a blank tab this call
+    # the supervisor was on the closed tab. After the unlock it moves to a blank tab this call
     # opens (page domains and dialog bridge with the attach), never to OTHER, a tab it did not open
     assert sup.index("Target.closeTarget") < sup.index("Target.createTarget")  # OTHER stayed open: none before
     assert [c[1] for c in sup.sent("attach_page")] == [{"targetId": "NEWTAB"}] and sup._page_session_id == "S-new"
     assert sup.index("Hermes.paymentSurfaceStatus") < sup.index("Target.createTarget") < sup.index("attach_page")
-    # the lock ended with the proven unlock: this process holds none now, so it cannot say (Codex r4 P2)
+    # the lock ended with the proven unlock: this process holds none now, so it cannot say
     assert done.payment_close(sup) == {"success": True, "closed_tabs": 0, "lock_released": True,
                                        "note": done._CLOSE_NOT_LOCKED, "pressed_in_lock": None}
 
@@ -1119,7 +1119,7 @@ def test_payment_close_opens_a_blank_tab_first_when_it_would_close_the_last_one(
     "https://shop2.test/checkout",  # another checkout tab of the merchant, unclaimed
 ])
 def test_payment_close_follows_only_a_blank_tab_it_opened(popup):
-    """Codex r3 P2, Opus r3 P3-2: a tab that was open before the close is never followed, whatever it shows."""
+    """A tab that was open before the close is never followed, whatever it shows."""
     sup = _Unlocking([CHECKOUT], status=dict(LOCKED_TAB))
     sup.extra_tabs = [{"targetId": "POPUP", "type": "page", "url": popup, "browserContextId": "CTX"}]
     out = done.payment_close(sup)
@@ -1170,10 +1170,10 @@ class _Stale(_Unlocking):
 
 @pytest.mark.parametrize("answers", [True, False])
 def test_a_card_fill_after_payment_close_does_not_run_on_the_closed_tabs_session(answers):
-    """Codex r2 P2-5: payment_close closed the tab the supervisor was on while another tab stayed open. The next
+    """Payment_close closed the tab the supervisor was on while another tab stayed open. The next
     card fill looked for its checkout tab over the dead page session and failed with "Session with given id not
     found". Now the supervisor moves to the open tab at the close; when that tab does not answer, the fill itself
-    treats the dead session as "on another tab" and attaches to its checkout. r3 P2: the tab it moves to is the
+    treats the dead session as "on another tab" and attaches to its checkout. the tab it moves to is the
     blank one it opened (``answers``: whether that tab answers the attach), never OTHER."""
     sup = _Stale(answers)
     out = done.payment_close(sup)
@@ -1229,7 +1229,7 @@ def _pressing_run(supervisor, factory, progress=None, ticking=None):
 
 
 def test_payment_close_waits_for_a_payment_click_that_is_still_running(monkeypatch):
-    """Opus r2: the tab is not closed under a press that may be on the wire; once the click returned, it closes."""
+    """The tab is not closed under a press that may be on the wire; once the click returned, it closes."""
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
     seen = []
 
@@ -1251,10 +1251,10 @@ def test_payment_close_waits_for_a_payment_click_that_is_still_running(monkeypat
 @pytest.mark.parametrize("two", [False, True], ids=["one_supervisor", "two_supervisors"])
 @pytest.mark.parametrize("order", ["click_first", "close_first"])
 def test_payment_close_and_payment_click_are_admitted_one_at_a_time(monkeypatch, order, two):
-    """Codex r3 P1, Opus r3 P3-1: a click that arrives while payment_close runs (after its admission, here while it
+    """A click that arrives while payment_close runs (after its admission, here while it
     reads control's status) presses nothing and keeps its ref; a close that arrives while a click runs closes
     nothing. Before, the close checked for a click once and a click admitted later pressed, then lost its tab.
-    Codex r4 P1: the same with the click on one supervisor and the close on another (a supervisor replaced after a
+    the same with the click on one supervisor and the close on another (a supervisor replaced after a
     reconnect drives the same slot): admission is process-wide."""
     clicker = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB))) if two else clicker
@@ -1317,9 +1317,9 @@ def test_payment_close_admission_is_released_when_the_close_fails(monkeypatch):
 
 
 def test_close_after_payment_done_not_reached_never_points_back_or_invites_a_second_payment(monkeypatch):
-    """fork-v2-pay (recurring-11, NL-11-19-1): after a press, payment_done does not reach the confirmation and its
+    """fork-v2-pay (recurring-11): after a press, payment_done does not reach the confirmation and its
     answer names payment_close; payment_close then says a press may have been Pay and not to pay again. Before, its
-    note sent Sera back to payment_done ("After Pay the way out is payment_done, not payment_close")."""
+    note sent the agent back to payment_done ("After Pay the way out is payment_done, not payment_close")."""
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
     done.record_payment(sup, SimpleNamespace(page_id="TAB", merchant_origin=SHOP, tree=CHECKOUT, unreviewed_origins=(),
                                              documents=(SimpleNamespace(frame_id="CARD", origin=STRIPE),)))
@@ -1359,7 +1359,7 @@ def test_pressed_in_lock_is_about_the_current_lock_only(monkeypatch):
 
 @pytest.mark.parametrize("case", ["replaced_supervisor", "slot_seen_locked_before_the_claim", "lock_had_other_tabs"])
 def test_pressed_in_lock_is_null_when_this_process_did_not_see_the_whole_lock(monkeypatch, case):
-    """Codex r4 P2, Opus r4 P2-1: a press this process cannot have seen must never read as "no press". A supervisor
+    """A press this process cannot have seen must never read as "no press". A supervisor
     replaced via get_or_start after a reconnect (or a restarted gateway) holds no lock of its own; a claim on a slot
     control already reported locked, or whose lock already held other tabs, joins a lock that started earlier."""
     monkeypatch.setattr(surface, "_run", _pressing_run)
@@ -1378,7 +1378,7 @@ def test_pressed_in_lock_is_null_when_this_process_did_not_see_the_whole_lock(mo
 
 
 def test_pressed_in_lock_is_never_false_after_an_unlock_reading_in_between(monkeypatch):
-    """Opus r4 P2-1 (c): an "unlocked" reading between the press and the close ended this process's lock; the slot
+    """An "unlocked" reading between the press and the close ended this process's lock; the slot
     is locked again without a claim of this process, so the answer is unknown, never "no press"."""
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))
     monkeypatch.setattr(surface, "_run", _pressing_run)
@@ -1391,7 +1391,7 @@ def test_pressed_in_lock_is_never_false_after_an_unlock_reading_in_between(monke
 
 
 def test_a_stale_click_never_marks_a_later_lock(monkeypatch):
-    """Codex r4 P2: click A is still running (its press went out) when its lock ends and a new card fill claims a
+    """Click A is still running (its press went out) when its lock ends and a new card fill claims a
     new one. A's completion must not mark the new lock pressed, and since a press was on the wire when the new
     lock began, that lock is unknown rather than "no press"."""
     sup = _claimed(_Unlocking([CHECKOUT], status=dict(LOCKED_TAB)))

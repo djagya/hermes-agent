@@ -177,7 +177,7 @@ class _RedactingStdio:
         from agent.redact import log_source, redact_sensitive_text
         if not isinstance(text, str):
             return self._stream.write(text)
-        with log_source(None, True):  # D-2426 a: no logger name here; every window keeps masking this log
+        with log_source(None, True):  # no logger name here; every window keeps masking this log
             return self._stream.write(redact_sensitive_text(text, vault="log"))
 
     def __getattr__(self, name):
@@ -289,7 +289,7 @@ def _install_session_record_factory() -> None:
             record.hermes_home = str(get_hermes_home().resolve())  # type: ignore[attr-defined]
         except Exception:
             record.hermes_home = ""  # type: ignore[attr-defined]
-        # dlz (D-2426 a): decided when the line is written, for the payment-window log scrub on the queue thread
+        # dlz: decided when the line is written, for the payment-window log scrub on the queue thread
         # (agent.redact_vault not loaded, or still importing: no window can exist yet)
         now = getattr(sys.modules.get("agent.redact_vault"), "payment_log_now", None)
         record.hermes_payment_log = bool(now and now())  # type: ignore[attr-defined]

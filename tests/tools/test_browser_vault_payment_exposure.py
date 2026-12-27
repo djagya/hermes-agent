@@ -1,6 +1,6 @@
-"""The visibility rule for the frames of an owner-approved (unreviewed) card destination (dlz, 11-15, D-0094 "b").
+"""The visibility rule for the frames of an owner-approved (unreviewed) card destination (dlz).
 
-Two FlixBus / Payrails fills on 11-14 stopped about a second after the card read, nothing written: the guess is the
+Two Payrails fills stopped about a second after the card read, nothing written: the guess is the
 first focus scrolls the card frame under the merchant's sticky bottom bar, and the strict exposure rule then calls it
 covered. By default such frames are now judged as a reviewed provider's are (``_OWNER_VISIBLE``: connected, laid out,
 larger than 2x2 px, not hidden, not transparent); ``vault.payment_consent_strict_exposure`` restores the strict rule.
@@ -262,7 +262,7 @@ class _Probed(_Checkout):
 
 
 def test_a_card_field_covered_at_its_centre_stops_a_strict_fill_but_not_the_default_one():
-    """r11 (Opus final review): the frame's centre is clear (shown and exposed), but a merchant bar lies over the focused
+    """The frame's centre is clear (shown and exposed), but a merchant bar lies over the focused
     field's own centre. The per-setter check's hit test (``_OWNER_HIT``) refuses it under the strict switch, before any
     write; the default rule maps the point without a hit test (``_OWNER_AT``) and fills."""
     def covered(params):
@@ -282,7 +282,7 @@ def test_a_card_field_covered_at_its_centre_stops_a_strict_fill_but_not_the_defa
 
 @pytest.mark.parametrize("on_focus", [None, "covered"])
 def test_a_visible_form_beside_a_clipped_same_origin_copy_fills_the_visible_one(on_focus):
-    """r8 (Opus P2-1, the KPS shape): a copy of the approved form on the same origin that the user cannot see (a
+    """A copy of the approved form on the same origin that the user cannot see (a
     collapsed accordion keeps its iframe laid out at 300x150; or under an overlay) passes the shown rule but not the
     strict one. The strict pass finds the visible form, so the copy is no candidate (not ambiguous) and is never a new
     frame later, also when the focus scroll covers the approved frame."""
@@ -297,7 +297,7 @@ def test_a_visible_form_beside_a_clipped_same_origin_copy_fills_the_visible_one(
 
 
 def test_a_covered_form_beside_a_clipped_copy_is_ambiguous():
-    """r8: when the strict pass finds no form, the shown rule sees the covered form and the clipped copy: two candidates,
+    """When the strict pass finds no form, the shown rule sees the covered form and the clipped copy: two candidates,
     so the fill refuses rather than picking one."""
     frames = _FRAMES + (("copy", "L3", _KPS_URL + "?copy", KPS, "top"),)
     page = _Checkout({"observer": "hidden", "card": "covered", "copy": "covered"}, frames=frames,
@@ -309,7 +309,7 @@ def test_a_covered_form_beside_a_clipped_copy_is_ambiguous():
 
 def test_a_second_unreviewed_origin_is_refused_unless_the_strict_pass_skips_it():
     """One unreviewed origin per fill: a shown card form on a second one is ambiguous, under either rule. A covered one
-    the strict pass skips (r8, as before 11-15), unless the approved form is covered too and the shown rule chooses."""
+    the strict pass skips (as before 11-15), unless the approved form is covered too and the shown rule chooses."""
     frames = _FRAMES + (("decoy", "L4", OTHER + "/customer/wallet/pc/WalletInput.jsp", OTHER, "top"),)
     controls = {"card": _CARD_FORM, "decoy": _CARD_FORM}
     for owners, strict in (({"decoy": "ok"}, False), ({"decoy": "ok"}, True),
@@ -323,7 +323,7 @@ def test_a_second_unreviewed_origin_is_refused_unless_the_strict_pass_skips_it()
 
 
 def test_a_re_inspection_chooses_its_frames_strict_first_and_keeps_the_switch():
-    """r8: a re-inspection chooses its frames as the discovery did (strict first, the shown rule only when that finds
+    """A re-inspection chooses its frames as the discovery did (strict first, the shown rule only when that finds
     no form), so an approved frame covered by now is read again; vault.payment_consent_strict_exposure stays as the
     approval had it."""
     page = _Checkout({"observer": "hidden", "card": "ok"})

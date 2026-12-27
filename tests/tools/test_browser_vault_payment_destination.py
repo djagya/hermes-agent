@@ -1,4 +1,4 @@
-"""Track B: owner-approved card fill on unreviewed hosted payment forms (design v2 §4, v1 §3/§9).
+"""Owner-approved card fill on unreviewed hosted payment forms.
 
 No browser and no real card: fake supervisors and fake CDP for the Python checks, Node for the page-side
 closures (_EXPOSED, the discovery _INSPECT, _AMOUNT_WITNESS). Synthetic card values only.
@@ -196,7 +196,7 @@ def test_the_frame_walk_is_bounded_while_it_walks(tree, too_large):
 
 
 def test_the_oopif_owner_search_is_bounded_before_it_walks():
-    """Codex B r1 #9: too many iframe targets refuse before any probe; unrelated targets cost one probe per
+    """Too many iframe targets refuse before any probe; unrelated targets cost one probe per
     (target, session), not one per frame and round."""
     with pytest.raises(PaymentDestinationError) as caught:
         asyncio.run(_TreePage(_frame("top"), targets=sp._MAX_IFRAME_TARGETS + 1)._payment_tree("page"))
@@ -233,7 +233,7 @@ _MONTHS = {"type": "select", "options": [["07", "07", False]]}
     ([_desc(n, "off") for n in range(301)], "payment_page_too_large"),  # more rows than the closure may return
 ])
 def test_a_malformed_discovery_description_is_refused_typed(raw, error_type):
-    """Codex B r1 #5: validated before classification, absence scans included."""
+    """Validated before classification, absence scans included."""
     with pytest.raises(PaymentDestinationError) as caught:
         sp._bounded_description(raw)
     assert caught.value.error_type == error_type
@@ -306,7 +306,7 @@ _DRAWN_CASE = {"rect": [100, 100, 200, 30], "wrap": [0, 0, 1000, 600], "css": {"
     ({"rect": [100, 100, 200, 30], "wrap": [0, 0, 1000, 600], "css": {"clip": "rect(0px, 0px, 0px, 0px)"}}, False),
     ({"rect": [100, 1500, 200, 30], "wrap": [0, 0, 1000, 2000], "covered": True}, True),  # below the fold: deferred
     ({"rect": [100, 9500, 200, 30], "wrap": [0, 0, 1000, 9900]}, False),  # below the end of the page
-    # Codex B r1 #7: clip paths. A fully inset copy below the fold is hidden; a shape Hermes cannot judge is
+    # clip paths. A fully inset copy below the fold is hidden; a shape Hermes cannot judge is
     # unknown (null) there, and in the viewport the hit test (which honours clipping) decides.
     ({"rect": [100, 1500, 200, 30], "wrap": [0, 0, 1000, 2000], "css": {"clipPath": "inset(100%)"}}, False),
     ({"rect": [100, 1500, 200, 30], "wrap": [0, 0, 1000, 2000], "wrapCss": {"clipPath": "inset(0px 0px 100% 0px)"}},
@@ -318,7 +318,7 @@ _DRAWN_CASE = {"rect": [100, 100, 200, 30], "wrap": [0, 0, 1000, 600], "css": {"
     ({"rect": [100, 100, 200, 30], "wrap": [0, 0, 1000, 600], "css": {"clipPath": "polygon(0 0, 0 0, 0 0)"},
       "covered": True}, False),
     ({"rect": [100, 100, 200, 30], "wrap": [0, 0, 1000, 600], "css": {"clipPath": "inset(0px round 8px)"}}, True),
-    # Codex B r2 #4: below the fold, a 10x10 copy inside the corner a rounded inset cuts away: unknown, not exposed.
+    # below the fold, a 10x10 copy inside the corner a rounded inset cuts away: unknown, not exposed.
     ({"rect": [2, 1502, 10, 10], "wrap": [0, 1500, 200, 200], "wrapCss": {"clipPath": "inset(0px round 100px)"}},
      None),
     # 12-05 Adyen: an absolute input escapes a static clipping parent only when the parent's every containing-block
@@ -326,7 +326,7 @@ _DRAWN_CASE = {"rect": [100, 100, 200, 30], "wrap": [0, 0, 1000, 600], "css": {"
     # that does not report them (here: none of them) keeps the clip.
     ({"rect": [100, 100, 200, 30], "wrap": [100, 100, 200, 0], "css": {"position": "absolute"},
       "wrapCss": {"position": "static", "overflowX": "hidden", "overflowY": "hidden"}}, False),
-    # dlz (12-16): a field the page draws itself (``_DRAWN``): transparent by its own opacity, named by a shown label
+    # dlz: a field the page draws itself (``_DRAWN``): transparent by its own opacity, named by a shown label
     # with text. Shown; covered, in a transparent box, off the page, unlabelled or with a hidden or empty label: not.
     ({**_DRAWN_CASE}, True),
     ({**_DRAWN_CASE, "covered": True}, False),
@@ -366,7 +366,7 @@ def _exposure(case):
     ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "covered": True}}, False),
     ({**_DRAWN_CASE, "label": {**_DRAWN_LABEL, "inner": ""}}, False),
     ({**_DRAWN_CASE, "css": {}}, False),  # an opaque field is no drawn field
-    # dlz (12-16): written by the commit and still holding that value (``ours``): the page's digit layer may paint
+    # dlz: written by the commit and still holding that value (``ours``): the page's digit layer may paint
     # over the floated label; the label needs its text, the field every check of its own.
     ({**_DRAWN_CASE, "ours": True, "label": {**_DRAWN_LABEL, "covered": True}}, True),
     ({**_DRAWN_CASE, "ours": 1, "label": {**_DRAWN_LABEL, "covered": True}}, False),  # the literal true only
@@ -437,7 +437,7 @@ def _inspect(script_src, inputs, full=False, **spec):
 
 
 def test_a_transparent_alternate_form_is_no_candidate_in_discovery():
-    """B2: an opacity:0 copy of the card form is skipped before candidate counting, so the real form is the only
+    """An opacity:0 copy of the card form is skipped before candidate counting, so the real form is the only
     candidate; the reviewed closure keeps today's behaviour."""
     inputs = [["cc-number", False], ["cc-csc", False], ["cc-exp", False],
               ["cc-number", True], ["cc-csc", True], ["cc-exp", True]]
@@ -449,7 +449,7 @@ _DRAWN_CVC = {"css": {"opacity": "0"}, "label": {"css": {}, "text": "CVV/CVC"}}
 
 
 def test_a_cvc_the_page_draws_under_its_shown_label_is_described_on_both_passes():
-    """dlz (12-16): a CVC input transparent by its own opacity (the page shows the typed digits in a layer of its
+    """dlz: a CVC input transparent by its own opacity (the page shows the typed digits in a layer of its
     own) and named by a shown label: both closures describe it with the other card fields."""
     inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", False, _DRAWN_CVC]]
     assert _inspect(sp._INSPECT, inputs) == [0, 1, 2]
@@ -482,7 +482,7 @@ def test_a_transparent_cvc_without_a_shown_label_or_reachable_centre_is_dropped(
 
 @pytest.mark.parametrize("layer, success", [("cover", True), ("replace", False)])
 def test_a_drawn_cvc_the_commit_wrote_is_not_judged_by_its_covered_label(layer, success):
-    """dlz (12-16): the CVC is written before the card number; the page's digit layer then covers its label at the
+    """dlz: the CVC is written before the card number; the page's digit layer then covers its label at the
     label's centre. The checks before the number's write and the retention check keep the CVC: the commit wrote it
     and it holds that value. A page that also replaced the value gets the label's hit test again: refused."""
     inputs = [["cc-number", False], ["cc-exp", False], ["cc-csc", False, _DRAWN_CVC]]
@@ -497,7 +497,7 @@ def test_a_drawn_cvc_the_commit_wrote_is_not_judged_by_its_covered_label(layer, 
 
 
 def test_revealing_a_hidden_duplicate_in_a_receiving_document_changes_it():
-    """Codex B r1 #2: discovery binds the exposed set; the reviewed closure keeps today's valid()."""
+    """Discovery binds the exposed set; the reviewed closure keeps today's valid()."""
     inputs = [["cc-number", False], ["cc-csc", False], ["cc-exp", False], ["cc-number", True]]
     out = _inspect(sp._INSPECT_DISCOVERY, inputs, full=True, reveal=True, altTop=1500)  # shown below the fold
     assert out["describe"] == [0, 1, 2] and out["before"] is True and out["valid"] is False
@@ -505,7 +505,7 @@ def test_revealing_a_hidden_duplicate_in_a_receiving_document_changes_it():
 
 
 def test_a_field_with_an_unjudgeable_clip_makes_the_description_unknown():
-    """Codex B r1 #7: a polygon-clipped copy below the fold is neither a candidate nor proven hidden."""
+    """A polygon-clipped copy below the fold is neither a candidate nor proven hidden."""
     inputs = [["cc-number", False], ["cc-csc", False], ["cc-exp", False], ["cc-number", True]]
     out = _inspect(sp._INSPECT_DISCOVERY, inputs, altCss={"clipPath": "polygon(0 0, 0 0, 0 0)"}, altTop=1500)
     assert out == {"unknown": True}
@@ -540,15 +540,15 @@ process.stdout.write(JSON.stringify({pin, before, after: w.valid()}));
     ("2 Tickets 22,66\nSumme 23,00 €", 2266, "EUR", "not_found"),  # no currency next to the stated total
     ("122,66 €", 2266, "EUR", "not_found"),
     ("Gesamt 1.022,66 EUR", 102266, "EUR", "matched"),
-    # Codex B r1 #6: the whole expression, sign and every unit, is read.
+    # the whole expression, sign and every unit, is read.
     ("Total -EUR 22.66", 2266, "EUR", "not_found"),
     ("Total € -22,66", 2266, "EUR", "not_found"),
     ("Total $22.66 CAD", 2266, "USD", "ambiguous"),
     ("VAT 22,66 €\nTotal 22,66 €", 2266, "EUR", "matched"),  # a word that is no currency code
-    # Codex B r2 #3: no grammar. One unit per side, then 8 characters free of any other currency, sign, digit or
+    # no grammar. One unit per side, then 8 characters free of any other currency, sign, digit or
     # negative-marking bracket; anything else beside a total is unclear, never matched (a second amount right
     # after the total too, by its digits).
-    ("Total 22,66 € (25,00 CHF)", 2266, "EUR", "not_found"),  # any bracket right of it (r4: no grammar)
+    ("Total 22,66 € (25,00 CHF)", 2266, "EUR", "not_found"),  # any bracket right of it (no grammar)
     ("Total CAD $22.66", 2266, "USD", "ambiguous"),
     ("Total -EUR $22.66", 2266, "USD", "not_found"),
     ("Total 22.66 USD CAD", 2266, "USD", "ambiguous"),
@@ -557,11 +557,11 @@ process.stdout.write(JSON.stringify({pin, before, after: w.valid()}));
     ("Total 22.66\nTotal EUR 22.66", 2266, "EUR", "ambiguous"),  # a total without a unit is unclear
     ("Total: EUR 22.66 inkl. MwSt.", 2266, "EUR", "matched"),
     ("Gesamt (inkl. MwSt.) 22,66 €", 2266, "EUR", "matched"),  # a bracket that cannot mark a negative
-    # Codex B r3 #3: a later total in a format not read, and a bracket opened far from the amount.
+    # a later total in a format not read, and a bracket opened far from the amount.
     ("Total EUR 22.66\nTotal EUR 100", 2266, "EUR", "ambiguous"),
     ("Total EUR 22.66\nTotal EUR 100.000", 2266, "EUR", "ambiguous"),
     ("Total (amount payable in EUR 22.66 including all applicable taxes)", 2266, "EUR", "not_found"),
-    # Codex B r4 #2: only balanced ASCII '(...)' left of the amount is allowed; a mismatch or another bracket is not.
+    # only balanced ASCII '(...)' left of the amount is allowed; a mismatch or another bracket is not.
     ("Total (includes taxes] EUR 22.66", 2266, "EUR", "not_found"),
     ("Total 【EUR 22.66】", 2266, "EUR", "not_found"),
     ("Total [incl. VAT] EUR 22.66", 2266, "EUR", "not_found"),
@@ -614,7 +614,7 @@ _TREE = (("top", "L0", MERCHANT + "/checkout", MERCHANT, ""),
 
 class _Fresh(sp.PaymentSupervisionMixin):
     """The real _payment_is_current over a stubbed tree walk, exposure test and CDP answers. ``exposed``: frames that
-    pass either visibility rule; ``shown`` (r8): frames only the shown rule passes (clipped away or covered)."""
+    pass either visibility rule; ``shown``: frames only the shown rule passes (clipped away or covered)."""
 
     def __init__(self, current, exposed=(), scan=(), shown=()):
         self.current, self.exposed, self.scan, self.calls = current, set(exposed), list(scan), []
@@ -667,7 +667,7 @@ def _fresh(sup, **kwargs):
     (_with(_TREE, "top", url=MERCHANT + "/other"), (), (), False),  # the top document navigated
     (_TREE, (), [_desc(3, "cc-number")], False),  # cc-number injected into the top document
     (_TREE, (), [_desc(3, "email")], True),  # an unrelated field: still card-free
-    (_TREE, (), [{}], False),  # Codex B r1 #5: a malformed scan is not a card-free document
+    (_TREE, (), [{}], False),  # a malformed scan is not a card-free document
 ])
 def test_unreviewed_freshness_binds_the_relevant_topology_only(current, exposed, scan, fresh):
     assert _fresh(_Fresh(current, exposed, scan)) is fresh
@@ -699,7 +699,7 @@ def _kps_inspection(merchant_holder=False, page_match=("matched", "the merchant 
         docs.insert(0, PaymentDocument("top", "page", "o-top", MERCHANT, _controls("cc-name")))
     return PaymentInspection("a" * 32, "page", "target", MERCHANT, tuple(docs), _TREE, time.monotonic() + 120,
                              unreviewed_origins=(KPS,), witnesses=(("page", "w-top"),), page_match=page_match,
-                             merchant_match=page_match[0],  # approval-qol r4 C6: the merchant page's own check
+                             merchant_match=page_match[0],  # the merchant page's own check
                              cart=(2266, "EUR"), cart_pins=(("merchant page", json.dumps(
                                  {"labelled": [2266], "stated": 1, "state": "matched", "unclear": False})),))
 
@@ -820,7 +820,7 @@ def test_an_invalid_cart_is_a_need_not_a_guess(flow):
 
 @pytest.mark.parametrize("holder, approve, error_type", [
     (False, ["https://kps-paymnet.example"], "payment_destination_changed"),  # origin B for page A
-    (True, [KPS], "payment_destination_changed"),  # B7: the merchant holder field is a receiving origin too
+    (True, [KPS], "payment_destination_changed"),  # the merchant holder field is a receiving origin too
     (True, [MERCHANT, KPS], None),
     (False, [KPS, KPS], "payment_destination_approval_required"),  # duplicates are malformed
 ])
@@ -843,7 +843,7 @@ def test_the_owner_card_names_the_unreviewed_destination_and_the_fill_runs_stric
     out = run(cart=CART, approve_origins=[KPS])
     assert out["success"] is True and out["destination_reviewed"] is False and out["submitted"] is False
     assert out["page_match"] == "matched" and out["cart_stated_by"] == "sera"
-    assert out["one_tap"] == _CARD_ONE_TAP  # D-1825 a: recorded on the fill result
+    assert out["one_tap"] == _CARD_ONE_TAP  # recorded on the fill result
     kwargs = run.consent_calls[0]
     assert kwargs["surface"] == "vault-payment" and 1 <= kwargs["timeout_seconds"] <= 120
     facts = kwargs["payment"]
@@ -852,7 +852,7 @@ def test_the_owner_card_names_the_unreviewed_destination_and_the_fill_runs_stric
     assert facts["cart"] == {"items": CART["items"], "total": "22.66", "currency": "EUR"}
     assert facts["page_match"]["state"] == "matched"
     card = render_html(PaymentPromptFacts.from_dict(facts), budget_utf16=4096)
-    assert "UNREVIEWED" in card and "stated by Sera" in card and KPS in card
+    assert "UNREVIEWED" in card and "stated by the agent" in card and KPS in card
     assert ("inspect", "discovery", (2266, "EUR")) in events
     order = [e if isinstance(e, str) else e[0] for e in events if e != "policy"]
     assert order == ["inspect", "inspect", "consent", "current", "cart_current", "mark", "claim", "resolve",
@@ -865,9 +865,9 @@ def test_the_owner_card_names_the_unreviewed_destination_and_the_fill_runs_stric
 
 
 def test_the_strict_exposure_switch_reaches_the_discovery_inspection_only(flow, monkeypatch):
-    """vault.payment_consent_strict_exposure (11-15, D-0094 "b"): the discovery pass is asked for the strict rule."""
+    """vault.payment_consent_strict_exposure: the discovery pass is asked for the strict rule."""
     run, _events = flow
-    run.state["strict"] = True  # read with the policy (r8: one config read)
+    run.state["strict"] = True  # read with the policy (one config read)
     assert run(cart=CART, approve_origins=[KPS])["success"] is True
     assert run.state["extra"] == [{}, {"strict_exposure": True}]
 
@@ -902,14 +902,14 @@ _CARD_ONE_TAP = {"covered": True, "why": ["matched"], "labelled": 1, "other": 0,
 
 @pytest.mark.parametrize("verdict, reason", [("decline", "refused"), ("cancel", "timeout")])
 def test_a_declined_or_unanswered_card_still_records_what_it_offered(flow, verdict, reason):
-    """D-1825 a (r2): the reason is on every result from the approval card on, the owner's Deny included."""
+    """The reason is on every result from the approval card on, the owner's Deny included."""
     run, _ = flow
     run.state["consent"], run.state["reason"] = verdict, reason
     assert run(cart=CART, approve_origins=[KPS])["one_tap"] == _CARD_ONE_TAP
 
 
 def test_one_tap_counts_are_the_cards_reading_not_the_re_inspections(flow, monkeypatch):
-    """r2: a re-render after the approval is accepted on the cart, the labelled amounts and ``unclear`` only, so its
+    """A re-render after the approval is accepted on the cart, the labelled amounts and ``unclear`` only, so its
     occurrence and document counts can differ: the record keeps the reading the owner's card was built from."""
     run, events = flow
     from tools import browser_vault_tool
@@ -933,7 +933,7 @@ def test_one_tap_counts_are_the_cards_reading_not_the_re_inspections(flow, monke
 @pytest.mark.parametrize("bind, flips, why", [(False, False, "not_bound"), (True, True, "not_bound"),
                                               (True, False, "matched")])
 def test_the_record_follows_the_one_read_that_binds_the_total(flow, monkeypatch, bind, flips, why):
-    """r2: after the commit ``pays_once`` is read once, by the binding, and ``covered`` follows what it bound: a
+    """After the commit ``pays_once`` is read once, by the binding, and ``covered`` follows what it bound: a
     switch turned off between the card and the binding, or a total that could not be bound, is not ``covered``."""
     import tools.payment_consent_prompt as pcp
 
@@ -953,7 +953,7 @@ def test_the_record_follows_the_one_read_that_binds_the_total(flow, monkeypatch,
 
 
 def test_a_bound_total_is_recorded_covered_even_if_the_cards_read_said_off(flow, monkeypatch):
-    """Final review (Codex, Kimi): the card's own ``pays_once`` read failed or said off, the binding's read bound the
+    """The card's own ``pays_once`` read failed or said off, the binding's read bound the
     total anyway: the record follows the binding, ``covered: true``."""
     import tools.payment_consent_prompt as pcp
 
@@ -973,7 +973,7 @@ def test_a_bound_total_is_recorded_covered_even_if_the_cards_read_said_off(flow,
 
 @pytest.mark.parametrize("off_at, read", [(1, False), (2, False), (3, False), (4, True)])
 def test_switching_off_withdraws_a_fill_in_progress(flow, off_at, read):
-    """B6: off (or a changed policy generation) after the accept, in context, after the page checks (Codex B r1:
+    """Off (or a changed policy generation) after the accept, in context, after the page checks (
     those are asynchronous), or at the commit fence."""
     run, events = flow
     run.state["policy"] = [(True, "g1", False)] * off_at + [(False, "g2", False)]
@@ -1063,7 +1063,7 @@ def test_list_reports_the_destination_switch(monkeypatch):
 # ------------------------------------------------------------------ the discovery inspection over a fake CDP
 
 class _DiscoveryPage(sp.PaymentSupervisionMixin):
-    """A KPS-like checkout: frames, which owner <iframe>s are exposed (pass either rule), which are only shown (r8:
+    """A KPS-like checkout: frames, which owner <iframe>s are exposed (pass either rule), which are only shown (
     clipped away or covered, so only ``_OWNER_VISIBLE`` passes them, ``_EXPOSED`` does not), and what each document
     describes."""
 
@@ -1130,7 +1130,7 @@ def test_discovery_admits_the_exposed_unreviewed_form_and_pins_the_rest():
     assert i.absence == (("page", "doc-top"),)  # the card-free merchant document stays pinned
     assert [fid for kind, fid, _ in page.evaluated if kind == "w"] == ["top", "kps"]
     assert i.page_match == ("matched", "the merchant page and the payment form")
-    # The hidden copy was never inspected; the ad frame was (structure only, v1 §3.2), then released: frames on
+    # The hidden copy was never inspected; the ad frame was (structure only), then released: frames on
     # other origins never become witnesses. Every inspected document got the bounded discovery closure.
     assert [(fid, discovery) for kind, fid, discovery in page.evaluated if kind == "doc"] == [
         ("top", True), ("ad", True), ("kps", True)]
@@ -1138,7 +1138,7 @@ def test_discovery_admits_the_exposed_unreviewed_form_and_pins_the_rest():
 
 
 def test_discovery_chooses_by_the_strict_rule_first_so_a_clipped_copy_stays_out():
-    """r8 (Opus P2-1): a same-origin copy the strict rule skips but the shown rule passes (clipped away in a collapsed
+    """A same-origin copy the strict rule skips but the shown rule passes (clipped away in a collapsed
     accordion, or under an overlay). The strict pass finds the form, so the copy is no candidate, as before 11-15. Only
     a strict pass without a complete card form falls back to the shown rule, which then sees every copy."""
     both = {"kps": _CARD_FORM, "copy": _CARD_FORM}
@@ -1156,7 +1156,7 @@ def test_discovery_chooses_by_the_strict_rule_first_so_a_clipped_copy_stays_out(
 
 
 def test_a_frame_covered_after_scanning_is_refused_at_the_end_check_under_strict_admission():
-    """r9 (Codex r8 P3): the strict pass admits the form by the strict rule, then the page covers it before the owner
+    """The strict pass admits the form by the strict rule, then the page covers it before the owner
     end check (only the shown rule still passes it). The end check judges by the rule that chose the frames, so the
     covered form refuses ``payment_fields_ambiguous``; a pass that used the shown rule there would accept it."""
     class Covered(_DiscoveryPage):
@@ -1190,7 +1190,7 @@ def _two_slow_passes(monkeypatch, strict_s, shown_s, calls):
 
 
 def test_the_two_discovery_passes_share_one_deadline_and_end_in_the_typed_refusal(monkeypatch):
-    """r9 (Codex r8 P2): two 13 s passes in the 25 s wrapper used to end in a bare TimeoutError at 25 s. Scaled 1:8.3
+    """Two 13 s passes in the 25 s wrapper used to end in a bare TimeoutError at 25 s. Scaled 1:8.3
     here (wrapper 3.0 s, cleanup reserve 1.0 s, so the fallback may start until 2.0 s; windows and margins >= 0.5 s,
     tests/AGENTS.md): a strict pass that ends after that leaves the fallback nothing to start with, one that outlasts
     what is left is cancelled, and the strict pass's typed refusal comes back before the wrapper; a fast fallback
@@ -1233,7 +1233,7 @@ def test_the_two_discovery_passes_share_one_deadline_and_end_in_the_typed_refusa
 
 @pytest.mark.parametrize("code", ["payment_page_unverifiable", "payment_fields_ambiguous"])
 def test_only_unsupported_fields_start_the_shown_fallback(code):
-    """r11 (Opus final review): the strict pass's refusal other than ``payment_fields_unsupported`` is final: a page that
+    """The strict pass's refusal other than ``payment_fields_unsupported`` is final: a page that
     cannot be verified or whose fields are ambiguous is not retried under the weaker shown rule. The refusal comes back
     unchanged after exactly one pass."""
     calls: list = []
@@ -1248,7 +1248,7 @@ def test_only_unsupported_fields_start_the_shown_fallback(code):
 
 
 class _StalledFallback(_DiscoveryPage):
-    """r10: the strict pass refuses (the form only shown), the shown fallback stalls at ``stall`` (the card document's
+    """The strict pass refuses (the form only shown), the shown fallback stalls at ``stall`` (the card document's
     describe() or its owner check) until the fallback deadline cancels it; from then on each release takes 1.5 s."""
 
     def __init__(self, stall):
@@ -1277,7 +1277,7 @@ class _StalledFallback(_DiscoveryPage):
 
 @pytest.mark.parametrize("stall", ["describe", "owner"])
 def test_a_cancelled_fallback_cleanup_is_bounded_and_finishes_in_the_background(monkeypatch, stall):
-    """r10 (Codex, Kimi r9 P2): the fallback deadline cancels the shown pass; its real cleanup then releases three
+    """The fallback deadline cancels the shown pass; its real cleanup then releases three
     pinned documents one after another (or, cancelled inside an owner check, that owner's release first), each stalled
     past the reserve. Scaled 1:10 (wrapper 2.5 s, reserve 1.2 s, margin 0.5 s; tests/AGENTS.md wants >= 2 s windows): the strict refusal comes back before
     the wrapper, the releases go on in the background (tracked on the supervisor) and all finish; supervisor shutdown
@@ -1311,7 +1311,7 @@ def test_a_cancelled_fallback_cleanup_is_bounded_and_finishes_in_the_background(
 
 
 def test_a_new_frame_after_the_approval_is_judged_by_the_rule_that_chose_the_frames():
-    """r8: a frame the strict pass would have skipped is no new frame for a strict-chosen fill; for a fill the shown
+    """A frame the strict pass would have skipped is no new frame for a strict-chosen fill; for a fill the shown
     rule chose, a newly shown frame on the approved origin withdraws the approval."""
     tree = _TREE + (("k2", "L5", KPS + "/again", KPS, "top"),)
     for admission, current in (("strict", True), ("shown_fallback", False)):
@@ -1372,7 +1372,7 @@ def test_a_complete_card_form_is_offered_whatever_the_registry_says(url, origin,
     assert i.approval_origins == ((origin, WRAPPER) if wrapper else (origin,))
 
 
-# A live checkout's shape (2026-12-25): the provider's own page shows the order and the total; two frames on another
+# A live checkout's shape: the provider's own page shows the order and the total; two frames on another
 # origin of that provider, both off its reviewed path: an express-wallet frame, and the card form with network radios.
 HOSTED = "https://pay.provider.example"
 _LIVE = (("top", "L0", HOSTED + "/order/1", HOSTED, ""),
@@ -1495,7 +1495,7 @@ def test_a_refusal_never_sends_the_owner_to_type_the_card(text):
 
 
 def test_a_hidden_frame_revealed_after_inspection_withdraws_the_approval():
-    """Codex B r1 #2: a frame present but hidden at inspection is not exempt from the exposure check; a bound
+    """A frame present but hidden at inspection is not exempt from the exposure check; a bound
     absence witness (unchanged) is."""
     tree = _TREE + (("copy", "L3", KPS + "/copy", KPS, "top"), ("m1", "L4", MERCHANT + "/m1", MERCHANT, "top"))
     sup = _Fresh(tree, exposed={"copy"})
@@ -1506,7 +1506,7 @@ def test_a_hidden_frame_revealed_after_inspection_withdraws_the_approval():
 
 
 def test_discovery_with_an_unknown_owner_exposure_refuses_typed():
-    """Codex B r1 #4: a malformed DOM.getFrameOwner answer is unknown, never hidden: discovery refuses."""
+    """A malformed DOM.getFrameOwner answer is unknown, never hidden: discovery refuses."""
     class Unknown(_DiscoveryPage):
         async def _cdp(self, method, params=None, session_id=None, timeout=None):
             if method == "DOM.getFrameOwner" and params["frameId"] == self.owner_unknown:
@@ -1539,7 +1539,7 @@ def test_strict_owner_check_reads_only_a_literal_boolean(answer, outcome):
     assert asyncio.run(Owner()._owner_check("f", "top", "page", "function(){}")) is (answer is True)  # reviewed
 
 
-# ------------------------------------------------------------------- Codex B r1 #1: bindings during the fill
+# ------------------------------------------------------------------- bindings during the fill
 
 class _Filling(sp.PaymentSupervisionMixin):
     """The real _commit_payment_once over stubbed bindings and a closure that pauses after each focus."""
@@ -1626,7 +1626,7 @@ def test_switching_off_part_way_stops_the_fill_and_says_what_was_written():
 
 
 def test_switching_off_before_the_first_setter_names_the_lock_and_payment_close():
-    """r8 (Codex P2, Kimi P2): flipped after the commit fence, at the first paced check: nothing written, the lock held
+    """Flipped after the commit fence, at the first paced check: nothing written, the lock held
     (a managed browser claimed it before the card read), so the text names the lock and payment_close."""
     reads = iter([True, False])  # the commit's pass, then off at the first focus
     sup = _Filling(99)
@@ -1641,7 +1641,7 @@ def test_switching_off_before_the_first_setter_names_the_lock_and_payment_close(
 
 
 def test_typed_unsupported_result_carries_no_page_path(flow):
-    """Codex B r1 #8: the reviewed pass's hint keeps registry origins and fixed text in a typed result."""
+    """The reviewed pass's hint keeps registry origins and fixed text in a typed result."""
     paypal = "https://www.paypal.com"
     tree = (("top", "", MERCHANT + "/checkout", MERCHANT, ""),
             ("p", "", paypal + "/payment-ref-ABCsecret", paypal, "top"))
@@ -1657,7 +1657,7 @@ def test_typed_unsupported_result_carries_no_page_path(flow):
     assert paypal in out["reviewed_refusal"] and "ABCsecret" not in json.dumps(out)
 
 
-# ----------------------------------------------------------------------------------------------- Codex B r2
+# -----------------------------------------------------------------------------------------------
 
 class _WrittenDocumentChanges(_Filling):
     """The real during-fill freshness over the stubbed tree: the merchant document's input handler injects a card
@@ -1680,7 +1680,7 @@ class _WrittenDocumentChanges(_Filling):
 
 
 def test_an_already_written_document_that_changes_stops_the_fill():
-    """Codex B r2 #1: every receiving document's valid() runs during the fill, those already written included."""
+    """Every receiving document's valid() runs during the fill, those already written included."""
     sup = _WrittenDocumentChanges()
     out = _two_document_fill(sup)
     assert sup.writes == ["cc-name"]
@@ -1713,7 +1713,7 @@ def _pending(n):
     ([RuntimeError("lost")], False, "payment_transport_uncertain", 0),  # unpaced: the commit call ran the setters
 ])
 def test_a_lost_or_malformed_reply_after_a_write_reports_what_may_have_been_written(replies, paced, error_type, filled):
-    """Codex B r2 #2: the last acknowledged count survives, and a write whose outcome is unknown is never reported
+    """The last acknowledged count survives, and a write whose outcome is unknown is never reported
     as nothing written."""
     tokens = ("cc-csc", "cc-exp", "cc-number")
     doc = PaymentDocument("kps", "s-kps", "o-kps", KPS, _controls(*tokens))
@@ -1733,7 +1733,7 @@ def test_a_lost_or_malformed_reply_after_a_write_reports_what_may_have_been_writ
 @pytest.mark.parametrize("failure", [RuntimeError("target detached"), TimeoutError(),
                                      asyncio.CancelledError()])
 def test_a_strict_owner_check_that_fails_in_transport_is_unverifiable(failure):
-    """Codex B r2 #5: a CDP error or timeout is unknown, typed; cancellation propagates; the owner is released."""
+    """A CDP error or timeout is unknown, typed; cancellation propagates; the owner is released."""
     released = []
 
     class Owner(sp.PaymentSupervisionMixin):
@@ -1755,7 +1755,7 @@ def test_a_strict_owner_check_that_fails_in_transport_is_unverifiable(failure):
 
 
 def test_a_failed_describe_releases_the_object_it_pinned():
-    """Codex B r2 #6: the closure is released even when its first describe() throws."""
+    """The closure is released even when its first describe() throws."""
     class Failing(_DiscoveryPage):
         async def _cdp(self, method, params=None, session_id=None, timeout=None):
             if method == "Runtime.callFunctionOn" and params["objectId"] == "doc-kps" \
@@ -1770,7 +1770,7 @@ def test_a_failed_describe_releases_the_object_it_pinned():
 
 
 def test_clock_anchors_are_kept_per_frame_session(monkeypatch):
-    """Codex B r2 #7: object ids are session-scoped; two card documents whose sessions hand out the same id keep
+    """Object ids are session-scoped; two card documents whose sessions hand out the same id keep
     their own clock anchors (a later anchor would shorten the earlier document's renderer deadline)."""
     tree = (("top", "L0", MERCHANT + "/checkout", MERCHANT, ""), ("kps", "L2", _KPS_URL, KPS, "top"))
 
@@ -1796,7 +1796,7 @@ def test_clock_anchors_are_kept_per_frame_session(monkeypatch):
     assert top.clock_anchor < kps.clock_anchor
 
 
-# ----------------------------------------------------------------------------------------------- Codex B r3
+# -----------------------------------------------------------------------------------------------
 
 _UNCERTAIN = {"success": False, "partially_filled": True, "write_uncertain": True}
 
@@ -1818,17 +1818,17 @@ _UNCERTAIN = {"success": False, "partially_filled": True, "write_uncertain": Tru
      {**_UNCERTAIN, "error_type": "payment_result_invalid", "filled_fields": 0}),
     ([_pending(0), _pending(2), {"success": False, "error_type": "payment_fields_changed", "filled_fields": 1}], True,
      {**_UNCERTAIN, "error_type": "payment_result_invalid", "filled_fields": 2}),
-    # Codex B r5 #2: an error type that is no string (unhashable) keeps the acknowledged count.
+    # an error type that is no string (unhashable) keeps the acknowledged count.
     ([_pending(0), _pending(1), {"success": False, "error_type": [], "filled_fields": 1}], True,
      {**_UNCERTAIN, "error_type": "payment_result_invalid", "filled_fields": 1}),
-    # Codex B r3 #2: a focus point that is not two finite numbers stops before any setter, in every document.
+    # a focus point that is not two finite numbers stops before any setter, in every document.
     ([{"pending": True, "filled_fields": 0, "x": None, "y": "unknown"}, {"success": True, "filled_fields": 3}], True,
      {**_UNCERTAIN, "error_type": "payment_result_invalid", "filled_fields": 0}),
     ([{"pending": True, "filled_fields": 0, "x": True, "y": 1}, {"success": True, "filled_fields": 3}], True,
      {**_UNCERTAIN, "error_type": "payment_result_invalid", "filled_fields": 0}),
 ])
 def test_final_answers_are_checked_strictly_and_never_report_a_write_away(replies, paced, expected):
-    """Codex B r3 #1/#2."""
+    """A count never goes backwards; the focus point is checked."""
     tokens = ("cc-csc", "cc-exp", "cc-number")
     doc = PaymentDocument("top", "page", "o-top", MERCHANT, _controls(*tokens))
     fills = [{"index": n, "token": t, "value": "x"} for n, t in enumerate(tokens)]
@@ -1844,7 +1844,7 @@ def test_final_answers_are_checked_strictly_and_never_report_a_write_away(replie
 
 
 def test_a_cancelled_inspection_releases_every_closure_it_pinned():
-    """Codex B r3 #4: cancelled while a document's describe() is in flight, the inspection releases that closure and
+    """Cancelled while a document's describe() is in flight, the inspection releases that closure and
     the earlier ones, then propagates the cancellation."""
     class Cancelled(_DiscoveryPage):
         async def _cdp(self, method, params=None, session_id=None, timeout=None):
@@ -1859,15 +1859,15 @@ def test_a_cancelled_inspection_releases_every_closure_it_pinned():
     assert {"doc-top", "doc-ad", "doc-kps"} <= set(page.released)
 
 
-# ----------------------------------------------------------------------------------------------- Codex B r4
+# -----------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("text", [
-    "x\n" * 99985 + "Total EUR 22.66" + " " * 30 + ")",  # r4 #3: the bracket after the cut is unseen
-    # r5 #1: a conflicting total whose digits fall after the cut
+    "x\n" * 99985 + "Total EUR 22.66" + " " * 30 + ")",  # the bracket after the cut is unseen
+    # a conflicting total whose digits fall after the cut
     "Total EUR 22.66\n" + "x" * (200000 - len("Total EUR 22.66\n") - len("\nTotal EUR ")) + "\nTotal EUR 100.00",
 ], ids=["bracket-after-cut", "total-digits-after-cut"])
 def test_a_text_cut_at_its_size_limit_is_never_matched(text):
-    """Codex B r4 #3, r5 #1: whatever lies past the cut is unseen, so a truncated reading is never matched."""
+    """Whatever lies past the cut is unseen, so a truncated reading is never matched."""
     values = {"__TEXT__": json.dumps(text), "__LATER__": json.dumps(text), "__WITNESS__": sp._AMOUNT_WITNESS,
               "__CENTS__": "2266", "__CURRENCY__": json.dumps("EUR")}
     out = _node(re.sub("|".join(values), lambda m: values[m.group(0)], _WITNESS_HARNESS))
@@ -1879,7 +1879,7 @@ def test_a_text_cut_at_its_size_limit_is_never_matched(text):
     ([{"success": False, "error_type": "payment_unexpected", "filled_fields": 0}], False),  # not the closure's type
 ])
 def test_a_failure_needs_its_count_and_one_of_the_closures_error_types(replies, paced):
-    """Codex B r4 #1: anything else may have followed a write: invalid, with write uncertainty."""
+    """Anything else may have followed a write: invalid, with write uncertainty."""
     doc = PaymentDocument("top", "page", "o-top", MERCHANT, _controls("cc-name"))
 
     async def check(point):
@@ -1891,7 +1891,7 @@ def test_a_failure_needs_its_count_and_one_of_the_closures_error_types(replies, 
 
 
 def test_every_pre_write_refusal_of_the_closure_counts_zero_and_every_stop_has_text():
-    """Codex B r4 #1: the closure sends an explicit zero before any write, and each stop commit_payment can return
+    """The closure sends an explicit zero before any write, and each stop commit_payment can return
     has fixed text, in both its nothing-written and its partial form."""
     harness = _INSPECT_HARNESS.split("const d = api.describe();")[0] + (
         "process.stdout.write(JSON.stringify([api.commit([], 1e9, false, false), api.commit([], 1e9, false, false)]));")
@@ -1912,7 +1912,7 @@ def test_every_pre_write_refusal_of_the_closure_counts_zero_and_every_stop_has_t
 
 
 def test_a_cancelled_release_still_attempts_every_release_and_keeps_the_original_error():
-    """Codex B r4 #4: the release pass goes on past a cancelled release; the inspection's own refusal is raised."""
+    """The release pass goes on past a cancelled release; the inspection's own refusal is raised."""
     class CancelledRelease(_DiscoveryPage):
         attempts = None  # the cleanup's release calls, once the refusal happened
 
@@ -1935,10 +1935,10 @@ def test_a_cancelled_release_still_attempts_every_release_and_keeps_the_original
     assert {"doc-top", "doc-ad", "doc-kps", "doc-last"} <= set(page.attempts)
 
 
-# ----------------------------------------------------------------------------------------------- Codex B r5
+# -----------------------------------------------------------------------------------------------
 
 def test_a_cancelled_release_after_a_commit_still_attempts_every_release_once():
-    """Codex B r5 #3: the completed inspection's release pass goes on past a cancelled release, never surfaces that
+    """The completed inspection's release pass goes on past a cancelled release, never surfaces that
     cancellation to the commit, and a second release does not wait on or re-run the finished pass."""
     class Releasing(sp.PaymentSupervisionMixin):
         def __init__(self):
@@ -1974,6 +1974,6 @@ def test_cents_reads_two_decimal_totals(total, cents):
 
 @pytest.mark.parametrize("total", ["22.6", "22", "22.660", "022.60"])
 def test_cents_refuses_other_shapes_instead_of_misreading_them(total):
-    # J-0659: "22.6" used to read as 226 cents, "22" as 22, "22.660" as 22660.
+    # "22.6" used to read as 226 cents, "22" as 22, "22.660" as 22660.
     with pytest.raises(ValueError):
         bvp._cents(SimpleNamespace(total=total, currency="EUR"))

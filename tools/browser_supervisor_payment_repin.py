@@ -15,28 +15,28 @@ every field token, or refuses. The rule, all of it required:
 - a field element pinned so far that is still exposed keeps its token (no role swap; and an old field still
   shown beside a new one with its token is refused, not chosen between);
 - every control the inspection judged exposed that is still exposed keeps the role it had at inspection: a card
-  token, or none (Codex r1 P1-2: an unfilled holder field relabelled as the card number, a promo field turned
+  token, or none (an unfilled holder field relabelled as the card number, a promo field turned
   into a CVC, are refused);
-- each re-pinned field has the shape the planned value was computed for (Codex r1 P2): a select stays a select
+- each re-pinned field has the shape the planned value was computed for: a select stays a select
   with the identical options (a re-listed month select would show another month), an input stays an input, a
   separate expiry year keeps its two-character limit or its absence; a CVC's length may change;
 - a token may be missing only when it is not written yet, is not the card number, and the card number is not
   written yet anywhere: it is written after the number, re-pinned again then, and must be there;
 - while nothing is written in the document yet, a token whose inspected element left the document must be
-  shown again (Opus r1 P3-3): a document replaced as a whole by a form with fewer card fields (a gift card's
+  shown again: a document replaced as a whole by a form with fewer card fields (a gift card's
   number and PIN) is refused, not filled with the card number; a field only hidden may still wait;
 - the frame's loader, URL, origin and owner <iframe>s are re-proved after this rule accepted, right before the
-  closure resumes (Opus r1 P3-1);
+  closure resumes;
 - the closure adopts the answer only if its field set is element-for-element and description-for-description
   what ``rebind()`` read, then re-runs every pre-write check on the new pins (live, focus, shown, deadline,
   select option match) before any setter; every re-pinned field must also be fully exposed (its centre in the
   viewport and hit by a click there) and, from the parents, its owner chain hit at that point, whatever the
-  fill's strictness (Codex r1 P1-1).
+  fill's strictness.
 
 Navigation, a changed frame or owner chain and a failed hit test are never re-pinned. Unreviewed destinations
 are never re-pinned (their fills keep the strict, stop-on-any-change rule). No value is read or returned.
 
-Re-pinning is OFF unless config ``vault.payment_repin`` is a literal true (round 3, 11-12: the rule's exposure,
+Re-pinning is OFF unless config ``vault.payment_repin`` is a literal true (round 3, the rule's exposure,
 subset and shape checks did not converge in two money reviews; the redesign re-runs the full inspection instead).
 Off, none of this runs: the commit closure is called without its ``repin`` argument and runs the commit it ran
 before re-pinning existed, the supervisor answers only the ``pending`` pause, and any change of the pinned fields
@@ -158,7 +158,7 @@ def repin_pins(controls: tuple, fill_tokens: list, answer: Any, written: list, n
             return None, "unreadable"
         previous = row["index"]
     rows = {row["index"]: LoginControl.from_dict(row) for row in fields}
-    # dlz (D-0359 a): the billing postcode is a card field here only when the inspection made it one (one the
+    # dlz: the billing postcode is a card field here only when the inspection made it one (one the
     # inspection dropped, two documents, stays out; a shipping one never is), the inspection's own rule (``_card_of``).
     postal = any(c.token == "postal-code" for c in controls)
     found = [c for r in rows.values() if (c := classify_checkout_control(r))

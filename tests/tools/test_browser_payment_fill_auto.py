@@ -1,7 +1,7 @@
-"""The armed card fill (vault.payment_fill_auto, 11-13): one approval, several inspections. Without a browser: the
+"""The armed card fill (vault.payment_fill_auto): one approval, several inspections. Without a browser: the
 real commit closure in Node driven by the real supervisor (label-only changes, the role record, kept fields, the
 repair pass), the approval binding, the re-inspection loop and the vault's refusal before any card read. Chromium
-receipts for the three real stops (SBB/Datatrans, Eurowings, FlixBus/Payrails): test_browser_vault_payment_live.py
+receipts for the three real stops (labels that change, a cleared CVC, a rebuilt form): test_browser_vault_payment_live.py
 (test_fill_auto_*)."""
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ const track = e => { let h = '', n = 0; Object.defineProperty(e, 'held', {get: (
 for (const e of els) track(e);
 const twice = () => {};"""
 _AUTO_SCENARIOS = {
-    # SBB / pay.datatrans.com: every focus and every write re-labels the other fields, and the approval wait one
+    # pay.datatrans.com: every focus and every write re-labels the other fields, and the approval wait one
     "auto_relabel": _FIELDS + """
 let n = 0;
 const relabel = (e, why) => { n++; for (const o of els) if (o !== e) o.aria = o.aria.split(' - ')[0] + ' - ' + why + n; };
@@ -45,7 +45,7 @@ const promo = input({id: 'a', aria: 'Promo code'}), csc = input({id: 'b', aria: 
 const exp = input({id: 'exp', autocomplete: 'cc-exp'}), num = input({id: 'num', autocomplete: 'cc-number'});
 els = [promo, exp, csc, num];
 exp.oninput = () => { promo.aria = 'Security code'; csc.aria = 'Promo code'; };""",
-    # Eurowings: the first card number write clears the CVC
+    # The first card number write clears the CVC
     "auto_cvc_cleared": _FIELDS + """
 for (const e of els) e.oninput = () => twice(e);
 num.oninput = () => { csc.held = ''; };""",
@@ -62,15 +62,15 @@ csc.oninput = () => { if (lookup) { lookup = false; csc.held = ''; } };""",
     "auto_number_cleared": _FIELDS + """
 let done = false;
 num.oninput = () => { if (!done) { done = true; num.held = ''; csc.held = ''; } };""",
-    # FlixBus / Payrails: while the approval is open the whole form is built again from fresh elements
+    # Payrails: while the approval is open the whole form is built again from fresh elements
     "auto_remounted": _FIELDS + """
 for (const e of els) e.oninput = () => twice(e);
 approve = () => { for (const e of [exp, csc, num]) { const n = replace(e); n.aria = e.aria; track(n); } };""",
-    # r1 F3: the first focus re-labels the other fields once (a label-only change, accepted in the focused phase)
+    # the first focus re-labels the other fields once (a label-only change, accepted in the focused phase)
     "auto_focus_relabel": _FIELDS + """
 let first = true;
 for (const e of els) e.onfocus = () => { if (first) { first = false; for (const o of els) if (o !== e) o.aria = o.aria + ' - check'; } };""",
-    # r1 F4: the form is built again while the approval is open, and a merchant overlay covers the new expiry field
+    # the form is built again while the approval is open, and a merchant overlay covers the new expiry field
     "auto_remounted_covered": _FIELDS + """
 approve = () => { for (const e of [exp, csc, num]) { const n = replace(e); n.aria = e.aria; if (e === exp) covers.push({top: n.top}); } };""",
     # a re-mounted expiry input that appears once, after the CVC's write (the repin test's "replacement" re-does it on each CVC event)
@@ -80,7 +80,7 @@ const num = input({id: 'num', autocomplete: 'cc-number'});
 els = [exp, csc, num];
 let done = false;
 csc.oninput = () => { if (!done) { done = true; replace(exp); } };""",
-    # r1 F14: the CVC is cleared by the card number's write; every event each field gets is logged
+    # the CVC is cleared by the card number's write; every event each field gets is logged
     "auto_kept_events": """
 const exp = input({id: 'exp', autocomplete: 'cc-exp', aria: 'Expiry'}), csc = input({id: 'csc', autocomplete: 'cc-csc', aria: 'CVC'});
 const num = input({id: 'num', autocomplete: 'cc-number', aria: 'Card number'}), log = input({id: 'log'});
@@ -88,7 +88,7 @@ log.held = '';
 els = [exp, csc, num];
 for (const e of els) e.dispatchEvent = function (ev) { log.held += this.id + ':' + ev.type + ' '; if (ev.type === 'input' && this.oninput) this.oninput(); return true; };
 num.oninput = () => { csc.held = ''; };""",
-    # r1 F14, a select: the year select is cleared by the number's write
+    # a select: the year select is cleared by the number's write
     "auto_kept_select": """
 const month = select({id: 'month', autocomplete: 'cc-exp-month', options: months(1), aria: 'Month'});
 const year = select({id: 'year', autocomplete: 'cc-exp-year', options: [{value: '2035', text: '2035', disabled: false}], aria: 'Year'});
@@ -97,7 +97,7 @@ const log = input({id: 'log'}); log.held = '';
 els = [month, year, csc, num];
 for (const e of els) e.dispatchEvent = function (ev) { log.held += this.id + ':' + ev.type + ' '; if (ev.type === 'input' && this.oninput) this.oninput(); return true; };
 num.oninput = () => { csc.held = ''; };""",
-    # r2 G3 (Eurowings-like, delayed): every card number `input` schedules a clear of the CVC (30 ms / 300 ms later)
+    # delayed: every card number `input` schedules a clear of the CVC (30 ms / 300 ms later)
     "auto_cvc_timer_30": """
 const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', autocomplete: 'cc-csc'});
 const num = input({id: 'num', autocomplete: 'cc-number'});
@@ -108,7 +108,7 @@ const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', 
 const num = input({id: 'num', autocomplete: 'cc-number'});
 els = [exp, csc, num];
 num.oninput = () => { setTimeout(() => { csc.held = ''; }, 300); };""",
-    # r1 F14 kept: the number's write re-mounts the form; the clones carry the values, the CVC's comes back empty
+    # the number's write re-mounts the form; the clones carry the values, the CVC's comes back empty
     "auto_kept_clone": """
 const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', autocomplete: 'cc-csc'});
 const num = input({id: 'num', autocomplete: 'cc-number'}), log = input({id: 'log'});
@@ -168,7 +168,7 @@ def _auto_commit(scenario, tmp_path, monkeypatch, strict=False, parent=False, ow
 
 
 def test_label_only_changes_are_classified_again_in_place_and_use_no_re_inspection(tmp_path, monkeypatch):
-    """11-13 SBB: each focus and each write re-labels the other fields. Every field is written once; each change is
+    """Each focus and each write re-labels the other fields. Every field is written once; each change is
     read (relabeled), classified and accepted; no re-inspection, whatever their number."""
     out, values, events = _auto_commit("auto_relabel", tmp_path, monkeypatch)
     assert out == {"success": True, "filled_fields": 3, "retention_verified": True}, out
@@ -205,7 +205,7 @@ def test_a_changed_field_set_goes_on_only_on_a_matching_re_inspection(scenario, 
 
 
 def test_a_form_re_mounted_before_any_write_is_retried_once_under_the_same_approval(tmp_path, monkeypatch):
-    """11-13 FlixBus (owner: "auto-retry inside approval"): the fill stops on a changed page before any field was
+    """The fill stops on a changed page before any field was
     written (the commit's own start check: fields_replaced, filled 0); the page is inspected again and the fill runs
     once on that reading, each field written once, no second approval."""
     out, values, events = _auto_commit("auto_remounted", tmp_path, monkeypatch)
@@ -216,7 +216,7 @@ def test_a_form_re_mounted_before_any_write_is_retried_once_under_the_same_appro
 
 
 def test_a_cleared_cvc_gets_one_repair_pass_and_held_fields_are_not_written_again(tmp_path, monkeypatch):
-    """11-13 Eurowings: retention finds the CVC empty; one re-inspection, then only the CVC is written again.
+    """Retention finds the CVC empty; one re-inspection, then only the CVC is written again.
     Here the number held, so that pass is the page's reaction to the number, not the repair."""
     out, values, events = _auto_commit("auto_cvc_cleared", tmp_path, monkeypatch)
     assert out["success"] and out["retention_verified"] is True, out
@@ -364,7 +364,7 @@ def test_a_re_inspection_waits_for_a_complete_form_and_takes_over_the_shared_fra
     assert refused == "" and fresh.operation_id == "match" and fresh.expires_at == pytest.approx(prior.expires_at, abs=1)
     assert sup.released == [("partial", {"new": "partial"}), ("prior", {})]
     assert fresh.child_sessions == {"f1": "shared", "new": "match"} and prior.consumed and not fresh.consumed
-    assert fresh.adopted is True and prior.adopted is False  # r3 G2: the provenance travels on the reading
+    assert fresh.adopted is True and prior.adopted is False  # the provenance travels on the reading
 
 
 @pytest.mark.parametrize("readings, answers, refused, left", [
@@ -446,18 +446,18 @@ def test_fill_payment_re_inspects_before_the_card_is_read_or_refuses(switch, arm
     out = json.loads(bvp.fill_payment(backend, meta, "task"))
     assert out["error_type"] == expected and out["success"] is False and CARD["card_number"] not in json.dumps(out)
     assert calls == (["arm"] if switch else []) + (["reinspect"] if code else []) + ["discard"], calls
-    # dlz (11-14): the stop names its stage; this stub supervisor reports no reason for it
+    # dlz: the stop names its stage; this stub supervisor reports no reason for it
     assert out.get("fill_reinspect") == ({"count": 0, "repairs": 0, "refused": code, "stopped": {
         "stage": "after_approval", "reason": "unknown"}} if code else None)
 
 
-# -- Round 2 (r1 review findings F1-F9) --
+# -- Round 2 --
 
 _HOLDER = "https://john-q-public-4111.evil.example"  # a page-chosen origin that carries a (synthetic) holder name
 
 
 def test_a_refused_re_inspection_never_copies_a_page_chosen_origin_into_the_result_or_the_log(monkeypatch, caplog):
-    """F1 (Codex P1-1, peer P2-1): values are in the page when a repair re-inspects; the page chooses its origins."""
+    """Values are in the page when a repair re-inspects; the page chooses its origins."""
     import logging
 
     from tools import browser_vault_payment as bvp
@@ -480,7 +480,7 @@ def test_a_refused_re_inspection_never_copies_a_page_chosen_origin_into_the_resu
 
 
 def test_a_rejected_re_inspection_releases_only_the_sessions_it_attached_by_session_not_by_frame(monkeypatch):
-    """F6 (Codex P2-6, peer P2-4, GLM P3-1): a new child frame shares its parent's session; the frame key is new, the
+    """A new child frame shares its parent's session; the frame key is new, the
     session is the earlier inspection's and must stay attached."""
     def shared(prior):
         return _reading(_APPROVED, operation="x", approval=prior.approval, page="other",
@@ -523,7 +523,7 @@ def test_inspect_payment_cleanup_keeps_the_sessions_the_earlier_inspection_uses(
 
 
 def test_a_cancelled_re_inspection_releases_the_fresh_reading(monkeypatch):
-    """F5 (Codex P2-5, peer P3-1, GLM P3-2): a reading that was read but not yet handed over is not leaked when the
+    """A reading that was read but not yet handed over is not leaked when the
     commit is cancelled (its timeout) while it is checked for settling."""
     monkeypatch.setattr(spa, "_REINSPECT_POLL_SECONDS", 0)
     monkeypatch.setattr(spa, "_REINSPECT_SETTLE_SECONDS", 0)
@@ -550,7 +550,7 @@ def test_a_cancelled_re_inspection_releases_the_fresh_reading(monkeypatch):
 
 
 def test_a_commit_cancelled_while_the_earlier_reading_is_released_still_releases_the_fresh_one(monkeypatch):
-    """F5: the hand-over of the shared sessions is one step; a cancellation in the earlier reading's release leaves
+    """The hand-over of the shared sessions is one step; a cancellation in the earlier reading's release leaves
     the fresh reading released (all its sessions: the earlier one no longer uses any)."""
     monkeypatch.setattr(spa, "_REINSPECT_POLL_SECONDS", 0)
     monkeypatch.setattr(spa, "_REINSPECT_SETTLE_SECONDS", 0)
@@ -580,7 +580,7 @@ def test_a_commit_cancelled_while_the_earlier_reading_is_released_still_releases
 
 
 def test_cart_changed_mid_render_is_read_again_and_adopted_only_on_an_equal_cart(monkeypatch):
-    """F9 (peer P3-3): a Payrails reading caught mid-render lacks its amount text; it is read again."""
+    """A Payrails reading caught mid-render lacks its amount text; it is read again."""
     pins = (("merchant page", _pin()), ("payment form", _pin()))
     mid_render = _fresh(_APPROVED, "mid", cart=(("merchant page", _pin()), ("payment form", _pin(labelled=[]))))
     _sup, prior, fresh, refused = _loop([mid_render, _fresh(_APPROVED, "ok", cart=pins)], monkeypatch,
@@ -591,7 +591,7 @@ def test_cart_changed_mid_render_is_read_again_and_adopted_only_on_an_equal_cart
 
 
 def test_two_same_origin_documents_re_shaped_into_one_are_the_same_cart_reading():
-    """F9 (GLM P3-3): the witnessed place is the same; only the number of documents under it changed."""
+    """The witnessed place is the same; only the number of documents under it changed."""
     two = _reading([(MERCHANT, ("cc-exp",)), (PSP, ("cc-number",)), (PSP, ("cc-csc",))],
                    cart=(("merchant page", _pin()), ("payment form", _pin()), ("payment form", _pin(labelled=[], stated=0))))
     one = _reading([(MERCHANT, ("cc-exp",)), (PSP, ("cc-number", "cc-csc"))],
@@ -606,7 +606,7 @@ def test_two_same_origin_documents_re_shaped_into_one_are_the_same_cart_reading(
     (PSP + "/card/../checkout", "documents_changed"),
 ])
 def test_a_card_document_must_be_at_a_path_the_approval_showed(fresh_url, refused):
-    """F8 (peer P2-2): the approval binds origin and path of each card document, not its session query."""
+    """The approval binds origin and path of each card document, not its session query."""
     approval = spa._approval_facts(_reading(_APPROVED))
     fresh = _reading(_APPROVED)
     tree = tuple((f[0], f[1], fresh_url, *f[3:]) if f[3] == PSP else f for f in fresh.tree)
@@ -623,7 +623,7 @@ def test_a_re_inspection_may_not_have_more_card_documents_than_approved_on_an_or
 
 
 def test_a_document_that_held_no_card_field_may_not_become_card_bearing():
-    """F2 (Codex P1-2, peer P3-4): the card form's frame goes away and a sibling's promo/address controls are
+    """The card form's frame goes away and a sibling's promo/address controls are
     re-labelled as the card fields; the sibling never had a role record as a card document."""
     approved = _reading([(MERCHANT, ("cc-exp",)), (PSP, ("cc-number", "cc-csc"), "a")], free=[(PSP, "b")])
     approval = spa._approval_facts(approved)
@@ -644,7 +644,7 @@ def test_an_adopted_reading_extends_the_free_documents(monkeypatch):
 
 
 def test_the_reviewed_and_the_discovery_pass_both_name_the_card_free_documents():
-    """F2: the inspection records the frame of every admissible document it found without a card field."""
+    """The inspection records the frame of every admissible document it found without a card field."""
     rows = {"o-a": [{"index": 0, "autocomplete": "cc-number", "name": "", "label": "", "type": "text", "formIndex": None,
                      "maxLength": None}], "o-b": [], "o-c": [], "o-top": []}
 
@@ -670,7 +670,7 @@ def test_the_reviewed_and_the_discovery_pass_both_name_the_card_free_documents()
 
 
 def test_an_accepted_relabel_goes_through_the_owner_chain_check_again_before_the_setter(tmp_path, monkeypatch):
-    """F3 (Codex P1-3, peer P2-3): the relabel pause is asynchronous; the cross-origin owner chain (or the cart) can
+    """The relabel pause is asynchronous; the cross-origin owner chain (or the cart) can
     change in it. After the acceptance the focused, paced field is checked again before anything is written."""
     out, values, events = _auto_commit("auto_focus_relabel", tmp_path, monkeypatch, strict=True, parent=True,
                                        owner=lambda n: n < 2)  # the check after the focus passes, the next one fails
@@ -686,7 +686,7 @@ def test_an_accepted_relabel_goes_through_the_owner_chain_check_again_before_the
 
 
 def test_a_relabel_accepted_silently_inside_the_scope_check_is_followed_by_the_owner_chain_check(tmp_path, monkeypatch):
-    """r4 F3 (Codex P1): the REAL ``_paced_check`` of an unreviewed strict fill. The focus handler relabels the form;
+    """The REAL ``_paced_check`` of an unreviewed strict fill. The focus handler relabels the form;
     ``_fill_scope_verdict`` -> ``_payment_is_current`` -> ``_document_valid`` accepts it asynchronously (the closure's
     signature is then current, so it makes no relabel pause of its own), and the top URL changes (history.pushState)
     in that pause. The parent-chain check has to run after the acceptance: nothing is written."""
@@ -737,7 +737,7 @@ def test_a_relabel_accepted_silently_inside_the_scope_check_is_followed_by_the_o
 
 
 def test_a_field_adopted_through_a_re_inspection_must_be_exposed_even_on_a_reviewed_destination(tmp_path, monkeypatch):
-    """F4 (Codex P2-4, peer P3-5): the first inspection of a reviewed form stays as it was (no overlay test); a field
+    """The first inspection of a reviewed form stays as it was (no overlay test); a field
     the first inspection never saw (the form re-mounted during the approval) is hit-tested, locally and, in a frame,
     from the parents."""
     out, values, events = _auto_commit("auto_remounted_covered", tmp_path, monkeypatch)
@@ -756,7 +756,7 @@ def test_a_first_generation_reviewed_fill_has_no_owner_chain_check_as_before(tmp
 
 @pytest.mark.parametrize("scenario, kept", [("auto_kept_events", {"exp", "num"}), ("auto_kept_select", {"month", "year", "num"})])
 def test_a_kept_field_gets_no_second_events_where_its_element_already_had_them(scenario, kept, tmp_path, monkeypatch):
-    """F14 (GLM P3-4) as r3 G3 keeps it: a field that already holds its value is not written again; the element that
+    """A field that already holds its value is not written again; the element that
     got the events of its write in an earlier generation gets none again (they are what made the page clear the CVC),
     selects included."""
     out, values, _events = _auto_commit(scenario, tmp_path, monkeypatch)
@@ -768,7 +768,7 @@ def test_a_kept_field_gets_no_second_events_where_its_element_already_had_them(s
 
 
 def test_a_re_mounted_clone_that_holds_its_value_still_gets_the_events_of_a_write(tmp_path, monkeypatch):
-    """F14 (GLM P3-4): a controlled field re-mounted with the value holds it in the DOM but maybe not in the page's own
+    """A controlled field re-mounted with the value holds it in the DOM but maybe not in the page's own
     state: the new element, which never got the events for its token, gets input and change once."""
     out, values, _events = _auto_commit("auto_kept_clone", tmp_path, monkeypatch)
     assert out["success"] is True and out["fill_reinspect"] == {"count": 1, "repairs": 1}, out
@@ -780,7 +780,7 @@ def test_a_re_mounted_clone_that_holds_its_value_still_gets_the_events_of_a_writ
 
 @pytest.mark.parametrize("delay", ["30", "300"])
 def test_a_cvc_cleared_by_a_timer_on_every_number_input_is_repaired_once(delay, tmp_path, monkeypatch):
-    """G3 (Codex P3, peer P2-1, F14 regression): the page clears the CVC a moment after each card number ``input``. The
+    """G3 (F14 regression): the page clears the CVC a moment after each card number ``input``. The
     repair writes the CVC again and must not fire the number's ``input`` again (it already holds its value and got its
     events): filled after one repair, never ``payment_fields_not_retained``."""
     out, values, _events = _auto_commit("auto_cvc_timer_" + delay, tmp_path, monkeypatch, settle=0.6)
@@ -790,7 +790,7 @@ def test_a_cvc_cleared_by_a_timer_on_every_number_input_is_repaired_once(delay, 
 
 @pytest.mark.parametrize("refusal", ["human_has_control", "payment_browser_changed"])
 def test_ownership_is_asked_again_at_the_start_of_each_later_generation(refusal, tmp_path, monkeypatch):
-    """F11 (peer P3-7): a commit of up to 58 s must not go on writing after a human took control or the lease ended;
+    """A commit of up to 58 s must not go on writing after a human took control or the lease ended;
     the first generation follows the vault's commit fence, every later one asks again."""
     asked = []
 
@@ -838,7 +838,7 @@ def test_the_vaults_ownership_check_is_the_live_one_and_its_stop_has_a_fixed_tex
 
 
 def test_an_arming_that_timed_out_leaves_the_inspection_unarmed(monkeypatch):
-    """F12 (peer P3-8): the caller's view is authoritative; a timeout after the flag was set disarms."""
+    """The caller's view is authoritative; a timeout after the flag was set disarms."""
     class Supervisor(sp.PaymentSupervisionMixin):
         _loop = None
 
@@ -862,10 +862,10 @@ def test_an_arming_that_timed_out_leaves_the_inspection_unarmed(monkeypatch):
     assert i.auto is False and i.approval is None
 
 
-# -- Round 3 (r2 final review: G1-G6) --
+# -- Round 3 --
 
 def test_only_the_armed_fills_adoption_keeps_the_approved_total(monkeypatch):
-    """G5 (peer P3-3): the vault's ``adopted`` hook records a continued reading as an adoption (the total stays); the
+    """The vault's ``adopted`` hook records a continued reading as an adoption (the total stays); the
     vault's own record after a claim is the base one."""
     from tools import browser_vault_payment as bvp
 
@@ -884,7 +884,7 @@ def test_only_the_armed_fills_adoption_keeps_the_approved_total(monkeypatch):
 
 
 def test_an_arming_that_finishes_after_the_caller_gave_up_never_arms(monkeypatch):
-    """G6 (peer P3-4): the caller timed out and runs the base fill; the arming coroutine, still on the supervisor's
+    """The caller timed out and runs the base fill; the arming coroutine, still on the supervisor's
     loop, finishes later. It must not set the flag the caller already cleared."""
     class Supervisor(sp.PaymentSupervisionMixin):
         _loop = None
@@ -908,7 +908,7 @@ def test_an_arming_that_finishes_after_the_caller_gave_up_never_arms(monkeypatch
 
 
 def test_a_card_document_once_seen_card_free_may_not_become_card_bearing_again(monkeypatch):
-    """G1 (Codex P1, F2 partial): approved card document A; the card form moves to B (same path) and A, now holding
+    """G1 (F2 partial): approved card document A; the card form moves to B (same path) and A, now holding
     promo/address controls, is read card-free; then those controls are re-described as the card fields and the form
     moves back to A. A's card-free reading is part of the approval's history: refused, nothing continues on it."""
     monkeypatch.setattr(spa, "_REINSPECT_POLL_SECONDS", 0)
@@ -935,7 +935,7 @@ def test_a_card_document_once_seen_card_free_may_not_become_card_bearing_again(m
 
 
 def test_a_card_free_absence_witness_records_empty_roles_and_a_moved_one_is_refused():
-    """G1: the discovery pass keeps card-free documents as absence witnesses; their exposed controls get the empty
+    """The discovery pass keeps card-free documents as absence witnesses; their exposed controls get the empty
     role, and one that held a card role before is a changed role. A witness that cannot answer: the free set holds."""
     calls = []
 
@@ -961,7 +961,7 @@ def test_a_card_free_absence_witness_records_empty_roles_and_a_moved_one_is_refu
 @pytest.mark.parametrize("scenario, parent", [("auto_remounted_covered", False), ("auto_remounted", True)])
 def test_a_reading_adopted_before_the_card_read_is_checked_like_a_later_generation(scenario, parent, tmp_path,
                                                                                     monkeypatch):
-    """G2 (Codex P2, peer P3-1, F4 partial): the form re-mounted while the approval was open; the vault's
+    """G2 (F4 partial): the form re-mounted while the approval was open; the vault's
     ``_approved_page`` re-inspects and adopts the new reading before the card read, so the commit's first generation
     writes fields no inspection shown to the owner saw. They get the exposure/hit test and, in a frame, the paced
     owner-chain check, as a generation after a re-inspection does."""

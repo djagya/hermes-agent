@@ -1,4 +1,4 @@
-"""D-2371 a (checkout-consent r2): on a Buy the owner's card approved, Hermes ticks the shop's terms box on the
+"""On a Buy the owner's card approved, Hermes ticks the shop's terms box on the
 merchant's own review (one trusted click, read back ticked) and then presses Buy once; never another box (a consent,
 a waiver, a second terms box), never a box in a card frame or off the merchant's site, never without that card (test_browser_payment_detect: an owner_go press is refused, nothing ticked).
 The page scripts' captions for a label-less or hidden box run here in node; real Chromium:
@@ -186,10 +186,10 @@ def test_a_terms_box_with_an_unknown_word_stops_buy_unrequired():
     assert sup.pressed == [] and surface.presses_in_lock(sup) == 0
 
 
-def test_sera_ticks_it_on_the_owners_word_then_buy_presses():
+def test_the_agent_ticks_it_on_the_owners_word_then_buy_presses():
     sup, refs, _controls = _on_review((LONG_AGB, False, False), sup=TickSup())
     assert surface.payment_click(sup, refs[BUY])["error_type"] == boxes.TERMS_NOT_TICKED
-    ticked = surface.payment_click(sup, refs[BOX])  # Sera, on the owner's word in chat: an ordinary click
+    ticked = surface.payment_click(sup, refs[BOX])  # the agent, on the owner's word in chat: an ordinary click
     assert ticked["success"] is True and sup.pressed == [("arr", BOX)], ticked
     out = surface.payment_click(sup, refs[BUY])
     assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
@@ -226,7 +226,7 @@ def test_the_owner_says_tick_the_long_terms_box_and_leave_the_club_box_then_buy_
     first = surface.payment_click(sup, refs[BUY])
     assert first["error_type"] == boxes.TERMS_NOT_TICKED, first
     assert first["terms_not_ticked"] == [{"ref": refs[BOX], "text": LONG_AGB}, {"ref": refs[4], "text": CLUB}]
-    assert surface.payment_click(sup, refs[BOX])["success"] is True  # Sera, on the owner's word: the AGB only
+    assert surface.payment_click(sup, refs[BOX])["success"] is True  # the agent, on the owner's word: the AGB only
     out = surface.payment_click(sup, refs[BUY], leave=[refs[4]])
     assert out["success"] is True and out["pay_pressed"] is True and "ticked_terms" not in out, out
     assert sup.pressed == [("arr", BOX), ("arr", BUY)] and _ticks(sup) == [True, False]
@@ -585,7 +585,7 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     assert out["success"] is True and out["ticked_terms"] == [AGB] and sup.pressed == [("arr", BOX), ("arr", BUY)]
 
 
-# The terms box is a caption of the shop's legal documents and reading or accepting them, nothing else (D-2371 a).
+# The terms box is a caption of the shop's legal documents and reading or accepting them, nothing else.
 # The False captions are the ones both full reviews of 2026-12-17 read as terms: a consent, an upsell, a subscription,
 # a waiver or a payment provider beside the AGB. None of them may be ticked.
 @pytest.mark.parametrize("caption, terms", [
@@ -649,7 +649,7 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     ("Ich akzeptiere die AGB des Zahlungsdienstes.", False),
     # a number in the caption
     ("Ich akzeptiere die AGB 2", False),
-    # common acceptance wordings (r5 middle review): an unmarked box that does not match is left unticked
+    # common acceptance wordings: an unmarked box that does not match is left unticked
     ("Ich habe die AGB gelesen und akzeptiert.", True),
     ("Ich habe die AGB gelesen und bin mit ihnen einverstanden.", True),
     ("Ich erkläre mich mit den AGB einverstanden.", True),
@@ -661,7 +661,7 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     ("I agree to the Terms and Conditions and to the service", False),
     ("I agree to the Terms of Service and to the sale", False),
     ("Ich bestätige, dass Sie mich zu den AGB kontaktieren dürfen.", False),
-    # shop-template wordings (final review): words that only point at the shop or join phrases
+    # shop-template wordings: words that only point at the shop or join phrases
     ("I have read and agree to the website terms and conditions", True),
     ("Ich habe die AGB Ihres Shops gelesen und bin mit deren Geltung einverstanden.", True),
     ("Ich habe die Datenschutzerklärung sowie die AGB gelesen und akzeptiere diese.", True),
@@ -669,14 +669,14 @@ def test_a_box_in_a_card_frame_is_never_ticked():
     ("I have read and agree to our terms and conditions", True),
     ("I agree to the website terms and conditions and to receive our newsletter", False),
     ("Ich akzeptiere die AGB und möchte unseren Newsletter", False),
-    # "cancellation" and "withdrawal" only as the policy's or the right's name (final3, Codex): as nouns of their own
+    # "cancellation" and "withdrawal" only as the policy's or the right's name (final3): as nouns of their own
     # they are waivers
     ("I agree to the Terms and Conditions and the cancellation of my right of withdrawal", False),
     ("I agree to the Terms and Conditions and the withdrawal of my rights", False),
     ("I accept the Terms and Conditions; my withdrawal period ends with the download", False),
     ("I agree to the Terms and Conditions and the Cancellation Policy", True),
     ("I accept the Terms and Conditions and the withdrawal policy", True),
-    # J-4300: the policy names go out first, so a terms phrase between a policy word and its noun is no policy name
+    # the policy names go out first, so a terms phrase between a policy word and its noun is no policy name
     ("I agree to the withdrawal Terms and Conditions rights", False),
     ("I agree to the Terms and Conditions and the cancellation Terms of Sale policy", False),
     ("I agree to the Terms and Conditions and have read my rights of withdrawal", True),
@@ -849,7 +849,7 @@ const els = [
   E({attrs: {'aria-labelledby': 'legal promo'}}),  // two naming fragments: both are the caption
   E({attrs: {'aria-label': 'AGB akzeptieren'}, labels: [node('AGB akzeptieren und Newsletter erhalten')]}),  // both
   E({attrs: {'aria-label': 'AGB akzeptieren'}, labels: [node('AGB akzeptieren')], closest: () => node('AGB akzeptieren')}),
-  E({attrs: {'aria-labelledby': 'legal field'}}),  // J-4251: a naming source holding a field is dropped: dropped
+  E({attrs: {'aria-labelledby': 'legal field'}}),  // a naming source holding a field is dropped: dropped
   E({attrs: {'aria-labelledby': 'legal', 'aria-describedby': 'promo'}}),  // a description is part of the caption
   E({labels: [node('AGB akzeptieren', null, true)]}),  // its only label holds a field: no caption, dropped
   E({attrs: {'aria-label': 'Ich akzeptiere', 'aria-describedby': 'legal'}}),  // the terms are only its description
@@ -877,7 +877,7 @@ def test_a_label_less_box_reads_its_rows_text_and_a_hidden_box_reads_through_its
         ("checkbox", "I agree to the Terms and Conditions and to receive promotional emails", False, False),
         ("checkbox", "", False, False),
         ("checkbox", "Ich akzeptiere I agree to the Terms and Conditions", False, False)]
-    assert [r["dropped"] for r in rows] == [False] * 8 + [True, False, True, False]  # J-4251: the listing says no terms box
+    assert [r["dropped"] for r in rows] == [False] * 8 + [True, False, True, False]  # the listing says no terms box
     # a description joins the caption (it may refuse a box) and is no part of the box's own label (it never makes one)
     assert [rows[i]["label"] for i in (9, 11)] == ["I agree to the Terms and Conditions", "Ich akzeptiere"]
     assert [boxes.terms_row(rows[i]) for i in (9, 11)] == [False, False]
@@ -896,7 +896,7 @@ def test_the_boxes_of_buys_press_are_those_in_no_form_and_in_its_own(buy_form, f
 
 def test_a_formless_buy_is_stopped_by_a_required_box_in_another_form():
     """#241's one scope: a Buy in no form is a script that submits every form, so a footer form's required box blocks it
-    (Sera asks the owner); it accepts less than r1's narrow scope, which let such a Buy through."""
+    (the agent asks the owner); it accepts less than r1's narrow scope, which let such a Buy through."""
     rows = _in_forms(_review(None) + [_box(PRIVACY, 4, required=True)], i4=1)  # Buy in no form, the box in form 1
     sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
     out = surface.payment_click(sup, refs[BUY])
@@ -906,8 +906,8 @@ def test_a_formless_buy_is_stopped_by_a_required_box_in_another_form():
 
 
 def test_buy_is_found_again_after_the_tick_when_a_handler_lists_a_control_before_it():
-    """J-4294b: the tick's handler inserts a link before Buy (Buy's list index moves up by one). Buy is found again only by
-    its own listing: the first call ticks the box and answers it ticked, Pay not pressed; Sera lists the page again and
+    """The tick's handler inserts a link before Buy (Buy's list index moves up by one). Buy is found again only by
+    its own listing: the first call ticks the box and answers it ticked, Pay not pressed; the agent lists the page again and
     presses the new Buy under the same approval, once (the box is ticked now: nothing is ticked again)."""
 
     class Insert(TickSup):
@@ -1015,7 +1015,7 @@ def test_a_box_that_only_its_description_names_as_the_shops_terms_is_not_ticked(
 
 
 def test_a_tick_cut_short_by_the_callers_timeout_says_the_box_may_be_ticked_and_pay_was_not_pressed(monkeypatch):
-    """J-4284: the timeout of payment_click's wait came after the tick went out (while the page was read again): the
+    """The timeout of payment_click's wait came after the tick went out (while the page was read again): the
     answer is not "nothing was clicked"; the stubbed wait gives up at that moment, with no real timer."""
     import asyncio
     import threading
@@ -1048,7 +1048,7 @@ def test_a_tick_cut_short_by_the_callers_timeout_says_the_box_may_be_ticked_and_
 
 
 def test_a_box_whose_naming_source_held_a_field_is_no_terms_box_and_nothing_is_ticked():
-    """J-4251: the listing drops a label that holds a text field and says so (``dropped``): the box is never read as the
+    """The listing drops a label that holds a text field and says so (``dropped``): the box is never read as the
     shop's terms from the other sources, so it is required and unticked: Buy is refused."""
     rows = _review(None) + [{**_box(AGB, 4, required=True), "dropped": True}]
     sup, refs, _controls = _on_review(None, sup=TickSup(), rows=rows)
@@ -1067,7 +1067,7 @@ def _buy(i, form):
     ([_buy(4, 1)], None),
     # the selected Buy is gone and a same-caption Buy took its form's number (an earlier form was removed): none
     ([_buy(4, 0)], None),
-    # re-rendered as a new node (its index moved) in its own form: none (Sera lists the page again)
+    # re-rendered as a new node (its index moved) in its own form: none (the agent lists the page again)
     ([_buy(5, 0)], None),
     # the very one (its spec) is found whatever else reads alike
     ([_buy(3, None), _buy(4, None)], 3),

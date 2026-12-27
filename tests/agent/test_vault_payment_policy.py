@@ -105,7 +105,7 @@ def test_coverage_hint_names_the_provider_level_cause(frame, allowed, expected):
 
 
 def test_an_unreadable_config_turns_destination_consent_off_through_the_real_loader(tmp_path, monkeypatch):
-    """Codex B r1 #3: the loader serves last-known-good for a broken config.yaml; that is not the current choice."""
+    """The loader serves last-known-good for a broken config.yaml; that is not the current choice."""
     import os
 
     from agent.vault_payment_policy import destination_policy
@@ -152,7 +152,7 @@ def test_an_unreadable_config_drops_opt_in_providers_through_the_real_loader(tmp
     ({"vault": {"payment_fill_auto": "off"}}, False), ({"vault": {"payment_fill_auto": "no"}}, False),
     ({"vault": {"payment_fill_auto": ""}}, False), ({"vault": {"payment_fill_auto": ["x"]}}, False),
     ({"vault": {"payment_fill_auto": 2}}, False),
-    ({"vault": {"payment_fill_auto": None}}, False),                    # r2 G4: an explicit null (`~`) is present
+    ({"vault": {"payment_fill_auto": None}}, False),                    # an explicit null (`~`) is present
     ({"vault": False}, False), ({"vault": None}, False), ({"vault": "off"}, False),  # a vault section that is no mapping
     (None, False),                                                       # config that cannot be read: off
 ])
@@ -176,7 +176,7 @@ def test_fill_auto_is_off_for_anything_present_that_is_not_clearly_on(config, ex
     (None, False),                                                       # config that cannot be read
 ])
 def test_strict_exposure_is_on_for_a_literal_true_only_and_flipping_it_changes_the_policy(config, expected, monkeypatch):
-    """dlz (11-15, D-0094 "b"): and it is part of the destination policy generation, so flipping it withdraws a fill
+    """dlz: and it is part of the destination policy generation, so flipping it withdraws a fill
     that is waiting on its approval or in progress."""
     from agent.vault_payment_policy import destination_policy
 
@@ -186,7 +186,7 @@ def test_strict_exposure_is_on_for_a_literal_true_only_and_flipping_it_changes_t
         return config
 
     monkeypatch.setattr("hermes_cli.config.load_config", load)
-    assert destination_policy()[2] is expected  # r8: read with the policy, from the same config read
+    assert destination_policy()[2] is expected  # read with the policy, from the same config read
     if config is not None:
         on = {"vault": {"payment_destination_consent": True, "payment_consent_strict_exposure": True}}
         off = {"vault": {"payment_destination_consent": True}}

@@ -1,6 +1,6 @@
 """A checkout's checkboxes in the payment lock (checkout-consent): whose checked / required state may leave the
 payment tab, the Pay press refused while Pay's page has a required box that is not ticked, the shop's terms box Hermes
-ticks before a Pay press the owner's card approved (D-2371 a), and a review the shop shows again after Pay (the order
+ticks before a Pay press the owner's card approved, and a review the shop shows again after Pay (the order
 status is unknown then). The page scripts that read the boxes are ``browser_payment_surface._DESCRIBE``."""
 
 from __future__ import annotations
@@ -14,11 +14,11 @@ from tools.browser_payment_press_kind import _pay_press
 REQUIRED_UNCHECKED = "payment_required_unchecked"
 _REQUIRED_UNCHECKED_TEXT = (
     "The page marks a checkbox as required and it is not ticked (required_unchecked: its ref and caption), so nothing "
-    "was pressed. Tell the owner (Danil) which box blocks and what its caption says; tick it with payment_click only "
+    "was pressed. Tell the owner which box blocks and what its caption says; tick it with payment_click only "
     "if he asks you to in chat.")
 _REQUIRED_AFTER_TICK_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms), and the page then marks another checkbox as required that "
-    "is not ticked (required_unchecked: its ref and caption), so Pay was not pressed. Tell the owner (Danil) which "
+    "is not ticked (required_unchecked: its ref and caption), so Pay was not pressed. Tell the owner which "
     "box blocks and what its caption says; tick it with payment_click only if he asks you to in chat.")
 _PAY_NOT_PRESSED_TEXT = (
     "Hermes ticked the shop's terms checkbox (ticked_terms) and then could not press Pay{why}; Pay was not pressed. "
@@ -36,15 +36,15 @@ _TERMS_NOT_TICKED_TEXT = (
     "pressed. Hermes ticks only a box that is nothing but the shop's terms, on a press the owner's card covered: this "
     "box holds other words, more than one box reads as the shop's terms, the card does not cover this press, the box "
     "could not be clicked, its click failed after it was sent (it may be ticked or not), or it does not read as ticked "
-    "after the click. Tell the owner (Danil) each box's caption and ask. Tick a box with payment_click only if he asks "
+    "after the click. Tell the owner each box's caption and ask. Tick a box with payment_click only if he asks "
     "you to in chat. Then press Pay again, with the refs of the boxes he said to leave unticked in leave_unticked (a "
     "null ref: call payment_controls again first).")
 
-# D-2371 a: the shop's terms box is a box whose whole caption is the shop's terms and nothing else. Every word of it
+# the shop's terms box is a box whose whole caption is the shop's terms and nothing else. Every word of it
 # is one of these (the shop's legal documents, reading or accepting them, the words that join them; no number), and
 # it names the shop's terms (_TERMS; "terms of service" and "conditions of sale" count only as that whole phrase, so
 # "the Terms and Conditions of the service" is an add-on's terms). Any other word (a consent, a contact, an upsell, a subscription, a waiver, a
-# payment provider) or a number: no terms box, Hermes ticks nothing and Sera asks the owner. No word of it names a
+# payment provider) or a number: no terms box, Hermes ticks nothing and the agent asks the owner. No word of it names a
 # consent, a contact, marketing, data sharing, a subscription, a waiver, a paid add-on or a provider on its own; a
 # caption that is one needs a word outside the table. Add a word only for a shop system's own default caption, pinned
 # with its source in test_browser_payment_checkboxes (its consent row shows the topic word still refuses; it cannot
@@ -118,7 +118,7 @@ def stray_terms(doc: list, terms: list) -> list:
     """The unticked, enabled boxes of ``doc`` that name the shop's terms and Hermes may not tick (another word, a dropped
     source, no card of the owner's), when no plain terms box (``_terms``) is ticked and none is about to be (``terms``:
     the ones Hermes ticks). With one, an optional mixed box (newsletter, plan, club terms) is left alone; without, the
-    owner decides: Sera ticks it on his word (D-2381 a) or names it in ``leave_unticked`` (then it is not in ``doc``)."""
+    owner decides: the agent ticks it on his word or names it in ``leave_unticked`` (then it is not in ``doc``)."""
     boxes = [c for c in doc if c["role"] == "checkbox"]
     if terms or any(c["checked"] is True and c["_terms"] for c in boxes):
         return []
@@ -170,7 +170,7 @@ async def press(sup: Any, spec: tuple, progress: list, deadline: float, gate: An
                 left: Any = ()) -> dict:
     """payment_click's click of the listed control ``spec``. Before a Pay-like press ``surface._click`` would admit,
     Pay's own document is read: a box it marks required and that is not ticked refuses the press
-    (``payment_required_unchecked``), except, on a press the owner's card covered (D-2371 a: an approved total, or a
+    (``payment_required_unchecked``), except, on a press the owner's card covered (an approved total, or a
     fill-only card's approval with the owner's go; every card names the tick) while the top document is on the
     merchant's own site or the approved checkout's own page, a provider's too when the checkout runs there (never a
     bank's or another provider page: ``_shop_page``), the one box whose caption names the shop's terms (its state is

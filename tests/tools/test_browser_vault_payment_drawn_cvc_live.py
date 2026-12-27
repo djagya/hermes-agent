@@ -1,4 +1,4 @@
-"""A cashier whose CVC input the page draws itself (dlz, 12-16), in real Chromium. Synthetic card values only.
+"""A cashier whose CVC input the page draws itself (dlz), in real Chromium. Synthetic card values only.
 
 HERMES_E2E_BROWSER=1 scripts/run_tests.sh -m integration this file.
 
@@ -32,7 +32,7 @@ pytestmark = [
 ]
 
 
-# dlz (12-16): the cashier with a CVC the page draws itself (``_drawn_page``).
+# dlz: the cashier with a CVC the page draws itself (``_drawn_page``).
 def _drawn_inspect(sup, origins, variant="drawn", unreviewed=False):
     navigate(sup, origins["merchant"] + "/drawn-cvc" + ("" if variant == "drawn" else "?v=" + variant))
     return sup.inspect_payment(origins["merchant"], unreviewed=unreviewed)

@@ -1,5 +1,5 @@
-"""J-4297 / D-2381 a on the payment surface: a click in a child frame is made only where the page hits the control, and
-the tool text lets Sera tick only the box the owner asks for (tests moved out of test_browser_payment_surface to keep that
+"""Child frames on the payment surface: a click in a child frame is made only where the page hits the control, and
+the tool text lets the agent tick only the box the owner asks for (tests moved out of test_browser_payment_surface to keep that
 file under its line cap)."""
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from tools import browser_payment_surface as surface
 
 @pytest.mark.parametrize("hit, error_type", [(5, None), (6, None), (99, "payment_control_covered")])
 def test_a_control_in_a_child_frame_is_pressed_only_where_the_page_hits_it_or_a_node_in_it(hit, error_type):
-    """J-4297: the frame's own hit test passed; the page-level node at the mapped point must be the control or inside it
+    """The frame's own hit test passed; the page-level node at the mapped point must be the control or inside it
     (a descendant, 6), else another element of the page covers it (99): nothing is pressed."""
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
@@ -35,8 +35,8 @@ def test_a_control_in_a_child_frame_is_pressed_only_where_the_page_hits_it_or_a_
     assert bool(_presses(sup)) is (error_type is None)
 
 
-def test_the_tool_text_lets_sera_tick_a_box_the_owner_asks_for_and_never_one_of_her_own():
-    """D-2381 a: the tool ticks the shop's terms box itself; any other box she ticks with payment_click only when the owner
+def test_the_tool_text_lets_the_agent_tick_a_box_the_owner_asks_for_and_never_one_of_its_own():
+    """The tool ticks the shop's terms box itself; any other box she ticks with payment_click only when the owner
     asks her in chat. A text only: no code gates a checkbox click."""
     from tools.browser_vault_tool import BROWSER_VAULT_SCHEMA
     from tools import browser_payment_checkboxes as boxes

@@ -1,4 +1,4 @@
-"""Which fields a card fill counts as the card's form, and what its result describes (build B r4, 2026-11-18).
+"""Which fields a card fill counts as the card's form, and what its result describes.
 
 Review findings of the card-fill results: a checkout without a ``<form>``, a postcode dropped because two documents
 have one, a shipping postcode, the reading an armed fill finished on, a holder typed before the fill, masking of
@@ -246,7 +246,7 @@ approve = () => { holder.held = 'Grace Hopper'; };  // the user types it after t
 
 
 def test_a_field_revealed_by_the_fill_makes_the_form_incomplete(tmp_path, monkeypatch):
-    """B final (Codex P1): the card number's input handler adds an empty billing postcode while the fill runs. The
+    """B final: the card number's input handler adds an empty billing postcode while the fill runs. The
     fill succeeds, but the result must not say complete: the new empty field is counted."""
     from tests.tools.test_browser_payment_repin import MERCHANT as _M
     from tests.tools.test_browser_payment_repin import _SYNTHETIC, _ClosureSupervisor, _NodeClosure
@@ -277,7 +277,7 @@ num.oninput = () => { if (!added) { added = true; els.push(input({id: 'zip', aut
 
 
 def test_a_search_box_revealed_in_another_form_does_not_hold_pay(tmp_path, monkeypatch):
-    """B final (Codex delta P2): what the fill reveals is held to the card form's scope and the page-chrome rules: an
+    """B final: what the fill reveals is held to the card form's scope and the page-chrome rules: an
     empty search box that appears in an unrelated form on the merchant page leaves the form complete."""
     from tests.tools.test_browser_payment_repin import _SYNTHETIC, _ClosureSupervisor, _NodeClosure
 
@@ -311,13 +311,13 @@ def test_revealed_rows_follow_the_inspection_scope():
     assert rs._revealed_left([other_form], card, False) == 1  # a hosted document: all of it is the card's
     assert rs._revealed_left(None, card, True) == 0 and rs._revealed_left({"overflow": True}, card, True) == 1
     assert rs._revealed_left([dict(_row(-4, "to", "Gift card recipient", form=None), type="search")],
-                             sp._card_controls(_FORMLESS, True), True) == 1  # Codex check 3: type=search too
+                             sp._card_controls(_FORMLESS, True), True) == 1  # type=search too
     recipient = dict(_row(-3, "giftCardRecipientEmail", "Gift card recipient email", form=None))
     assert rs._revealed_left([recipient], sp._card_controls(_FORMLESS, True), True) == 1
 
 
 def test_gift_recipient_fields_still_count_on_a_formless_checkout():
-    """B final (Codex P2): a gift-card redemption box is page chrome; the recipient's name or e-mail is checkout."""
+    """B final: a gift-card redemption box is page chrome; the recipient's name or e-mail is checkout."""
     for name, label in (("giftRecipientEmail", "Recipient e-mail"), ("giftRecipientName", "Gift recipient name"),
                         ("giftCardRecipientEmail", "Gift card recipient email"), ("gutschein_empfaenger", "Empfänger")):
         document = _document([*_FORMLESS, _row(3, name, label, form=None)], blank=frozenset({3}))
@@ -337,7 +337,7 @@ def test_a_browser_result_that_declares_no_slot_keeps_the_full_masking_after_the
         page = "total 837,00 EUR | CVC 837 | EUR 837"
         undeclared = rv.redact_registered_vault_values(page, audience="browser")
         assert "837" not in undeclared  # a CVC-length run inside an amount too: the slot is unknown
-        with rv.browser_result_slot("slot-b"):  # another slot's own result: amounts stay readable (D-0367 b)
+        with rv.browser_result_slot("slot-b"):  # another slot's own result: amounts stay readable
             assert rv.redact_registered_vault_values(page, audience="browser") == page
         with rv.browser_result_slot("slot-a"):
             own = rv.redact_registered_vault_values(page, audience="browser")
@@ -361,7 +361,7 @@ def test_a_formless_checkout_result_serialises_without_values():
 
 
 def test_a_shipping_cue_in_the_hint_keeps_the_billing_postcode_out():
-    """Opus final L1: a ZIP whose only shipping cue is its aria-labelledby/title text is not the card's postcode."""
+    """A ZIP whose only shipping cue is its aria-labelledby/title text is not the card's postcode."""
     from agent.vault_login_classifier import LoginControl
 
     for hint in ("Shipping address", "Delivery postcode", "Lieferadresse"):

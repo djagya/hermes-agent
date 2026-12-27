@@ -1,7 +1,7 @@
-"""The armed card fill: one approval, several inspections (dlz, 11-13).
+"""The armed card fill: one approval, several inspections (dlz).
 
-A hosted card form re-renders: between the inspection and the owner's approval (FlixBus / Payrails), on every write
-(SBB / Datatrans re-labels the other fields with validation text), or after the number went in (Eurowings clears the
+A hosted card form re-renders: between the inspection and the owner's approval (Payrails), on every write
+(Datatrans re-labels the other fields with validation text), or after the number went in (one shop clears the
 CVC). Before 11-13 each of these stopped the fill, because the fill pinned the DOM it had inspected before the
 approval. The approval does not bind DOM nodes. It binds the tab and its top document, the card field tokens each
 origin receives, the unreviewed origins and the cart readings (``_approval_facts``).
@@ -73,13 +73,13 @@ _REINSPECTABLE = frozenset({"payment_fields_changed", "payment_page_changed"})
 # Repair order (a field that lost its value): card number, expiry, holder, postcode, CVC last.
 _REPAIR_RANK = {"cc-number": 0, "cc-exp": 1, "cc-exp-month": 1, "cc-exp-year": 2, "cc-name": 3, "postal-code": 4,
                 "cc-csc": 5}
-# r3 G6: the caller's thread clears an arming it stopped waiting for while the loop may be finishing it.
+# the caller's thread clears an arming it stopped waiting for while the loop may be finishing it.
 _ARM_LOCK = threading.Lock()
 
 
 class PaymentAutoMixin:
     async def _accept_relabel(self, i: Any, d: Any) -> bool:
-        """dlz (fill-auto): the document's fields are the pinned elements and only label text changed (the closure's
+        """dlz: the document's fields are the pinned elements and only label text changed (the closure's
         ``relabeled()``: validation text, a floating label, a placeholder): its exposed fields, read now, are
         classified by the inspection's classifier, and only when every card control keeps its index and token and no
         other control became a card field does the closure take the new description as pinned (``accept()``, which
@@ -105,7 +105,7 @@ class PaymentAutoMixin:
             return False
 
     def arm_payment_auto(self, inspected: Any) -> bool:
-        """dlz (fill-auto): make this inspection the first of an approval that may be continued on re-inspections:
+        """dlz: make this inspection the first of an approval that may be continued on re-inspections:
         record what the approval binds and, in each card document, the role of every exposed field. False (and the
         fill stays the stop-on-any-change fill it was) when a document cannot record its roles."""
         from browser.supervisor import _schedule
@@ -117,7 +117,7 @@ class PaymentAutoMixin:
         if not armed:
             # The caller's view is authoritative: an arming that timed out may still have got as far as setting the
             # flag, and an inspection that is armed for the supervisor (relabel acceptance, re-inspection) but whose
-            # caller runs the base fill would be a fill that is neither. r3 G6: the arming may also still be running
+            # caller runs the base fill would be a fill that is neither. the arming may also still be running
             # on the loop and finish later; ``arm_abandoned`` (under the lock it checks under) keeps it from arming.
             with _ARM_LOCK:
                 inspected.arm_abandoned = True
@@ -137,7 +137,7 @@ class PaymentAutoMixin:
         return True
 
     async def _remember_roles(self, i: Any, earlier: frozenset) -> str | None:
-        """dlz (fill-auto): record, in each card document's isolated world, the role this inspection gave every
+        """dlz: record, in each card document's isolated world, the role this inspection gave every
         exposed field (its closure's ``remember``; card-free absence witnesses: every role empty); None when every
         document did. ``role_changed``: an element an
         earlier inspection of this approval classified, still exposed, has another role now (a CVC field turned
@@ -161,7 +161,7 @@ class PaymentAutoMixin:
                 return "role_changed"
             if (d.frame_id, loaders.get(d.frame_id)) in earlier and not answer["known"]:
                 return "role_unproven"
-        # r3 G1: a card-free document the discovery pass keeps (an absence witness) records its exposed controls'
+        # a card-free document the discovery pass keeps (an absence witness) records its exposed controls'
         # empty roles too, so an element that held a card role in an earlier reading and is still exposed here under
         # another one is a changed role. Best effort: the approval's ``free`` set already refuses any later card
         # field in a document read card-free, whether or not its record could be written.
@@ -178,7 +178,7 @@ class PaymentAutoMixin:
         return None
 
     def reinspect_payment(self, prior: Any, wait: float | None = None) -> tuple:
-        """dlz (fill-auto): ``(fresh inspection, "")`` that continues ``prior``'s approval on the page as it is now
+        """dlz: ``(fresh inspection, "")`` that continues ``prior``'s approval on the page as it is now
         (``prior`` is released), or ``(None, code)`` when no complete card form matching the approval was found
         within ``wait`` seconds (``prior`` is then left as it was, for the caller to discard)."""
         from browser.supervisor import _schedule
@@ -205,7 +205,7 @@ class PaymentAutoMixin:
         prior.approval.pop("seen", None)
         prior.approval.pop("window", None)
         prior.approval.pop("found", None)
-        log = ReinspectLog()  # dlz (11-14): how the window was spent, for the stop record
+        log = ReinspectLog()  # dlz: how the window was spent, for the stop record
         while time.monotonic() < deadline:
             fresh = None
             adopted = False
@@ -237,7 +237,7 @@ class PaymentAutoMixin:
                     if not refused:
                         loaders = {f[0]: f[1] for f in fresh.tree}
                         prior.approval["documents"] |= {(d.frame_id, loaders.get(d.frame_id)) for d in fresh.documents}
-                        # r3 G1: every document an adopted reading found card-free stays in ``free`` for the rest of
+                        # every document an adopted reading found card-free stays in ``free`` for the rest of
                         # the approval, a card document of an earlier reading too (A -> B -> A: A's promo or address
                         # controls of the middle reading must not come back as its card fields).
                         prior.approval["free"] = prior.approval["free"] | _free_documents(fresh)
@@ -247,7 +247,7 @@ class PaymentAutoMixin:
                         # here and a cancellation finds one owner. Only the earlier one's objects are left to go.
                         prior.child_sessions = {}
                         prior.consumed = True
-                        fresh.adopted = True  # r3 G2: its fields are checked as re-inspected ones by every generation
+                        fresh.adopted = True  # its fields are checked as re-inspected ones by every generation
                         await self._release_once(prior)  # cancelled here: ``finally`` still releases ``fresh``
                         adopted = True  # no await between this and the return: the caller has it from here
                         return fresh, ""
@@ -264,14 +264,14 @@ class PaymentAutoMixin:
             if refused in _REINSPECT_FINAL:
                 break
             await asyncio.sleep(_REINSPECT_POLL_SECONDS)
-        # dlz (11-14): no reading continued the fill. How the window was spent goes into the stop record (counts and
+        # dlz: no reading continued the fill. How the window was spent goes into the stop record (counts and
         # fixed codes, from what this loop already holds: no call to the browser).
         prior.approval["window"] = log.record(
             int((time.monotonic() - prior.expires_at + _sp().INSPECTION_WINDOW_S) * 1000))
         return None, refused
 
     async def _ownership_stop(self, i: Any, ownership) -> str | None:
-        """dlz (fill-auto, r1 F11): the error type when the browser is no longer this task's to act on (the lease ended,
+        """dlz: the error type when the browser is no longer this task's to act on (the lease ended,
         the supervisor was replaced, a human took control), asked of the vault's live check on a worker thread (it may
         wait on control); None when it holds. A check that cannot answer is a stop."""
         try:
@@ -281,7 +281,7 @@ class PaymentAutoMixin:
 
     async def _commit_payment_auto(self, i: Any, fills: list[dict], until: float | None, strict: bool,
                                    refill, adopted, ownership=None) -> dict:
-        """dlz (fill-auto): the commit of an armed fill, as generations: each one is a whole commit on one
+        """dlz: the commit of an armed fill, as generations: each one is a whole commit on one
         inspection (``_commit_generation``: the same freshness, cart, policy and window checks, the same
         per-document and per-setter checks, the settled retention check). When a generation stops on a changed
         field set or frame, or a written field lost its value after settling, the page is inspected again in full
@@ -305,7 +305,7 @@ class PaymentAutoMixin:
                                                               st["reinspections"] > 0, st)
                 if not again:
                     return _auto_result(result, st)
-                # dlz (11-14): where this generation stopped, and on what (read from the inspection's own record)
+                # dlz: where this generation stopped, and on what (read from the inspection's own record)
                 st["stopped"] = _stopped(result, current, st) or {}
                 if st["reinspections"] >= _MAX_REINSPECTIONS or (again == "repair" and st["repairs"] >= _MAX_REPAIRS):
                     st["refused"] = "budget"
@@ -342,7 +342,7 @@ class PaymentAutoMixin:
         final), "changed" (stopped on a changed field set or frame; a re-inspection may continue), "repair" (every
         field was written, and after settling some are empty or were replaced) or "settled" (the same, in the
         generation that first wrote, with the card number held: the page reacted to the number). ``kept``: an earlier
-        generation wrote; a field that already holds its value is not written again. ``i.adopted`` (r3 G2): ``i`` is a
+        generation wrote; a field that already holds its value is not written again. ``i.adopted``: ``i`` is a
         re-inspection (before the card read or after an earlier generation): every field gets the exposure/hit test. ``mode`` "repair" writes the card number
         first and the CVC last."""
         def later(result: dict) -> dict:  # a stop after an earlier generation wrote is a partial fill
@@ -353,7 +353,7 @@ class PaymentAutoMixin:
             return "", later({"success": False, "error_type": "payment_consent_expired"})
         if not await self._payment_is_current(i):
             i.consumed = True
-            st["stage"] = "before_write"  # dlz (11-14): for fill_reinspect.stopped
+            st["stage"] = "before_write"  # dlz: for fill_reinspect.stopped
             return "changed", later({"success": False, "error_type": "payment_page_changed"})
         if i.witnesses and not await self._cart_current(i):
             i.consumed = True
@@ -381,7 +381,7 @@ class PaymentAutoMixin:
                 st["wrote"] = max(st["wrote"], filled + (count if type(count) is int else 0),
                                   1 if result.get("write_uncertain") else 0)
                 if not result.get("success"):
-                    if state.get("stage"):  # dlz (11-14): a check between documents refused (see _commit_step)
+                    if state.get("stage"):  # dlz: a check between documents refused (see _commit_step)
                         st["stage"] = state["stage"]
                     result = later(_sp()._partial(result, filled))
                     retry = result.get("error_type") in _REINSPECTABLE and not result.get("write_uncertain")
@@ -417,7 +417,7 @@ def _roles(controls: Any) -> list:
 
 
 def _approval_facts(i: Any) -> dict:
-    """dlz (fill-auto): what the owner's approval binds, read off the inspection the approval card was built from:
+    """dlz: what the owner's approval binds, read off the inspection the approval card was built from:
     the tab and its top document (frame, loader, URL, origin), the card field tokens each origin receives, how many
     card documents each origin has and at which paths, the unreviewed and wrapper origins, the cart readings, the card documents
     whose field roles are recorded so far (``documents``) and the admissible documents that held no card field
@@ -474,7 +474,7 @@ def _cart_reading(i: Any) -> tuple:
 
 
 def _approval_mismatch(approval: dict, fresh: Any) -> str | None:
-    """dlz (fill-auto): why a re-inspection is not the checkout the owner approved, or None. ``navigated``: another
+    """dlz: why a re-inspection is not the checkout the owner approved, or None. ``navigated``: another
     tab or top document (a reload or a changed URL counts); ``origin_changed``: a card field on an origin the approval
     did not name, or another unreviewed set; ``fields_changed``: an approved origin receives other card fields than
     approved (fewer too: a form still rendering reads like that and is read again); ``role_changed``: a document that
@@ -507,7 +507,7 @@ def _reinspect_refusal(text: str) -> str:
 
 
 def _auto_result(result: dict, st: dict) -> dict:
-    """dlz (fill-auto): the armed commit's result: a stop after any write is a partial fill that counts the writes,
+    """dlz: the armed commit's result: a stop after any write is a partial fill that counts the writes,
     and ``fill_reinspect`` says how many re-inspections continued the fill (``repairs`` of them for lost values,
     ``settled`` (1, shown only then) for the page's reaction to the card number) and, when one did not, why (a fixed code)."""
     out = dict(result)
@@ -522,9 +522,9 @@ def _auto_result(result: dict, st: dict) -> dict:
                                  **({"settled": st["settled"]} if st.get("settled") else {}),
                                  **({"refused": refused} if refused else {}),
                                  **({"seen": st["seen"]} if refused and st.get("seen") else {}),
-                                 # dlz (11-18): what an incomplete reading held (tokens found, counts per drop reason)
+                                 # dlz: what an incomplete reading held (tokens found, counts per drop reason)
                                  **({"found": found} if refused and (found := clean_found(st.get("found"))) else {}),
-                                 # dlz (11-14): where the last generation stopped, and how the window of the
+                                 # dlz: where the last generation stopped, and how the window of the
                                  # re-inspection that gave up was spent (counts and fixed codes only)
                                  **({"stopped": st["stopped"]} if refused and st.get("stopped") else {}),
                                  **({"window": window} if refused and (window := clean_window(st.get("window"))) else {})}
@@ -536,7 +536,7 @@ _FOUND_COUNTS = ("frames", "documents", "tokens_duplicated", "frames_inspected",
 
 
 def clean_found(found: Any) -> dict | None:
-    """dlz (11-18): an incomplete reading's record (``browser_supervisor_payment_results._summary``), only its exact shape:
+    """dlz: an incomplete reading's record (``browser_supervisor_payment_results._summary``), only its exact shape:
     the card field tokens it found (sorted) and its counts per drop reason. Anything else: None."""
     if not isinstance(found, dict) or set(found) != {"tokens", *_FOUND_COUNTS}:
         return None
@@ -550,7 +550,7 @@ def clean_found(found: Any) -> dict | None:
 
 
 def _note_found(approval: dict, refused: str, summary: Any) -> None:
-    """Keep the record of the reading that ended ``incomplete`` (the FlixBus / Payrails class); any other refusal
+    """Keep the record of the reading that ended ``incomplete`` (the Payrails class); any other refusal
     clears it (the last reading speaks)."""
     found = clean_found(summary) if refused == "incomplete" else None
     if found:

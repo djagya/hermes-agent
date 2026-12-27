@@ -290,7 +290,7 @@ class OnePasswordLoginBackend(LoginBackend):
         return _login_password(item, self.display_name)
 
     def recovery_fields(self, handle: str, reveal: bool = False) -> list:
-        """D-0365: the Login item's recovery-code fields, each with the item's revision at this read. The read
+        """The Login item's recovery-code fields, each with the item's revision at this read. The read
         before the approval runs ``op item get`` without ``--reveal`` and keeps no value, whatever op printed
         (the ``payment_revision`` precedent); the read after it reveals, and the caller takes only the field the
         approval named, at the same revision (``bound_codes``)."""
@@ -338,13 +338,13 @@ class OnePasswordLoginBackend(LoginBackend):
             return parse_onepassword_card(item, item_id=item_id, vault_id=vault_id), _item_revision(item)
         except (UnlockRequired, ItemNotFound, BackendRateLimited, BackendAuthExpired, BackendNetwork):
             raise  # typed causes carry no card data, only the scrubbed CLI error
-        except CardInvalid as exc:  # dlz (11-18): the same fixed text, with the check's fixed code
+        except CardInvalid as exc:  # dlz: the same fixed text, with the check's fixed code
             raise CardInvalid("Payment card resolution failed", exc.code) from None
         except Exception:
             raise ValueError("Payment card resolution failed") from None
 
     def payment_revision(self, meta: VaultItemMeta) -> str:
-        """dlz (design v2 A8): version-based binding when op can give one. The listing's revision when it
+        """dlz: version-based binding when op can give one. The listing's revision when it
         carries ``op.version``; else one metadata ``op item get`` (no ``--reveal``; only ``version`` and
         ``updated_at`` are kept, the rest is dropped, never logged or returned) for the item's version, the same JSON shape
         the reveal returns. Neither has a version: the listing's ``updated_at``-only revision, which the fill
@@ -384,7 +384,7 @@ class OnePasswordLoginBackend(LoginBackend):
             return None
         return code if code.isdigit() else None
 
-    # ── writes (D-1085 authenticator enrolment, D-1086 password reset) ─────
+    # ── writes (authenticator enrolment, password reset) ─────
     def generate_login(self, handle: str, *, origin: str, username: str = "", title: str = "", length: int = 20,
                        symbols: bool = True) -> str:
         """Give the Login item ``handle`` a password op generates (the item's other fields, passkey and files are
@@ -421,7 +421,7 @@ class OnePasswordLoginBackend(LoginBackend):
             raise BackendError(self.display_name, "op item create returned no item id")
         return f"{self.prefix}{vault_id}:{item_id}"
 
-    # ── customer PIN (D-1989 a) ─────────────────────────────────────────────
+    # ── customer PIN ─────────────────────────────────────────────
     def customer_pin(self, handle: str) -> Optional[str]:
         """The value of the item's "Customer PIN" field (any section, label compared like op's assignment does),
         or None when it has none or it is empty. The value goes to the page writer, never into a result."""
@@ -498,7 +498,7 @@ class OnePasswordLoginBackend(LoginBackend):
 # escaped). The field is Hermes's by its label at item level: op assigns the ids.
 _TOTP_LABEL = "Hermes authenticator"
 _PREVIOUS_LABEL = "Hermes previous authenticator key"
-PIN_LABEL = "Customer PIN"  # the field set_pin writes and reads (D-1989 a)
+PIN_LABEL = "Customer PIN"  # the field set_pin writes and reads
 
 
 def _squash(text: Any) -> str:
@@ -631,7 +631,7 @@ def _all_origins(urls: list[str]) -> list[str]:
     for u in urls:
         u = u.strip()
         if u and "://" not in u:
-            u = "https://" + u  # dlz (11-18): "pypi.org" is read as https://pypi.org, as 1Password itself does
+            u = "https://" + u  # dlz: "pypi.org" is read as https://pypi.org, as 1Password itself does
         try:
             origin = normalize_origin(u)
         except Exception:

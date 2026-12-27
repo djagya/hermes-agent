@@ -112,8 +112,8 @@ def coverage_hint(tree: tuple, merchant: str, allowed: tuple, paths: bool = True
     """Why a checkout yielded no complete reviewed card document, from frame origins and paths only
     (nothing is read from an unreviewed frame). ``tree`` rows are ``(id, loader, url, origin,
     parent)`` with the browser's security origin. Only constant provider text and a sanitized path
-    of a reviewed origin or wrapper appear; '' when nothing specific applies. dlz: ``paths=False`` (typed results,
-    Codex B r1 #8) leaves the page-controlled path out: registry origins and fixed text only."""
+    of a reviewed origin or wrapper appear; '' when nothing specific applies. dlz: ``paths=False`` (typed
+    results) leaves the page-controlled path out: registry origins and fixed text only."""
     notes = []
     for _fid, _loader, url, origin, parent in tree:
         if not parent or origin == merchant:
@@ -146,7 +146,7 @@ def effective_frame_origins(override: tuple = ()) -> tuple:
 
 
 class PaymentPolicyError(ValueError):
-    """Fixed-message refusal; never include supplied metadata or values. ``no_card_controls`` (D-0961: a page past its
+    """Fixed-message refusal; never include supplied metadata or values. ``no_card_controls`` (a page past its
     card step): the discovery's shown-rule pass read every shown frame it looks at and no document holds a card field. Any
     other refusal, the reviewed pass's too, says no such thing."""
 
@@ -165,7 +165,7 @@ class PaymentDestinationError(PaymentPolicyError):
         self.detail = dict(detail or {})
 
 
-# dlz (design v2 B6): the switch for owner-approved fills on unreviewed hosted payment forms, and the config keys
+# dlz: the switch for owner-approved fills on unreviewed hosted payment forms, and the config keys
 # whose values form its policy generation (a change to either withdraws a fill waiting on its approval).
 DESTINATION_CONSENT_KEY = "payment_destination_consent"
 STRICT_EXPOSURE_KEY = "payment_consent_strict_exposure"
@@ -181,7 +181,7 @@ def destination_policy() -> tuple[bool, str, bool]:
     fill waiting on its approval or in progress. Unreadable config is ``(False, "", False)``, also when the loader
     falls back to a last-known-good copy.
     The switch only lets the discovery inspection and the owner's prompt be offered: it admits no origin.
-    dlz (11-15, D-0094 "b"): ``strict_exposure``, a literal ``True`` in ``vault.payment_consent_strict_exposure`` (not
+    dlz: ``strict_exposure``, a literal ``True`` in ``vault.payment_consent_strict_exposure`` (not
     in the defaults, so off): the strict exposure rule of before 11-15 for every frame of an owner-approved
     (unreviewed) destination (clip and overflow geometry, the occlusion test at the centre and the per-setter hit test
     from the parents). Off: a frame bound by the approval is judged as a reviewed provider's is (connected, laid out,
@@ -228,7 +228,7 @@ _MISSING = object()
 
 
 def payment_fill_auto_enabled() -> bool:
-    """dlz (11-13): ``vault.payment_fill_auto`` (absent: on; present: on only when clearly on, so ``false``, ``"false"``,
+    """dlz: ``vault.payment_fill_auto`` (absent: on; present: on only when clearly on, so ``false``, ``"false"``,
     ``"False"``, ``0``, ``"off"``, ``"no"``, an explicit null and any other value turn it off, as does a ``vault``
     section that is not a mapping): a card form that re-renders between the inspection and the approval, or under the
     fill, is inspected again in full inside the same approval and the fill continues on that reading; a label-only change is classified again in place; a field that lost its value
@@ -240,7 +240,7 @@ def payment_fill_auto_enabled() -> bool:
         config = load_config()
         if isinstance(config, FailedConfigRead) or not isinstance(config, dict):
             return False
-        # fill-auto r3 G4: absence is told apart from an explicit null (`~`) by a sentinel; a `vault` section that is present but
+        # absence is told apart from an explicit null (`~`) by a sentinel; a `vault` section that is present but
         # no mapping (`vault: false`, `vault:` left empty) is not "absent" either.
         vault = cfg_get(config, "vault", default=_MISSING)
         if vault is _MISSING:

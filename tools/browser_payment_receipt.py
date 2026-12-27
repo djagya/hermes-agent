@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 SEEN, NOT_SEEN, NOT_ARMED, READ_FAILED, TIMED_OUT = "seen", "not_seen", "not_armed", "read_failed", "timed_out"
 UNCLEAR = "payment_click_uncertain"
-UNCLEAR_TEXT = ("unclear whether Pay was pressed: do not press again, check the order and tell Danil; once it is "
+UNCLEAR_TEXT = ("unclear whether Pay was pressed: do not press again, check the order and tell the user; once it is "
                 "checked, call browser_vault payment_done to see where the payment tab ended up")
 _NEAR_PX = 4  # how far (CSS px of the control's document) the click may land from the aimed point
 _WAIT_S = 1.0  # the longest the read waits for the click after the release

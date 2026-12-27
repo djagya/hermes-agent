@@ -2,20 +2,20 @@
 
 The card-fill path builds a :class:`PaymentPromptFacts` and calls :func:`request_payment_approval`.
 The facts travel to the gateway as ``approval_data["payment"]``; the Telegram adapter renders them
-with :func:`render_html` on a dedicated card where the owner talks to Sera (the session's group thread, or
+with :func:`render_html` on a dedicated card where the owner talks to the agent (the session's group thread, or
 the owner's private chat; ``gateway.payment_approval``). Rendering shows every
 mandatory fact or raises :class:`PromptIncomplete`: it never truncates, and there is no plain-text
 ``/approve`` fallback. Only the owner's own Telegram button approves (``approvals.payment_approver``,
 checked in ``approval.gate.resolve_gateway_approval``); every other surface can only deny, and another
 group member's tap on the card changes nothing. When the card states the cart total, the owner's Approve is
-also the go for one Pay press of that checkout (owner decision 2026-11-13): the card says so, and nothing else
+also the go for one Pay press of that checkout: the card says so, and nothing else
 authorizes a second press. A card without a stated total is fill-only: Pay needs the owner's go in chat.
-After the payment tab came back to Sera, the card also says what the page showed, how often
-Sera already pressed Pay in this payment, and that Approve confirms he has not already paid
+After the payment tab came back to the agent, the card also says what the page showed, how often
+the agent already pressed Pay in this payment, and that Approve confirms he has not already paid
 (``PaymentPromptFacts.returned``, ``pay_presses``).
 
 No card value ever enters these facts: they hold the card's label, origins, field names and the
-cart as Sera stated it.
+cart as the agent stated it.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ APPROVE_LABEL = "Approve: fill + Pay once"
 # No total was stated: the card is fill-only, Pay needs the owner's go in chat.
 APPROVE_LABEL_FILL_ONLY = "Approve: fill only"
 APPROVE_LABEL_PRESS = "Approve: Pay"  # the press-only card (nothing to fill); a return only
-APPROVE_LABEL_RETURNED = "Approve: fill + Pay"  # a returned card: Sera presses what the checkout needs
+APPROVE_LABEL_RETURNED = "Approve: fill + Pay"  # a returned card: the agent presses what the checkout needs
 DENY_LABEL = "Deny"
 # The session's chat, when it is someone else's private chat (the card went to the owner's own chat).
 GROUP_NOTICE = "Card-fill approval sent to the owner privately."
@@ -70,19 +70,19 @@ RETURNED_LINES = {
     "seen": "Order wording seen on the checked page.",
     "not_seen": "No order wording seen on the checked page.",
     "unread": "Hermes could not check the page for order wording.",
-    "ordered": "Sera detected an order in this payment before; check your e-mail or bank.",
+    "ordered": "The agent detected an order in this payment before; check your e-mail or bank.",
 }
-ORDERED_EARLIER = "Sera detected an order in that earlier payment; check your e-mail or bank."
-# The card of a new checkout (whatever the page read saw): the page Sera pressed Pay on was not read
-NEW_CHECKOUT_LINE = "This is a new checkout; Hermes did not see the page Sera pressed Pay on."
+ORDERED_EARLIER = "The agent detected an order in that earlier payment; check your e-mail or bank."
+# The card of a new checkout (whatever the page read saw): the page the agent pressed Pay on was not read
+NEW_CHECKOUT_LINE = "This is a new checkout; Hermes did not see the page the agent pressed Pay on."
 # a new checkout's card names every earlier checkout on the browser that ended without a read confirmation, this task's
 # or another's, whatever ended it (a return, a restart, a close after his chat answer, control's own clear, an operator:
 # browser control's record of that lock asks); its facts follow on the card
 EARLIER_LINE = "An earlier checkout on this browser ended without an order confirmation Hermes read."
 RETURNED_CONFIRMS = "Approve confirms you have not already paid this purchase."
 RETURNED_NO_GO = (", and after a return your go in chat covers no press on this checkout (where the page shows no "
-                  "total, Sera opens a new checkout, whose card you answer again)")
-RETURNED_APPROVE = RETURNED_CONFIRMS + " Sera {does} for {total} {currency}{note}."
+                  "total, the agent opens a new checkout, whose card you answer again)")
+RETURNED_APPROVE = RETURNED_CONFIRMS + " The agent {does} for {total} {currency}{note}."
 # Every card-fill approval card names the one box Hermes ticks before the Buy press it covers (by this tap, or
 # by the owner's go in chat after a fill-only card) (``browser_payment_checkboxes``)
 TERMS_LINE = "Hermes ticks the shop's terms checkbox (AGB) on the review, no other box."
@@ -163,7 +163,7 @@ class CartItem:
 
 @dataclass(frozen=True)
 class StatedCart:
-    """The cart exactly as Sera stated it. Hermes does not verify it; the page check is separate."""
+    """The cart exactly as the agent stated it. Hermes does not verify it; the page check is separate."""
     items: tuple
     total: str
     currency: str
@@ -197,7 +197,7 @@ class PaymentPromptFacts:
     """Everything the owner must see before a card fill.
 
     ``ref`` is the full operation id; ``merchant_origin`` the top-level page; ``receiving`` every
-    origin that gets card fields; ``cart`` Sera's stated cart (None on the reviewed path, which then
+    origin that gets card fields; ``cart`` the agent's stated cart (None on the reviewed path, which then
     needs ``page_match.state == "not_checked"``); ``expires_in_s`` the seconds left in the one-use
     window; ``unreviewed`` whether any receiving origin is UNREVIEWED; ``wrappers`` the origins of
     unreviewed checkout frames around the card form (they get no card field)."""
@@ -209,12 +209,12 @@ class PaymentPromptFacts:
     cart: Optional[StatedCart] = None
     page_match: PageMatch = field(default_factory=PageMatch)
     unreviewed: bool = False
-    # r4 S: ``vault.payment_pay_once`` as read when these facts were made (the card and the binding both need it on).
+    # ``vault.payment_pay_once`` as read when these facts were made (the card and the binding both need it on).
     pay_once_on: bool = field(default_factory=lambda: payment_pay_once_enabled())
     # dlz: the non-secret card fields the agent supplied for this fill (names only, never values).
     supplied_fields: tuple = ()
-    # "" or, for a fill after the payment tab came back to Sera, what the page read saw (``RETURNED_LINES``);
-    # with it, Sera's Pay presses in this payment so far (None: Hermes does not know).
+    # "" or, for a fill after the payment tab came back to the agent, what the page read saw (``RETURNED_LINES``);
+    # with it, the agent's Pay presses in this payment so far (None: Hermes does not know).
     returned: str = ""
     pay_presses: Optional[int] = 0
     # A returned payment whose page is past the card step: nothing is filled (no receiving origins), the
@@ -322,7 +322,7 @@ _MISSING = object()
 
 
 def payment_pay_once_enabled() -> bool:
-    """r4 S (owner fallback 2026-11-13): ``vault.payment_pay_once``. Absent: on. Present: on only when clearly on
+    """``vault.payment_pay_once``. Absent: on. Present: on only when clearly on
     (``true``, ``"on"``, ``"yes"``, ``1`` ...); ``false``, ``"false"``, ``0``, ``"off"``, an explicit null, any other
     value, a ``vault`` section that is not a mapping, and config that cannot be read now are off. Off, every card is
     fill-only: nothing is bound to the payment lock and every Pay press needs the owner's go in chat."""
@@ -348,8 +348,8 @@ def payment_pay_once_enabled() -> bool:
 
 
 def pays_once(facts: PaymentPromptFacts) -> bool:
-    """Whether the owner's Approve also covers one Pay press: only when Sera stated the total and the page check
-    matched it (peer r2 P2), and ``vault.payment_pay_once`` is on, both when the facts were made and now (r4 S).
+    """Whether the owner's Approve also covers one Pay press: only when the agent stated the total and the page check
+    matched it, and ``vault.payment_pay_once`` is on, both when the facts were made and now.
     Otherwise the card is fill-only and Pay needs the owner's go in chat; the payment lock binds the total only in
     this case (``browser_vault_payment._bind_approved_total``)."""
     return (facts.cart is not None and facts.page_match.state == "matched" and facts.pay_once_on is True
@@ -407,23 +407,23 @@ def scope_line(facts: PaymentPromptFacts) -> str:
     return (``facts.returned``) the tap also confirms the owner has not already paid; on the checkout that
     came back the go in chat covers no press at all: every press, Pay or a step, needs a card that covers Pay; on a new
     checkout it covers them as on any other."""
-    lead = RETURNED_CONFIRMS if facts.returned else "Approve:"
+    lead, who = (RETURNED_CONFIRMS, "The agent") if facts.returned else ("Approve:", "the agent")
     go = _pay_go(facts) + (RETURNED_NO_GO if _strict(facts) else "")
     if facts.cart is None:
-        return (f"{lead} Sera fills the card only, at {facts.merchant_origin}. No total was stated, so this "
+        return (f"{lead} {who} fills the card only, at {facts.merchant_origin}. No total was stated, so this "
                 f"does not cover pressing Pay: {go}.")
     if facts.page_match.state == "matched" and not pays_once(facts):
-        return (f"{lead} Sera fills the card only, at {facts.merchant_origin}. Pay-once approvals are switched "
+        return (f"{lead} {who} fills the card only, at {facts.merchant_origin}. Pay-once approvals are switched "
                 f"off, so this does not cover pressing Pay: {go}.")
     if not pays_once(facts):
-        return (f"{lead} Sera fills the card only, at {facts.merchant_origin}. Hermes did not find "
+        return (f"{lead} {who} fills the card only, at {facts.merchant_origin}. Hermes did not find "
                 f"{facts.cart.total} {facts.cart.currency} clearly as the page's total, so this does not cover "
                 f"pressing Pay: {go}.")
     if facts.returned:
         return RETURNED_APPROVE.format(
             does="presses Pay" if facts.press_only else "fills the card and presses Pay", total=facts.cart.total,
             currency=facts.cart.currency, note=" (the card is already entered on the page)" if facts.press_only else "")
-    return (f"Approve: Sera fills the card and pays once for {facts.cart.total} {facts.cart.currency} "
+    return (f"Approve: the agent fills the card and pays once for {facts.cart.total} {facts.cart.currency} "
             f"at {facts.merchant_origin}.")
 
 
@@ -433,12 +433,12 @@ _SUPPLIED_LABELS = {"holder_name": "Holder name", "billing_postal_code": "postco
 
 
 def supplied_line(facts: PaymentPromptFacts) -> str:
-    """The card line for fields Sera supplied (no values): empty when she supplied none."""
+    """The card line for fields the agent supplied (no values): empty when she supplied none."""
     names = [_SUPPLIED_LABELS[n] for n in facts.supplied_fields]
     if not names:
         return ""
     both = " and ".join(names)
-    return (f"{both[0].upper()}{both[1:]} supplied by Sera (written only where the saved card has no value for "
+    return (f"{both[0].upper()}{both[1:]} supplied by the agent (written only where the saved card has no value for "
             f"{'it' if len(names) == 1 else 'them'}).")
 
 
@@ -451,7 +451,7 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
     lines += [bold(esc(scope_line(facts))), ""]
     if facts.returned:
         lines += [(EARLIER_LINE if facts.new_checkout
-                   else "This payment came back to Sera (you returned its tab, or her browser connection was "
+                   else "This payment came back to the agent (you returned its tab, or its browser connection was "
                    "replaced).") + " "
                   + (bold(NEW_CHECKOUT_LINE) + " " if facts.new_checkout else "")
                   + bold(ORDERED_EARLIER if facts.returned == "ordered" and facts.other_task
@@ -459,9 +459,9 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
                   + ("" if facts.returned == "ordered" else
                      " This check only advises: Hermes cannot tell whether you already paid."), ""]
         n = facts.pay_presses
-        if n != 0:  # Sera's own presses before: the owner's "not already paid" does not cover them
-            who = ("Hermes does not know whether Sera already pressed Pay or another checkout button" if n is None
-                   else f"Sera already pressed Pay or another checkout button {n} time{'s' if n != 1 else ''}")
+        if n != 0:  # the agent's own presses before: the owner's "not already paid" does not cover them
+            who = ("Hermes does not know whether the agent already pressed Pay or another checkout button" if n is None
+                   else f"The agent already pressed Pay or another checkout button {n} time{'s' if n != 1 else ''}")
             lines += [bold(who + (" in that earlier payment" if facts.other_task else " in this payment")
                            + "; check your e-mail or bank before you approve."), ""]
     if not facts.press_only:
@@ -480,16 +480,16 @@ def _lines(facts: PaymentPromptFacts, esc, bold, code) -> list[str]:
     if facts.cart is None:
         lines.append(PAGE_MATCH_LINES["not_checked"])
     else:
-        lines.append("Cart (stated by Sera, not verified by Hermes):")
+        lines.append("Cart (stated by the agent, not verified by Hermes):")
         lines += [f"• {i.quantity} × {esc(i.description)}" for i in facts.cart.items]
-        lines.append(f"Total (stated by Sera): {bold(esc(facts.cart.total + ' ' + facts.cart.currency))}")
+        lines.append(f"Total (stated by the agent): {bold(esc(facts.cart.total + ' ' + facts.cart.currency))}")
         where = f" Checked on {esc(facts.page_match.where)}." if facts.page_match.where else ""
         lines.append(esc(PAGE_MATCH_LINES[facts.page_match.state]) + where)
     go = ("a new card that covers it" if _strict(facts) else
           # A go given for the checkout that came back does not count on the new one
           "your go in chat, given after this card and for this checkout (a go for the earlier checkout does not count)"
           if facts.new_checkout else "your go in chat")
-    covers = (f"One tap covers {'' if facts.press_only else 'one fill and '}one purchase at this checkout (Sera presses "
+    covers = (f"One tap covers {'' if facts.press_only else 'one fill and '}one purchase at this checkout (the agent presses "
               "through its steps); any other payment needs a new approval."
               if pays_once(facts) else
               f"One tap covers one fill only: pressing Pay needs {go}. Any other payment needs a new approval.")
@@ -538,12 +538,12 @@ def approve_label(facts: PaymentPromptFacts) -> str:
 def approved_toast(facts: PaymentPromptFacts) -> str:
     """What the owner sees right after his Approve tap: what that tap covers, as the card says it."""
     if facts.press_only:
-        return "Approved: Sera presses Pay for this purchase."
+        return "Approved: the agent presses Pay for this purchase."
     if pays_once(facts):
         if facts.returned:
-            return "Approved: Sera fills the card and presses Pay for this purchase."
-        return "Approved: Sera fills the card and presses Pay once."
-    return f"Approved: Sera fills the card. {_pay_go(facts)}."
+            return "Approved: the agent fills the card and presses Pay for this purchase."
+        return "Approved: the agent fills the card and presses Pay once."
+    return f"Approved: the agent fills the card. {_pay_go(facts)}."
 
 
 @dataclass(frozen=True)
@@ -596,7 +596,7 @@ def request_payment_approval(facts: PaymentPromptFacts, *, timeout_seconds: Opti
 
 
 def _page_check(inspected) -> PageMatch:
-    """The page check the card shows. r4 C6 (peer r3 P2-3): Pay is gated on the merchant page (with a reviewed
+    """The page check the card shows. Pay is gated on the merchant page (with a reviewed
     wrapper's checkout frame, ``merchant_match``) alone, so a check that matched across those and a payment form, but
     not on them by themselves (or with that result unknown), shows as ambiguous: the card is then fill-only."""
     state, where = getattr(inspected, "page_match", ("not_checked", ""))
@@ -609,7 +609,7 @@ def facts_for_inspection(inspected, *, card_label: str, cart: Optional[StatedCar
                          supplied: tuple = (), returned: str = "", pay_presses: Optional[int] = 0,
                          new_checkout: bool = False, other_task: bool = False,
                          named: tuple = ()) -> PaymentPromptFacts:
-    """Facts for a fill: the inspected documents' origins and fields. dlz (Track B): with ``cart`` (Sera's stated
+    """Facts for a fill: the inspected documents' origins and fields. dlz: with ``cart`` (the agent's stated
     cart), the page check the inspection pinned (``inspected.page_match``: state and where it looked) goes with it;
     without one the card says no cart was stated. ``returned``, ``pay_presses``, ``new_checkout``, ``other_task``,
     ``named``: ``PaymentPromptFacts``'."""

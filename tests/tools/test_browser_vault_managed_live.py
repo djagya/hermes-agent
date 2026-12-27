@@ -2,7 +2,7 @@
 
 HERMES_E2E_BROWSER=1 scripts/run_tests.sh -m integration this file.
 
-A stand-in for monolith browser-control (lease/token/status/release/take, ``?tok=`` gated
+A stand-in for the operator's repository browser-control (lease/token/status/release/take, ``?tok=`` gated
 discovery and WebSocket splice) fronts two isolated Chromiums: one per slot identity. The
 browser-use CLI subprocess is emulated in-process exactly as far as the route sees it
 (discovery through BU_CDP_URL, then its own new tab), so browser_exec's real route, lease
@@ -127,7 +127,7 @@ def _cdp_session(port: int):
 
 
 class _Gate:
-    """Stand-in for monolith browser-control: one lease per slot, ``?tok=`` on discovery and
+    """Stand-in for the operator's repository browser-control: one lease per slot, ``?tok=`` on discovery and
     WebSocket upgrade, transports revoked on release/take (the human-control fence)."""
 
     def __init__(self, slots):

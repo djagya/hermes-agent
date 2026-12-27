@@ -1,4 +1,4 @@
-"""Build C (2026-11-18 vault-fills hunt): the payment surface reports what it knows. C1 a claim's own tab-type holder
+"""The payment surface reports what it knows. C1 a claim's own tab-type holder
 is not "another tab in the lock"; C2 every claim that begins a fill starts a fresh lock record; C3 a click reports its
 structural effect and a covered control the occluder's class; C4 a lost native socket is payment_native_lost; C5 an
 unknown lock state with no claim is browser_connection_unavailable; C6 two merchant tabs are a typed refusal. Fake
@@ -124,7 +124,7 @@ def test_a_new_fill_after_an_unproven_release_starts_a_fresh_record(caplog):
 
 
 def test_a_refill_while_the_old_lock_still_holds_carries_a_known_count():
-    """r2 P7 (Opus LOW5): the same tab, still in control's lock: the old record was known, so its press stays visible
+    """The same tab, still in control's lock: the old record was known, so its press stays visible
     (never zero); the new fill is a new approval."""
     sup = HolderSup()
     assert surface.claim_payment_surface(sup, _inspected()) is None
@@ -167,7 +167,7 @@ CONTINUE, PAY, TERMS = 0, 1, 2
 
 def _hosted(page="PAGE"):
     """A payment whose only card document is the provider's hosted frame (cross-origin to the shop): no document in
-    the lock but that frame can read the card, so page-controlled counts may leave (r2 P4)."""
+    the lock but that frame can read the card, so page-controlled counts may leave."""
     inspected = _inspected(page)
     inspected.documents = inspected.documents[:1]
     return inspected
@@ -215,7 +215,7 @@ def _ref(sup, index=CONTINUE):
 
 
 def _list_top(sup):
-    """r4: the payment tab's top document is listed too (Target.getTargetInfo names the payment tab), after the card
+    """The payment tab's top document is listed too (Target.getTargetInfo names the payment tab), after the card
     frame's controls."""
     real = sup.on
     sup.on = lambda m, p, s: {"targetInfo": {"targetId": "PAGE"}} if m == "Target.getTargetInfo" else real(m, p, s)
@@ -240,7 +240,7 @@ def test_a_click_that_changed_nothing_says_unchanged():
     ({"overlays": 1}, "overlays_after", 1),
     ({"state": {"listed": False, "hit": False, "checked": False}}, "control_listed", False),
     ({"state": {"listed": True, "hit": False, "checked": False}}, "control_hit", False),
-    # r2 P3: a control that only goes disabled or busy made progress too
+    # a control that only goes disabled or busy made progress too
     ({"state": {"listed": True, "hit": True, "checked": False, "disabled": True}}, "control_state_changed", True),
     ({"state": {"listed": True, "hit": True, "checked": False, "busy": True}}, "control_state_changed", True),
 ])
@@ -285,7 +285,7 @@ class _Clock:
 
 
 def test_the_settle_is_bounded(monkeypatch):
-    """r2 P8 (Codex P3): bounded by the settle's own clock, not by elapsed wall time: a top document that never
+    """Bounded by the settle's own clock, not by elapsed wall time: a top document that never
     changes ends the settle after at most _SETTLE_S of clock (here 1.5 s at 0.125 s per read), never later."""
     monkeypatch.setattr(surface, "_SETTLE_S", 1.5)
     monkeypatch.setattr(surface, "_SETTLE_POLL_S", 0.001)
@@ -309,14 +309,14 @@ def test_the_settle_is_bounded(monkeypatch):
 def test_a_covered_control_names_only_the_occluder_class(cls, expected):
     sup = _claimed_effect(_list_top(EffectSup()))
     sup.hit, sup.occluder = False, cls
-    out = surface.payment_click(sup, _ref(sup, len(ROWS_PREP) + CONTINUE))  # r4: the merchant top document's control
+    out = surface.payment_click(sup, _ref(sup, len(ROWS_PREP) + CONTINUE))  # the merchant top document's control
     assert out["error_type"] == "payment_control_covered" and out["occluder"] == expected
     assert set(out) == {"success", "error_type", "error", "occluder"} and "Cookie" not in out["error"]
     assert not _mouse_presses(sup)
 
 
 def test_an_overlay_over_the_card_iframe_is_refused_without_a_class():
-    """r4 (Codex final low 3): a page element over the card iframe still refuses the card frame's control, now without
+    """A page element over the card iframe still refuses the card frame's control, now without
     an occluder class (none is classified for a control in a hosted card frame)."""
     sup = _claimed_effect(EffectSup())
     sup.at_point = 99  # another page element sits over the card iframe
@@ -367,7 +367,7 @@ def test_control_naming_another_native_connection_is_lost_on_the_same_socket():
 
 
 def test_a_supervisor_without_a_claim_on_a_foreign_lock_is_lock_foreign_not_none():
-    """r2 P6 (Opus LOW4): no record of this process on a slot another connection locked: its own type and text."""
+    """No record of this process on a slot another connection locked: its own type and text."""
     sup = EffectSup()  # a replaced supervisor or a restarted gateway: no claim of this process
     sup.status = {"locked": True, "native": False, "tabs": ["PAGE"], "unverified": False}
     out = surface.payment_controls(sup)
@@ -379,7 +379,7 @@ def test_a_supervisor_without_a_claim_on_a_foreign_lock_is_lock_foreign_not_none
 
 
 def test_a_redial_after_a_known_socket_change_is_status_only_whatever_status_says():
-    """r2 P5 (Codex P2): a lock record whose claim socket was replaced decides alone: no status answer (timeout,
+    """A lock record whose claim socket was replaced decides alone: no status answer (timeout,
     malformed, even locked-native) makes the supervisor attach again."""
     from browser.supervisor import CDPSupervisor
 
@@ -486,11 +486,11 @@ def test_no_merchant_tab_stays_a_policy_refusal():
     assert asyncio.run(_Tabs(["https://shop.test/c"])._merchant_tab_session("https://shop.test", "S")) == "S"
 
 
-# ------------------------------------------------------------------ round 2 (Codex + Opus review of build C)
+# ----------------------------------------
 
 
 def test_a_second_pay_press_goes_while_no_payment_was_detected():
-    """G1 (owner 2026-11-19; replaces r2 P1's one-press refusal): with no payment detected, a fresh listing and a
+    """With no payment detected, a fresh listing and a
     press of the same Pay control goes through, the approved total read again before it; owner_go too."""
     from tests.tools.test_browser_payment_surface import _claimed, _total_reads
 
@@ -505,7 +505,7 @@ def test_a_second_pay_press_goes_while_no_payment_was_detected():
         assert len(_total_reads(sup)) > reads, "the approved total is read before every press"
     assert len(_mouse_presses(sup)) == 3 and surface.presses_in_lock(sup) == 3
 def test_preparatory_clicks_and_pay_presses_go_in_any_order():
-    """G1: the terms checkbox and Continue before and after Pay, and Pay again, all go; only Pay-like presses answer
+    """The terms checkbox and Continue before and after Pay, and Pay again, all go; only Pay-like presses answer
     pay_pressed. A new fill (a new approval) goes on counting."""
     sup = _claimed_effect(EffectSup())
     for index in (TERMS, CONTINUE, PAY, TERMS, CONTINUE, PAY):
@@ -514,7 +514,7 @@ def test_preparatory_clicks_and_pay_presses_go_in_any_order():
     assert len(_mouse_presses(sup)) == 6 and surface.presses_in_lock(sup) == 6
     _claimed_effect(sup)  # a new card fill in the same lock: a new approval card
     assert surface.payment_click(sup, _ref(sup, PAY))["success"] is True
-    assert surface.presses_in_lock(sup) == 7, "r2 P7: the known count carries over into the new record"
+    assert surface.presses_in_lock(sup) == 7, "the known count carries over into the new record"
 @pytest.mark.parametrize("role, caption, pay", [
     ("button", "Pay now", True), ("button", "Place order", True), ("button", "Jetzt kaufen", True),
     ("button", "Zahlungspflichtig bestellen", True), ("button", "Submit", True), ("button", "Confirm", True),
@@ -529,7 +529,7 @@ def test_which_press_is_the_pay_press(role, caption, pay):
 
 
 def test_a_press_is_counted_at_dispatch_and_an_overlapping_click_is_refused(monkeypatch):
-    """r2 P2 (Codex P1, Opus LOW2): with the first press's settle paused, a parallel listing already counts it and a
+    """With the first press's settle paused, a parallel listing already counts it and a
     parallel click (even of another control) is refused before anything is pressed."""
     import threading
 
@@ -565,7 +565,7 @@ def test_a_press_is_counted_at_dispatch_and_an_overlapping_click_is_refused(monk
 
 @pytest.mark.parametrize("after", [{"disabled": True}, {"busy": True}, {}])
 def test_a_pay_press_never_reads_as_unchanged(after):
-    """r2 P3 (Opus HIGH): a Pay button that only goes disabled (or busy, or shows nothing) after the press: the effect
+    """A Pay button that only goes disabled (or busy, or shows nothing) after the press: the effect
     reports the state change, unchanged is null, and the answer says Pay must not be pressed again."""
     sup = _claimed_effect(EffectSup())
     sup.after = {"state": {"listed": True, "hit": True, "checked": False, "disabled": False, "busy": False, **after}}
@@ -576,7 +576,7 @@ def test_a_pay_press_never_reads_as_unchanged(after):
 
 
 def test_an_owner_go_pay_press_never_reads_as_unchanged_either():
-    """r2 P3: a fill-only card (no approved total) pressed with the owner's go: not enforced as the approval's one
+    """A fill-only card (no approved total) pressed with the owner's go: not enforced as the approval's one
     press (no pay gate), but its effect is never "unchanged" either."""
     sup = EffectSup()
     assert surface.claim_payment_surface(sup, _hosted()) is None  # no approved total bound
@@ -591,7 +591,7 @@ def test_a_preparatory_click_that_only_disables_itself_is_not_unchanged():
     assert effect["control_state_changed"] is True and effect["unchanged"] is False
 
 
-# r2 P4: the real overlay and occluder scripts on an adversarial page that can read a filled card value (a same-origin
+# the real overlay and occluder scripts on an adversarial page that can read a filled card value (a same-origin
 # card field) and encodes its first digit in the number of dialogs it creates, and a bit in what covers a control.
 _ADVERSARIAL_DOM = r"""
 const filled = '4242424242424242';  // the page reads it from its same-origin card field
@@ -765,7 +765,7 @@ PROVIDER_TOP = ("PAGE", "LB", "https://psp.test/hosted", "https://psp.test", "")
 
 @pytest.mark.parametrize("top_case", [False, True], ids=["challenge in the card frame", "bank page as top document"])
 def test_after_pay_a_bank_challenge_is_pressed_whatever_its_button_says(top_case):
-    """r3 Q1: Pay was pressed once; the issuer's 3-D Secure document (a challenge replacing the card frame, or the
+    """Pay was pressed once; the issuer's 3-D Secure document (a challenge replacing the card frame, or the
     payment tab's top document on another site) has its own "Confirm" / "Pay", the issuer's confirmation and not a
     second charge: pressed, with no merchant total to read."""
     from tests.tools.test_browser_payment_surface import TREE
@@ -775,14 +775,14 @@ def test_after_pay_a_bank_challenge_is_pressed_whatever_its_button_says(top_case
         out, total_reads, pressed = _again(sup)
         assert out["success"] is True and pressed == 1 and total_reads == 0, (top_case, caption)
         assert surface.presses_in_lock(sup) == 2
-        # G1: back on the merchant document with no payment detected, Pay goes again (no press budget)
+        # back on the merchant document with no payment detected, Pay goes again (no press budget)
         sup.tree = sup.listed = TREE
         out, _reads, pressed = _again(sup)
         assert out["success"] is True and pressed == 1, (top_case, caption)
 
 
 def test_a_bank_page_before_any_press_is_still_a_pay_press():
-    """r3 Q1: a bank page is pressed without the merchant total only after an admitted press. G1: no press budget,
+    """A bank page is pressed without the merchant total only after an admitted press. no press budget,
     so the merchant's Pay goes after it too."""
     from tests.tools.test_browser_payment_surface import TREE, _claimed
 
@@ -797,7 +797,7 @@ def test_a_bank_page_before_any_press_is_still_a_pay_press():
 
 
 def test_two_supervisors_do_not_refuse_each_others_clicks(monkeypatch):
-    """r3 Q3: payment_click_busy is per browser: with one supervisor's click held in its settle, another supervisor's
+    """Payment_click_busy is per browser: with one supervisor's click held in its settle, another supervisor's
     click goes through, and the first one's own second click is still refused."""
     import threading
 
@@ -844,7 +844,7 @@ def _go_pay_then(rows_after, tree):
 
 @pytest.mark.parametrize("top_case", [False, True], ids=["challenge in the card frame", "bank page as top document"])
 def test_after_an_owner_go_pay_the_bank_step_and_another_pay_are_pressed(top_case):
-    """r4 (Codex final P1, Opus L5) / G1: after an owner_go Pay press the issuer's 3-D Secure Confirm is pressed, and
+    """After an owner_go Pay press the issuer's 3-D Secure Confirm is pressed, and
     with no payment detected a Pay on the merchant's or the provider's documents goes as well (no press budget)."""
     from tests.tools.test_browser_payment_surface import TREE
 
@@ -878,7 +878,7 @@ def test_after_pay_another_host_on_a_providers_site_is_a_bank_step(where):
 
 
 def test_a_confirmation_dialog_after_pay_is_pressed_like_any_step():
-    """G1 (replaces build C r4's one follow-up press in a new dialog): Place order, then "Confirm purchase" in the
+    """Place order, then "Confirm purchase" in the
     dialog it opened, both go; with no payment detected nothing limits a further press."""
     from tests.tools.test_browser_payment_surface import APPROVED
 
@@ -893,7 +893,7 @@ def test_a_confirmation_dialog_after_pay_is_pressed_like_any_step():
 
 
 def test_a_covered_control_in_a_hosted_card_frame_names_no_occluder():
-    """r4 (Codex final low 3): the provider's document could encode a card-derived bit in what covers its own control:
+    """The provider's document could encode a card-derived bit in what covers its own control:
     a covered control inside the hosted card frame gets the refusal without a class, and nothing is classified; the
     merchant top document's control still names it."""
     sup = _claimed_effect(_list_top(EffectSup()))
@@ -906,8 +906,8 @@ def test_a_covered_control_in_a_hosted_card_frame_names_no_occluder():
 
 
 def test_the_tool_text_allows_preparatory_clicks_and_no_press_limit():
-    """r4 C9 (Codex r3 P3): Continue -> review page -> Place order is supported, so the text must not limit every
-    click after the first one to bank steps. G1 (owner 2026-11-19): no press limit; the payment is detected; nothing
+    """Continue -> review page -> Place order is supported, so the text must not limit every
+    click after the first one to bank steps. no press limit; the payment is detected; nothing
     after an uncertain press."""
     from tools.browser_vault_tool import BROWSER_VAULT_SCHEMA
 

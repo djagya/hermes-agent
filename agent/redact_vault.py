@@ -33,17 +33,16 @@ dlz: the scrub depends on who reads the text (``audience``, :func:`redact_regist
 
 Values with a non-digit character are replaced exactly for every audience. Card values live in payment
 windows (:func:`register_card_window`, lengths and holder only, never the values). The digit classes mask
-for ``model``, ``browser`` and ``log``; the holder name only for ``browser`` and ``log`` (owner decision B,
-2026-11-12: where text from the payment slot can be; the holder is usually the owner, and a model, authored
+for ``model``, ``browser`` and ``log``; the holder name only for ``browser`` and ``log`` (where text from the payment slot can be; the holder is usually the owner, and a model, authored
 or other output that names them is not card data). Windows are fenced by a per-window
 generation: a claim or an open gives it a new value from one process-wide counter (never reused, even after a
 window-less key's counter is forgotten), and a release that observed another generation changes nothing.
 A confirmed lock release keeps the window for browser and log output only (the page may still show card
-text); the window goes when the slot's mark is cleared. dlz (D-0367 b, 2026-11-18): a released window masks a
+text); the window goes when the slot's mark is cleared. dlz: a released window masks a
 browser result only when that result is the slot's own (:func:`browser_result_slot`: browser_exec declares the slot
 its call ran on), and there a currency amount (``327,65``, ``€ 149``, ``12.50 EUR``) is not masked by the CVC length:
 totals on the merchant page stay readable. A browser result that declares no slot is masked by every released window
-of the profile, as before. dlz (D-2426 a, 2026-12-21): a released window masks log output only where it is the payment
+of the profile, as before. dlz: a released window masks log output only where it is the payment
 stack's own (:func:`log_source`: a browser or payment logger, text written inside a browser tool call, or text written
 while a window was still held); every other log line (cron, gateway, alerts) reads as the model's output does after the
 release. The gateway's stdout/stderr log keeps every window's masking. An open whose fill stopped before
@@ -77,19 +76,19 @@ REDACTED_VAULT_VALUE = "«redacted-vault-secret»"
 CARD_PLACEHOLDER = "«redacted-card»"
 LOGIN_MASK_S = 900.0  # a pure-digit login secret masks digit runs of its length for 15 minutes
 AUDIENCES = ("model", "browser", "log", "authored")
-HOLDER_AUDIENCES = ("browser", "log")  # owner decision B, 2026-11-12: the card holder's name is masked only here
+HOLDER_AUDIENCES = ("browser", "log")  # the card holder's name is masked only here
 _LONG = 12  # shortest card number: a pure-digit value this long also masks longer runs and spaced groups
 _ALL_DIGITS = re.compile(r"\d+")
 # Digit groups joined by single spaces, dots or dashes, matched whole (greedy): a run whose digits add up to a card
 # number's length is masked, whatever the separators. A long decimal (a box-model coordinate) can be masked too
 # while a card window is open: display only, it fails safe (a narrower rule leaked mixed-separator numbers).
 _GROUPED = re.compile(r"(?<!\d)\d+(?:[ .-]\d+)+")  # lookbehind: linear on a long digit run
-# dlz (D-0367 b): the slot a browser result comes from (None: undeclared), and the currency amounts a released
+# dlz: the slot a browser result comes from (None: undeclared), and the currency amounts a released
 # window leaves readable there: a decimal amount (two decimals after a comma or dot, thousands grouped), or digits
 # next to a currency sign or ISO code.
 _BROWSER_SLOT: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_slot", default=None)
 _BROWSER_TASK: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_task", default=None)
-# dlz (D-2426 a): log text from the browser and payment stack, which a released window keeps masking
+# dlz: log text from the browser and payment stack, which a released window keeps masking
 _BROWSER_LOG: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_log", default=False)
 _BROWSER_LOGGERS = ("tools.browser", "tools.payment", "browser.", "bots.desktop", "agent.browser", "agent.vault",
                     "gateway.payment", "plugins.browser", "hermes.cdp")
@@ -348,7 +347,7 @@ def release_card_window(window: str, observed: int | None = None, *, keep_for_br
 
 @contextlib.contextmanager
 def browser_result_slot(slot):
-    """dlz (D-0367 b): the browser result scrubbed inside is ``slot``'s own (``""``: a browser call with no slot
+    """dlz: the browser result scrubbed inside is ``slot``'s own (``""``: a browser call with no slot
     route). A released payment window then masks it only when it is that slot's window (a slot-less supervisor's
     window: a result with no slot)."""
     token = _BROWSER_SLOT.set(str(slot or ""))
@@ -364,7 +363,7 @@ def in_browser_call() -> bool:
 
 
 def payment_log_now() -> bool:
-    """dlz (D-2426 a): whether a log line written now is kept under a released window's masking: it is written inside a
+    """dlz: whether a log line written now is kept under a released window's masking: it is written inside a
     browser tool call, or while a payment window of any profile is held (not released), so a line written during the
     fill stays masked when the release lands before a queued handler formats it. The log record factory stamps it on
     each record when it is created (queued file handlers format on another thread, later)."""
@@ -382,7 +381,7 @@ def payment_log_now() -> bool:
 
 @contextlib.contextmanager
 def log_source(logger_name, payment: bool = False):
-    """dlz (D-2426 a): the log text scrubbed inside was written by logger ``logger_name`` (``payment``: stamped on its
+    """dlz: the log text scrubbed inside was written by logger ``logger_name`` (``payment``: stamped on its
     record by :func:`payment_log_now`). A released payment window masks it only when that logger is the browser and
     payment stack's (``_BROWSER_LOGGERS``, package prefix ignored) or ``payment`` is set."""
     from hermes_logging import canonical_logger_name
@@ -397,8 +396,8 @@ def log_source(logger_name, payment: bool = False):
 
 def _released_applies(key: str, audience: str) -> bool:
     """Whether a released window ``key`` still masks this output: log output from the browser and payment stack
-    (D-2426 a: its logger, or written inside a browser tool call); a browser result when it declares no slot (as
-    before D-0367), or is that slot's own."""
+    (its logger, or written inside a browser tool call); a browser result when it declares no slot (as
+    before), or is that slot's own."""
     if audience == "log":
         return _BROWSER_LOG.get() or in_browser_call()
     if audience != "browser":
@@ -415,7 +414,7 @@ def _amount_spans(text: str) -> list:
 
 def _mask_runs(text: str, exact: set, at_least: int, released: set = frozenset()) -> str:
     """Mask digit runs of an ``exact`` length, card-number-long runs and groups (``at_least``), and runs of a
-    ``released`` length outside a currency amount (D-0367 b). Masking keeps every position (one dot per digit)."""
+    ``released`` length outside a currency amount. Masking keeps every position (one dot per digit)."""
     def dots(m):
         return re.sub(r"\d", "•", m.group(0))
 
@@ -467,7 +466,7 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
     lengths = {n for digit_lengths, _names, released in windows if not released or audience == "log" or not declared
                for n in digit_lengths}
     lengths |= {len(v) for v, e in bucket.items() if e.mask_until > now and _ALL_DIGITS.fullmatch(v)}
-    # dlz (D-0367 b): a released window in a browser result: its CVC length spares currency amounts
+    # dlz: a released window in a browser result: its CVC length spares currency amounts
     narrowed = {n for digit_lengths, _names, released in windows if released and audience != "log" and declared
                 for n in digit_lengths} | pin_lengths  # a PIN-filling task's browser results: the same rule
     lengths_all = lengths | narrowed

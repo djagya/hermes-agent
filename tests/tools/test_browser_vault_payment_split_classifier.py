@@ -9,7 +9,7 @@ from tests.tools.test_browser_vault_payment_split import CARD, _CVC, _EXPIRY, _N
 
 # ---- Round 5: hint promotion, attribute-only holders and expiry reach on positive evidence ----------------------
 @pytest.mark.parametrize("control, token", [
-    # Codex P1 (a): a letter the ASCII folding drops is meaningful own text, not silence ("Номер телефона").
+    # a letter the ASCII folding drops is meaningful own text, not silence ("Номер телефона").
     ({"name": "f1 ", "label": "Номер телефона", "hint": "Card number"}, None),
     ({"name": "f1 ", "label": "电话号码", "hint": "Card number"}, None),
     ({"name": "f1 ", "label": "رقم الهاتف", "hint": "Card number"}, None),
@@ -17,7 +17,7 @@ from tests.tools.test_browser_vault_payment_split import CARD, _CVC, _EXPIRY, _N
     ({"name": " ", "hint": "Номер карты Card number"}, None), ({"name": " ", "hint": "Card number 卡号"}, None),
     # ... and an accent the folding keeps as the base letter is no such letter.
     ({"name": "f1 ", "label": "  ••••", "hint": "Numéro de carte"}, "cc-number"),
-    # Codex P1 (b): the whole hint is one card role plus approved neutral words, nothing else.
+    # the whole hint is one card role plus approved neutral words, nothing else.
     ({"name": " ", "hint": "Card number and PIN"}, None), ({"name": " ", "hint": "Card number recovery code"}, None),
     ({"name": " ", "hint": "Card number or phone"}, None), ({"name": " ", "hint": "Card number for refunds"}, None),
     ({"name": " ", "hint": "Expiry date of your passport"}, None), ({"name": " ", "hint": "CVC for the gift card"}, None),
@@ -38,7 +38,7 @@ def test_round_5_a_hint_names_a_silent_field_only_as_one_role_plus_neutral_words
     ({"aria-labelledby": "grp"}, {"grp": "Card number recovery code"}),
 ])
 def test_round_5_a_hint_beside_other_words_never_receives_the_card_number(hint_attrs, texts):
-    # Codex P1: the group may describe the PIN input; beside the expiry and CVC the form stays incomplete (base too).
+    # the group may describe the PIN input; beside the expiry and CVC the form stays incomplete (base too).
     suspect = {"name": "f1", "id": "f1", "label": "", "attrs": hint_attrs}
     assert _pipeline([suspect, _EXPIRY, _CVC], texts) == ("Incomplete or ambiguous card fields", None)
     _fills, writes = _pipeline([suspect, _NUMBER, _EXPIRY, _CVC], texts)
@@ -67,7 +67,7 @@ _ALLOWED_PLACEHOLDERS = ("Max Mustermann", "Erika Mustermann", "John Doe", "Jane
                                    "Maiden name", "Nickname", "Display name", "Mother's name", "Max Mustermann PIN",
                                    "Security question Max Mustermann"])
 def test_round_5_a_holder_named_only_by_its_attribute_beside_another_purpose_stays_unclassified(label):
-    # Opus M1, Codex P2: name/id "card-holder" with a visible label naming something else is that something else.
+    # name/id "card-holder" with a visible label naming something else is that something else.
     for attrs in ({"name": "card-holder"}, {"name": "card_holder"}, {"name": "card-holder x"}, {"name": " card-holder"}):
         assert _token(label=label, **attrs) is None, (label, attrs)
 
@@ -138,7 +138,7 @@ def test_round_5_card_evidence_and_the_base_wording_keep_the_expiry(control, tok
     {"name": "", "id": "v", "label": "ESTA valid until"}, {"name": "", "id": "v", "label": "Visa valid until"},
 ])
 def test_round_5_a_visa_validity_field_never_receives_the_card_expiry_nor_makes_the_form_ambiguous(field):
-    # Codex P2: beside a genuine expiry it made a complete checkout refuse as ambiguous; in place of it, it took it.
+    # beside a genuine expiry it made a complete checkout refuse as ambiguous; in place of it, it took it.
     fills, writes = _pipeline([_NUMBER, _EXPIRY, _CVC, field])
     assert sorted(f["token"] for f in fills) == ["cc-csc", "cc-exp", "cc-number"]
     assert len(writes) == 3 and all(element != "v" for element, _value in writes)

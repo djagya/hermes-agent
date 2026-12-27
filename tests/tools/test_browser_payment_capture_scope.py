@@ -138,8 +138,8 @@ def test_marks_survive_a_gateway_restart_and_clear_only_by_operator(tmp_path):
 def test_exec_ends_a_window_control_unlocked_and_keeps_masking_that_slots_browser_output(managed, monkeypatch):
     # dlz 11-12: the payment tab was closed outside Hermes and nothing read that slot's status again, so every
     # output of the profile (a name, a count, a status id) came back masked for hours. After the unlock the
-    # terminal is not masked. dlz (D-0367 b, 11-18): browser_exec output stays masked only on the payment slot
-    # itself (and browser results that name no slot); another slot's output no longer is (was: Codex r1 P1-2).
+    # terminal is not masked. dlz: browser_exec output stays masked only on the payment slot
+    # itself (and browser results that name no slot); another slot's output no longer is (was).
     from agent import redact, redact_vault
 
     grants, _ = managed
@@ -154,7 +154,7 @@ def test_exec_ends_a_window_control_unlocked_and_keeps_masking_that_slots_browse
         grants[:] = [_lease("research-1")]
         assert _exec("print(page_info())")["output"] != page  # control still reports the lock: every slot masked
         view.update(locked=False, tabs=[])
-        assert _exec("print(page_info())")["output"] == page  # D-0367 b: another slot's own result
+        assert _exec("print(page_info())")["output"] == page  # another slot's own result
         grants[:] = [_lease("shopping")]
         own = _exec("print(page_info())")["output"]
         assert "Ada Testperson" not in own and "731" not in own and "7" * 19 not in own
@@ -183,7 +183,7 @@ def test_a_click_with_capture_after_in_the_pin_window_says_the_click_did_not_run
 
 
 def test_a_desktop_capture_is_refused_while_a_customer_pin_may_be_on_screen(monkeypatch):
-    """vault-pin r8: computer_use capture (explicit or capture_after) mirrors the payment refusal, for the profile's
+    """Computer_use capture (explicit or capture_after) mirrors the payment refusal, for the profile's
     15-minute window after a PIN fill and while any task holds its PIN mask; and a click's follow-up capture too."""
     from types import SimpleNamespace
 

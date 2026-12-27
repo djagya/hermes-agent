@@ -57,7 +57,7 @@ def test_handshake_timeout_is_explained_and_retried_once(tmp_path, monkeypatch):
 
 
 def test_handshake_text_after_the_code_started_never_replays_it(tmp_path, monkeypatch):
-    """Review P1: user code that ran (and clicked) then printed the phrase and failed is not re-run."""
+    """User code that ran (and clicked) then printed the phrase and failed is not re-run."""
     import sys
 
     state = _State()

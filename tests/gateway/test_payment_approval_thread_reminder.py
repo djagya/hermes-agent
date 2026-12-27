@@ -1,6 +1,6 @@
-"""The card-fill approval where the owner talks to Sera: same thread, a 5-minute window, one reminder.
+"""The card-fill approval where the owner talks to the agent: same thread, a 5-minute window, one reminder.
 
-Owner decisions 2026-11-13 (four approvals expired untapped the night before: the card sat in another chat):
+The rules:
 - a group session's card goes into that chat and thread; only the owner's own Telegram user can act on it, and
   anyone else's tap (Approve or Deny, allowlisted or not) changes nothing;
 - the window is 5 minutes, with one reminder replying to the card at 2 minutes while it is unanswered, never after
@@ -166,7 +166,7 @@ def test_one_reminder_replies_to_the_card_and_the_expiry_notice_lands_in_the_thr
     assert "min left" in reminder["text"] and LABEL not in reminder["text"] and AMOUNT not in reminder["text"]
     worker.join(10)
     assert result["consent"].outcome == "timeout"
-    # the expiry notice: in the thread, sent fail-closed (peer r2 P3), never through the generic text path
+    # the expiry notice: in the thread, sent fail-closed, never through the generic text path
     assert wait_until(lambda: adapter._bot.send_message.await_count == 3, what="expiry notice")
     notice = adapter._bot.send_message.await_args_list[2].kwargs
     assert notice == {"chat_id": GROUP, "text": payment_approval.EXPIRED_NOTICE, "message_thread_id": THREAD}
@@ -175,7 +175,7 @@ def test_one_reminder_replies_to_the_card_and_the_expiry_notice_lands_in_the_thr
 
 
 def test_an_expiry_notice_is_dropped_when_the_groups_topic_is_gone(loop):
-    """Peer r2 P3: the topic disappeared while the card waited; the expiry notice is never retried at the group's
+    """The topic disappeared while the card waited; the expiry notice is never retried at the group's
     root (its General topic): one attempt in the thread, then nothing."""
     class BadRequest(Exception):  # the adapter recognises Telegram's BadRequest by its class name
         pass
@@ -238,7 +238,7 @@ def test_a_five_minute_window_is_not_cut_and_reminds_at_two_minutes_with_three_l
     from tools.browser_supervisor_payment import INSPECTION_WINDOW_S, PaymentDocument, PaymentInspection
     from tools.payment_consent_prompt import facts_for_inspection
 
-    assert INSPECTION_WINDOW_S == 300  # owner decision 2026-11-13 (was 120 s)
+    assert INSPECTION_WINDOW_S == 300  # five minutes
     merchant = "https://shop.example"
     controls = (classify_checkout_control(LoginControl.from_dict({"index": 0, "autocomplete": "cc-number"})),)
     inspection = PaymentInspection("a" * 32, "page", "target", merchant,
@@ -278,7 +278,7 @@ def test_a_five_minute_window_is_not_cut_and_reminds_at_two_minutes_with_three_l
 @pytest.mark.parametrize("configured, reminders, stated", [(120, 0, 120), (150, 0, 150), (200, 1, 200)])
 def test_the_card_states_the_effective_window_and_a_short_one_gets_no_reminder(loop, monkeypatch, configured, reminders,
                                                                                 stated):
-    """peer r1 P3 / GLM P3-2: with approvals.timeout below the inspection window the card, the retire time and the
+    """With approvals.timeout below the inspection window the card, the retire time and the
     reminder all use the smaller one; an effective window of 150 s or less needs no reminder."""
     from approval import context as approval_context
     monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: configured)
@@ -306,7 +306,7 @@ def test_the_card_states_the_effective_window_and_a_short_one_gets_no_reminder(l
 
 
 def test_a_reminder_that_dies_is_logged_and_never_raises(loop, caplog):
-    """GLM r1 P3-3: the reminder's future is never read, so its body must not let an error vanish unlogged."""
+    """The reminder's future is never read, so its body must not let an error vanish unlogged."""
     import logging
     caplog.set_level(logging.DEBUG, logger="gateway.payment_approval")
     adapter = MagicMock()

@@ -44,7 +44,7 @@ def person(index, name, label, **changes):
             "pageUrl": ORIGIN + "/order", "rendered": True, **changes}
 
 
-# A checkout's personal-data form (r5).
+# A checkout's personal-data form.
 CHECKOUT = [EMAIL, person(3, "vorname", "Vorname"),
             person(4, "nachname", "Nachname"), person(5, "strasse", "Straße"), person(6, "plz", "PLZ"),
             person(7, "ort", "Ort"), person(8, "geburtsdatum", "Geburtsdatum", type="date")]
@@ -189,7 +189,7 @@ def test_the_pin_length_comes_from_pattern_and_maxlength(max_length, pattern, le
     ([pin_field(name="code", label="SMS code")], "one_time_code"),
     ([EMAIL, PASSWORD], "no_pin_field"),
     ([], "no_pin_field"),
-    ([*CHECKOUT, CHOSEN_PIN], ""),                                                  # r5: the checkout form's chosen PIN
+    ([*CHECKOUT, CHOSEN_PIN], ""),                                                  # the checkout form's chosen PIN
 ])
 def test_exactly_one_pin_field_is_chosen(controls, reason):
     field, why = pin_step.choose_pin_field([LoginControl.from_dict(c) for c in controls])
@@ -364,7 +364,7 @@ def test_an_inspection_of_another_page_than_the_bound_one_is_refused(shop):
     nothing_done(shop)
 
 
-# ── the card is the decision: what 1Password holds sets what it asks (approach review 3) ────────────────────────
+# ── the card is the decision: what 1Password holds sets what it asks ────────────────────────
 
 def test_a_saved_pin_is_named_on_the_card_and_filled_and_none_is_made(shop):
     shop.store[HANDLE] = "4821"
@@ -488,7 +488,7 @@ def _browser_result(text, task):
 
 
 def test_the_pin_is_registered_like_any_digit_value_and_its_task_masks_its_length(shop):
-    # approach review r1: no exact mask; the filling task's browser results mask runs of the PIN's length
+    # no exact mask; the filling task's browser results mask runs of the PIN's length
     from agent import redact
     try:
         call(label="Shop")
@@ -517,7 +517,7 @@ AGES = (0.0, 901.0, 86400.0)  # in the 15-minute window, just after it, a day on
 
 
 def test_after_set_pin_no_audience_tells_a_guess_from_the_pin_at_any_age(real_redaction):
-    # approach review r1 (vault-pin): head 5d089a5 dotted only the PIN after 15 minutes, in model and log output, so
+    # an earlier version dotted only the PIN after 15 minutes, in model and log output, so
     # printing every candidate gave it away. Every audience at every age masks all 10^4 candidates or none of them.
     from agent import redact
 
@@ -533,7 +533,7 @@ def test_after_set_pin_no_audience_tells_a_guess_from_the_pin_at_any_age(real_re
 
 
 def test_after_set_pin_log_lines_get_no_exact_digit_scrub(real_redaction):
-    # approach review r1 (c): RedactingFormatter's rule "a terminal can read logs: no exact digit scrub" holds for the
+    # RedactingFormatter's rule "a terminal can read logs: no exact digit scrub" holds for the
     # PIN too: inside its window every run of its length is masked, afterwards nothing is
     from agent import redact
 
@@ -545,7 +545,7 @@ def test_after_set_pin_log_lines_get_no_exact_digit_scrub(real_redaction):
 
 
 def test_a_locked_vault_on_the_read_before_the_approval_answers_unlock_required(shop):
-    # r2 Low: UnlockRequired from the read before the approval came back as vault_internal_error
+    # UnlockRequired from the read before the approval came back as vault_internal_error
     from agent.vault_backends.base import UnlockRequired
     shop.backend.customer_pin.side_effect = UnlockRequired(shop.backend)
     out = call(handle=HANDLE)

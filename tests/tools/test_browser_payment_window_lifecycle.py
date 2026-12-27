@@ -279,7 +279,7 @@ def test_a_withdrawn_open_keeps_a_release_confirmed_meanwhile(monkeypatch):
 
 
 def test_a_released_window_masks_every_slots_browser_results(monkeypatch):
-    # Codex r1 P1-2: a browser_exec workspace is per task, across slots, so a lease's slot is not provenance:
+    # a browser_exec workspace is per task, across slots, so a lease's slot is not provenance:
     # after the unlock, card text saved under the payment slot can be printed from any other slot
     _routes(monkeypatch, t1={"slot_id": "shopping", "supervisor_url": URL})
     sup = _paying("t1")
@@ -288,12 +288,12 @@ def test_a_released_window_masks_every_slots_browser_results(monkeypatch):
     assert "Ada Testperson" not in _browser() and "737" not in _browser("cvc 737")
     with redact.log_source("tools.browser_use_cli"):  # the payment stack's own log lines stay masked
         assert redact.redact_sensitive_text("cvc 737", force=True, vault="log") != "cvc 737"
-    # D-2426 a: a log line from outside the payment stack (cron, gateway, alerts) reads normally after the release
+    # a log line from outside the payment stack (cron, gateway, alerts) reads normally after the release
     assert redact.redact_sensitive_text("cvc 737", force=True, vault="log") == "cvc 737"
 
 
 def test_a_route_moved_after_the_open_never_withdraws_the_other_slots_committed_window(monkeypatch):
-    # Opus/Codex r1: t2 committed a card on "research"; t1 opened "shopping", its route then moved to
+    # t2 committed a card on "research"; t1 opened "shopping", its route then moved to
     # "research" and the commit fence refused. Both windows had the same generation (then 2: claim 1, open 2): withdrawing by
     # the route's slot at exit took back research's committed window.
     routes = {"t1": {"slot_id": "shopping", "supervisor_url": URL},
@@ -316,7 +316,7 @@ def test_a_route_moved_after_the_open_never_withdraws_the_other_slots_committed_
 
 
 def test_an_orphaned_supervisor_reading_its_own_unlock_leaves_the_new_routes_window(monkeypatch):
-    # Opus r1 P3-1: the supervisor saw the lock on shopping; its task's route then moved to research, where
+    # the supervisor saw the lock on shopping; its task's route then moved to research, where
     # another fill is live. Its own socket reads shopping unlocked: that says nothing about research.
     routes = {"t1": {"slot_id": "shopping", "supervisor_url": URL}}
     monkeypatch.setattr(browser_use_cli, "vault_route", lambda task_id: routes.get(task_id, {}))
@@ -331,7 +331,7 @@ def test_an_orphaned_supervisor_reading_its_own_unlock_leaves_the_new_routes_win
 
 
 def test_the_holder_name_is_masked_only_in_browser_and_log_output(monkeypatch):
-    # owner decision B, 2026-11-12: while a window is open the holder (usually the owner) stays readable in
+    # while a window is open the holder (usually the owner) stays readable in
     # model and authored output; the card's digit classes still mask there, and browser and log mask both
     _routes(monkeypatch, t1={"slot_id": "shopping", "supervisor_url": URL})
     _paying("t1")
@@ -353,7 +353,7 @@ CARD2 = {"card_number": "5555555555554444", "cvc": "321", "cardholder_name": "Be
 
 
 def test_a_withdrawn_open_whose_route_moved_leaves_no_association_for_a_later_unlock_read(monkeypatch):
-    # Opus/Codex r2: the fill held supervisor A (socket on shopping) while its task's route moved to research
+    # the fill held supervisor A (socket on shopping) while its task's route moved to research
     # during the card lookup. The open is keyed on research and recorded in A's own windows; the commit fence
     # refuses and the withdraw takes the window back but, before r3, left that association. After another
     # task committed on research, A's own unlock read on shopping then released research's live window.
@@ -404,7 +404,7 @@ def test_a_managed_open_for_an_unbound_supervisor_is_refused_and_writes_nothing(
 
 
 def test_a_late_withdraw_of_a_reused_generation_never_deletes_a_newer_window():
-    # Codex r2 P2-1: F1's open stays unwritten while a mark clear ends the window and 300 other keys evict the
+    # F1's open stays unwritten while a mark clear ends the window and 300 other keys evict the
     # counter; the next claim and open on the same key restart at the same generation. F1's late withdraw
     # used to match and delete F2's window.
     redact_vault.bump_card_window("A")
@@ -433,7 +433,7 @@ def test_a_seal_fails_closed_when_its_window_is_gone_and_the_fill_writes_nothing
 
 
 def test_a_route_moving_between_the_bound_check_and_the_key_never_keys_the_open_on_another_slot(monkeypatch):
-    # Codex r3 P2 / Opus r3 P3-1: the bound check and the key used to read the route twice; a move in between
+    # the bound check and the key used to read the route twice; a move in between
     # keyed the open on the new slot. One snapshot per open: the second read (which would move it) never happens.
     monkeypatch.setattr(surface, "_managed", lambda: True)
     routes = {"t1": {"slot_id": "shopping", "supervisor_url": URL}}
@@ -469,7 +469,7 @@ def test_a_route_moving_between_the_bound_check_and_the_key_never_keys_the_open_
 
 
 def test_an_aborted_opens_failed_withdraw_still_retires_its_association(monkeypatch):
-    # Codex r3 P2 variant: A's open was keyed on research (an unmanaged route that moved before the open); B
+    # A's open was keyed on research (an unmanaged route that moved before the open); B
     # claims, opens and seals research before A aborts, so A's withdraw is refused. A must still stop owning
     # research, or its later unlock read on its own browser narrows B's live window.
     routes = {"t1": {"slot_id": "research"}, "t2": {"slot_id": "research", "supervisor_url": R_URL}}
@@ -493,7 +493,7 @@ def test_an_aborted_opens_failed_withdraw_still_retires_its_association(monkeypa
 
 
 def test_a_stale_release_never_matches_a_generation_a_dropped_counter_could_repeat():
-    # Opus r3 P3-2: identity fixed the withdraw, but a release fenced by an observed generation compared
+    # identity fixed the withdraw, but a release fenced by an observed generation compared
     # values that restart when a window-less key's counter is dropped. Generations come from one process-wide
     # counter now, so the observed value never equals a later one.
     redact_vault.bump_card_window("A")
@@ -511,7 +511,7 @@ def test_a_stale_release_never_matches_a_generation_a_dropped_counter_could_repe
 
 
 def test_a_seal_refuses_a_window_a_confirmed_release_already_narrowed():
-    # Opus r3 optional: the window still exists but a release narrowed it to browser output; a commit under it
+    # the window still exists but a release narrowed it to browser output; a commit under it
     # would write the card with the model no longer masked. The seal fails closed.
     opened = redact_vault.register_card_window("S", ("4" * 16, "737"), ("Ann A",))
     assert redact_vault.release_card_window("S", redact_vault.card_window_generations()["S"], keep_for_browser=True)
@@ -520,7 +520,7 @@ def test_a_seal_refuses_a_window_a_confirmed_release_already_narrowed():
 
 
 def test_an_observe_whose_route_moves_between_the_bound_check_and_the_key_never_observes_another_slot(monkeypatch):
-    # Codex r4 P2: observe_windows checked slot_bound on one route read and took the key from a second one; a
+    # observe_windows checked slot_bound on one route read and took the key from a second one; a
     # route that moved to research in between made A observe research's generation, and A's own unlock then
     # released research while research stayed locked with its committed card. One snapshot per observe.
     raw = "pan 5555 5555 5555 4444 cvc 321"
