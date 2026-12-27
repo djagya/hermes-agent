@@ -10,6 +10,7 @@ import logging
 import re
 import threading
 import time
+import weakref
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -999,7 +1000,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         refreshes inside one process.
         """
         self._coerce_client_secret_post()
-        await self._hermes_acquire_refresh_fence()
+        try:
+            await self._hermes_acquire_refresh_fence()
+        except _auth_storage.RefreshFenceTimeout:
+            self._hermes_keep_live_token()
+            raise
         try:
             candidate = await self._hermes_rotated_candidate()
             if candidate is not None:
@@ -1144,11 +1149,22 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         """
         try:
             return await self._hermes_handle_refresh_response(response)
+        except MCPRefreshError:
+            if self.context.oauth_metadata is None:
+                self._initialized = False  # the token endpoint was a guess: run discovery again
+            raise
         finally:
             await self._hermes_release_refresh_fence()
 
     async def _hermes_handle_refresh_response(self, response) -> bool:
         from mcp.client.auth.oauth2 import OAuthTokenError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+        from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- avoid coordinator<->client cycle
+        httpx = sdk_httpx()
+        try:
+            body = await response.aread()
+        except (httpx.HTTPError, httpx.StreamError):
+            # The answer broke off. The client reads it once more when the flow goes on, so leave it readable.
+            body = response._content = b""
         if not (200 <= response.status_code < 300):
             self._hermes_logger.warning("Token refresh failed: %s", response.status_code)
             if await self._hermes_reload_tokens_after_refresh_failure():
@@ -1156,7 +1172,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     "Recovered a peer-rotated refresh token instead of clearing the session"
                 )
                 return True
-            refused = await self._hermes_refused_refresh_error(response)
+            refused = self._hermes_refused_refresh_error(body)
             if refused and self.context.current_tokens is not None:
                 # In memory only, so it is not presented again; a new sign-in replaces the file.
                 self.context.current_tokens.refresh_token = None
@@ -1166,12 +1182,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             if refused:
                 raise OAuthTokenError(f"MCP OAuth token refresh refused: {refused}")
             raise MCPRefreshError(f"MCP OAuth token refresh failed: HTTP {response.status_code}")
-        from httpx import HTTPError
         from mcp.shared.auth import OAuthToken
         from pydantic import ValidationError
         try:
-            token_response = OAuthToken.model_validate_json(await response.aread())
-        except (HTTPError, ValidationError):
+            token_response = OAuthToken.model_validate_json(body)
+        except ValidationError:
             self._hermes_logger.warning("Invalid refresh response: %s", response.status_code)
             if self._hermes_keep_live_token():
                 return True
@@ -1190,11 +1205,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         return True
 
     @staticmethod
-    async def _hermes_refused_refresh_error(response) -> str | None:
+    def _hermes_refused_refresh_error(body: bytes) -> str | None:
         """The OAuth error code of a refused refresh, only when it is one Hermes knows: the rest of the body
         may quote the request."""
         try:
-            error = json.loads(await response.aread())["error"]
+            error = json.loads(body)["error"]
         except (ValueError, KeyError, TypeError):
             return None
         return error if isinstance(error, str) and error in _REFRESH_REFUSED_ERRORS else None
@@ -1513,7 +1528,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 if outgoing is request and getattr(incoming, "status_code", None) == 401:
                     if refreshed_on_401:
                         break  # the caller gets this second 401: no loop and no unasked sign-in
-                    if not refresh_seen and self._hermes_refresh_may_cure(incoming):
+                    may_cure = self._hermes_refresh_may_cure(incoming)
+                    if may_cure and refresh_seen and self._hermes_margin_waived_for == sent_access_token:
+                        raise MCPRefreshError("MCP OAuth token rejected, and its early refresh had failed")
+                    if may_cure and not refresh_seen:
                         # Expired in memory only, and before the lock is free, so of several requests that
                         # carried this token one refreshes and the others find its new token.
                         self.context.token_expiry_time = time.time() - 1
@@ -1543,12 +1561,16 @@ class MCPOAuthManager:
     def __init__(self) -> None:
         self._entries: dict[tuple[str, str], _ProviderEntry] = {}
         self._entries_lock = threading.Lock()
+        self._retired_loops: weakref.WeakSet = weakref.WeakSet()
         self._inflight_tasks: set[asyncio.Task] = set()
 
     def get_or_build_provider(self, server_name: str, server_url: str, oauth_config: Optional[dict]) -> Optional[Any]:
         key = self._key(server_name)
         fp = _config_fingerprint(oauth_config)
+        loop = asyncio._get_running_loop()
         with self._entries_lock:
+            if loop is not None and loop in self._retired_loops:
+                raise RuntimeError("MCP OAuth provider requested from a stopped event loop")
             entry = self._entries.get(key)
             if entry is not None and (entry.server_url != server_url or entry.config_fingerprint != fp):
                 logger.info("MCP OAuth '%s': endpoint/config changed, discarding cache", server_name)
@@ -1607,11 +1629,16 @@ class MCPOAuthManager:
         with self._entries_lock:
             return self._entries.pop(self._key(server_name, hermes_home), None)
 
-    def close(self, *, loop: Optional[asyncio.AbstractEventLoop] = None, clear_entries: bool = True) -> None:
+    def retire_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Drop every cached provider as *loop* is detached: their locks belong to it. Its tasks run until
+        the drain cancels them, and must not put one back."""
+        with self._entries_lock:
+            self._retired_loops.add(loop)
+            self._entries.clear()
+
+    def close(self, *, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
         with self._entries_lock:
             entries = list(self._entries.values())
-            if clear_entries:
-                self._entries.clear()
         for task in list(self._inflight_tasks):
             if loop is not None and task.get_loop() is not loop:
                 continue
@@ -1660,12 +1687,8 @@ class MCPOAuthManager:
         hermes_home: str | None,
     ) -> None:
         try:
-            can_refresh = await self.invalidate_if_disk_changed(server_name, hermes_home=hermes_home)
-            if not can_refresh:
-                try:
-                    can_refresh = bool(entry.provider.context.can_refresh_token()) if entry.provider is not None else False
-                except Exception:
-                    can_refresh = False
+            can_refresh = (await self.invalidate_if_disk_changed(server_name, hermes_home=hermes_home)
+                           or self.can_refresh(server_name, hermes_home=hermes_home))
         except Exception as exc:
             logger.warning("MCP OAuth '%s': 401 handler failed: %s", server_name, exc)
             can_refresh = False
@@ -1674,6 +1697,13 @@ class MCPOAuthManager:
                 entry.pending_401.pop(key, None)
         if not pending.done():
             pending.set_result(can_refresh)
+
+    def can_refresh(self, server_name: str, *, hermes_home: str | Path | None = None) -> bool:
+        """Whether the cached provider still holds a refresh token it can present."""
+        with self._entries_lock:
+            entry = self._entries.get(self._key(server_name, hermes_home))
+        provider = entry.provider if entry is not None else None
+        return provider is not None and bool(provider.context.can_refresh_token())
 
     async def handle_401(
         self,
