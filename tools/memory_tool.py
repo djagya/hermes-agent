@@ -12,8 +12,10 @@ from pathlib import Path
 from hermes_constants import get_hermes_home
 from typing import Dict, Any, List, Optional, Tuple
 
+from approval import write_approval as wa
 from utils import is_truthy_value
 from tools.registry import no_cache_check_fn
+from tools.memory_tool_pending import after_review_stage, mark_attended
 from tools.memory_tool_unattended import unattended_add_refusal, unattended_overflow_refusal
 
 # fcntl is Unix-only; Windows uses msvcrt. MemoryStore reads both lazily from
@@ -85,11 +87,7 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
 
 def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[str, Any]) -> Optional[str]:
     """JSON tool-result string when the write must NOT proceed (blocked or staged
-    for approval), None to proceed. Fails open if the gate module can't load."""
-    try:
-        from approval import write_approval as wa
-    except Exception:
-        return None
+    for approval), None to proceed."""
     decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail)
     if decision.allow:
         return None
@@ -99,7 +97,6 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     if (unmatched := _pin_matched_entries(store, payload)) is not None:
         return unmatched
     FAILURE_CLASS.set("staged")
-    from tools.memory_tool_pending import after_review_stage, mark_attended
     origin = wa.current_origin()
     record = wa.stage_write(wa.MEMORY, mark_attended(payload, origin), summary=f"{summary}: {detail[:120]}",
                             origin=origin)
@@ -206,14 +203,12 @@ def _background_delete_gate(store, action, operations, target="memory", content=
     try:
         if (unmatched := _pin_matched_entries(store, payload)) is not None:
             return unmatched
-        from approval import write_approval as wa
         FAILURE_CLASS.set("staged")
         record = wa.stage_write(
             wa.MEMORY, payload,
             summary=(f"background review consolidation ({'batch' if operations is not None else action} "
                      f"on {target}): {detail}")[:200],
             origin=wa.current_origin())
-        from tools.memory_tool_pending import after_review_stage
         return json.dumps({
             "success": True, "staged": True, "proposal_staged": True, "pending_id": record["id"],
             "message": wa.staged_message(
@@ -379,7 +374,6 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
     if any(not op.get("matched_entry") for op in destructive_ops(payload)):
         return {"success": False, "error": "This destructive pending write predates entry pinning and cannot be "
                                            "verified; nothing was applied. Reject it and recreate the change."}
-    from approval import write_approval as wa
 
     # Consumed only at the store's locked commit: a refusal before it leaves the record pending, a
     # failure after it quarantines the record. The pins are the staleness guard, so a change to any

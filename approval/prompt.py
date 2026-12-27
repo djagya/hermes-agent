@@ -12,6 +12,7 @@ import sys
 import threading
 from approval import context as _ctx, gateway_wait as _gw, preapproved
 from approval.human_wait import activity_heartbeat, human_wait_window
+from tools import payment_consent_prompt as _pay
 from tools.context import is_interrupted
 
 logger = logging.getLogger("approval.gate")
@@ -371,8 +372,7 @@ def _elicit_payment(message: str, description: str, *, timeout_seconds: int | No
     every other resolver can only deny. Anything else (no approver, CLI/TUI panel, api_server, a
     notifier that cannot render the card, a preapproved-only chat, invalid facts) is ``unavailable``
     before anything is shown."""
-    from approval import gate as _a
-    from tools import payment_consent_prompt as _pay
+    from approval import gate as _a  # health: allow PLC0415 -- approval.gate imports this module (cycle)
 
     unavailable = ("decline", "unavailable")
     if payment is None:
@@ -384,10 +384,7 @@ def _elicit_payment(message: str, description: str, *, timeout_seconds: int | No
     approver = _ctx.payment_approver()
     if approver is None:
         return (*unavailable, _pay.UNAVAILABLE_APPROVER)
-    try:
-        session_key = _ctx.get_current_session_key()
-    except Exception:  # pragma: no cover -- defensive
-        return (*unavailable, _pay.UNAVAILABLE_SURFACE)
+    session_key = _ctx.get_current_session_key()
     if _ctx._no_user_can_answer() or not _ctx._is_gateway_approval_context():
         return (*unavailable, _pay.UNAVAILABLE_SURFACE)
     # A preapproved-only chat never asks, and no grant ever covers a payment: refused and listed as skipped.
@@ -402,7 +399,7 @@ def _elicit_payment(message: str, description: str, *, timeout_seconds: int | No
     try:
         decision = _gw._await_gateway_decision(session_key, notify_cb, approval_data, surface="vault-payment",
                                                timeout_s=timeout_seconds)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- a card that did not go out is unavailable, never an answer
         logger.error("Payment approval dispatch failed: %s", type(exc).__name__)
         return (*unavailable, _pay.UNAVAILABLE_INCOMPLETE)
     if decision.get("notify_failed"):
@@ -419,7 +416,7 @@ def _elicit_payment(message: str, description: str, *, timeout_seconds: int | No
 def _elicit(message: str, description: str, *, timeout_seconds: int | None,
             surface: str, title: str, remember_key: str | None = None) -> tuple[str, str]:
     """``request_elicitation_consent`` with the reason: ``(verdict, reason)``."""
-    from approval import gate as _a
+    from approval import gate as _a  # health: allow PLC0415 -- approval.gate imports this module (cycle)
     try:
         session_key = _ctx.get_current_session_key()
     except Exception:  # pragma: no cover -- defensive
@@ -478,7 +475,7 @@ def _elicit(message: str, description: str, *, timeout_seconds: int | None,
     _ctx._fire_approval_hook("pre_approval_request", **hook_kwargs)
     hook_choice = "cancelled"
     try:
-        from tools.terminal_tool import _get_approval_callback
+        from tools.terminal_tool import _get_approval_callback  # health: allow PLC0415 -- it imports approval.gate at load
         # Pass the agent thread's panel callback: without it prompt_toolkit fails the prompt closed unseen.
         choice = prompt_dangerous_approval(message, description, timeout_seconds=timeout_seconds,
                                            allow_permanent=scoped, allow_session=scoped, title=title,

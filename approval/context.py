@@ -560,9 +560,9 @@ def payment_approver() -> str | None:
     if platform != "telegram" or not user_id.isascii() or not user_id.isdigit():
         return None
     try:
-        from gateway.platforms._shared import platform_gate_env
+        from gateway.platforms._shared import platform_gate_env  # health: allow PLC0415 -- the gateway package is optional
         allowed = platform_gate_env("TELEGRAM_ALLOWED_USERS")
-    except Exception:
+    except Exception:  # health: allow BLE001 -- an unreadable allowlist names no approver
         return None
     if user_id not in {uid.strip() for uid in allowed.split(",")}:
         return None

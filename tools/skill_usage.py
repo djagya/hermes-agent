@@ -599,7 +599,7 @@ def set_locked(skill_name: str, locked: bool) -> bool:
     the write landed."""
     # Under the skill's own write lock, so a lock cannot land between an approved replay's lock
     # check and its write (the pending record would be stranded in ``applying``).
-    from tools.skill_manager_tool import _skill_mutation_lock
+    from tools.skill_manager_tool import _skill_mutation_lock  # health: allow PLC0415 -- it imports this module (cycle)
     with _skill_mutation_lock(skill_name):
         return bool(_mutate(skill_name, lambda rec: rec.update({"locked": bool(locked)}) or True))
 

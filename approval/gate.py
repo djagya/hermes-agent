@@ -1,3 +1,5 @@
+# health: allow FILE_LINES -- fork patches (who may answer an exact request, what the guardian is told) stay beside the resolver they guard
+
 """Dangerous command approval -- the gate flow and per-session state.
 
 Owns the session state (approvals, yolo, gateway queues, denial breaker), the guard
@@ -56,6 +58,7 @@ from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
+from tools.approval_cell_provenance import context_for_cell
 
 logger = logging.getLogger(__name__)
 
@@ -2040,7 +2043,6 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
     # display; the raw code is what gets assessed and run.
     from agent.redact import redact_approval_display
-    from tools.approval_cell_provenance import context_for_cell
     helpers = context_for_cell(session_key, script) if tool == "execute_code" else ""  # dlz
 
     def pending_body() -> str:

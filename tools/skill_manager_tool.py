@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 from cron import jobs as cron_jobs
 
+from approval import write_approval as wa
 from utils import atomic_write_text, is_truthy_value
 from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
@@ -40,8 +41,8 @@ from agent.skill_utils import (
 from tools import skill_ledger, skill_provenance, skill_usage
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
-    _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
-    _validate_delete_target, _is_background_review, _refusal as _err)
+    _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _locked_guard,
+    _pinned_guard, _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
     _provider_changed, _provider_claim, _skill_manage_batch)
@@ -246,16 +247,12 @@ def _is_user_local_skill(name: str) -> bool:
     hub/external skill would get a forged Sera author.
     """
     try:
-        from tools.skill_usage import is_bundled, is_hub_installed, is_external_skill_path
-    except Exception:
-        return False
-    try:
-        if is_hub_installed(name) or is_bundled(name):
+        if skill_usage.is_hub_installed(name) or skill_usage.is_bundled(name):
             return False
         found = _find_skill(name)
-        if found and is_external_skill_path(found["path"]):
+        if found and skill_usage.is_external_skill_path(found["path"]):
             return False
-    except Exception:
+    except Exception:  # health: allow BLE001 -- unknown origin is not user-local
         return False
     return True
 
@@ -959,19 +956,13 @@ def _verify_skill_write_guard(payload: dict[str, Any]) -> None:
 
 def stage_skill_write(payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
     """Stage one skill write together with the hash of the target it was made for."""
-    from approval import write_approval as wa
     return wa.stage_write(wa.SKILLS, {**payload, "_write_guard": build_skill_write_guard(payload)},
                           summary=summary, origin=origin)
 
 
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
-    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
-    write_approval cannot be imported."""
-    try:
-        from approval import write_approval as wa
-    except Exception:
-        return None  # fail open
+    ``build_staging(wa) -> (payload, gist)`` runs only when staging."""
     decision = wa.evaluate_gate(wa.SKILLS)
     if decision.allow:
         return None
@@ -980,7 +971,7 @@ def _run_write_gate(build_staging):
     payload, gist = build_staging(wa)
     try:
         record = stage_skill_write(payload, summary=gist, origin=wa.current_origin())
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- nothing was staged or written: the reply says why
         return tool_error(str(exc), success=False)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": wa.staged_message(wa.SKILLS, record["id"])}, ensure_ascii=False)
@@ -1015,7 +1006,6 @@ def _pending_replay_refusal(clean: dict[str, Any]) -> Optional[str]:
     afterwards a refusal strands the record in ``applying``, before it the record returns to pending.
     Covers every target's lock (an approval does not override a lock) and the description budget of
     each root SKILL.md write, step by step as ``_guarded_write`` will see it."""
-    from tools.skill_manager_guards import _locked_guard
     operations = clean.get("operations")
     default = str(clean.get("name") or "")
     if not isinstance(operations, list):
@@ -1058,7 +1048,7 @@ def _pending_replay_refusal(clean: dict[str, Any]) -> Optional[str]:
         elif action in {"create", "edit"} or (action == "patch" and op.get("content")):
             new = op.get("content")
         elif action == "patch" and _is_skill_md_target(file_path) and current[key] is not None:
-            from tools.builtin.files.fuzzy import fuzzy_find_and_replace
+            from tools.builtin.files.fuzzy import fuzzy_find_and_replace  # health: allow PLC0415 -- as _patch_skill does
             new = None
             with suppress(Exception):
                 replaced, _count, _strategy, match_error = fuzzy_find_and_replace(
@@ -1084,11 +1074,9 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
     the gate (the /skills approve handler). The target's locks are held from the staleness check to the
     write. A write the background-review fork staged keeps its mandatory scan; only the scan, not the
     fork's other guards, follows it, since the approving user has not skill_view'd the target."""
-    from approval import write_approval as wa
-    from tools.skill_provenance import BACKGROUND_REVIEW
     clean = {key: value for key, value in payload.items() if not key.startswith("_")}
     token = _skill_gate_bypass.set(True)
-    bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
+    bg_token = _replaying_background_write.set(origin == skill_provenance.BACKGROUND_REVIEW)
     try:
         with _skill_mutation_locks(_pending_skill_names(clean)):
             _verify_skill_write_guard(payload)
@@ -1098,7 +1086,7 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
                 return tool_error("Pending skill write must be applied through its live approval record.",
                                   success=False)
             return _skill_manage_from(clean)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- the reviewer sees why; the record is kept
         return tool_error(str(exc), success=False)
     finally:
         _replaying_background_write.reset(bg_token)
