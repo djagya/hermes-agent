@@ -1379,7 +1379,8 @@ def build_fill_verify_js(fills: list[dict[str, Any]], nonce: str = "", *, expect
     same month and year (``7/29`` for ``07/29``; ``1/203`` is another date). A dropped or added digit,
     any letter, and every other token (passwords, usernames, CVC) stay exact. A fill with
     ``"retain": "length"`` (a customer PIN: its widget may show the digits as dots) holds any value of the same
-    length.
+    length; one with ``"retain": "text"`` (a code or number printed in a letter: portals group and upper-case them)
+    the same text whatever its spaces, ``-``, ``.``, ``/`` and case.
     """
     return _render(_VERIFY_JS_TEMPLATE, EXPECTED_ORIGIN=expected_origin, NONCE=nonce, FILLS=_fills_data(fills),
                    UNSTAMP=unstamp)
@@ -1524,10 +1525,12 @@ __OPTION_MATCH__
       return g.length === w.length && w.every((part, i) => Number(part) === Number(g[i]));
     },
   };
+  const ungrouped = (v) => v.replace(/[\s\-.\/]/g, "").toLowerCase();
   const holds = (f, shown) => {
     const want = String(f.value);
     if (shown === want) return true;
     if (f.retain === "length") return shown.length === want.length;
+    if (f.retain === "text") return ungrouped(shown) === ungrouped(want);
     const same = sameMeaning[f.token];
     return Boolean(same) && digitsAndSeparators(want) && digitsAndSeparators(shown) && same(want, shown);
   };

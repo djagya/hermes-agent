@@ -250,6 +250,19 @@ class TestReadBack:
         js = build_fill_verify_js([{"index": 0, "token": token, "value": value}], nonce=NONCE, expected_origin=ORIGIN)
         assert _run(setup, js)["landed"] == 1
 
+    @pytest.mark.parametrize(("value", "shown", "landed"), [
+        ("12345678901", "12 345 678 901", 1),
+        ("abcd-efgh-2345", "ABCDEFGH2345", 1),
+        ("12345678901", "12 345 678 90", 0),       # a character lost
+        ("abcd-efgh-2345", "ABCD-EFGH-2346", 0),
+        ("abcd-efgh-2345", "", 0),
+    ])
+    def test_a_letters_code_is_held_when_the_portal_groups_or_upper_cases_it(self, value, shown, landed):
+        setup = f'stamp(add(document, "input", {{ type: "text", value: {json.dumps(shown)} }}), 0);'
+        js = build_fill_verify_js([{"index": 0, "token": "letter-secret", "value": value, "retain": "text"}],
+                                  nonce=NONCE, expected_origin=ORIGIN)
+        assert _run(setup, js)["landed"] == landed
+
     @pytest.mark.parametrize(("token", "value", "shown"), [
         ("cc-number", "4111111111111111", "4111 1111 1111 111"),   # a digit lost
         ("tel", "+15551234567", "(555) 123-4567"),                 # the country code dropped

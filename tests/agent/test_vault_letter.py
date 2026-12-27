@@ -190,6 +190,7 @@ def test_field_override_and_ambiguity():
     assert select_error(two, cred) == "secret_field_ambiguous"
     fills, _ = vl.select_letter_fills(two, cred, secret_field="code2")
     assert [f["index"] for f in fills if f["token"] == "letter-secret"] == [1]
+    assert {f["retain"] for f in fills} == {"text"}  # the read-back allows a portal's grouping and case
     assert select_error(two, cred, secret_field="Zugangscode") == "field_ambiguous"
 
 

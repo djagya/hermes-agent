@@ -150,9 +150,11 @@ def _fill_letter(cred: Any, task: str, origin: str, nonce: str, *, secret_field:
     if done["success"]:
         done = vault._read_back(task, fills, nonce, origin)
     if not done["success"]:
-        return json.dumps({**done, "next": "Do not submit. Read the form, then call letter_login once more with "
-                                           "after_failed_login=true, and secret_field / identifier_field if a field "
-                                           "was wrong."}, ensure_ascii=False)
+        return json.dumps({**done, "next": "Do not submit. Read the page first: it may have moved on by itself, then go "
+                                           "on from there. Only if the form is still there with the letter's fields "
+                                           "empty or wrong, call letter_login once more with after_failed_login=true, "
+                                           "and secret_field / identifier_field if a field was wrong."},
+                          ensure_ascii=False)
     out: dict[str, Any] = {"success": True, "filled_fields": len(fills), "origin": origin, "organization": cred.organization,
                            "identifier_filled": bool(info.get("identifier_filled")), "attempt": cred.fills,
                            "retries_left": MAX_FAILED_RETRIES - cred.failed_retries,

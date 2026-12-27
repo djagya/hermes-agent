@@ -635,7 +635,7 @@ def select_letter_fills(controls: list[LoginControl], cred: LetterCredential, *,
             return [], {"error_type": "no_secret_field"}
         if tie:
             return [], {"error_type": "secret_field_ambiguous"}
-    fills = [{"index": target.index, "token": "letter-secret", "value": cred.secret}]
+    fills = [{"index": target.index, "token": "letter-secret", "value": cred.secret, "retain": "text"}]
     others = [c for c in controls if c.index != target.index]
     ident: Optional[LoginControl] = None
     if cred.identifier:
@@ -648,6 +648,6 @@ def select_letter_fills(controls: list[LoginControl], cred: LetterCredential, *,
             if tie:
                 ident, info["identifier_hint"] = None, "several fields could take the identifier; pass identifier_field"
     if ident is not None:
-        fills.insert(0, {"index": ident.index, "token": "username", "value": cred.identifier})
+        fills.insert(0, {"index": ident.index, "token": "username", "value": cred.identifier, "retain": "text"})
     info["identifier_filled"] = ident is not None
     return fills, info
