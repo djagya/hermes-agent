@@ -681,6 +681,14 @@ class HermesTokenStorage:
         stored = _resource_key(data.get(_RESOURCE_KEY)) if isinstance(data, dict) else None
         return stored in (None, self._resource)
 
+    def has_durable_tokens(self) -> bool:
+        """Whether the stored sign-in outlives its access token: it has a refresh token, or no expiry at
+        all (some providers issue long-lived bearer tokens)."""
+        data = _read_json(self._tokens_path())
+        if not isinstance(data, dict) or not data.get("access_token"):
+            return False
+        return bool(data.get("refresh_token")) or (data.get("expires_at") is None and data.get("expires_in") is None)
+
     def credential_stamp(self) -> tuple:
         """``stat()`` of the token and client files: what any re-authorization rewrites. No bytes read."""
         stamp = []
