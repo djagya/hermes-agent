@@ -1,10 +1,10 @@
-"""dlz: native voice provenance (1180cfa066) through compaction and gateway replay.
+"""Native voice provenance through compaction and gateway replay.
 
-``display_metadata.inbound_voice`` is the producer-owned binding on a voice turn's own row; Morning
-Pages binds audio by it and matches its ``platform_message_id`` against the row's. A compaction
-carrier that absorbs an unfinished voice request keeps that request's binding under its own key, so
-it never mixes with a carrier row's own binding, and a later restatement rebuilt from the carrier
-gets it back. Both keys are durable-only (``display_metadata`` never reaches the wire).
+``display_metadata.inbound_voice`` (``gateway/voice_source_metadata.py``) sits on a voice turn's own
+row; a consumer finds the audio by it and matches its ``platform_message_id`` against the row's. A
+compaction carrier that absorbs an unfinished voice request keeps that request's binding under its own
+key, so it never mixes with a carrier row's own binding, and a later restatement rebuilt from the
+carrier gets it back. Both keys are durable-only (``display_metadata`` never reaches the wire).
 """
 from __future__ import annotations
 
