@@ -123,11 +123,11 @@ class SessionSearch(Protocol):
     """Message search over one scope plus the recovery of its index (module docstring: query syntax, routes, filters, order, hit shape)."""
 
     def rebuild_search_index(self) -> int:
-        """Rebuild every search index of the store from the stored rows; returns the number rebuilt. Two processes never rebuild one store at once: admission waits a bounded time and returns 0 without touching the index when denied, and 0 also when another process holds the store open. Each index rebuilds in its own commit; one that fails is logged and not counted, so a read-only store returns 0. A pending deferred rebuild stays pending. A corrupt or replaced store raises ``CorruptStoreError`` / ``StoreReplaced``."""
+        """Ask to rebuild the search indexes; returns the number rebuilt. An open store never rebuilds one, so the SQLite backend answers 0 and changes nothing: an index, a pending deferred rebuild and a detached index stay as they are until the store admin's ``optimize_fts_storage``. A corrupt or replaced store raises ``CorruptStoreError`` / ``StoreReplaced``."""
         ...
 
     def retry_deferred_search_recovery(self) -> bool:
-        """One non-blocking attempt to finish the index recovery this handle deferred at open; True only when the index was rebuilt and serves again. False when nothing was deferred, inside the backoff window (restarted when the set of other processes holding the store changes), when admission is denied, on a read-only or quarantined store, or when the attempt fails. Never raises."""
+        """The housekeeping tick's question whether an index recovery deferred at open has finished; True only when the index was rebuilt and serves again. An open store never rebuilds one, so the SQLite backend always answers False. Never raises."""
         ...
 
     def search_messages(self, query: str, *, source_filter: Optional[Sequence[str]] = None, exclude_sources: Optional[Sequence[str]] = None, role_filter: Optional[Sequence[str]] = None, limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False, fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None, compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
