@@ -990,11 +990,9 @@ BEGIN
 END;
 """
 
-# Set when a base/trigram FTS index was detached after runtime corruption; startup must rebuild the complete
-# index before reinstalling sync triggers (rows written while they were absent leave an unknown gap).
+# Set when the base/trigram FTS indexes were detached; only optimize-storage, which rebuilds them complete, may
+# reinstall the sync triggers (rows written while they were absent leave an unknown gap).
 FTS_STALE_KEY = "fts_stale"
-
-# Durable diagnostic for stale FTS recovery blocked across process restarts.
 
 
 # ── Legacy (v22 / inline-content) FTS DDL ──────────────────────────────
