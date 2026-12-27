@@ -86,6 +86,7 @@ def test_explicit_empty_platform_toolsets_merge_no_mcp_servers():
     assert _get_platform_tools(config, "cli") == set()
 
 
+@pytest.mark.usefixtures("upstream_plugin_toolsets")
 def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
     """Only the explicit empty list is zero: an absent key still gets every enabled server, a named
     server still narrows to itself, and a non-empty list still inherits the enabled servers."""

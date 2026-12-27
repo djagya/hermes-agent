@@ -1006,6 +1006,14 @@ def tmp_dir(tmp_path):
 
 
 @pytest.fixture
+def upstream_plugin_toolsets(monkeypatch):
+    """dlz: the fork bundles the Home Assistant plugin, whose toolset joins every saved list by default.
+    For tests that compare whole toolset selections and assume upstream's plugins: it stays off unless named."""
+    from tools import toolsets
+    monkeypatch.setattr(toolsets, "_DEFAULT_OFF_TOOLSETS", toolsets._DEFAULT_OFF_TOOLSETS | {"homeassistant"})
+
+
+@pytest.fixture
 def authority_cwd_in_tmp(tmp_path, monkeypatch):
     """Run in ``tmp_path`` for tests whose authority has a symbolic ``profile_id`` ('owned',
     'fixture', ...). Production passes the profile's absolute home; a symbolic id is a RELATIVE
