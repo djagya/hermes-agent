@@ -1,8 +1,7 @@
-"""Cross-repo contract (browser fault hunt G5): the fork against monolith's control-v1 file.
+"""Cross-repo contract: the fork against the control service's control-v1 file.
 
-``tests/fixtures/browser_control/control-v1.json`` is vendored from djagya/monolith
-``services/browser/contract/control-v1.json`` and pinned by sha: refresh both together.
-The B2 (capture-guard human clear) and B10 (handoff end notice) seams are checked
+``tests/fixtures/browser_control/control-v1.json`` is vendored from the control service's repo and pinned by sha: refresh both together.
+The capture-guard human clear and the handoff end notice seams are checked
 against what control declares, so a change on either side fails here, not live.
 """
 
@@ -18,18 +17,9 @@ from tools import browser_payment_privacy as privacy
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = ROOT / "tests/fixtures/browser_control/control-v1.json"
-# monolith chore/v0230-phaseb-mono-20261109 after merging fix-handback (durable handback event_id,
-# /v1/handback/pending per wake, handback_not_saved) and pay-a3-surface (A9 cdp_methods,
-# capture-guard view payment_surface), 2026-11-10; feat/pay-lockdown-20261111 @ 2f9f1f8031 (slot lockdown:
-# claim {tabs}, status {locked, native, tabs, unverified}, locked.commands; dbcfa2a404: origin-only target
-# info for locked clients), 2026-11-11; plus only the Hermes.paymentSurfaceHolders entry of monolith
-# fix/payment-claim-holders (build C1, 2026-11-18); now byte for byte monolith fix/d0878-control-adopt's
-# control-v1.json (D-0878 a, 2026-11-24): monolith main's handoff entries (handoff_link_revoked, /v1/handoff/open,
-# revoke_unused_handoff, ...) plus Hermes.paymentSurfaceTicket and Hermes.adoptPaymentSurface; now byte for byte
-# monolith feat/payment-lock-record's @ eb2a9fee43 (control's lock record, 2026-12-16; claimed_at only with
-# notes): the claim's and adoption's notes, claimed_at, Hermes.paymentSurfaceOwner, Hermes.closePaymentSurface, Hermes.notePayment and Hermes.answerPaymentLock
+# Byte for byte the control service's own contract file; a new one is copied over and re-pinned here.
 CONTRACT_SHA256 = "d0c7958bbc0ac07b088e93f492939a343d41546e9247cfc8b6ec0bb7f5561f72"
-# The body the fork's handback route reads for B10, as declared by control-v1.
+# The body the fork's handback route reads for a handoff end, as declared by control-v1.
 HANDOFF_ENDED_BODY = ["event", "session_id", "slot_id", "lease_id", "reason_code", "event_id"]
 
 
@@ -107,7 +97,7 @@ def test_b10_control_declares_handoff_ended_with_the_body_the_fork_reads(contrac
 
 
 def test_durable_handback_seams_match_control(contract):
-    """Codex qol #10 / expired-link ask: control sends event_id, answers the restart confirmation
+    """Control sends event_id, answers the restart confirmation
     on a controller-only route, and every handoff_ended reason it sends has fixed text here."""
     row = _route(contract, "GET", "/v1/handback/pending")
     assert row["auth"] == "controller" and row["body"] == ["?event_id="] and row["lanes"] == ["private"]

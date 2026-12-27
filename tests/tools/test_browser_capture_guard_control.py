@@ -91,18 +91,18 @@ def fill(monkeypatch):
 def test_card_fill_sets_the_control_guard_before_any_write(fill):
     run, events, _ = fill
     assert run((True, ""))["success"] is True
-    # dlz: design v2 A6 order: item re-read, live lease admission, page freshness, then the guard and the local
+    # dlz: the order: item re-read, live lease admission, page freshness, then the guard and the local
     # mark BEFORE the card is read, and a second admission (commit fence) before the write.
     assert [e for e in events if e != "admit"] == ["meta", "current", ("set", "lease-shop", "tok-shop"), "local-mark",
                                                    "claim", "resolve", "commit"]
     assert events.index("admit") < events.index("current") and events[-2:] == ["admit", "commit"]
-    # A9 claim after the guard and mark; Codex A2 r3 #3: a live re-admission right before the card is read.
+    # The claim after the guard and mark; a live re-admission right before the card is read.
     assert events[events.index("resolve") - 1] == "admit"
 
 
 @pytest.mark.parametrize("replaced_at", ["freshness", "local_mark"])
 def test_a_route_replaced_after_admission_never_reads_the_card(fill, replaced_at):
-    """Codex A2 r3 #3: another browser operation replaces the route while the page freshness pass (or the
+    """Another browser operation replaces the route while the page freshness pass (or the
     guard and mark) runs. The guard is never set for the new lease, and the card is never read."""
     from tools import browser_vault_tool as vault
 
@@ -138,7 +138,7 @@ def test_a_route_replaced_after_admission_never_reads_the_card(fill, replaced_at
     ("local=0123abcd", "record"),
 ])
 def test_the_fill_result_says_how_strongly_the_card_read_was_bound(fill, bound, binding):
-    """Codex A2 r3 #4: the result (never the card) names the revision binding the fill relied on."""
+    """The result (never the card) names the revision binding the fill relied on."""
     run, events, _ = fill
     run.backend.payment_revisions = True
     run.meta.revision = bound
@@ -241,7 +241,7 @@ def test_control_capture_refusal_reaches_the_model_as_payment_screenshot_blocked
 ])
 def test_a_takeover_between_prompt_and_write_never_writes_the_card(fill, at, error_type):
     from tools import browser_vault_tool as vault
-    from tools.bot_desktop import lease as desktop
+    from bots.desktop import lease as desktop
 
     run, events, monkeypatch = fill
     admits = []
@@ -294,7 +294,7 @@ def test_an_edited_card_is_never_written(fill, edit):
     ("op.version=3", None, "payment_item_revision_unavailable"),
 ])
 def test_a_card_without_a_comparable_revision_is_never_written(fill, monkeypatch, bound, read, error_type):
-    """Codex A2 r2 #2: a missing revision never equals a missing revision."""
+    """A missing revision never equals a missing revision."""
     run, events, _ = fill
     asked = []
     monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: asked.append(1) or "accept")

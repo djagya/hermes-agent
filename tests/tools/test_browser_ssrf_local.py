@@ -14,8 +14,8 @@ import pytest
 from browser import session_cdp as browser_session_cdp, session_cloud as browser_session_cloud
 from tools import browser_url_policy, browser_use_cli
 from tools.browser_url_policy import evaluate_url_safety
-from tools import url_safety
-from tools.url_safety import BLOCKED_URL_REASON
+from utils import url_safety
+from utils.url_safety import BLOCKED_URL_REASON
 
 
 @pytest.fixture(autouse=True)

@@ -73,7 +73,7 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("BROWSERBASE_API_KEY", "browser-key")
     monkeypatch.setenv("BROWSER_USE_API_KEY", "bu-key")
     monkeypatch.setenv("KEEP_BROWSER_PROBE", "kept")
-    monkeypatch.setenv("HERMES_BROWSER_CONTROL_KEY", "control-key")  # dlz B5: never reaches a harness child
+    monkeypatch.setenv("HERMES_BROWSER_CONTROL_KEY", "control-key")  # dlz: never reaches a harness child
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_KEY_FILE", "/run/control.key")
     monkeypatch.delenv("ANONYMIZED_TELEMETRY", raising=False)
     monkeypatch.delenv("BH_UPDATE_CHECK", raising=False)
@@ -82,7 +82,7 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     result = json.loads(bu.browser_exec("print('payload')", session="research", task_id="owner"))
     assert result["success"], result
     child = json.loads(child_view.read_text(encoding="utf-8"))
-    # dlz: browser_exec pre-binds ``workspace`` (fork #72) ahead of the caller's code.
+    # dlz: browser_exec pre-binds ``workspace`` ahead of the caller's code.
     assert child["stdin"] == bu._piped_script(bu._WORKSPACE_PREAMBLE, "print('payload')")
     for key in ("PYTHONHOME", "OPENAI_API_KEY", "BROWSERBASE_API_KEY", "_HERMES_BU_PRIVATE_BROWSER",
                 "HERMES_BROWSER_CONTROL_KEY", "HERMES_BROWSER_CONTROL_KEY_FILE"):
@@ -97,7 +97,7 @@ def test_browser_exec_child_environment(tmp_path, monkeypatch):
     assert child["env"]["BH_UPDATE_CHECK"] == "0"
     assert child["env"]["BROWSER_USE_API_KEY"] == "bu-key"
     assert child["env"]["KEEP_BROWSER_PROBE"] == "kept"
-    assert child["env"]["BH_RECORD"] == "0"  # dlz B5: harness recording stays off outside the capture guard
+    assert child["env"]["BH_RECORD"] == "0"  # dlz: harness recording stays off outside the capture guard
     assert attached == [("owner", "ws://127.0.0.1:47000/private")]
 
 

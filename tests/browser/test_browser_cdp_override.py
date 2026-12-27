@@ -16,17 +16,17 @@ VERSION_URL = f"{HTTP_URL}/json/version"
 
 class TestCdpVersionUrl:
     def test_appends_json_version_and_keeps_query(self):
-        from tools.browser_session_cdp import _cdp_version_url
+        from browser.session_cdp import _cdp_version_url
 
         assert (
-            _cdp_version_url("http://172.30.2.2:8790/slot/research-1/cdp?tok=abc")
-            == "http://172.30.2.2:8790/slot/research-1/cdp/json/version?tok=abc"
+            _cdp_version_url("http://192.0.2.10:8790/slot/research-1/cdp?tok=abc")
+            == "http://192.0.2.10:8790/slot/research-1/cdp/json/version?tok=abc"
         )
 
     def test_does_not_duplicate_json_version_when_query_present(self):
-        from tools.browser_session_cdp import _cdp_version_url
+        from browser.session_cdp import _cdp_version_url
 
-        raw = "http://172.30.2.2:8790/slot/research-1/cdp/json/version?tok=abc"
+        raw = "http://192.0.2.10:8790/slot/research-1/cdp/json/version?tok=abc"
         assert _cdp_version_url(raw) == raw
 
 
@@ -41,7 +41,7 @@ def _no_sessions(monkeypatch):
 
 class TestResolveCdpOverride:
     def test_keeps_query_when_discovering_json_version(self):
-        # dlz: browser-control slot endpoints carry the lease token as ?tok= (fault-hunt R1).
+        # dlz: browser-control slot endpoints carry the lease token as ?tok=.
         raw = "http://cdp.example/slot/x/json/version?tok=not-a-real-token"
         response = Mock()
         response.raise_for_status.return_value = None
@@ -309,7 +309,7 @@ class TestCDPSupervisorStartErrorRedaction:
 
 class TestCdpReconnectHandshakeRace:
     def test_first_reconnect_is_debug_not_warning(self):
-        from tools.browser_supervisor import _cdp_reconnect_is_handshake_race
+        from browser.supervisor import _cdp_reconnect_is_handshake_race
 
         assert _cdp_reconnect_is_handshake_race(1) is True
         assert _cdp_reconnect_is_handshake_race(2) is False
