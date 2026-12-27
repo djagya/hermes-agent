@@ -372,14 +372,9 @@ def _layout_digest(root: Path) -> bytes:
 
 def _copy_seed_file(src: str | os.PathLike, dst: str | os.PathLike) -> str | os.PathLike:
     """Copy one payload cache file unless the machine cache already holds the same bytes.
-
-    A matching size is not enough: a failed sdist build leaves a ``revision.http``
-    the same size as the seed's, but pointing at a revision without the built
-    wheel. Keeping it rebuilds the sdist on the next sync. An identical file is
-    not rewritten.
-    """
+    Size alone is not enough: a failed sdist build leaves a ``revision.http`` as long as the
+    seed's, pointing at a revision without the built wheel, and the next sync rebuilds it."""
     try:
-        # Different sizes return before reading; equal sizes compare every byte.
         if filecmp.cmp(src, dst, shallow=False):
             return dst
     except FileNotFoundError:
