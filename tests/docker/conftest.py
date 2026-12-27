@@ -21,7 +21,6 @@ from collections.abc import Iterator
 import pytest
 
 IMAGE_TAG = os.environ.get("HERMES_TEST_IMAGE", "hermes-agent-harness:latest")
-HERMETIC_IMAGE_TAG = "hermes-agent-harness-hermetic:latest"
 
 
 def _docker_available() -> bool:
@@ -75,7 +74,7 @@ def product_image() -> str:
 
 
 @pytest.fixture(scope="session")
-def built_image(product_image: str) -> str:
+def built_image(product_image: str) -> Iterator[str]:
     """:func:`product_image` with unattended plugin fetches turned off.
 
     Default catalog plugins come from the LIVE catalog, so a container that
@@ -88,12 +87,15 @@ def built_image(product_image: str) -> str:
     holder = f"hermes-hermetic-layer-{os.getpid()}"
     subprocess.run(["docker", "create", "--name", holder, product_image],
                    check=True, capture_output=True, timeout=60)
+    # Used by its ID, without a tag: every test file runs in its own process, and parallel commits to
+    # one tag fail with "AlreadyExists" on a daemon with the containerd image store.
     try:
-        subprocess.run(["docker", "commit", "--change", "ENV HERMES_DISABLE_LAZY_INSTALLS=1",
-                        holder, HERMETIC_IMAGE_TAG], check=True, capture_output=True, timeout=120)
+        image = subprocess.run(["docker", "commit", "--change", "ENV HERMES_DISABLE_LAZY_INSTALLS=1", holder],
+                               check=True, capture_output=True, text=True, timeout=120).stdout.strip()
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", holder], capture_output=True, timeout=30, check=False)
-    return HERMETIC_IMAGE_TAG
+    yield image
+    subprocess.run(["docker", "rmi", "-f", image], capture_output=True, timeout=30, check=False)
 
 
 @pytest.fixture
