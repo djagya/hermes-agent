@@ -1121,6 +1121,18 @@ class TestExplicitCodeMode:
                     {"name": "browser_vault", "args": '{"otp": "«redacted-vault-secret»"}'}]}),
         ("tool_call", '{"calls": [{"name": "browser_vault"}], "code": "042172"}',
          {"calls": [{"name": "browser_vault"}], "code": "«redacted-vault-secret»"}),
+        ("tool_call", '{"calls": [{"name": "browser_vault"}], "arguments": "{\\"code\\": \\"042172\\"}"}',
+         {"calls": [{"name": "browser_vault"}], "arguments": '{"code": "«redacted-vault-secret»"}'}),
+        # The tool named under a wrong key, or inside an entry with another name.
+        ("tool_call", '{"calls": [{"tool": "browser_vault", "arguments": "{\\"code\\": \\"042172\\"}"}]}',
+         {"calls": [{"tool": "browser_vault", "arguments": '{"code": "«redacted-vault-secret»"}'}]}),
+        ("tool_call", '{"browser_vault": "{\\"code\\": \\"042172\\"}"}',
+         {"browser_vault": '{"code": "«redacted-vault-secret»"}'}),
+        ("tool_call", '{"calls": [{"name": "call_1", "function": {"name": "browser_vault", "arguments": "{\\"code\\": \\"042172\\"}"}}]}',
+         {"calls": [{"name": "call_1", "function": {"name": "browser_vault", "arguments": '{"code": "«redacted-vault-secret»"}'}}]}),
+        # The argument by another spelling.
+        ("browser_vault", '{"Code": "042172", "oneTimeCode": "042172"}',
+         {"Code": "«redacted-vault-secret»", "oneTimeCode": "«redacted-vault-secret»"}),
         ("tool_call", '{"calls": [{"name": "tool_call", "arguments": {"calls": [{"name": "browser_vault", '
                       '"arguments": {"code": "042172"}}]}}]}',
          {"calls": [{"name": "tool_call", "arguments": {"calls": [
@@ -1137,6 +1149,10 @@ class TestExplicitCodeMode:
         ("browser_vault", '{"action": "enter_code", "code": "042172"', {}),
         ("browser_vault", '{"code": "042172", "code": ""}', {}),
         ("browser_vault", 'action=enter_code code=042172', {}),
+        ("browser_vault", '{"action": "enter_code",\\ncode: 042172', {}),
+        ("browser_vault", '<arg_key>code</arg_key><arg_value>042172</arg_value>', {}),
+        ("tool_call", json.dumps({"calls": [{"name": "browser_vault", "arguments": "action: enter_code\ncode: 042172"}]}),
+         {"calls": [{"name": "browser_vault", "arguments": "«redacted-vault-secret»"}]}),
         ("browser_vault", '<parameter name="code">042172</parameter>', {}),
         ("tool_call", '{"calls": [{"name": "browser_vault", "arguments": "{\\"code\\": \\"042172"}]}',
          {"calls": [{"name": "browser_vault", "arguments": "«redacted-vault-secret»"}]}),
@@ -1159,6 +1175,10 @@ class TestExplicitCodeMode:
         ("tool_call", '{"calls":[{"name":"tool_describe","arguments":{"name":"browser_vault"}}, {}]}'),
         ("browser_vault", '{"action":"enter_code", "code_source":"otp","handle":"h"}'),
         ("browser_vault", '{"action":"enter_code", "code":"","handle":"h"}'),
+        ("browser_vault", '{"action":"letter_login", "handle":"h","secret_field":"Access code:"}'),
+        ("tool_call", '{"calls":[{"name":"browser_vault","arguments":{"action":"list"}}, {"name":"write_file",'
+                      '"arguments":{"path":"t.json","content":"{\\"name\\": \\"browser_vault\\", \\"code\\": \\"1234\\"}"}}]}'),
+        ("tool_call", '{"name":"execute_code", "arguments":"{\\"code\\": \\"browser_vault(code=1234)\\"}"}'),
         ("tool_call", '{"calls":[{"name":"browser_vault","arguments":{"action":"list"}}, '
                       '{"name":"terminal","arguments":{"command":"grep \'code\' browser_vault.py"}},'
                       '{"name":"execute_code","arguments":{"code":"print(1)"}}]}'),

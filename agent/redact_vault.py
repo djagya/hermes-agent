@@ -528,22 +528,27 @@ def redact_json_text(text: str, audience: str = "model", then=None) -> str:
 
 # A one-time code the model supplies to ``browser_vault``: the argument names, and a text that gives one a value.
 SUPPLIED_OTP_ARGS = ("code", "otp", "one_time_code", "one_time_password")
-_SUPPLIED_OTP = re.compile(rf"""(?<!\w)(?:{"|".join(SUPPLIED_OTP_ARGS)})[\\"'\s]*[:=>]""")
-_JSON_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
+_SUPPLIED_OTP = re.compile(
+    rf"""(?<!\w)(?:{"|".join(SUPPLIED_OTP_ARGS).replace("_", "[^a-z0-9]?")})[\\"'\s]*[:=<>]\W*\w""", re.IGNORECASE)
+_JSON_ESCAPE = re.compile(r"\\+(?:u([0-9a-fA-F]{4})|[nrt])")
 
 
 def _plain(text: object) -> str:
-    return _JSON_ESCAPE.sub(lambda m: chr(int(m[1], 16)), str(text))
+    return _JSON_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else " ", str(text))
 
 
-def _names(tool: str, text: object) -> bool:
-    return tool in re.sub(r"[\W_]+", "", _plain(text)).lower()
+def _squash(name: object) -> str:
+    """A name without what models vary in it: case and separators."""
+    return re.sub(r"[\W_]+", "", _plain(name)).lower()
+
+
+_OTP_KEYS = frozenset(map(_squash, SUPPLIED_OTP_ARGS))
 
 
 def names_vault_tool(text: object) -> bool:
     """``browser_vault`` by any spelling a model gives it: a prefix, other case or separators, the old
     ``browser_vault_enter_code``. A misspelt call is refused, but it is stored like any other."""
-    return _names("browservault", text)
+    return "browservault" in _squash(text)
 
 
 def mask_supplied_otps(tool_name: str, arguments):
@@ -554,32 +559,35 @@ def mask_supplied_otps(tool_name: str, arguments):
 
     The tool runs from the live call, so this changes only what is stored and replayed. Unlike a masked
     credential in a command (#43083) it is safe to replay: a one-time code is not used twice, and the handler
-    refuses the placeholder as too long. JSON that does not parse, or names a key twice, never masks in part:
+    refuses the placeholder as too long. Text that does not parse, or names a key twice, never masks in part:
     it is dropped if it gives a code argument a value."""
-    vault = names_vault_tool(tool_name)
-    if not (vault or _names("toolcall", tool_name) and names_vault_tool(arguments)):
+    direct = names_vault_tool(tool_name)
+    if not (direct or "toolcall" in _squash(tool_name) and names_vault_tool(arguments)):
         return arguments
-    masked = _mask_otps(arguments, vault)
+    masked = _mask_otps(arguments, direct or None)
     return "{}" if masked == PLACEHOLDER else arguments if masked == arguments else masked
 
 
-def _mask_otps(node, vault: bool):
-    """``vault``: the node belongs to a vault call. A node that names another tool is that tool's own."""
+def _mask_otps(node, vault: bool | None):
+    """``vault``: whose arguments these are, by the nearest tool name above them. False is another tool, whose
+    ``code`` is its own; None is a call that names no tool."""
     if isinstance(node, str):
-        if not (_SUPPLIED_OTP.search(_plain(node)) and (vault or names_vault_tool(node))):
+        if vault is False:
             return node
         try:
             inner = json.loads(node, object_pairs_hook=_unique_pairs)
         except ValueError:
-            return PLACEHOLDER
+            return PLACEHOLDER if _SUPPLIED_OTP.search(_plain(node)) else node
         masked = _mask_otps(inner, vault)
         return node if masked == inner else json.dumps(masked, ensure_ascii=False)
     if isinstance(node, list):
         return [_mask_otps(item, vault) for item in node]
     if not isinstance(node, dict):
         return node
-    name = str(node.get("name") or "").strip()
-    vault = vault or names_vault_tool(name)
-    if not vault and name and not _names("toolcall", name) and node.get("calls") is None:
-        return node
-    return {k: PLACEHOLDER if v and k in SUPPLIED_OTP_ARGS else _mask_otps(v, vault) for k, v in node.items()}
+    name = _squash(node.get("name") or "")
+    if "browservault" in name:
+        vault = True
+    elif name and not vault and "toolcall" not in name and node.get("calls") is None:
+        vault = False
+    return {k: PLACEHOLDER if v and vault is not False and _squash(k) in _OTP_KEYS else _mask_otps(v, vault)
+            for k, v in node.items()}

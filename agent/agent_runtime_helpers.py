@@ -2592,11 +2592,10 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     for c in cands:
         if c and c in agent.valid_tool_names:
             return c
+    # Against every registered tool: a name closest to one this session defers or lacks is not a lookalike's.
     from tools.registry import registry
-    if any(registry.get_entry(c) for c in cands):  # a real tool this session defers or lacks, not a misspelling
-        return None
-    matches = get_close_matches(lowered, agent.valid_tool_names, n=1, cutoff=0.7)
-    return matches[0] if matches else None
+    matches = get_close_matches(lowered, {*agent.valid_tool_names, *registry.get_all_tool_names()}, n=1, cutoff=0.7)
+    return matches[0] if matches and matches[0] in agent.valid_tool_names else None
 
 
 # Escalate repeated heals once per session window, then stay quiet: repeated heals of the same poisoned
