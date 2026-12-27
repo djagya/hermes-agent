@@ -446,7 +446,7 @@ def _last_error_line(error: Optional[str]) -> str:
     """The line that names the failing step: the last error-looking stderr line of a script
     failure (``Script exited with code N`` then ``stderr:``), else of the whole text. Bounded."""
     text = str(error or "")[-8000:]
-    match = re.search(r"(?:^|\n)stderr:\n(.*?)(?:\nstdout:\n|\Z)", text, re.DOTALL)
+    match = re.search(r"(?:^|\n)stderr:\n(.*?)(?:\nstdout:(?:\n|\Z)|\Z)", text, re.DOTALL)
     lines = [ln.strip() for ln in (match.group(1) if match else text).splitlines() if ln.strip()]
     if not lines:
         return ""
