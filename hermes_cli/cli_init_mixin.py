@@ -118,7 +118,7 @@ def lease_handed_over(cli, held):
         cli._claim_active_session("cli", stderr=True)
         raise
     if not cli._claim_active_session("cli", stderr=True):
-        raise SystemExit(1)  # the claim printed why: another live owner holds the session
+        raise RuntimeError("session_already_owned")
 
 
 class CLIInitMixin:
@@ -471,11 +471,11 @@ class CLIInitMixin:
             from storage_user_copy import describe_storage_failure, storage_failure_details
             from agent.i18n import t
             failure = describe_storage_failure(e)
-            def _present_store_warning(_error=e):
+            def _present_store_warning():
                 try:
                     Console(stderr=True).print(t(
                         "cli.session_store.unavailable_rich",
-                        reason=failure.gloss, action=failure.action, details=storage_failure_details(_error)))
+                        reason=failure.gloss, action=failure.action, details=storage_failure_details(e)))
                 except Exception:
                     print(t("cli.session_store.unavailable_plain", reason=failure.gloss, action=failure.action))
             # Same automatic diagnostic the gateway gates for its home channel (run_notifications).
@@ -491,10 +491,7 @@ class CLIInitMixin:
         if getattr(self, "_gateway_session_open", False) or not isinstance(store, GatewaySessionStore):
             return
         launch = _gateway_launch(self)
-        # A titled create may land on an existing session (a title that raced in): hand the lease over as a
-        # resume does, so it names the session this CLI ends up on.
-        held = ((getattr(self, "_resumed", False) or getattr(self, "_create_title", None))
-                and getattr(self, "_active_session_lease", None) is not None)
+        held = getattr(self, "_resumed", False) and getattr(self, "_active_session_lease", None) is not None
         _record_shell_hook_consent()
         from hermes_cli.gateway_owner_restart import through_owner_restart
         with lease_handed_over(self, held):

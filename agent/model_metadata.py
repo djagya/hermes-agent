@@ -28,7 +28,7 @@ from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
 from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot
 
-from utils import atomic_json_write, base_url_host_matches, base_url_hostname, is_xai_inference_host
+from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 
 from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
@@ -484,8 +484,6 @@ def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optiona
     from providers import profile_for_host
     if (profile := profile_for_host(base_url, metadata=metadata)) is not None:  # profile claims beat table rows
         return profile.name
-    if is_xai_inference_host(base_url):  # the xai-oauth subscription proxy shares models.dev's ``xai`` card
-        return "xai"
     for domain, provider in _URL_TO_PROVIDER.items():
         if base_url_host_matches(host, domain):
             return provider
@@ -524,7 +522,10 @@ def _strip_openrouter_routing_variant(
     base = openrouter_variant_base(model)
     if base is None:
         return model
-    logger.debug("Resolving context length for OpenRouter routing variant %r via base id %r", model, base)
+    logger.debug(
+        "Resolving context length for OpenRouter routing variant %r via base id %r",
+        model, base,
+    )
     return base
 
 

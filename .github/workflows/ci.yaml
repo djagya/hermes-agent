@@ -605,7 +605,8 @@ jobs:
           cat ci-timings-summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check CI execution budgets
-        if: always() && hashFiles('ci-timings.json') != '' && hashFiles('scripts/ci/check_ci_budgets.py') != '' && hashFiles('scripts/ci/ci_budgets.json') != ''
+        # dlz: the budgets are measured on upstream's runners.
+        if: always() && github.repository == 'NousResearch/hermes-agent' && hashFiles('ci-timings.json') != '' && hashFiles('scripts/ci/check_ci_budgets.py') != '' && hashFiles('scripts/ci/ci_budgets.json') != ''
         continue-on-error: true
         timeout-minutes: 2
         env:
