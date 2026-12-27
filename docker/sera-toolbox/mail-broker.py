@@ -190,13 +190,13 @@ def approval_bot(token_path: str = BOT_TOKEN, user_path: str = BOT_USER, chat_pa
     if not _BOT_TOKEN.fullmatch(token):
         raise ValueError(f"the approval bot token {token_path} is not a bot token; {fix}")
     try:
-        user = Path(user_path).read_text().strip()
+        user = Path(user_path).read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise ValueError(f"the owner's Telegram user id {user_path} cannot be read ({exc.strerror}); {fix}") from None
     if not user.isdigit():
         raise ValueError(f"{user_path} must hold the owner's numeric Telegram user id; {fix}")
     try:
-        chat = _CHAT.fullmatch(Path(chat_path).read_text().strip())
+        chat = _CHAT.fullmatch(Path(chat_path).read_text(encoding="utf-8").strip())
     except OSError as exc:
         raise ValueError(f"the approval chat {chat_path} cannot be read ({exc.strerror}); {fix}") from None
     thread = int(chat[2]) if chat and chat[2] else None
@@ -955,7 +955,7 @@ OUTPUT = ("gmail", "attachments", "get")
 def policy_accounts() -> set[str]:
     """The commissioned account names (the guard policy's); none when it cannot be read."""
     try:
-        return set(json.loads(Path(POLICY).read_text())["accounts"])
+        return set(json.loads(Path(POLICY).read_text(encoding="utf-8"))["accounts"])
     except (OSError, ValueError, KeyError, TypeError):
         return set()
 

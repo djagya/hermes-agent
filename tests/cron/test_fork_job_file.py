@@ -1,13 +1,13 @@
 """A job file written by the previous fork release loads, runs once and is saved with every kept
 field; keys of retired features are inert."""
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
 from cron import jobs, scheduler
 
-NOW = datetime(2026, 3, 2, 9, 0, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 3, 2, 9, 0, 30, tzinfo=UTC)
 SLOT = "2026-03-02T09:00:00+00:00"
 
 # Written by the operator: a run must hand every one of these back untouched.

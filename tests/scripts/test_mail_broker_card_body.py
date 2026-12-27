@@ -696,7 +696,7 @@ def test_a_uuencoded_part_the_card_lists_as_a_file_still_gets_a_card(part):
     pytest.param('<p>Pay <img src="x.png" alt="500 EUR"> now</p>', "Pay [500 EUR] now", id="img-alt"),
     pytest.param('<p>Pay <img src="x.png" alt=""> now</p>', "Pay  now", id="empty-alt"),
     pytest.param('<p>Pay <img src="x.png"> now</p>', "Pay  now", id="no-alt"),
-    pytest.param('<p>Pay <img alt="a\nb‮c"/> now</p>', "Pay [a b c] now", id="alt-on-one-line"),
+    pytest.param('<p>Pay <img alt="a\nb\u202ec"/> now</p>', "Pay [a b c] now", id="alt-on-one-line"),
     pytest.param('<a href="https://x.example/p"><img src="x.png" alt="Logo"></a>', "[Logo] (https://x.example/p)", id="img-in-link"),
     pytest.param('<p>Name <input type="text" value="Alex"> <input value="Go"> <input type="submit" value="Pay 500"></p>',
                  "Name [Alex] [Go] [Pay 500]", id="input-value"),
