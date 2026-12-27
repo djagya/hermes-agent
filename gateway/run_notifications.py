@@ -241,10 +241,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     async def _deliver_media_from_response(
         self, response: str, event: MessageEvent, adapter, thread_metadata: Optional[dict[str, Any]] = None,
-        footer_line: str = "", include_url_images: bool = True,
+        footer_line: str = "", include_url_images: bool = True,  # False: the text already showed them
     ) -> bool:
         """Deliver explicit attachments from an already-streamed response (text already delivered).
-        ``include_url_images=False``: the text already showed the photos it names by URL.
         Returns True when ``footer_line`` rode the last photo's caption (``runtime_footer``, #74547).
         EXPLICIT-ONLY, unlike the non-streaming path in ``gateway/platforms/base.py``: a bare local
         path in a streamed reply is shown text or stale inspected content, and promoting it sent
@@ -392,8 +391,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         logger.debug("Queued-lane reconcile edit failed (%s); falling back to send.", _qe)
                 if not _reconciled:
                     _sent = await self._send_queued_final_text(
-                        adapter, source, text_content, text_metadata, event_message_id, session_key,
-                        inbound_message_id)
+                        adapter, source, text_content, text_metadata, event_message_id, session_key, inbound_message_id)
                     photos_shown = inline_images_consumed(_sent)
                     if not getattr(_sent, "success", False):
                         # The text never landed. Report it undelivered and skip the attachments too:

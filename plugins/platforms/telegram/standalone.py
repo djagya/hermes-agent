@@ -483,9 +483,9 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                 warnings.append(_sanitize_error_text(f"Failed to send Telegram photo album: {result.error}"))
             # A refused album goes photo by photo below (topic fallback, a warning per failure).
             media_files = [(path, False) for path in detail.get("refused", ())]
-            if result.message_id is not None:  # dlz: a confirmed album receipt (the last one sent)
-                last_msg = SimpleNamespace(message_id=result.message_id)
-            last_msg = last_msg or (SimpleNamespace(message_id=None) if result.success else None)
+            # dlz: the last confirmed album receipt, else the text's
+            last_msg = SimpleNamespace(message_id=result.message_id or getattr(last_msg, "message_id", None)) \
+                if result.success else last_msg
         for media_path, is_voice in media_files:
             if not os.path.exists(media_path):
                 warnings.append(f"Media file not found, skipping: {media_path}")
