@@ -318,6 +318,7 @@ from plugins.platforms.telegram.rich_markdown import (
     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
 from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
 from plugins.platforms.telegram.inline_photos import TelegramInlinePhotosMixin
+from plugins.platforms.telegram.plugin_handler_scope import wire_scoped
 
 
 from plugins.platforms.telegram.telegram_chunking import (
@@ -2748,19 +2749,7 @@ class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramH
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
         """PTB dispatches the first match per group. Keep late plugin handlers ahead of core catch-alls."""
-        handlers = getattr(native, "handlers", None)
-        if not isinstance(handlers, dict) or not (core_ids := getattr(self, "_core_handler_ids", None)):
-            return super()._wire_plugin_handlers(native)
-        before = {g: list(hs) for g, hs in handlers.items()}
-        super()._wire_plugin_handlers(native)
-        for group, current in handlers.items():
-            prior_ids = {id(h) for h in before.get(group, ())}
-            kept = [h for h in current if id(h) in prior_ids]
-            added = [h for h in current if id(h) not in prior_ids]
-            first_core = next((i for i, h in enumerate(kept) if id(h) in core_ids), None)
-            if not added or first_core is None:
-                continue
-            current[:] = kept[:first_core] + added + kept[first_core:]
+        wire_scoped(self, native, super()._wire_plugin_handlers)
 
     async def _build_ptb_requests(self) -> tuple:
         """Build the (general, getUpdates) HTTPXRequest pair: fallback-IP transport, explicit proxy, or

@@ -57,12 +57,12 @@ def wire_scoped(adapter: Any, native: Any, wire: Callable[[Any], None]) -> None:
     core_ids = getattr(adapter, "_core_handler_ids", None) or set()  # first wire runs before core registers
     before = {g: list(hs) for g, hs in handlers.items()}
     wire(native)
-    for group, current in handlers.items():
-        prior = before.get(group, [])
-        prior_ids = {id(h) for h in prior}
+    for group, current in native.handlers.items():  # re-read: PTB swaps the dict per new group
+        prior_ids = {id(h) for h in before.get(group, ())}
+        kept = [h for h in current if id(h) in prior_ids]
         added = [h for h in current if id(h) not in prior_ids]
         for handler in added:
             scope_plugin_handler(handler, adapter.name)
-        first_core = next((i for i, h in enumerate(prior) if id(h) in core_ids), None)
+        first_core = next((i for i, h in enumerate(kept) if id(h) in core_ids), None)
         if added and first_core is not None:
-            current[:] = prior[:first_core] + added + prior[first_core:]
+            current[:] = kept[:first_core] + added + kept[first_core:]

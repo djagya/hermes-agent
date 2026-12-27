@@ -27,13 +27,17 @@ KEY = "PLUGIN_SCOPE_TEST_KEY"
 
 
 class _PtbApp:
-    """``Application.add_handler``: append to ``handlers[group]`` (tests/gateway mocks the real SDK)."""
+    """``Application.add_handler`` (tests/gateway mocks the real SDK): a new group is keyed on the
+    current dict, then PTB replaces ``handlers`` with a new sorted one."""
 
     def __init__(self):
         self.handlers: dict = {}
 
     def add_handler(self, handler, group: int = 0):
-        self.handlers.setdefault(group, []).append(handler)
+        if group not in self.handlers:
+            self.handlers[group] = []
+            self.handlers = dict(sorted(self.handlers.items()))
+        self.handlers[group].append(handler)
 
 
 @pytest.fixture
@@ -137,6 +141,37 @@ def test_a_rewired_plugin_handler_is_scoped(launch):
         adapter.rewire_plugin_handlers()
     late = app.handlers[0][0]  # hoisted ahead of core's catch-alls
     assert asyncio.run(late.callback(None, _ctx(adapter))) == "launch-key"
+
+
+def test_a_factory_registered_once_runs_scoped_on_every_reconnect_until_unload(launch):
+    """What an outside plugin relies on: ``ctx.register_telegram_handler(factory)`` once at load, the
+    factory runs for each new connection's app (its own handler groups included) in the plugin's
+    profile scope, and ``ctx.on_unload`` runs at unload, after which a new connection gets nothing."""
+    secret_scope.set_multiplex_active(True)
+    adapter = _adapter(_runner(multiplex=True))
+    mgr = PluginManager()
+    ctx = PluginContext(manifest=PluginManifest(name="p", version="0", description=""), manager=mgr)
+    unloaded = []
+    ctx.on_unload(lambda: unloaded.append(True))
+
+    def factory(app, _adapter):
+        app.add_handler(SimpleNamespace(callback=_read_key))
+        app.add_handler(SimpleNamespace(callback=_read_key), group=-7)
+
+    ctx.register_telegram_handler(factory)
+    with patch("hermes_cli.plugins.get_plugin_manager", return_value=mgr):
+        for _ in range(2):  # connect, then a reconnect with a rebuilt app
+            app = _PtbApp()
+            adapter._wire_plugin_handlers(app)
+            assert [len(app.handlers[g]) for g in sorted(app.handlers)] == [1, 1]
+            for group in (-7, 0):
+                assert asyncio.run(app.handlers[group][0].callback(None, _ctx(adapter))) == "launch-key"
+        assert unloaded == []
+        mgr.unload()
+        assert unloaded == [True]
+        app = _PtbApp()
+        adapter._wire_plugin_handlers(app)
+    assert app.handlers == {}
 
 
 def test_a_conversation_handlers_inner_callbacks_are_scoped(launch):

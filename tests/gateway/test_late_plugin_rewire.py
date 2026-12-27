@@ -19,7 +19,6 @@ import os
 import sys
 import textwrap
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -107,9 +106,7 @@ class _PtbApp:
 def test_telegram_late_plugin_handler_precedes_core_catch_all():
     app = _PtbApp()
     adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
-    async def _callback(update, context):  # pragma: no cover - never dispatched
-        pass
-    plugin_handler = SimpleNamespace(callback=_callback)  # a PTB handler: the adapter scopes its callback
+    plugin_handler = object()
     mgr = PluginManager()
     ctx = PluginContext(manifest=PluginManifest(name="p", version="0", description=""), manager=mgr)
     with patch("hermes_cli.plugins.get_plugin_manager", return_value=mgr):
