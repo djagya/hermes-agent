@@ -1,65 +1,45 @@
-"""Source-level FTS fence + 3600s display-index lease. No docker."""
+"""No production code rebuilds the full-text index of a store that other processes may have open.
+
+A new rebuild statement anywhere in the tree fails here, so it is decided on purpose. The one allowed
+statement fills the new file a salvage writes, before anything else can open it.
+"""
 from __future__ import annotations
 
-import unittest
+import os
+import re
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
+SALVAGE = "persistence/sqlite/admin/_lost_and_found.py"
+_SKIPPED_DIRS = {"tests", "node_modules", "venv", "site-packages", "__pycache__", "build", "dist"}
+
+# The command as a literal in the statement (also with an escaped quote), or bound as its only parameter.
+_REBUILD = re.compile(r"""VALUES\s*\(\s*\\?['"]rebuild\b|[(\[]\s*['"]rebuild['"]\s*,?\s*[)\]]""", re.IGNORECASE)
 
 
-def _read(*parts: str) -> str:
-    return (ROOT.joinpath(*parts)).read_text(encoding="utf-8")
+def _production_sources():
+    for folder, names, files in os.walk(ROOT):
+        names[:] = [n for n in names if n not in _SKIPPED_DIRS and not n.startswith(".")]
+        yield from (Path(folder, f) for f in files if f.endswith(".py"))
 
 
-class FtsForkFenceSource(unittest.TestCase):
-    def test_rebuild_fts_never_issues_live_rebuild(self) -> None:
-        text = _read("hermes_state_search.py")
-        start = text.find("def rebuild_fts")
-        self.assertGreater(start, 0)
-        end = text.find("\ndef ", start + 1)
-        body = text[start:end]
-        self.assertNotIn("VALUES('rebuild')", body)
-        self.assertIn("return 0", body)
-
-    def test_rebuild_fts_once_returns_false(self) -> None:
-        text = _read("gateway/session_transcript.py")
-        start = text.find("def _rebuild_fts_once")
-        self.assertGreater(start, 0)
-        end = text.find("\n    def ", start + 1)
-        body = text[start:end]
-        self.assertIn("return False", body)
-        self.assertNotIn("VALUES('rebuild')", body)
-
-    def test_retry_deferred_fts_recovery_returns_false_before_recover(self) -> None:
-        text = _read("hermes_state_schema.py")
-        self.assertIn('logger.warning("Skipped deferred FTS recovery (fork FTS fence).")', text)
-        start = text.find("def retry_deferred_fts_recovery")
-        next_def = text.find("\n    def ", start + 1)
-        body = text[start:next_def]
-        self.assertIn("return False", body)
-        self.assertNotIn("BEGIN IMMEDIATE", body)
-
-    def test_trigram_hold_returns_before_drop(self) -> None:
-        text = _read("hermes_state_schema.py")
-        self.assertIn("Holding trigram cron-exclusion migration (fork FTS fence); no DROP VIEW.", text)
-        start = text.find("def _migrate_trigram_cron_exclusion")
-        next_def = text.find("\n    def ", start + 1)
-        body = text[start:next_def]
-        self.assertIn("return False", body)
-        self.assertNotIn("cursor.execute", body)
-
-    def test_deferred_index_lease_is_3600(self) -> None:
-        watchdog = _read("hermes_startup_watchdog.py")
-        self.assertIn("_MAX_LEASE_S = 3600.0", watchdog)
-        schema = _read("hermes_state_schema.py")
-        start = schema.find("def _init_schema")
-        self.assertGreater(start, 0)
-        body = schema[start : schema.find("\n    def ", start + 1)]
-        self.assertIn("DEFERRED_INDEX_SQL", body)
-        self.assertIn('report_startup_progress(3600.0, phase="state_db_init_schema")', body)
-        before, _after = body.split("DEFERRED_INDEX_SQL", 1)
-        self.assertIn("report_startup_progress(3600.0", before)
+def _rebuild_sites(sources) -> list[str]:
+    return [path.relative_to(ROOT).as_posix() for path in sources
+            for _ in _REBUILD.finditer(path.read_text(encoding="utf-8"))]
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_only_the_salvage_of_a_new_file_rebuilds_an_index():
+    sources = list(_production_sources())
+    scanned = {path.relative_to(ROOT).as_posix() for path in sources}
+    assert {"gateway/lifecycle_ledger.py", "persistence/sqlite/_schema.py", "persistence/sqlite/_state/repair.py",
+            "persistence/sqlite/conversation/_store/search.py", SALVAGE} <= scanned
+    assert _rebuild_sites(sources) == [SALVAGE]
+
+
+def test_the_scan_sees_every_spelling_of_the_command():
+    for statement in ("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
+                      "INSERT INTO \"{table}\" (\"{table}\") VALUES (\\'rebuild\\')",
+                      "insert into t(t)\n  values ( \"rebuild\" )",
+                      "conn.execute(sql, ('rebuild',))", "conn.execute(sql, [\"rebuild\"])"):
+        assert _REBUILD.search(statement), statement
+    assert not _REBUILD.search("VALUES('optimize')")

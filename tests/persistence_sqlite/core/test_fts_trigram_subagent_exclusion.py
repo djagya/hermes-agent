@@ -10,10 +10,9 @@ from __future__ import annotations
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import SCHEMA_VERSION
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
 from persistence.sqlite.conversation._store.messages import append_message
-from persistence.sqlite.conversation._store.search import rebuild_fts, search_messages
+from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
 
 @pytest.fixture
@@ -97,54 +96,3 @@ def test_deferred_rebuild_does_not_reintroduce_children(db: StoreHolder):
         pass
     assert _trigram_rowids(db) == {ids["root"], ids["cont"]}
     assert _fts_rowids(db) >= set(ids.values())
-
-def test_full_rebuild_honours_exclusion(db: StoreHolder):
-    ids = _seed(db)
-    rebuild_fts(db)
-    assert _trigram_rowids(db) == {ids["root"], ids["cont"]}
-
-
-@pytest.mark.skip(reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)")
-def test_v29_install_purges_child_rows_on_upgrade(tmp_path):
-    db_path = tmp_path / "state.db"
-    old = StoreHolder(db_path=db_path)
-    if not old._trigram_available:
-        old.close()
-        pytest.skip("trigram tokenizer unavailable in this SQLite build")
-    # Recreate the v29 (cron-only) view/trigger boundary.
-    old._conn.executescript(
-        """
-        DROP TRIGGER messages_fts_trigram_insert;
-        DROP TRIGGER messages_fts_trigram_delete;
-        DROP TRIGGER messages_fts_trigram_update;
-        DROP VIEW messages_fts_trigram_src;
-        CREATE VIEW messages_fts_trigram_src AS
-            SELECT m.id, m.role, m.content, m.tool_name
-            FROM messages AS m JOIN sessions AS s ON s.id = m.session_id
-            WHERE m.role <> 'tool' AND s.source <> 'cron';
-        CREATE TRIGGER messages_fts_trigram_insert AFTER INSERT ON messages
-        WHEN new.role <> 'tool'
-           AND EXISTS (SELECT 1 FROM sessions WHERE id = new.session_id AND source <> 'cron')
-        BEGIN
-            INSERT INTO messages_fts_trigram(rowid, content, tool_name)
-            VALUES (new.id, new.content, new.tool_name);
-        END;
-        """
-    )
-    ids = _seed(old)
-    assert _trigram_rowids(old) == set(ids.values())
-    old._conn.execute("UPDATE schema_version SET version = 29")
-    old._conn.commit()
-    old.close()
-
-    migrated = StoreHolder(db_path=db_path)
-    try:
-        assert _trigram_rowids(migrated) == {ids["root"], ids["cont"]}
-        assert migrated._conn.execute(
-            "SELECT version FROM schema_version"
-        ).fetchone()[0] == SCHEMA_VERSION
-        migrated._conn.execute(
-            "INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('integrity-check')"
-        )
-    finally:
-        migrated.close()

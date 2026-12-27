@@ -1,5 +1,5 @@
 """SessionStore transcript I/O: SQLite append with a per-session retry queue, compression-reroute
-following, FTS corruption recovery, rewrite/rewind/load. Mixin split out of ``gateway/session.py``;
+following, rewrite/rewind/load. Mixin split out of ``gateway/session.py``;
 bound onto ``SessionStore`` via the MRO."""
 
 from __future__ import annotations
@@ -8,7 +8,6 @@ import contextlib
 import json
 import logging
 import threading
-import time
 from agent.turn_context import extract_api_content_sidecar
 from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -96,13 +95,9 @@ def transcript_append_kwargs(session_id: str, message: dict[str, Any], *, fallba
 
 class SessionTranscriptMixin(SessionStoreHost):
     """SessionStore transcript I/O: SQLite append with a per-session retry queue,
-    compression-reroute following, FTS corruption recovery, rewrite/rewind/load."""
+    compression-reroute following, rewrite/rewind/load."""
 
     _MAX_PENDING_PER_SESSION = 200  # in-memory pending messages per session (DB broken)
-    # Cooldown between FTS5 rebuild attempts (see _rebuild_fts_once); avoids permanently
-    # disabling recovery after one failed attempt while still avoiding a rebuild storm against
-    # a database that is corrupt on every write.
-    _FTS_REBUILD_COOLDOWN_SECONDS = 300
     # Consecutive transcript-append failures for one session before escalating from WARNING to
     # ERROR (see _append_to_transcript_serialized); a session stalled past this many attempts is
     # no longer a transient blip and needs operator attention.
@@ -308,7 +303,7 @@ class SessionTranscriptMixin(SessionStoreHost):
                 # Spooled backlog (cap eviction, a stalled session, a boot hold-back) is older than
                 # ``msg``: replay it first. While any of it stays on disk ``msg`` stays queued, since
                 # writing it now would give it a lower row id than that backlog for good. The replay's
-                # own error is raised so the repair/divert handling below still classifies it.
+                # own error is raised so the divert handling below still classifies it.
                 spool_exc = self._drain_spooled_drops(session_id)
                 if spool_exc is not None:
                     raise spool_exc
@@ -351,17 +346,6 @@ class SessionTranscriptMixin(SessionStoreHost):
                             "Session DB transcript append rejected for compression-ended %s with "
                             "no unique live child; not retrying", session_id)
                         return
-                if self._is_fts_corruption_error(exc) and self._rebuild_fts_once():
-                    if spool_exc is not None:
-                        continue  # repaired: drain the older spool again before ``msg``
-                    try:
-                        self._append_transcript_message(session_id, msg)
-                    except Exception as retry_exc:
-                        exc = retry_exc
-                    else:
-                        with self._transcript_retry_lock:
-                            _ack_head()
-                        continue
                 with self._transcript_retry_lock:
                     failures = self._transcript_append_failures.get(session_id, 0) + 1
                     self._transcript_append_failures[session_id] = failures
@@ -460,50 +444,6 @@ class SessionTranscriptMixin(SessionStoreHost):
         fields = transcript_append_kwargs(session_id, message)
         del fields["session_id"]
         store.messages.append(session_id, NewMessage(**fields))
-
-    @staticmethod
-    def _is_fts_corruption_error(exc: Exception) -> bool:
-        """True only when the failure is provably scoped to the FTS index. A bare SQLITE_CORRUPT
-        can mean structural B-tree damage; only errors naming ``messages_fts`` or classified as FTS-scoped
-        (``SearchIndexCorrupt``) may authorize the one-shot
-        rebuild-and-retry; everything else takes the retry path.
-
-        A generic ``database disk image is malformed`` (bare SQLITE_CORRUPT) can mean structural damage to
-        canonical B-trees, not just the FTS shadow tables — treating it as FTS-only here made the store
-        rebuild the index and retry transcript writes against a structurally corrupt database (#97940).
-        """
-        if "messages_fts" in str(exc).lower():
-            return True
-        from persistence.core.errors import SearchIndexCorrupt
-        return isinstance(exc, SearchIndexCorrupt)
-
-    def _rebuild_fts_once(self) -> bool:
-        """Attempt FTS5 ``rebuild``, at most once per ``_FTS_REBUILD_COOLDOWN_SECONDS`` window;
-        True if any index was rebuilt.
-
-        A permanent one-shot flag meant a single rebuild failure (e.g. a transient WAL
-        split-brain guard hit) permanently disabled recovery for the life of the process, even
-        though later corruption on the same store could be fixable. Retrying on a cooldown lets
-        the store try again after the underlying condition (e.g. a foreign holder) has likely
-        cleared, without hammering a database that is corrupt on every write.
-        """
-        now = time.monotonic()
-        last_attempt = self._fts_rebuild_last_attempt_at
-        if last_attempt is not None and (now - last_attempt) < self._FTS_REBUILD_COOLDOWN_SECONDS:
-            return False
-        store = self._scoped_persistence()
-        if store is None or not store.capabilities.full_text_search:
-            return False
-        self._fts_rebuild_last_attempt_at = now
-        # WAL split-brain guard: the rebuild answers 0 while a foreign process holds state.db.
-        try:
-            rebuilt = store.search.rebuild_search_index()
-        except Exception as exc:
-            logger.warning("Session DB FTS rebuild failed: %s", exc)
-            return False
-        if rebuilt:
-            logger.warning("Rebuilt %d Session DB FTS index(es) after append corruption", rebuilt)
-        return rebuilt > 0
 
     def _clear_dirty_transcript(self, session_id: str) -> None:
         """Drop queued pending messages so a rewrite/rewind doesn't re-insert them."""

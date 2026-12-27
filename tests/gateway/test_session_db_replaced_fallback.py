@@ -55,11 +55,9 @@ def test_replaced_state_db_diverts_pending_without_fts_rebuild(tmp_path, monkeyp
 
     holder = raw_holder(store.persistence)  # the handle the transcript writes went through
     assert holder._db_replaced is True
-    # No FTS surgery ran on either layer: state-level fail-open never
-    # detached, and the gateway one-shot rebuild was not consumed.
+    # No FTS surgery ran: state-level fail-open never detached.
     assert holder._fts_enabled is True
     assert holder._fts_stale is False
-    assert store._fts_rebuild_last_attempt_at is None
     _assert_diverted(tmp_path, sid, "after-replace")
     store.close_all_db_handles()
 
@@ -91,10 +89,8 @@ def test_copyfile_replaced_state_db_diverts_pending_without_fts_rebuild(
 
     holder = raw_holder(store.persistence)  # the handle the transcript writes went through
     assert holder._db_replaced is True
-    # No FTS surgery ran on either layer: state-level fail-open never
-    # detached, and the gateway one-shot rebuild was not consumed.
+    # No FTS surgery ran: state-level fail-open never detached.
     assert holder._fts_enabled is True
     assert holder._fts_stale is False
-    assert store._fts_rebuild_last_attempt_at is None
     _assert_diverted(tmp_path, sid, "after-cp")
     store.close_all_db_handles()

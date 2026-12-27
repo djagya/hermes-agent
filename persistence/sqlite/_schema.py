@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import sqlite3
-import sys
 import tempfile
 import time
 import uuid
@@ -23,32 +22,23 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
-from persistence.core.errors import StoreContention
-from utils import safe_json_loads
 from persistence.sqlite._state.common import (
     TITLE_SOURCE_DERIVED as _TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM as _TITLE_SOURCE_LLM,
     TITLE_SOURCE_USER as _TITLE_SOURCE_USER,
-    escape_like as _escape_like, fts_rebuild_admission,
+    escape_like as _escape_like,
 )
-from persistence.sqlite._state.holders import _read_proc_argv
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from ._schema_ddl import (
-    DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
-    FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
+    DEFERRED_INDEX_SQL, FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
     SESSIONS_LIST_REVISION_SQL, create_state_meta_value_indexes,
-    _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract, base_index_recognised,
-    base_source_view_is_stale, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
+    _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract,
+    fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
 )
 
 if TYPE_CHECKING:
     from ._holder import StoreHolder
-
-try:  # Hard dependency, but tolerate scaffold-phase imports before pip install.
-    import psutil
-except ImportError:  # pragma: no cover - stripped/scaffold installs only
-    psutil = None  # type: ignore[assignment]
 
 # Pre-split logger identity so log filtering/capture is unchanged.
 logger = logging.getLogger("hermes_state")
@@ -88,26 +78,12 @@ def next_title_in_lineage(conn, base_title: str) -> str:
     return f"{base} #{max([1, *numbers]) + 1}"
 
 
-_FTS_HOLDER_ESCALATE_ATTEMPTS = 3
-_FTS_HOLDER_ESCALATE_SECONDS = 60.0
-# The same holder PID set blocking this many deferrals over this long is a structurally resident
-# peer (a supervised service on the same HERMES_HOME), not a transient one worth waiting out (#106393).
-_FTS_HOLDER_FUTILE_ATTEMPTS = 10
-_FTS_HOLDER_FUTILE_SECONDS = 1800.0
-# retry_deferred_fts_recovery cadence: startup paid the full admission wait once; later
-# retries are non-blocking probes whose spacing doubles up to the cap.
-_FTS_STALE_RETRY_SECONDS = 60.0
-_FTS_STALE_RETRY_MAX_SECONDS = 3600.0
 # message_uid legacy backfill: rows per UPDATE (short write-lock holds) and the extra time one open may spend.
 _MESSAGE_UID_BACKFILL_DONE = "message_uid_backfill"
 _MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
 _MESSAGE_UID_BACKFILL_CHUNK = 2000
 _MESSAGE_UID_BACKFILL_BUDGET_S = 1.0
 
-
-def _holder_cmdline(pid: int) -> str:
-    argv = _read_proc_argv(pid)
-    return " ".join(argv)[:120] if argv else "<cmdline unavailable>"
 
 # schema_read_probe_statements() cache (parses SCHEMA_SQL in an in-memory DB; once per process).
 _READ_PROBE_STATEMENTS: Optional[tuple] = None
@@ -120,9 +96,6 @@ _FTS_BASE_TRIGGERS = tuple(n for n in _FTS_TRIGGERS if n not in _FTS_TRIGRAM_TRI
 
 # (base DDL, trigram DDL) keyed by "legacy inline layout?" — v23 external-content vs pre-v23 inline.
 _FTS_DDL = {False: (FTS_SQL, FTS_TRIGRAM_SQL), True: (LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL)}
-_LEGACY_INLINE_CONCAT_SQL = (
-    "COALESCE(content, '') || ' ' || COALESCE(tool_name, '') || ' ' || COALESCE(tool_calls, '') "
-)
 _SESSION_MODEL_USAGE_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usage(session_id)",
     "CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model)",
@@ -193,24 +166,6 @@ _STALE_KEY_UPSERT_SQL = (
 _STATE_META_UPSERT_SQL = (
     "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
 )
-_CLEAR_REBUILD_MARKERS_SQL = "DELETE FROM state_meta WHERE key IN ('fts_rebuild_high_water', 'fts_rebuild_progress')"
-# FTS_STORAGE_VERSION < 3 truncated tool rows only above a moving state_meta mark; the aligned
-# projection truncates by role alone, so the retired marker is dropped with the realign.
-_DROP_RETIRED_TOOL_HIGH_WATER_SQL = "DELETE FROM state_meta WHERE key = 'fts_tool_full_content_high_water'"
-
-
-def _legacy_inline_reinsert_sql(table: str, indent: int, *, delete_first: bool = False) -> str:
-    """Legacy inline (pre-v23) FTS re-population script fragment (whitespace pinned)."""
-    pad = " " * indent
-    body = f"{pad}DELETE FROM {table};\n" if delete_first else ""
-    return (
-        f"\n{body}{pad}INSERT INTO {table}(rowid, content)\n"
-        f"{pad}SELECT id,\n"
-        f"{pad}       COALESCE(content, '') || ' ' ||\n"
-        f"{pad}       COALESCE(tool_name, '') || ' ' ||\n"
-        f"{pad}       COALESCE(tool_calls, '')\n"
-        f"{pad}FROM messages;\n{pad[:-4]}"
-    )
 
 
 def _q(ident: str) -> str:
@@ -332,9 +287,10 @@ def _migrate_broad_fts_update_triggers(holder: StoreHolder, cursor: sqlite3.Curs
         cursor.execute(f"DROP TRIGGER IF EXISTS {name}")  # names from the literal allowlist above
 
     # Re-apply current DDL (legacy vs v23 as _init_schema does) so CREATE TRIGGER installs OF variants.
-    base_sql, trigram_sql = _FTS_DDL[legacy_layout]
-    _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
-    _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
+    # Only the half that was dropped: installing the other one would publish an index that missed messages.
+    for table, ddl in zip(("messages_fts", "messages_fts_trigram"), _FTS_DDL[legacy_layout]):
+        if f"{table}_update" in to_drop:
+            _ensure_fts_schema(holder, cursor, table, ddl)
     logger.info("Migrated %d broad FTS UPDATE trigger(s) to AFTER UPDATE OF (no rebuild required)", len(to_drop))
     return len(to_drop)
 
@@ -344,8 +300,7 @@ def _fts_index_is_misaligned_source(cursor: sqlite3.Cursor) -> bool:
     ``messages`` table (FTS_STORAGE_VERSION < 3): its index holds a TRUNCATED
     projection for long tool rows that the checker/'delete' commands re-read
     as FULL content, a mismatch by construction. Such an index cannot be
-    repaired in place — it must be 'rebuild'-filled from the aligned
-    ``messages_fts_src`` view exactly once."""
+    repaired in place; ``optimize-storage`` replaces it offline."""
     row = cursor.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'"
     ).fetchone()
@@ -405,87 +360,6 @@ def _execute_ddl_script_transactional(cursor: sqlite3.Cursor, ddl: str) -> None:
         raise sqlite3.OperationalError("incomplete FTS DDL statement")
 
 
-def _migrate_misaligned_fts_source(holder: StoreHolder, cursor: sqlite3.Cursor, *, legacy: bool) -> None:
-    """Re-point ``messages_fts`` at the stable ``messages_fts_src`` projection view and
-    rebuild it ONCE (FTS_STORAGE_VERSION 2 -> 3). A v1/v2 base index carries token streams
-    the raw-``messages`` external-content source cannot read back (truncated long tool
-    rows, and tool rows whose full content was indexed under an old high-water mark), so
-    in-place continuity is not achievable — the ONLY valid transition is a full rebuild
-    from the view, under the shared cross-process rebuild admission. Legacy inline DBs
-    skip this entirely (their index is self-contained; they still take the DDL on the
-    optimize path), and so does a definition no release of this code created (a newer
-    release's, after a downgrade). A realigned store carrying the retired tool-row high-water
-    marker again takes the same rebuild (an empty one only swaps the shape)."""
-    if legacy or not base_index_recognised(cursor):
-        return
-    # Only a release before FTS storage v3 writes the retired marker. Reopening a realigned store, it
-    # reinstalls id-gated triggers whose 'delete' sends FULL content for tool rows the v3 rebuild
-    # indexed as a prefix, which can leave postings with no _docsize row; the index must be rebuilt.
-    def needs_align() -> tuple[bool, bool]:
-        """``(needed, marker_only)``; read again under the lock, where a peer may already have aligned."""
-        layout_off = base_source_view_is_stale(cursor) or _fts_index_is_misaligned_source(cursor)
-        if layout_off:
-            return True, False
-        return _meta_row(cursor, "fts_tool_full_content_high_water") is not None, True
-
-    needed, _ = needs_align()
-    if not needed:
-        return
-
-    def populated() -> bool:
-        return cursor.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None
-
-    def align_locked(*, admitted: bool) -> bool:
-        """False only when, unadmitted, the store turns out to be populated under the lock."""
-        with cursor.connection:
-            cursor.execute("BEGIN IMMEDIATE")
-            needed, marker_only = needs_align()
-            if not needed:
-                return True  # a peer aligned this store while this opener waited
-            has_messages = populated()
-            if has_messages and not admitted:
-                return False
-            _align(has_messages, marker_only=marker_only, stale_view=base_source_view_is_stale(cursor))
-            return True
-
-    def _align(has_messages: bool, *, marker_only: bool, stale_view: bool) -> None:
-        started = time.monotonic()
-        for name in _FTS_BASE_TRIGGERS:
-            cursor.execute(f"DROP TRIGGER IF EXISTS {name}")
-        cursor.execute("DROP TABLE IF EXISTS messages_fts")
-        if stale_view:
-            # CREATE VIEW IF NOT EXISTS never replaces a differing view; the index is rebuilt from it below.
-            cursor.execute("DROP VIEW messages_fts_src")
-        _execute_ddl_script_transactional(cursor, FTS_SQL)
-        if has_messages:
-            cursor.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
-            # The cleared markers below are shared with the trigram backfill: finish that index too, or rows
-            # an interrupted backfill had not reached stay out of it with nothing left to resume them.
-            if _meta_row(cursor, "fts_rebuild_high_water") is not None:
-                trigram = _fts_table_probe(holder, cursor, "messages_fts_trigram")
-                if trigram:
-                    cursor.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')")
-                elif trigram is None:
-                    # No usable tokenizer here: detach the index so the first open that has one rebuilds it
-                    # through the missing-trigger repair in _init_fts.
-                    for name in _FTS_TRIGRAM_TRIGGERS:
-                        cursor.execute(f"DROP TRIGGER IF EXISTS {name}")
-        cursor.execute(_CLEAR_REBUILD_MARKERS_SQL)
-        cursor.execute(_DROP_RETIRED_TOOL_HIGH_WATER_SQL)
-        if marker_only and has_messages:
-            logger.warning(
-                "%s carried the tool-row high-water marker that only Hermes releases older than FTS storage v%d "
-                "write; rebuilt messages_fts from the aligned projection in %.1fs. Downgrading is unsupported.",
-                holder.db_path, FTS_STORAGE_VERSION, time.monotonic() - started)
-
-    def align_admitted() -> None:
-        align_locked(admitted=True)
-
-    # The unlocked checks only route to admission; whether to rebuild is decided again under the lock.
-    if populated() or not align_locked(admitted=False):
-        _run_admitted_startup_rebuild(holder, cursor, align_admitted)
-
-
 def _sqlite_table_exists(cursor: sqlite3.Cursor, name: str) -> bool:
     return cursor.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,),
@@ -493,48 +367,16 @@ def _sqlite_table_exists(cursor: sqlite3.Cursor, name: str) -> bool:
 
 
 def _migrate_trigram_cron_exclusion(holder: StoreHolder, cursor: sqlite3.Cursor) -> bool:
-    """Install the source-filtered trigram view and purge historical rows (v29 cron exclusion,
-    v30 subagent exclusion: both only change the view/trigger predicate and rebuild from it).
-    Legacy inline indexes stay opt-in (their content is private to the vtable). A v1 external
-    layout whose vtable still declares ``tool_calls`` is left to ``optimize-storage``: swapping
-    the view underneath would make 'rebuild' read a column the view no longer has. Otherwise
-    the inverted index still holds excluded rows until FTS5 rebuilds from the new view, which
-    runs under the shared cross-process admission gate. Returns False to hold schema_version back."""
+    """v29/v30 leave cron and subagent sessions out of the trigram index, which takes a full rebuild from
+    a new view. An open store is never rebuilt, so an existing index keeps its older view and triggers,
+    which agree with each other. Returns False to hold ``schema_version`` below 30: the version never
+    claims a migration that did not run."""
     if _db_has_legacy_inline_fts(cursor) or _db_has_trigram_tool_calls_projection(cursor):
         return True
     trigram_exists = _fts_table_probe(holder, cursor, "messages_fts_trigram")
-    if trigram_exists is not True:
-        # Absent: the normal ensure path creates/backfills it. None: this runtime cannot
-        # safely inspect an existing one, so leave the version behind for retry.
-        return trigram_exists is False
-    for name in _FTS_TRIGRAM_TRIGGERS:
-        cursor.execute(f"DROP TRIGGER IF EXISTS {name}")
-    cursor.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
-    if not _ensure_fts_schema(holder, cursor, "messages_fts_trigram", FTS_TRIGRAM_SQL):
-        return False
-    # Always rebuild while schema_version is behind, even if the view already has the new
-    # predicate: a process can die between replacing the view and rebuilding/stamping.
-    _run_admitted_startup_rebuild(holder,
-        cursor,
-        lambda: cursor.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')"),
-    )
-    return True
-
-
-def _rebuild_fts_indexes(cursor: sqlite3.Cursor, *, legacy: bool = False, include_trigram: bool = True) -> None:
-    """v23+ external-content 'rebuild'. It indexes EVERY row, so the deferred-backfill
-    markers are cleared or the worker would re-insert covered rows (duplicates).
-    ``legacy`` (pre-v23 inline layout) has no external-content 'rebuild' source, so it
-    DELETEs + reinserts the concatenated content the legacy triggers produced."""
-    tables = ("messages_fts", "messages_fts_trigram") if include_trigram else ("messages_fts",)
-    for tbl in tables:
-        if legacy:
-            cursor.execute(f"DELETE FROM {tbl}")
-            cursor.execute(f"INSERT INTO {tbl}(rowid, content) SELECT id, {_LEGACY_INLINE_CONCAT_SQL}FROM messages")
-        else:
-            cursor.execute(f"INSERT INTO {tbl}({tbl}) VALUES('rebuild')")
-    if not legacy:
-        cursor.execute(_CLEAR_REBUILD_MARKERS_SQL)
+    if trigram_exists:
+        logger.warning("state.db keeps its older trigram index; it is not rebuilt while the store is open.")
+    return trigram_exists is False
 
 
 def _fts_table_probe(holder: StoreHolder, cursor: sqlite3.Cursor, table_name: str) -> Optional[bool]:
@@ -569,211 +411,18 @@ def _fts_table_probe(holder: StoreHolder, cursor: sqlite3.Cursor, table_name: st
     return None
 
 
-# ── Stale-FTS recovery ─────────────────────────────────────────────────
+# ── Detached FTS ───────────────────────────────────────────────────────
 
-def _defer_stale_fts_for_holders(holder: StoreHolder, cursor: sqlite3.Cursor, foreign_holders) -> bool:
-    """Record a deferral diagnostic for the foreign processes holding the DB; True = defer
-    (holders remain). After ``_FTS_HOLDER_ESCALATE_ATTEMPTS`` deferrals spanning
-    ``_FTS_HOLDER_ESCALATE_SECONDS``, provably inactive orphan Desktop backends are
-    reaped and the holders re-checked. The orphan reap is the only exit, so a supervised
-    peer (never an orphan) blocks forever: once the SAME PID set has blocked
-    ``_FTS_HOLDER_FUTILE_ATTEMPTS`` deferrals over ``_FTS_HOLDER_FUTILE_SECONDS`` the
-    record is marked ``futile`` and the escalation names the holders and the remedy that
-    works from inside a gateway session (stop only the other holder; this process's own
-    retry tick admits the rebuild). A changed holder set restarts that window."""
-    now = time.time()
-    try:
-        row = cursor.execute(
-            "SELECT value FROM state_meta WHERE key = ? LIMIT 1", (FTS_REBUILD_DEFERRAL_KEY,),
-        ).fetchone()
-    except sqlite3.Error:
-        row = None
-    parsed = safe_json_loads(row[0]) if row else None
-    record = parsed if isinstance(parsed, dict) else {}
-    try:
-        first_seen = float(record.get("first_seen", now))
-        attempts = int(record.get("attempts", 0)) + 1
-        holders_since = float(record.get("holders_since", now))
-        holders_attempts = int(record.get("holders_attempts", 0)) + 1
-    except (TypeError, ValueError):
-        first_seen, attempts, holders_since, holders_attempts = now, 1, now, 1
-    if first_seen > now or first_seen < 0:
-        first_seen = now
-    holder_pids = sorted({pid for pid, _path in foreign_holders if pid > 0})
-    if holder_pids != record.get("holder_pids"):
-        holders_since, holders_attempts = now, 1
-    if attempts >= _FTS_HOLDER_ESCALATE_ATTEMPTS and now - first_seen >= _FTS_HOLDER_ESCALATE_SECONDS:
-        reaped = _reap_inactive_orphan_desktop_holders(holder,
-            foreign_holders, min_age_seconds=_FTS_HOLDER_ESCALATE_SECONDS,
-        )
-        if reaped:
-            logger.error(
-                "Reaped inactive orphan Desktop backend(s) %s after %d "
-                "state.db FTS rebuild deferrals; checking holders again.", reaped, attempts,
-            )
-            foreign_holders = holder._foreign_state_db_holders()
-            holder_pids = sorted({pid for pid, _path in foreign_holders if pid > 0})
-    futile = bool(holder_pids) and (
-        holders_attempts >= _FTS_HOLDER_FUTILE_ATTEMPTS and now - holders_since >= _FTS_HOLDER_FUTILE_SECONDS
-    )
-    diagnostic = {
-        "first_seen": first_seen, "last_seen": now, "attempts": attempts, "holder_pids": holder_pids,
-        "holders_since": holders_since, "holders_attempts": holders_attempts, "futile": futile,
-    }
-    cursor.execute(
-        "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (FTS_REBUILD_DEFERRAL_KEY, json.dumps(diagnostic, sort_keys=True)),
-    )
-    if not foreign_holders:
-        holder._fts_deferred_holder_pids = None
-        return False
-    holder._fts_deferred_holder_pids = holder_pids
-    if futile:
-        logger.error(
-            "state.db FTS repair has been blocked by the same holder(s) for %d deferrals over %.0f min "
-            "(%s); waiting is futile. Stop ONLY the other holder(s) — this process keeps running and its "
-            "own retry admits the rebuild within %.0fs of the holder leaving. `hermes doctor` shows this.",
-            holders_attempts, (now - holders_since) / 60.0,
-            ", ".join(f"pid {pid}: {_holder_cmdline(pid)}" for pid in holder_pids), _FTS_STALE_RETRY_SECONDS,
-        )
-    elif attempts >= _FTS_HOLDER_ESCALATE_ATTEMPTS and now - first_seen >= _FTS_HOLDER_ESCALATE_SECONDS:
-        logger.error(
-            "state.db FTS repair remains blocked after %d deferrals by holder(s) %s. Stop the listed "
-            "processes (this process's own retry then rebuilds), or run `hermes sessions optimize-storage` "
-            "with every holder stopped. `hermes doctor` reports this degraded state.", attempts, foreign_holders,
-        )
-    logger.warning(
-        "Deferred stale state.db FTS rebuild while foreign processes "
-        "hold the database or WAL sidecars (%s); canonical writes and LIKE search remain available (deferral %d).",
-        foreign_holders, attempts,
-    )
-    return True
-
-
-def _recover_stale_fts(holder: StoreHolder, cursor: sqlite3.Cursor, *, legacy: bool, timeout_seconds=None) -> bool:
-    """Atomically rebuild stale base/trigram indexes and resume syncing. *timeout_seconds*
-    bounds the admission wait (None = full startup budget, ``0`` = non-blocking retry).
-    Fails closed: holders or a lost admission race leave the breadcrumb set."""
-    foreign_holders = holder._foreign_state_db_holders()
-    if foreign_holders and _defer_stale_fts_for_holders(holder, cursor, foreign_holders):
-        return False
-    with fts_rebuild_admission(holder.db_path, timeout_seconds=timeout_seconds) as admitted:
-        if not admitted:
-            logger.warning(
-                "Deferred stale state.db FTS rebuild: another process holds the rebuild authority; "
-                "canonical writes and LIKE search remain available."
-            )
-            return False
-        return _recover_stale_fts_locked(holder, cursor, legacy=legacy)
+def _detach_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
+    """Persist that the indexes miss messages or are damaged, and stop feeding them. Once the triggers are absent
+    the index has a gap of unknown extent, so nobody may reinstall them without a full rebuild."""
+    cursor.execute(_STALE_KEY_UPSERT_SQL, (FTS_STALE_KEY,))
+    _drop_all_fts_triggers(holder, cursor)
 
 
 def retry_deferred_fts_recovery(holder: StoreHolder) -> bool:
-    """Retry a deferred stale-FTS rebuild (gateway housekeeping tick). ``_recover_stale_fts``
-    fails closed at open, leaving search on LIKE; live write/search paths must never
-    start a full rebuild, and a gateway opens state.db once for days, so "next open"
-    never comes. Bounded doubling backoff, non-blocking admission, no new thread. True
-    only when the index was rebuilt and sync triggers restored. Never raises.
-
-    This is the in-process retry: bounded backoff from ``_FTS_STALE_RETRY_SECONDS`` doubling to
-    ``_FTS_STALE_RETRY_MAX_SECONDS``, non-blocking admission (``timeout=0``) so a live holder is skipped
-    and tried again later, no new thread — the caller is an existing periodic tick (gateway
-    housekeeping). See #100108, #97940.
-    """
-    if not holder._fts_stale:
-        return False
-    if holder._quarantine_reason() is not None:
-        # Quarantined: never run FTS DDL/DML against a damaged image or a stale/replaced generation
-        # (mirrors _try_wal_checkpoint / close). Reset the backoff so a future un-quarantine starts
-        # from the default interval.
-        holder._fts_stale_retry_after = 0.0
-        holder._fts_stale_retry_interval = 0.0
-        return False
-    if holder.read_only or holder._conn is None:
-        return False
-    now = time.monotonic()
-    deferred_pids = getattr(holder, "_fts_deferred_holder_pids", None)
-    if now < getattr(holder, "_fts_stale_retry_after", 0.0):
-        # The backoff was earned by a specific holder set; once that set changes (the other
-        # service stopped) a capped backoff would idle up to an hour with nothing blocking (#106393).
-        if deferred_pids is None or sorted(
-            {pid for pid, _path in holder._foreign_state_db_holders() if pid > 0}
-        ) == deferred_pids:
-            return False
-        holder._fts_stale_retry_interval = 0.0
-    interval = float(getattr(holder, "_fts_stale_retry_interval", 0.0))
-    if interval <= 0.0:
-        interval = _FTS_STALE_RETRY_SECONDS
-    holder._fts_stale_retry_after = now + interval
-    holder._fts_stale_retry_interval = min(
-        max(interval, _FTS_STALE_RETRY_SECONDS, 1.0) * 2.0, _FTS_STALE_RETRY_MAX_SECONDS,
-    )
-    try:
-        with holder._lock:
-            if holder._conn is None or not holder._fts_stale:
-                return False
-            cursor = holder._conn.cursor()
-            legacy = _db_has_legacy_inline_fts(cursor)
-            recovered = _recover_stale_fts(holder, cursor, legacy=legacy, timeout_seconds=0.0)
-            if recovered:
-                holder._fts_stale_retry_interval = 0.0
-            with contextlib.suppress(sqlite3.Error):
-                holder._conn.commit()
-            return recovered
-    except Exception:
-        logger.warning(
-            "In-process retry of the deferred stale state.db FTS rebuild failed; will retry later.", exc_info=True,
-        )
-        return False
-
-
-def _recover_stale_fts_locked(holder: StoreHolder, cursor: sqlite3.Cursor, *, legacy: bool) -> bool:
-    """Body of :meth:`_recover_stale_fts`; caller holds rebuild authority. One write
-    transaction, so no canonical writer slips between rebuild and trigger restoration."""
-    try:
-        trigram_present = _fts_table_probe(holder, cursor, "messages_fts_trigram") is True
-    except (sqlite3.DatabaseError, UnicodeDecodeError):
-        # A corrupt vtable may fail even a LIMIT 0 probe; still include it in the drop-and-recreate.
-        include_trigram = True
-    else:
-        include_trigram = trigram_present or (not legacy and _trigram_tokenizer_available(holder, cursor))
-
-    drop_sql = "".join(f"DROP TRIGGER IF EXISTS {trigger};" for trigger in _FTS_TRIGGERS)
-    if include_trigram:
-        drop_sql += "DROP TABLE IF EXISTS messages_fts_trigram;"
-    drop_sql += "DROP VIEW IF EXISTS messages_fts_trigram_src;DROP TABLE IF EXISTS messages_fts;"
-    if legacy:
-        rebuild_sql = LEGACY_FTS_SQL + (LEGACY_FTS_TRIGRAM_SQL if include_trigram else "")
-        rebuild_sql += _legacy_inline_reinsert_sql("messages_fts", 16)
-        if include_trigram:
-            rebuild_sql += _legacy_inline_reinsert_sql("messages_fts_trigram", 20, delete_first=True)
-    else:
-        rebuild_sql = FTS_SQL + (FTS_TRIGRAM_SQL if include_trigram else "")
-        rebuild_sql += "INSERT INTO messages_fts(messages_fts) VALUES('rebuild');"
-        if include_trigram:
-            rebuild_sql += "INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild');"
-        rebuild_sql += _CLEAR_REBUILD_MARKERS_SQL + ";" + _DROP_RETIRED_TOOL_HIGH_WATER_SQL + ";"
-    recovery_sql = (
-        "BEGIN IMMEDIATE;" + drop_sql + rebuild_sql
-        + f"DELETE FROM state_meta WHERE key IN ('{FTS_STALE_KEY}', '{FTS_REBUILD_DEFERRAL_KEY}');COMMIT;"
-    )
-    try:
-        cursor.executescript(recovery_sql)
-    except sqlite3.DatabaseError as exc:
-        with contextlib.suppress(sqlite3.Error):
-            cursor.connection.rollback()
-        # Stale indexes must stay detached even on builds whose DDL transaction behavior differs.
-        _drop_all_fts_triggers(holder, cursor)
-        cursor.connection.commit()
-        logger.error(
-            "Automatic rebuild of stale FTS indexes failed (%s); "
-            "canonical writes remain enabled with FTS detached.", exc,
-        )
-        return False
-    holder._fts_stale = False
-    holder._fts_enabled = True
-    holder._trigram_available = include_trigram
-    logger.warning("Rebuilt stale state.db FTS indexes from canonical messages and restored sync triggers.")
-    return True
+    """The housekeeping tick's question whether a detached index was rebuilt: never on an open store."""
+    return False
 
 
 def _trigram_tokenizer_available(holder: StoreHolder, cursor: sqlite3.Cursor) -> bool:
@@ -1060,7 +709,7 @@ def _index_healed_rows_for_trigram(holder: StoreHolder, cursor: sqlite3.Cursor, 
 
 # ── _init_schema ───────────────────────────────────────────────────────
 
-def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
+def _init_schema(holder: StoreHolder):
     """Create tables and FTS if missing, reconcile columns, run data migrations. Column
     additions are declarative via _reconcile_columns(), so reordered migrations can
     never skip a column; schema_version remains for data migrations only."""
@@ -1127,11 +776,8 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
 
     fts5_available = _sqlite_supports_fts5(holder, cursor)
     holder._fts_stale = _meta_row(cursor, FTS_STALE_KEY) is not None
-    if for_fts_repair and holder._fts_stale:
-        # A different writer detached the indexes since the repair opened this connection.
-        raise StoreContention("the store's own search index recovery is pending")
     if holder._fts_stale:
-        # A prior process detached FTS after corruption; stay detached until a full rebuild.
+        # A prior process detached FTS after corruption; stay detached until an offline rebuild.
         _drop_all_fts_triggers(holder, cursor)
     if not fts5_available:
         # Existing FTS triggers would still fire though this runtime cannot read their
@@ -1151,17 +797,10 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
              (LEGACY_REFUSAL_REPAIR_DONE, "1")],
         )
     else:
-        _run_data_migrations(holder, cursor, row[0], fts5_available, for_fts_repair=for_fts_repair)
+        _run_data_migrations(holder, cursor, row[0], fts5_available)
 
     _ensure_unique_title_index(holder, cursor)
-    if for_fts_repair:
-        # Only the admitted repair transaction may change FTS. A peer detaching
-        # triggers during migrations must not cause a synchronous startup rebuild.
-        if _meta_row(cursor, FTS_STALE_KEY) is not None:
-            raise StoreContention("the store's own search index recovery is pending")
-        holder._fts_enabled = fts5_available
-        holder._trigram_available = fts5_available and _trigram_tokenizer_available(holder, cursor)
-    elif fts5_available:
+    if fts5_available:
         _init_fts(holder, cursor)
         _stamp_settled_fts_layout(holder, cursor)
     conn.commit()
@@ -1204,8 +843,8 @@ def _best_effort_backfill(version: int, *, stamps: bool, swallow: type[Exception
         logger.debug("v%d data migration skipped: %s", version, exc)
 
 
-def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool,
-                         *, for_fts_repair: bool = False) -> None:
+def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int,
+                         fts5_available: bool) -> None:
     """Version-gated chain for DATA migrations only (row backfills); column additions never
     belong here. Advances schema_version at the end unless FTS5 is unavailable."""
     # Renew the lease: the chain can rewrite whole tables on large DBs.
@@ -1315,8 +954,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     if current_version < 30 and fts5_available:
         # v29: cron sessions leave the trigram substring index (they stay in the word index);
         # v30: delegate-child transcripts too (FTS_TRIGRAM_EXCLUDED_SOURCES + _delegate_from).
-        # Repair installs the current view and claims its backfill atomically; never rebuild twice.
-        fts_migrations_complete = not for_fts_repair and _migrate_trigram_cron_exclusion(holder, cursor)
+        fts_migrations_complete = _migrate_trigram_cron_exclusion(holder, cursor)
 
     # The FTS layout stamp is written by _stamp_settled_fts_layout after _init_fts, not here.
     # v23: FTS storage redesign (issues #22478, #43690, #55233). The v11 inline-mode FTS tables each
@@ -1458,87 +1096,45 @@ def _ensure_unique_title_index(holder: StoreHolder, cursor: sqlite3.Cursor) -> N
 
 
 def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
-    """Create/repair the FTS objects on an FTS5-capable runtime. The DDL runs even when the
-    vtable exists so CREATE TRIGGER IF NOT EXISTS repairs trigger-only degradation.
+    """Create the FTS objects on an FTS5-capable runtime, or keep the ones there. Never rebuilds: a rebuild
+    beside another writer has corrupted a store, so ``optimize-storage`` does it with every holder stopped.
     OPT-IN v23 boundary: a legacy v22 inline install keeps its inline schema + triggers
     (the v23 DDL would create the trigram source VIEW and leave a mixed state)."""
     legacy_fts = _db_has_legacy_inline_fts(cursor)
+    base_sql, trigram_sql = _FTS_DDL[legacy_fts]
     # A `.recover`-restored image keeps the shadow tables but not the vtable rows; the DDL
-    # below would fail on the first shadow. Drop only orphaned families, then rebuild the
-    # recreated (empty) index like a missing-trigger repair (#103840).
-    orphan_repaired = _drop_orphan_fts_shadow_tables(
-        cursor, ("messages_fts", "messages_fts_trigram"),
-    )
-    if not holder._fts_stale:
-        _migrate_misaligned_fts_source(holder, cursor, legacy=legacy_fts)
+    # below would fail on the first shadow. Drop only orphaned families (#103840).
+    _drop_orphan_fts_shadow_tables(cursor, ("messages_fts", "messages_fts_trigram"))
+    # Messages before the index: a peer that opened the same new store writes only after its own DDL is
+    # complete, so messages seen here beside an incomplete index were stored without it.
+    has_messages = cursor.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None
+    if not holder._fts_stale and has_messages and (
+            _fts_incomplete(cursor, "messages_fts", _FTS_BASE_TRIGGERS)
+            # Without the trigram tokenizer there is no trigram index to miss anything.
+            or (_fts_incomplete(cursor, "messages_fts_trigram", _FTS_TRIGRAM_TRIGGERS)
+                and _trigram_tokenizer_available(holder, cursor))):
+        _detach_fts(holder, cursor)
+        holder._fts_stale = True
     if holder._fts_stale:
-        if not _recover_stale_fts(holder, cursor, legacy=legacy_fts):
-            holder._fts_enabled = holder._trigram_available = False
-    else:
-        base_sql, trigram_sql = _FTS_DDL[legacy_fts]
-        # Measure before any DDL. Publishing missing base triggers before rebuild admission lets
-        # another process write through an index whose bootstrap/repair has no owner (#105790).
-        base_triggers_missing = (
-            _fts_triggers_missing(cursor, _FTS_BASE_TRIGGERS) or "messages_fts" in orphan_repaired
-        )
-        trigram_triggers_missing = (
-            _fts_triggers_missing(cursor, _FTS_TRIGRAM_TRIGGERS) or "messages_fts_trigram" in orphan_repaired
-        )
-
-        def ensure_and_rebuild() -> None:
-            holder._fts_enabled = _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
-            if not holder._fts_enabled:
-                return
-            holder._trigram_available = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
-            _rebuild_fts_indexes(
-                cursor, legacy=legacy_fts, include_trigram=holder._trigram_available,
-            )
-
-        if base_triggers_missing:
-            # The authority covers the whole first-publication sequence, not merely the final rebuild.
-            # ``executescript`` commits DDL statement-by-statement, so acquiring after ensure exposed a
-            # partially initialized FTS family while another opener held the rebuild lock.
-            _run_admitted_startup_rebuild(holder, cursor, ensure_and_rebuild)
-        else:
-            holder._fts_enabled = _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
-            if holder._fts_enabled:
-                # Trigram is optional; without it CJK search falls back to LIKE.
-                trigram_enabled = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
-                holder._trigram_available = trigram_enabled
-                if trigram_enabled and trigram_triggers_missing:
-                    _run_admitted_startup_rebuild(holder,
-                        cursor,
-                        lambda: _rebuild_fts_indexes(
-                            cursor, legacy=legacy_fts, include_trigram=trigram_enabled,
-                        ),
-                    )
+        _mark_fts_detached(holder)
+        logger.warning(
+            "state.db search index is detached and is not rebuilt while the store is open; search reads the messages "
+            "themselves. Rebuild it with `hermes sessions optimize-storage` while every Hermes process is stopped.")
+        return
+    holder._fts_enabled = _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
+    if not holder._fts_enabled:
+        return
+    # Trigram is optional; without it CJK search falls back to LIKE.
+    holder._trigram_available = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
+    if not legacy_fts and _fts_index_is_misaligned_source(cursor):
+        logger.warning("state.db keeps its older word index; it is not rebuilt while the store is open.")
     # IF NOT EXISTS cannot rewrite pre-existing broad AFTER UPDATE triggers.
-    if holder._fts_enabled:
-        _migrate_broad_fts_update_triggers(holder, cursor)
+    _migrate_broad_fts_update_triggers(holder, cursor)
 
 
-def _run_admitted_startup_rebuild(holder: StoreHolder, cursor, rebuild_fn) -> None:
-    """Run FTS bootstrap or trigger-repair rebuild under cross-process admission.
-
-    The fresh/base-missing path includes DDL in ``rebuild_fn`` so no process can publish
-    triggers before it owns the rebuild. Other repair paths may already have recreated an
-    optional trigger; deferral therefore still drops every trigger and persists the stale
-    breadcrumb. A later recovery path restores the complete family.
-
-    See #93200.
-    See #105790.
-    """
-    with fts_rebuild_admission(holder.db_path) as admitted:
-        if admitted:
-            rebuild_fn()
-            return
-    logger.warning(
-        "Deferred startup FTS rebuild: another process holds the "
-        "rebuild authority for this state.db; detaching FTS sync until the stale-index recovery path rebuilds it."
-    )
-    cursor.execute(_STALE_KEY_UPSERT_SQL, (FTS_STALE_KEY,))
-    _drop_all_fts_triggers(holder, cursor)
-    _mark_fts_detached(holder)
+def _fts_incomplete(cursor: sqlite3.Cursor, table: str, triggers: tuple[str, ...]) -> bool:
+    """The index itself or one of the triggers that feed it is absent."""
+    return not _sqlite_table_exists(cursor, table) or _fts_triggers_missing(cursor, triggers)
 
 
 def _backfill_gateway_metadata_from_sessions_json(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
@@ -1713,12 +1309,7 @@ def _enter_fts_fail_open(
                 conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    conn.execute(
-                        "INSERT INTO state_meta (key, value) VALUES (?, '1') "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (FTS_STALE_KEY,),
-                    )
-                    _drop_all_fts_triggers(holder, conn.cursor())
+                    _detach_fts(holder, conn.cursor())
                     conn.commit()
                 except BaseException:
                     conn.rollback()
@@ -1737,9 +1328,9 @@ def _enter_fts_fail_open(
             return False
     _mark_fts_detached(holder)
     logger.error(
-        "state.db FTS indexes remain corrupt (%s); disabled FTS sync and "
-        "retrying the canonical write. Search temporarily uses LIKE until "
-        "a later SessionDB open rebuilds the indexes.",
+        "state.db FTS indexes are corrupt (%s); disabled FTS sync and "
+        "retrying the canonical write. Search uses LIKE until "
+        "`hermes sessions optimize-storage` rebuilds the indexes offline.",
         exc,
     )
     return True
@@ -1914,60 +1505,6 @@ def _title_rank(source: Optional[str]) -> int:
     manual ``/title`` of that era, so it ranks as ``user``."""
     rank = _TITLE_SOURCE_RANK
     return rank[TITLE_SOURCE_USER] if source is None else rank.get(str(source), 0)
-
-
-def _reap_inactive_orphan_desktop_holders(
-    holder: StoreHolder, holders: list[tuple[int, str]], *, min_age_seconds: float) -> list[int]:
-    """Terminate old PPID-1 Desktop ephemeral backends with no client.
-
-    Fails closed: anything whose parent, age, argv, or network connections
-    cannot be proved safe remains a repair-blocking holder."""
-    from persistence.sqlite._state.dbfile import _concrete_state_db_holder_pids, _is_inactive_orphan_desktop_holder
-    if not sys.platform.startswith("linux") or psutil is None:
-        return []
-    try:
-        from ._dashboard_procs import _is_ephemeral_port_zero_backend
-    except Exception:  # health: allow BLE001 -- without the argv test the reaper signals nothing
-        return []
-    now = time.time()
-    candidates = []
-    for pid in _concrete_state_db_holder_pids(holder.db_path, holders):
-        try:
-            process = psutil.Process(pid)
-            statuses = [conn.status for conn in process.net_connections(kind="inet")]
-            if not _is_inactive_orphan_desktop_holder(
-                ppid=process.ppid(), age_seconds=now - process.create_time(),
-                min_age_seconds=min_age_seconds,
-                ephemeral_backend=_is_ephemeral_port_zero_backend(process.cmdline()),
-                connection_statuses=statuses):
-                continue
-        except Exception:  # health: allow BLE001 -- a process that vanished or hides its details is skipped
-            continue
-        candidates.append(process)
-    signalled: list[int] = []
-    for process in candidates:
-        try:
-            process.terminate()
-            signalled.append(process.pid)
-        except (psutil.Error, OSError):
-            continue
-    if not signalled:
-        return []
-    try:
-        _gone, alive = psutil.wait_procs(candidates, timeout=1.5)
-    except Exception:  # health: allow BLE001 -- a failed wait escalates to no process
-        alive = []
-    for process in alive:
-        try:
-            process.kill()
-        except (psutil.Error, OSError):
-            continue
-    if alive:
-        try:
-            psutil.wait_procs(alive, timeout=1.5)
-        except Exception:  # health: allow BLE001 S110 -- the last wait is best-effort; the pids return either way
-            pass
-    return signalled
 
 
 def apply_declared_schema(cursor: sqlite3.Cursor, home: Path) -> None:

@@ -91,7 +91,6 @@ class Install:
     target: str = ""
     port: int = 0
     logs: list[Path] = field(default_factory=list)
-    identify_debug: str = ""
 
     @property
     def home(self) -> Path:
@@ -133,22 +132,12 @@ class Install:
             parts.append(H.describe(cp, 8000))
         for log in self.logs:
             if log.exists():
-                text = log.read_text(errors="replace")
-                socket_lines = [line for line in text.splitlines()
-                                if "socket" in line.lower() or "Control socket" in line]
-                if socket_lines:
-                    parts.append("--- socket lines in " + log.name + " ---\n" + "\n".join(socket_lines[-20:]))
-                parts.append(f"--- {log.name} (tail) ---\n{text[-3000:]}")
+                parts.append(f"--- {log.name} (tail) ---\n{log.read_text(errors='replace')[-3000:]}")
         logs = self.hermes_home / "logs"
         for name in ("gateway.log", "errors.log", "update.log", "agent.log"):
             p = logs / name
             if p.exists():
-                text = p.read_text(errors="replace")
-                socket_lines = [line for line in text.splitlines()
-                                if "socket" in line.lower() or "control socket" in line.lower()]
-                if socket_lines:
-                    parts.append("--- socket lines in logs/" + name + " ---\n" + "\n".join(socket_lines[-20:]))
-                parts.append(f"--- logs/{name} (tail) ---\n{text[-3000:]}")
+                parts.append(f"--- logs/{name} (tail) ---\n{p.read_text(errors='replace')[-3000:]}")
         receipt = logs / "update_receipts" / "latest.json"
         if receipt.exists():
             parts.append(f"--- update receipt ---\n{receipt.read_text(errors='replace')[-4000:]}")
@@ -178,54 +167,6 @@ def _user_uv(env: dict[str, str], hermes_home: Path) -> None:
     uv.chmod(0o755)
 
 
-def _materialize_n1_control_socket(checkout: Path) -> None:
-    """Put ``gateway/control_socket.py`` into the N-1 worktree.
-
-    The tag contains the blob, but a shared clone of a partial host object
-    store can leave that one file out of the worktree. The socket starter
-    imports it and swallows the failure at DEBUG, so the gateway comes up
-    with no socket and every identify probe times out.
-    """
-    target = checkout / "gateway" / "control_socket.py"
-    if target.is_file():
-        return
-    try:
-        blob = I.git("rev-parse", "HEAD:gateway/control_socket.py", cwd=checkout)
-    except AssertionError as exc:
-        raise AssertionError(
-            f"N-1 HEAD has no gateway/control_socket.py in its tree\n{exc}"
-        ) from None
-    # Fault the blob into the host object store. The column's clone reads it
-    # through alternates; checkout then writes the worktree file.
-    subprocess.run(
-        ["git", "cat-file", "-e", blob],
-        cwd=H.WORKTREE,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        check=False,
-    )
-    checkout_error = ""
-    try:
-        I.git("checkout", "HEAD", "--", "gateway/control_socket.py", cwd=checkout)
-    except AssertionError as exc:
-        checkout_error = str(exc)
-    if not target.is_file():
-        shown = subprocess.run(
-            ["git", "show", "HEAD:gateway/control_socket.py"],
-            cwd=checkout,
-            capture_output=True,
-            check=False,
-        )
-        assert shown.returncode == 0 and shown.stdout, (
-            f"could not materialize gateway/control_socket.py ({blob}) into {checkout}\n"
-            f"{checkout_error}\n{shown.stderr.decode(errors='replace')[-1500:]}"
-        )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(shown.stdout)
-    assert target.is_file(), f"gateway/control_socket.py still missing at {target}"
-
-
 def stage_n1(root: Path) -> Install:
     """A git install at release N-1 as the N-1 installer left it: a release that ships PM through its
     own installer (PM provisions node for the dashboard build), an older one as a venv from its uv.lock."""
@@ -243,7 +184,6 @@ def stage_n1(root: Path) -> Install:
     I.git("clone", "-q", "--shared", "-b", "main", str(origin), str(checkout), cwd=root)
     I.git("remote", "set-url", "origin", I.OFFICIAL_HTTPS, cwd=checkout)
     assert I.git("rev-parse", "HEAD", cwd=checkout) == refs().base
-    _materialize_n1_control_socket(checkout)
     with (checkout / "pyproject.toml").open("rb") as fh:
         base_python = tomllib.load(fh)["project"]["requires-python"]
     no_cfg = root / "uv-config"
@@ -253,47 +193,11 @@ def stage_n1(root: Path) -> Install:
     cp = subprocess.run([I.real_uv(), "sync", "-q", "--locked", "--extra", "all", "--managed-python", "--python",
                          base_python], cwd=str(checkout), env=uv_env, capture_output=True, text=True, timeout=1800, check=False)
     assert cp.returncode == 0, f"N-1 venv install from its uv.lock failed:\n{cp.stderr[-4000:]}"
-    # The wheel was built from the worktree. Put the module back if sync
-    # dropped it, so the process and the identify probe both see the file.
-    _materialize_n1_control_socket(checkout)
     local_bin = sb.home / ".local" / "bin"
     local_bin.mkdir(parents=True, exist_ok=True)
     (local_bin / "hermes").symlink_to(checkout / "venv" / "bin" / "hermes")
     _user_uv(env, hermes_home)
     env["PATH"] = os.pathsep.join([str(local_bin), env["PATH"]])
-    # The control-socket starter imports gateway.control_socket from this
-    # checkout. uv sync's venv does not put that module on sys.path for a bare
-    # interpreter, so the import is swallowed at DEBUG and no socket is bound.
-    # The checkout is the git install the column is running.
-    prior = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = str(checkout) if not prior else str(checkout) + os.pathsep + prior
-    # The venv can ignore PYTHONPATH, and hermes_cli.main inserts site-packages
-    # at sys.path[0] after startup. A meta-path hook loaded from sitecustomize
-    # still resolves gateway.* from this checkout, which is where
-    # gateway/control_socket.py lives at the N-1 tag.
-    for site_packages in (checkout / "venv" / "lib").glob("python*/site-packages"):
-        (site_packages / "sitecustomize.py").write_text(
-            "import importlib.util, os, sys\n"
-            f"_ROOT = {str(checkout)!r}\n"
-            "class _CheckoutGateway:\n"
-            "    def find_spec(self, fullname, path, target=None):\n"
-            "        if fullname != 'gateway' and not fullname.startswith('gateway.'):\n"
-            "            return None\n"
-            "        base = os.path.join(_ROOT, *fullname.split('.'))\n"
-            "        py = base + '.py'\n"
-            "        init = os.path.join(base, '__init__.py')\n"
-            "        if os.path.isfile(py):\n"
-            "            return importlib.util.spec_from_file_location(fullname, py)\n"
-            "        if os.path.isfile(init):\n"
-            "            return importlib.util.spec_from_file_location(\n"
-            "                fullname, init, submodule_search_locations=[base])\n"
-            "        return None\n"
-            "sys.meta_path.insert(0, _CheckoutGateway())\n"
-            "if _ROOT not in sys.path:\n"
-            "    sys.path.insert(0, _ROOT)\n",
-            encoding="utf-8",
-        )
-        break
     return Install("n1", root, origin, env)
 
 
@@ -409,70 +313,6 @@ def identify(home: Path) -> dict | None:
     return identify_gateway(home, timeout=5.0)
 
 
-def identify_in_sandbox(inst: Install) -> dict | None:
-    """Ask for ``identify`` from inside the sandbox.
-
-    The host probe looks at ``HERMES_HOME/gateway.sock`` on the runner mount. A
-    socket the N-1 gateway bound only inside the sandbox namespace is invisible
-    there, so the column's own interpreter asks.
-    """
-    py = inst.checkout / "venv" / "bin" / "python"
-    if not py.is_file():
-        return None
-    code = (
-        "import json,os,sys\n"
-        "from pathlib import Path\n"
-        "root=sys.argv[2]\n"
-        "sys.path.insert(0, root)\n"
-        "target=os.path.join(root, 'gateway', 'control_socket.py')\n"
-        "sys.stderr.write('root=%s control_socket=%s\\n' % (root, os.path.isfile(target)))\n"
-        "from gateway.control_socket import identify_gateway\n"
-        "home=Path(sys.argv[1])\n"
-        "r=identify_gateway(home, timeout=5.0)\n"
-        "sys.stderr.write('sock=%s pointer=%s\\n' % ((home/'gateway.sock').exists(), (home/'gateway.sock.path').is_file()))\n"
-        "sys.stdout.write(json.dumps(r) if isinstance(r, dict) else '')\n"
-    )
-    cp = inst.host.run(
-        [str(py), "-c", code, str(inst.hermes_home), str(inst.checkout)],
-        timeout=30, quiet=True,
-    )
-    inst.identify_debug = ((cp.stderr or "") + (cp.stdout or ""))[-800:]
-    if cp.returncode != 0 or not (cp.stdout or "").strip():
-        return None
-    try:
-        return json.loads(cp.stdout)
-    except ValueError:
-        return None
-
-
-def _socket_probe(home: Path) -> str:
-    """Why ``identify`` returned nothing: path, connect error, and the raw reply."""
-    import socket as _socket
-
-    from gateway.control_socket import resolve_client_socket_path
-
-    sock_path = Path(home) / "gateway.sock"
-    pointer = Path(home) / "gateway.sock.path"
-    lines = [
-        f"sock_exists={sock_path.exists()} pointer_exists={pointer.is_file()} "
-        f"resolved={resolve_client_socket_path(Path(home))}"
-    ]
-    if pointer.is_file():
-        lines.append("pointer=" + pointer.read_text(errors="replace")[:200])
-    target = resolve_client_socket_path(Path(home))
-    if target is None:
-        return "--- control-socket probe ---\n" + "\n".join(lines)
-    try:
-        with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as sock:
-            sock.settimeout(2.0)
-            sock.connect(str(target))
-            sock.sendall(b'{"verb":"identify","id":1,"protocol":1}\n')
-            lines.append("raw=" + repr(sock.recv(4096))[:500])
-    except OSError as exc:
-        lines.append(f"connect={type(exc).__name__}: {exc}")
-    return "--- control-socket probe ---\n" + "\n".join(lines)
-
-
 def gateway_pids(inst: Install) -> list[dict]:
     """Every gateway in the sandbox (the user's view: the process table). A gateway's own children
     (forked helpers carrying the same argv) belong to it and are not counted as a second gateway."""
@@ -545,14 +385,9 @@ def start_gateway(inst: Install, *args: str) -> dict:
     inst.spawn("gateway", "gateway", "run", *args)
     try:
         wait_for(lambda: health(inst.port), timeout=240, what="the gateway API server /health")
-        ident = identify_in_sandbox(inst) or wait_for(
-            lambda: identify(inst.hermes_home), timeout=45, what="control-socket identify")
+        ident = wait_for(lambda: identify(inst.hermes_home), timeout=60, what="control-socket identify")
     except AssertionError as exc:
-        raise AssertionError(
-            f"premise: the gateway never came up: {exc}\n"
-            f"--- in-sandbox identify ---\n{inst.identify_debug}\n"
-            f"{_socket_probe(inst.hermes_home)}\n{inst.diagnostics()}"
-        ) from None
+        raise AssertionError(f"premise: the gateway never came up: {exc}\n{inst.diagnostics()}") from None
     assert ident["code_sha"] == inst.sha(), f"premise: the gateway must serve the installed commit: {ident}"
     return ident
 

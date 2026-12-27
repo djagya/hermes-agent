@@ -1,4 +1,4 @@
-"""The FTS layout of the SQLite backend on a real StoreHolder: the open-time FTS repair converging on SQLite builds without the trigram tokenizer, bounded incremental merges on the write path, tool fields indexed after the v23 transition, and the opt-in storage rewrite (``admin._maintenance._FtsStorageOptimizer``: demote to trash, deferred rebuild, chunked teardown, resume after a crash window)."""
+"""The FTS layout of the SQLite backend on a real StoreHolder: an open on SQLite builds without the trigram tokenizer, bounded incremental merges on the write path, tool fields indexed after the v23 transition, and the opt-in storage rewrite (``admin._maintenance._FtsStorageOptimizer``: demote to trash, deferred rebuild, chunked teardown, resume after a crash window)."""
 
 import sqlite3
 import time
@@ -13,7 +13,9 @@ from persistence.sqlite._schema import (
     _has_fts_trash,
     _merge_fts_incrementally,
 )
-from persistence.sqlite._schema_ddl import FTS_SQL, FTS_STORAGE_VERSION, SCHEMA_SQL, SCHEMA_VERSION
+from persistence.sqlite._schema_ddl import (
+    FTS_SQL, FTS_STORAGE_VERSION, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL, SCHEMA_SQL, SCHEMA_VERSION,
+)
 from persistence.sqlite.admin import _maintenance
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
 from persistence.sqlite.conversation._store.messages import append_message
@@ -23,6 +25,11 @@ from persistence.sqlite.conversation._store.sessions import create_session
 
 class _NoTrigramCursor(sqlite3.Cursor):
     """Simulate a SQLite build with FTS5 but without the trigram tokenizer."""
+
+    def execute(self, sql, *args):
+        if "tokenize='trigram'" in sql:
+            raise sqlite3.OperationalError("no such tokenizer: trigram")
+        return super().execute(sql, *args)
 
     def executescript(self, sql_script):
         if "tokenize='trigram'" in sql_script:
@@ -211,6 +218,7 @@ class TestFtsRebuildLoopWithoutTrigram:
             db = StoreHolder(db_path=db_path)
             try:
                 assert db._trigram_available is False
+                assert db._fts_stale is False  # no tokenizer, so no trigram index to miss anything
                 assert self._rebuilds(statements) == []
                 # The narrowed gate must not have cost us a working index.
                 assert len(search_messages(db, "zebra")) == 5
@@ -248,10 +256,8 @@ class TestFtsRebuildLoopWithoutTrigram:
     ):
         """An interrupted optimize-storage must keep its resume point.
 
-        ``_rebuild_fts_indexes`` clears both markers because a full rebuild
-        genuinely does cover every row. Running it unconditionally on a
-        trigram-less host therefore threw away the progress of a chunked,
-        throttled backfill on the very next open.
+        A repair at open that clears both markers would throw away the progress
+        of a chunked, throttled backfill on a trigram-less host.
         """
         db_path = tmp_path / "state.db"
         statements = []
@@ -281,53 +287,13 @@ class TestFtsRebuildLoopWithoutTrigram:
         finally:
             db.close()
 
-    def test_missing_base_trigger_still_repairs_once(self, tmp_path, monkeypatch):
-        """Control: narrowing the gate must not disable genuine repair.
 
-        A base trigger really can go missing (an earlier no-FTS5 runtime drops
-        them to keep writes alive), and rows written meanwhile are absent from
-        the index. That still has to be repaired — once, and then converge.
-        """
-        db_path = tmp_path / "state.db"
-        statements = []
-        self._trace(monkeypatch, statements, trigram=False)
-
-        self._seed(db_path)
-
-        db = StoreHolder(db_path=db_path)
-        try:
-            db._conn.execute("DROP TRIGGER messages_fts_insert")
-            db._conn.commit()
-        finally:
-            db.close()
-
-        statements.clear()
-        db = StoreHolder(db_path=db_path)
-        try:
-            assert len(self._rebuilds(statements)) == 1
-            assert db._conn.execute(
-                "SELECT COUNT(*) FROM sqlite_master "
-                "WHERE type = 'trigger' AND name = 'messages_fts_insert'"
-            ).fetchone()[0] == 1
-        finally:
-            db.close()
-
-        # …and having repaired it, the next open is quiet again.
-        statements.clear()
-        db = StoreHolder(db_path=db_path)
-        try:
-            assert self._rebuilds(statements) == []
-        finally:
-            db.close()
-
-    def test_missing_trigram_trigger_still_repairs_where_the_tokenizer_exists(
+    def test_missing_trigram_trigger_still_detaches_where_the_tokenizer_exists(
         self, tmp_path, monkeypatch
     ):
         """Control: on a capable host a missing trigram trigger is real damage.
 
-        Only the permanently-unsatisfiable case changes. Where the trigram DDL
-        can run, a gap in those triggers means the index missed rows and must
-        still be rebuilt.
+        The index missed rows, so it is detached until ``optimize-storage`` rebuilds it.
         """
         db_path = tmp_path / "state.db"
         statements = []
@@ -336,9 +302,8 @@ class TestFtsRebuildLoopWithoutTrigram:
         self._seed(db_path)
 
         db = StoreHolder(db_path=db_path)
-        trigram_available = db._trigram_available
         try:
-            if not trigram_available:
+            if not db._trigram_available:
                 pytest.skip("this SQLite build has no trigram tokenizer")
             db._conn.execute("DROP TRIGGER messages_fts_trigram_insert")
             db._conn.commit()
@@ -348,8 +313,14 @@ class TestFtsRebuildLoopWithoutTrigram:
         statements.clear()
         db = StoreHolder(db_path=db_path)
         try:
+            assert db._fts_stale is True
+            assert self._rebuilds(statements) == []
+            assert len(search_messages(db, "zebra")) == 5
+            assert _FtsStorageOptimizer(db).optimize_fts_storage(vacuum=False)["ok"] is True
             assert db._trigram_available is True
-            assert len(self._rebuilds(statements)) > 0
+            assert db._conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_fts_trigram_insert'"
+            ).fetchone()[0] == 1
         finally:
             db.close()
 
@@ -533,23 +504,7 @@ class TestFTSExternalContentMigration:
             DROP TABLE IF EXISTS messages_fts;
             DROP TABLE IF EXISTS messages_fts_trigram;
             DROP VIEW IF EXISTS messages_fts_trigram_src;
-
-            CREATE VIRTUAL TABLE messages_fts USING fts5(content);
-            CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
-                INSERT INTO messages_fts(rowid, content) VALUES (
-                    new.id,
-                    COALESCE(new.content, '') || ' ' || COALESCE(new.tool_name, '') || ' ' || COALESCE(new.tool_calls, '')
-                );
-            END;
-
-            CREATE VIRTUAL TABLE messages_fts_trigram USING fts5(content, tokenize='trigram');
-            CREATE TRIGGER messages_fts_trigram_insert AFTER INSERT ON messages BEGIN
-                INSERT INTO messages_fts_trigram(rowid, content) VALUES (
-                    new.id,
-                    COALESCE(new.content, '') || ' ' || COALESCE(new.tool_name, '') || ' ' || COALESCE(new.tool_calls, '')
-                );
-            END;
-        """)
+        """ + LEGACY_FTS_SQL + LEGACY_FTS_TRIGRAM_SQL)
         conn.execute("DELETE FROM schema_version")
         conn.execute("INSERT INTO schema_version (version) VALUES (22)")
         conn.execute(
@@ -731,19 +686,17 @@ class TestFTSExternalContentMigration:
             with pytest.raises(RuntimeError, match="injected trigram"):
                 _FtsStorageOptimizer(db).optimize_fts_storage(vacuum=False)
 
+            monkeypatch.setattr(_maintenance, "_ensure_fts_schema", original_ensure)
             db.close()
             db = StoreHolder(db_path=db_path)
             assert db._conn is not None
-            assert db.get_meta("fts_rebuild_high_water") is None
-            assert db.get_meta("fts_rebuild_progress") is None
+            # The open keeps the resume point and fills nothing; search reads the messages meanwhile.
+            assert db.get_meta("fts_rebuild_high_water") == ("1" if with_message else "0")
+            assert db.get_meta("fts_rebuild_progress") == "0"
             assert _has_fts_trash(db, db._conn) is True
             assert _FtsStorageOptimizer(db).fts_optimize_available() is True
             assert db.get_meta("fts_storage_version") == "1"
-            if with_message:
-                assert db._conn.execute(
-                    "SELECT 1 FROM messages_fts_trigram "
-                    "WHERE messages_fts_trigram MATCH '部署完成' LIMIT 1"
-                ).fetchone()
+            assert len(search_messages(db, "部署完成")) == (1 if with_message else 0)
 
             result = _FtsStorageOptimizer(db).optimize_fts_storage(vacuum=False)
             assert result["ok"] is True

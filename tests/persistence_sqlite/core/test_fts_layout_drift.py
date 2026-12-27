@@ -1,8 +1,8 @@
 """FTS storage-layout drift: one structural answer shared by the stamp, the update notice and doctor.
 
-Regression for #129927. The ``fts_storage_version`` stamp was written by a base-index realign that never
-looked at the trigram vtable, doctor trusted that stamp, and the shape check only knew two historical
-layouts, so the next layout bump would be stamped current while still stale.
+Regression for #129927. The ``fts_storage_version`` stamp once ignored the trigram vtable, doctor trusted that
+stamp, and the shape check only knew two historical layouts, so the next layout bump would be stamped current
+while still stale. An open store keeps an older index; only ``optimize-storage`` replaces it.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from persistence.sqlite import _schema_ddl
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _has_fts_trash
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
+from persistence.sqlite.admin.store import SQLiteStoreAdmin
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
@@ -31,8 +32,16 @@ def _require_trigram(db: StoreHolder) -> None:
         pytest.skip("trigram tokenizer unavailable in this SQLite build")
 
 
+def _sync_triggers(db: StoreHolder, prefix: str) -> list[str]:
+    """The stored DDL of one index's sync triggers: an older layout on a real store has them too."""
+    return [r[0] for r in db._conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?, ?)",
+        [f"{prefix}_{event}" for event in ("insert", "delete", "update")])]
+
+
 def _install_v1_trigram(db: StoreHolder) -> None:
     """The trigram layout `optimize-storage` produced between #65798 and #101729 (projects ``tool_calls``)."""
+    triggers = _sync_triggers(db, "messages_fts_trigram")
     db._conn.executescript(
         """
         DROP TRIGGER messages_fts_trigram_insert;
@@ -49,16 +58,18 @@ def _install_v1_trigram(db: StoreHolder) -> None:
         INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild');
         """
     )
+    for sql in triggers:
+        db._conn.execute(sql)
 
 
 def _install_raw_messages_base(db: StoreHolder) -> None:
-    """The pre-v3 base index: external-content over raw ``messages`` (realigned on the next open)."""
-    names = [r[0] for r in db._conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='trigger' AND name IN "
-        "('messages_fts_insert','messages_fts_delete','messages_fts_update')")]
+    """The pre-v3 base index: external-content over raw ``messages``."""
+    triggers = _sync_triggers(db, "messages_fts")
     db._conn.executescript(
-        "".join(f"DROP TRIGGER {n};" for n in names)
-        + """
+        """
+        DROP TRIGGER messages_fts_insert;
+        DROP TRIGGER messages_fts_delete;
+        DROP TRIGGER messages_fts_update;
         DROP TABLE messages_fts;
         CREATE VIRTUAL TABLE messages_fts USING fts5(
             content, tool_name, tool_calls, content='messages', content_rowid='id'
@@ -66,6 +77,8 @@ def _install_raw_messages_base(db: StoreHolder) -> None:
         INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
         """
     )
+    for sql in triggers:
+        db._conn.execute(sql)
 
 
 def _stamp(db_path: pathlib.Path):
@@ -88,7 +101,7 @@ def _seed(db: StoreHolder) -> None:
 
 @pytest.fixture
 def v1_trigram_db(tmp_path):
-    """tek's state: optimized at #65798 (v1 trigram, raw-messages base), then reopened by current code."""
+    """Optimized at #65798 (v1 trigram, raw-messages base), then reopened by current code."""
     db_path = tmp_path / "state.db"
     db = StoreHolder(db_path=db_path)
     _require_trigram(db)
@@ -98,11 +111,11 @@ def v1_trigram_db(tmp_path):
     db._conn.execute("UPDATE state_meta SET value = '1' WHERE key = 'fts_storage_version'")
     db._conn.commit()
     db.close()
-    StoreHolder(db_path=db_path).close()  # the gateway/CLI open that realigns only the base index
+    StoreHolder(db_path=db_path).close()
     return db_path
 
 
-def test_realign_does_not_stamp_current_while_the_trigram_is_stale(v1_trigram_db):
+def test_an_open_does_not_stamp_a_stale_index_as_current(v1_trigram_db):
     assert _stamp(v1_trigram_db) != str(_schema_ddl.FTS_STORAGE_VERSION)
 
 
@@ -177,11 +190,9 @@ def test_notice_for_a_legacy_inline_store_keeps_the_reclaim_estimate(tmp_path, m
     assert "60%" in _notice_for(db_path, monkeypatch)
 
 
-@pytest.mark.skip(reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)")
-def test_a_base_index_the_next_open_realigns_is_not_offered_as_opt_in_work(tmp_path, monkeypatch):
-    """A raw-``messages`` base index with a current trigram is realigned automatically on the next read-write
-    open, so the update notice (read-only, before that open) must not send the user to optimize-storage."""
-
+def test_an_older_base_index_is_left_to_optimize_storage(tmp_path, monkeypatch):
+    """An open store never replaces a raw-``messages`` base index, so the update notice must offer the command
+    that does, before and after the next read-write open."""
     db_path = tmp_path / "state.db"
     db = StoreHolder(db_path=db_path)
     _require_trigram(db)
@@ -193,12 +204,17 @@ def test_a_base_index_the_next_open_realigns_is_not_offered_as_opt_in_work(tmp_p
 
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        assert _schema_ddl.fts_layout_drift(conn.cursor()) == []
+        assert _schema_ddl.fts_layout_drift(conn.cursor()) == ["messages_fts"]
     finally:
         conn.close()
-    assert "optimize-storage" not in _notice_for(db_path, monkeypatch)
+    assert "optimize-storage" in _notice_for(db_path, monkeypatch)
     StoreHolder(db_path=db_path).close()
+    assert _stamp(db_path) == "2"
+    assert "optimize-storage" in _notice_for(db_path, monkeypatch)
+
+    assert SQLiteStoreAdmin(db_path, read_only=False).optimize_fts_storage(vacuum=False)["ok"] is True
     assert _stamp(db_path) == str(_schema_ddl.FTS_STORAGE_VERSION)
+    assert "optimize-storage" not in _notice_for(db_path, monkeypatch)
 
 
 def test_a_layout_change_the_code_has_not_shipped_yet_is_reported_as_drift(tmp_path, monkeypatch):
@@ -332,17 +348,17 @@ def test_optimize_settle_refuses_pending_backfill(tmp_path):
         db.close()
 
 
-@pytest.mark.skip(reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)")
-def test_a_stale_base_source_view_is_replaced_before_the_store_is_stamped(tmp_path):
-    from persistence.sqlite._schema_ddl import FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS
+def test_an_index_built_from_an_older_source_view_keeps_it_and_is_not_stamped(tmp_path):
+    """The view is what the stored index was built from: replacing it alone would leave the two disagreeing."""
+    from persistence.sqlite._schema_ddl import FTS_TOOL_CONTENT_PREFIX_CHARS
 
     db_path = tmp_path / "state.db"
     db = StoreHolder(db_path=db_path)
     _seed(db)
     append_message(db, "cli", role="tool", content="x" * FTS_TOOL_CONTENT_PREFIX_CHARS + " trailingneedle")
-    current_view = db._conn.execute("SELECT sql FROM sqlite_master WHERE name = 'messages_fts_src'").fetchone()[0]
+    older_view = "CREATE VIEW messages_fts_src AS SELECT id, content, tool_name, tool_calls FROM messages"
     db._conn.execute("DROP VIEW messages_fts_src")
-    db._conn.execute("CREATE VIEW messages_fts_src AS SELECT id, content, tool_name, tool_calls FROM messages")
+    db._conn.execute(older_view)
     db._conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
     db._conn.execute("DELETE FROM state_meta WHERE key = 'fts_storage_version'")
     db._conn.commit()
@@ -351,12 +367,12 @@ def test_a_stale_base_source_view_is_replaced_before_the_store_is_stamped(tmp_pa
     db = StoreHolder(db_path=db_path)
     try:
         view = db._conn.execute("SELECT sql FROM sqlite_master WHERE name = 'messages_fts_src'").fetchone()[0]
-        assert " ".join(view.split()) == " ".join(current_view.split())
-        assert search_messages(db, "trailingneedle") == []
+        assert view == older_view
+        assert len(search_messages(db, "trailingneedle")) == 1
         db._conn.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES('integrity-check', 1)")
     finally:
         db.close()
-    assert _stamp(db_path) == str(FTS_STORAGE_VERSION)
+    assert _stamp(db_path) is None
 
 
 def _interrupted_raw_base_backfill(db_path: pathlib.Path) -> int:
@@ -384,8 +400,7 @@ def _interrupted_raw_base_backfill(db_path: pathlib.Path) -> int:
     return last_id
 
 
-def test_the_base_realign_finishes_a_pending_trigram_backfill(tmp_path):
-    """The open-time base-index realign clears the shared backfill markers, so it must also complete the trigram."""
+def test_a_pending_backfill_does_not_hide_the_messages_it_has_not_reached(tmp_path):
     db_path = tmp_path / "state.db"
     last_id = _interrupted_raw_base_backfill(db_path)
     db = StoreHolder(db_path=db_path)
@@ -416,9 +431,8 @@ class _NoTrigramTokenizerConnection(sqlite3.Connection):
         return super().cursor(factory or _NoTrigramTokenizerCursor)
 
 
-def test_the_base_realign_without_the_trigram_tokenizer_keeps_the_store_open_and_resumes_later(tmp_path, monkeypatch):
-    """Without the tokenizer the realign still opens the store with base search; the trigram index is rebuilt by the
-    first open that has the tokenizer."""
+def test_a_pending_backfill_without_the_trigram_tokenizer_keeps_the_store_open(tmp_path, monkeypatch):
+    """Without the tokenizer the store still opens and finds every message, as does the first open that has it."""
     db_path = tmp_path / "state.db"
     last_id = _interrupted_raw_base_backfill(db_path)
     real_connect = sqlite3.connect

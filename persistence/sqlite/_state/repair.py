@@ -1220,14 +1220,6 @@ def _edit_sqlite_master(conn: sqlite3.Connection, edit) -> None:
     conn.commit()
 
 
-def _strategy_rebuild_fts(conn: sqlite3.Connection, home: Path) -> None:
-    """FTS5 'rebuild' rewrites each index from the content table: the least-
-    destructive fix for an index that rejects writes while reads work."""
-    for table_name in _FTS_TABLES:
-        with contextlib.suppress(sqlite3.OperationalError):  # table absent (FTS disabled / trigram off)
-            conn.execute(f"INSERT INTO {table_name}({table_name}) VALUES('rebuild')")
-
-
 def _strategy_reindex(conn: sqlite3.Connection, _home: Path) -> None:
     """integrity_check reports "wrong # of entries in index" when a B-tree
     index drifts from its base table; REINDEX rewrites it from canonical rows."""
@@ -1252,7 +1244,7 @@ def _strategy_dedup_schema(conn: sqlite3.Connection, _home: Path) -> None:
 
 
 def _strategy_drop_fts_vacuum(conn: sqlite3.Connection, _home: Path) -> None:
-    """Drop all FTS schema and VACUUM; indexes rebuild on the next open. The
+    """Drop all FTS schema and VACUUM; the next open leaves search on LIKE. The
     destructive one, and why strategies run on a scratch copy: on a damaged
     schema b-tree VACUUM silently drops every table hanging off the unreadable part."""
     _edit_sqlite_master(conn, lambda: conn.execute("DELETE FROM sqlite_master WHERE name LIKE 'messages_fts%'") or True)
@@ -1264,15 +1256,14 @@ def _strategy_drop_fts_vacuum(conn: sqlite3.Connection, _home: Path) -> None:
 # (name, body(conn, home of the file), success log, failure log) in escalation order. failure log None =
 # final strategy: its failure lands in report["error"] instead of logged-and-skipped.
 _REPAIR_STRATEGIES = (
-    ("rebuild_fts", _strategy_rebuild_fts, "state.db FTS indexes rebuilt in place (schema preserved): %s",
-     "state.db FTS in-place rebuild pass failed: %s"),
     ("reindex_btree", _strategy_reindex, "state.db B-tree indexes rebuilt via REINDEX: %s",
      "state.db REINDEX pass failed: %s"),
     ("dedup_schema", _strategy_dedup_schema,
      "state.db schema repaired by de-duplicating sqlite_master (FTS index preserved): %s",
      "state.db dedup repair pass failed: %s"),
     ("drop_fts_rebuild", _strategy_drop_fts_vacuum,
-     "state.db schema repaired by dropping FTS schema; indexes will rebuild from messages on next open: %s", None),
+     "state.db schema repaired by dropping FTS schema; search uses LIKE until `hermes sessions optimize-storage` "
+     "rebuilds the indexes offline: %s", None),
 )
 
 

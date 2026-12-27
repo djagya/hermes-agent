@@ -9,35 +9,24 @@ later as "Persisted transcript lagged live cached history" amnesia.
 
 The fix records a durable stale marker, detaches the FTS sync triggers, and
 retries the canonical write immediately. Live search degrades to canonical
-``LIKE`` queries. The existing guarded stale-open or explicit repair path may
-rebuild later, outside the failed live write/search operation.
+``LIKE`` queries until ``optimize-storage`` rebuilds the index offline.
 """
 
-import json
-import logging
 import os
 import sqlite3
-import time
 
 import pytest
 
 from persistence.sqlite import _schema
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _db_has_legacy_inline_fts, _recover_stale_fts, retry_deferred_fts_recovery
+from persistence.sqlite._schema import _db_has_legacy_inline_fts
 from persistence.sqlite._schema_ddl import FTS_STALE_KEY, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL, SCHEMA_SQL, _FTS_TRIGGERS
 from persistence.sqlite._state import holders as state_holders
-from persistence.sqlite._state.common import FTS_REBUILD_DEFERRAL_KEY
-from persistence.sqlite._state.dbfile import _concrete_state_db_holder_pids, _is_inactive_orphan_desktop_holder
+from persistence.sqlite.admin.store import SQLiteStoreAdmin
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store import search
 from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
-
-# Fork FTS fence: live rebuild machinery is disabled on this fork; the fenced contract
-# is owned by tests/hermes_state/test_fts_fork_fence.py.
-pytestmark = pytest.mark.skip(
-    reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)"
-)
 
 
 @pytest.fixture
@@ -96,55 +85,7 @@ def _base_fts_triggers(db_path):
     return {row[0] for row in rows}
 
 
-@pytest.mark.skip(reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)")
 class TestRuntimeFtsRebuild:
-    def test_reap_candidates_exclude_uninspectable_holder_suspicions(
-        self, tmp_path
-    ):
-        db_path = tmp_path / "state.db"
-
-        assert _concrete_state_db_holder_pids(
-            db_path,
-            [
-                (222, "uninspectable holder: python -m hermes_cli.main serve --port 0"),
-                (-1, "open-file scan failed"),
-            ],
-        ) == []
-
-    def test_reap_candidates_deduplicate_multiple_proven_watched_fds(self, tmp_path):
-        db_path = tmp_path / "state.db"
-
-        assert _concrete_state_db_holder_pids(
-            db_path,
-            [
-                (222, str(db_path)),
-                (222, f"{db_path}-wal"),
-                (222, f"{db_path}-shm (deleted)"),
-            ],
-        ) == [222]
-
-    def test_inactive_orphan_reap_predicate_preserves_live_or_ambiguous_holders(self):
-        common = {
-            "ppid": 1,
-            "age_seconds": 120.0,
-            "min_age_seconds": 60.0,
-            "ephemeral_backend": True,
-            "connection_statuses": [],
-        }
-        assert _is_inactive_orphan_desktop_holder(**common)
-        assert not _is_inactive_orphan_desktop_holder(**{**common, "ppid": 42})
-        assert not _is_inactive_orphan_desktop_holder(
-            **{**common, "age_seconds": 10.0}
-        )
-        assert not _is_inactive_orphan_desktop_holder(
-            **{**common, "ephemeral_backend": False}
-        )
-        assert not _is_inactive_orphan_desktop_holder(
-            **{
-                **common,
-                "connection_statuses": ["ESTABLISHED"],
-            }
-        )
 
     @pytest.mark.parametrize(
         "argv",
@@ -476,7 +417,7 @@ class TestRuntimeFtsRebuild:
         assert results
         assert any("大别山项目" in (r.get("snippet") or "") for r in results)
 
-    def test_corruption_fails_open_and_rebuilds_on_reopen(self, db, tmp_path):
+    def test_corruption_fails_open_until_optimize_storage(self, db, tmp_path):
         if not db._fts_enabled:
             pytest.skip("FTS5 unavailable in this build")
         db_path = tmp_path / "state.db"
@@ -497,19 +438,32 @@ class TestRuntimeFtsRebuild:
         assert results
         assert any("corruption survives" in row["snippet"] for row in results)
 
-        # A later open atomically rebuilds all canonical rows before triggers
-        # return, then clears the durable breadcrumb — including the retired
-        # tool high-water marker a pre-projection store may still carry.
+        # A later open leaves the index detached; new rows land and are found.
         db.set_meta("fts_tool_full_content_high_water", "1")
         db.close()
+        reopened = StoreHolder(db_path=db_path)
+        try:
+            assert reopened._fts_stale is True
+            assert _meta_value(db_path, FTS_STALE_KEY) == "1"
+            assert _base_fts_triggers(db_path) == set()
+            append_message(reopened, "s1", "user", "after the restart")
+            assert _message_contents(db_path)[-1] == "after the restart"
+            assert search_messages(reopened, "corruption survives")
+        finally:
+            reopened.close()
+
+        # The offline rebuild covers all canonical rows, returns the triggers and
+        # clears the durable breadcrumb — including the retired tool high-water
+        # marker a pre-projection store may still carry.
+        assert SQLiteStoreAdmin(db_path, read_only=False).optimize_fts_storage(vacuum=False)["ok"] is True
         reopened = StoreHolder(db_path=db_path)
         try:
             assert reopened._fts_stale is False
             assert _meta_value(db_path, FTS_STALE_KEY) is None
             assert _meta_value(db_path, "fts_tool_full_content_high_water") is None
             assert _base_fts_triggers(db_path) == set(_FTS_TRIGGERS)
-            results = search_messages(reopened, "corruption survives")
-            assert results
+            for text in ("corruption survives", "after the restart"):
+                assert search_messages(reopened, text)
         finally:
             reopened.close()
 
@@ -578,22 +532,6 @@ class TestRuntimeFtsRebuild:
         assert any("python language guide" in snippet for snippet in snippets)
         assert all("java" not in snippet for snippet in snippets)
 
-    def test_stale_search_respects_token_boundaries_before_pagination(self, db, tmp_path):
-        if not db._fts_enabled:
-            pytest.skip("FTS5 unavailable in this build")
-        db_path = tmp_path / "state.db"
-        db.create_session("s1", source="test")
-        db.append_message("s1", "user", "TKtx12 turn")
-        db.append_message("s1", "user", "TKtx128 turn")
-        db.append_message("s1", "user", "TKtx129 turn")
-        _corrupt_fts(db_path)
-        db.append_message("s1", "user", "canonical survives")
-        assert db._fts_stale is True
-        assert [r["snippet"] for r in db.search_messages("TKtx12", limit=1)] == ["TKtx12 turn"]
-        assert db.search_messages("TKtx12", limit=1, offset=1) == []
-        assert len(db.search_messages("TKtx12*")) == 3
-        assert [r["snippet"] for r in db.search_messages("TKtx12 NOT TKtx128")] == ["TKtx12 turn"]
-
     def test_existing_peer_observes_fail_open_marker(
         self, db, tmp_path, monkeypatch
     ):
@@ -618,198 +556,6 @@ class TestRuntimeFtsRebuild:
             assert results
         finally:
             peer.close()
-
-    def test_foreign_holder_defers_startup_stale_rebuild(
-        self, db, tmp_path, monkeypatch
-    ):
-        if not db._fts_enabled:
-            pytest.skip("FTS5 unavailable in this build")
-        db_path = tmp_path / "state.db"
-        create_session(db, "s1", source="test")
-        append_message(db, "s1", "user", "seed")
-        _corrupt_fts(db_path)
-        monkeypatch.setattr(
-            search,
-            "rebuild_fts",
-            lambda _holder: (_ for _ in ()).throw(sqlite3.DatabaseError("still corrupt")),
-        )
-        append_message(db, "s1", "user", "before restart")
-        db.close()
-
-        monkeypatch.setattr(
-            StoreHolder,
-            "_foreign_state_db_holders",
-            lambda self: [(4242, str(db_path) + "-wal")],
-            raising=False,
-        )
-        reopened = StoreHolder(db_path=db_path)
-        try:
-            assert reopened._fts_stale is True
-            assert _meta_value(db_path, FTS_STALE_KEY) == "1"
-            assert _base_fts_triggers(db_path) == set()
-            append_message(reopened, "s1", "user", "after deferred recovery")
-            assert _message_contents(db_path)[-1] == "after deferred recovery"
-        finally:
-            reopened.close()
-
-    def test_repeated_deferrals_reap_inactive_orphan_then_rebuild(
-        self, db, tmp_path, monkeypatch
-    ):
-        if not db._fts_enabled:
-            pytest.skip("FTS5 unavailable in this build")
-        db_path = tmp_path / "state.db"
-        create_session(db, "s1", source="test")
-        append_message(db, "s1", "user", "seed")
-        _corrupt_fts(db_path)
-        monkeypatch.setattr(
-            search,
-            "rebuild_fts",
-            lambda _holder: (_ for _ in ()).throw(sqlite3.DatabaseError("still corrupt")),
-        )
-        append_message(db, "s1", "user", "before restart")
-        db.close()
-
-        raw = sqlite3.connect(str(db_path))
-        raw.execute(
-            "INSERT INTO state_meta (key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (
-                FTS_REBUILD_DEFERRAL_KEY,
-                json.dumps({"first_seen": 1.0, "last_seen": 30.0, "attempts": 2}),
-            ),
-        )
-        raw.commit()
-        raw.close()
-
-        holder_scans = iter(([(4242, str(db_path) + "-wal")], []))
-        reaped = []
-        monkeypatch.setattr(
-            StoreHolder,
-            "_foreign_state_db_holders",
-            lambda self: next(holder_scans),
-        )
-        monkeypatch.setattr(
-            _schema,
-            "_reap_inactive_orphan_desktop_holders",
-            lambda holder, holders, *, min_age_seconds: reaped.extend(holders) or [4242],
-        )
-        monkeypatch.setattr(_schema.time, "time", lambda: 120.0)
-
-        reopened = StoreHolder(db_path=db_path)
-        try:
-            assert reaped == [(4242, str(db_path) + "-wal")]
-            assert reopened._fts_stale is False
-            assert _meta_value(db_path, FTS_STALE_KEY) is None
-            assert _meta_value(db_path, FTS_REBUILD_DEFERRAL_KEY) is None
-            assert search_messages(reopened, "before restart")
-        finally:
-            reopened.close()
-
-    def test_same_holder_set_across_futile_window_names_holder_and_gateway_safe_remedy(
-        self, db, tmp_path, monkeypatch, caplog
-    ):
-        """#106393: a supervised peer never satisfies the orphan reap, so the generic
-        'remains blocked ... with the gateway stopped' escalation repeats forever. Once the SAME
-        PID set has blocked the futile window, the record is marked futile, the escalation names
-        the holder's cmdline and a remedy runnable from inside the gateway, and doctor says so."""
-        if not db._fts_enabled:
-            pytest.skip("FTS5 unavailable in this build")
-        db_path = tmp_path / "state.db"
-        create_session(db, "s1", source="test")
-        append_message(db, "s1", "user", "seed")
-        _corrupt_fts(db_path)
-        monkeypatch.setattr(
-            search, "rebuild_fts", lambda _holder: (_ for _ in ()).throw(sqlite3.DatabaseError("still corrupt")),
-        )
-        append_message(db, "s1", "user", "before restart")
-        db.close()
-
-        monkeypatch.setattr(
-            StoreHolder, "_foreign_state_db_holders", lambda self: [(4242, str(db_path) + "-wal")],
-        )
-        monkeypatch.setattr(
-            _schema, "_reap_inactive_orphan_desktop_holders", lambda holder, holders, *, min_age_seconds: [],
-        )
-        monkeypatch.setattr(
-            _schema, "_read_proc_argv", lambda pid: ["python", "-m", "hermes_cli.main", "serve"], raising=False,
-        )
-        clock = [1000.0]
-        monkeypatch.setattr(_schema.time, "time", lambda: clock[0])
-
-        from hermes_cli.doctor_state import _render_state_db_stats
-        from persistence.sqlite._state.dbfile import collect_state_db_stats
-
-        def doctor_blob():
-            return " ".join(" ".join(row) for row in _render_state_db_stats(collect_state_db_stats(db_path))).lower()
-
-        # Read via getattr so the red-on-base run reaches the behavioural assertion, not a NameError.
-        futile_attempts = getattr(_schema, "_FTS_HOLDER_FUTILE_ATTEMPTS", 10)
-        futile_seconds = getattr(_schema, "_FTS_HOLDER_FUTILE_SECONDS", 1800.0)
-        reopened = StoreHolder(db_path=db_path)
-        try:
-            cursor = reopened._conn.cursor()
-            # One deferral short of the futile window: still the generic escalation.
-            for _ in range(futile_attempts - 2):
-                clock[0] += futile_seconds
-                caplog.clear()
-                assert _recover_stale_fts(reopened, cursor, legacy=False, timeout_seconds=0.0) is False
-            reopened._conn.commit()
-            assert not json.loads(_meta_value(db_path, FTS_REBUILD_DEFERRAL_KEY)).get("futile")
-            assert "waiting is futile" not in caplog.text
-            assert "futile" not in doctor_blob()
-
-            clock[0] += futile_seconds
-            caplog.clear()
-            assert _recover_stale_fts(reopened, cursor, legacy=False, timeout_seconds=0.0) is False
-            reopened._conn.commit()
-            record = json.loads(_meta_value(db_path, FTS_REBUILD_DEFERRAL_KEY))
-            assert record.get("futile") is True and record["holder_pids"] == [4242]
-            futile_lines = [r for r in caplog.records if "waiting is futile" in r.getMessage()]
-            assert len(futile_lines) == 1 and futile_lines[0].levelno == logging.ERROR
-            msg = futile_lines[0].getMessage()
-            assert "pid 4242: python -m hermes_cli.main serve" in msg
-            assert "Stop ONLY the other holder" in msg and "with the gateway stopped" not in msg
-            blob = doctor_blob()
-            assert "4242" in blob and "waiting is futile" in blob and "stop only" in blob
-            assert "gateway stopped" not in blob
-        finally:
-            reopened.close()
-
-    def test_retry_backoff_resets_when_the_blocking_holder_set_changes(
-        self, db, tmp_path, monkeypatch
-    ):
-        """#106393: days of deferrals pin the retry interval at the 1h cap, so stopping the other
-        holder was followed by up to an hour of nothing. A changed holder set must retry now."""
-        if not db._fts_enabled:
-            pytest.skip("FTS5 unavailable in this build")
-        db_path = tmp_path / "state.db"
-        create_session(db, "s1", source="test")
-        append_message(db, "s1", "user", "seed")
-        _corrupt_fts(db_path)
-        monkeypatch.setattr(
-            search, "rebuild_fts", lambda _holder: (_ for _ in ()).throw(sqlite3.DatabaseError("still corrupt")),
-        )
-        append_message(db, "s1", "user", "before restart")
-        db.close()
-
-        holders = [(4242, str(db_path) + "-wal")]
-        monkeypatch.setattr(StoreHolder, "_foreign_state_db_holders", lambda self: list(holders))
-        reopened = StoreHolder(db_path=db_path)
-        try:
-            assert reopened._fts_stale is True
-            # Backoff pinned at the cap by the same holder; the holder still there -> no retry.
-            reopened._fts_stale_retry_after = time.monotonic() + _schema._FTS_STALE_RETRY_MAX_SECONDS
-            reopened._fts_stale_retry_interval = _schema._FTS_STALE_RETRY_MAX_SECONDS
-            assert retry_deferred_fts_recovery(reopened) is False
-            assert reopened._fts_stale is True
-            # Holder leaves: the very next tick retries and rebuilds instead of waiting out the cap.
-            holders.clear()
-            assert retry_deferred_fts_recovery(reopened) is True
-            assert reopened._fts_stale is False
-            assert _meta_value(db_path, FTS_REBUILD_DEFERRAL_KEY) is None
-            assert search_messages(reopened, "before restart")
-        finally:
-            reopened.close()
 
     def test_legacy_inline_fts_fails_open_and_recovers(self, tmp_path, monkeypatch):
         db_path = tmp_path / "legacy-state.db"
@@ -842,13 +588,15 @@ class TestRuntimeFtsRebuild:
         finally:
             legacy.close()
 
-        recovered = StoreHolder(db_path=db_path)
-        try:
-            assert recovered._fts_stale is False
-            assert _meta_value(db_path, FTS_STALE_KEY) is None
-            assert search_messages(recovered, "canonical survives")
-        finally:
-            recovered.close()
+        for rebuilt in (False, True):
+            recovered = StoreHolder(db_path=db_path)
+            try:
+                assert recovered._fts_stale is not rebuilt
+                assert _meta_value(db_path, FTS_STALE_KEY) == (None if rebuilt else "1")
+                assert search_messages(recovered, "canonical survives")
+            finally:
+                recovered.close()
+            assert SQLiteStoreAdmin(db_path, read_only=False).optimize_fts_storage(vacuum=False)["ok"] is True
 
 
 def _corrupt_canonical_btree(db_path):
@@ -882,7 +630,6 @@ def _corrupt_canonical_btree(db_path):
             f.write(b"\xff\xff\xff\xff")
 
 
-@pytest.mark.skip(reason="fork FTS fence: live FTS rebuild disabled (contract owned by tests/hermes_state/test_fts_fork_fence.py)")
 class TestPhysicalCorruptionAcceptance:
     """Real-fixture acceptance tests for the fail-closed classifier (#97940).
 

@@ -14,17 +14,16 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Callable, Optional
 
-from persistence import StoreContention, StoreReplaced
-from persistence.sqlite._state.common import fts_rebuild_admission, stat_db_file_identity
-from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders, read_only_db_uri
+from persistence.sqlite._state.common import fts_rebuild_admission
+from persistence.sqlite._state.holders import foreign_state_db_holders, in_process_state_db_holders
 from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _try_acquire_auto_maintenance_lock
 
 from .._backend import translated
 from .._holder import StoreHolder
 from .._schema import (
-    _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _drop_fts_triggers,
-    _ensure_fts_schema, _execute_ddl_script_transactional, _fts_external_index_empty_with_messages, _fts_trash_tables, _has_fts_trash,
-    _meta_row, _present_fts_tables,
+    _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _detach_fts, _drop_fts_triggers,
+    _ensure_fts_schema, _fts_external_index_empty_with_messages, _fts_trash_tables, _has_fts_trash,
+    _mark_fts_detached, _meta_row, _present_fts_tables,
 )
 from .._schema_ddl import (
     _FTS5_SHADOW_SUFFIXES, FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_SQL,
@@ -40,36 +39,6 @@ from ._base import AdminFile
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
-
-# Set while a rebuild started by ``rebuild_fts_indexes`` has not finished, so the next start resumes it.
-FTS_SELF_REPAIR_KEY = "fts_self_repair"
-
-
-def _stage_fts_rebuild(holder: StoreHolder, optimizer: _FtsStorageOptimizer, restart: bool,
-                       identity: tuple[int, int], conn) -> str:
-    """One write transaction, schema only: ``"resume"`` an unfinished rebuild, ``"done"`` when there is nothing left,
-    else ``"start"`` after demoting the search indexes (either layout) to trash under exact shadow names, creating
-    empty current ones with their triggers in the same transaction, and claiming a full backfill."""
-    if holder._db_file_identity != identity or stat_db_file_identity(holder.db_path) != identity:
-        raise StoreReplaced(f"{holder.db_path} is not the file that was checked")
-    if not holder._fts_enabled or _meta_row(conn, FTS_STALE_KEY) is not None:
-        raise StoreContention("the store's own search index recovery is pending or full-text search is off")
-    pending = _meta_row(conn, "fts_rebuild_high_water") is not None or _has_fts_trash(holder, conn)
-    if not restart:
-        if not pending:
-            _delete_meta(conn, FTS_SELF_REPAIR_KEY)
-            return "done"
-        return "resume"
-    holder.set_meta(FTS_SELF_REPAIR_KEY, str(int(time.time())), cursor=conn)
-    # A restart can still have trash from its previous attempt.
-    optimizer._demote_fts_tables(conn, f"{_FTS_TRASH_PREFIX}{time.time_ns()}_")
-    _execute_ddl_script_transactional(conn.cursor(), FTS_SQL + (FTS_TRIGRAM_SQL if holder._trigram_available else ""))
-    # The v30 trigram migration was deferred on cold repair. Only advance with the new
-    # filtered view and its backfill claim, so a normal opener cannot restart it mid-fill.
-    if holder._trigram_available:
-        conn.execute("UPDATE schema_version SET version = ? WHERE version < 30", (SCHEMA_VERSION,))
-    return "start"
-
 
 def _optimize_fts(holder: StoreHolder) -> int:
     """Merge fragmented FTS5 segments into one per index (``'optimize'``). Pure
@@ -416,13 +385,21 @@ class _FtsStorageOptimizer:
                 self._seed_fts_rebuild_markers(conn, force=True)
         holder._execute_write(_do)
 
+    def _fts_usable(self) -> bool:
+        """FTS5 works here: the index is on, or only detached (an open store never rebuilds one)."""
+        holder = self._holder
+        return holder._fts_enabled or (holder._fts_stale and not holder._fts_unavailable_warned)
+
     def fts_optimize_available(self) -> bool:
         """True when `optimize_fts_storage()` has work: legacy inline FTS or a v23 trigram still
         carrying ``tool_calls`` (``_db_needs_fts_storage_upgrade``), an interrupted optimize
-        (markers/trash), or an empty external index without markers. False when FTS5 is unavailable."""
+        (markers/trash), an empty external index without markers, or a detached index. False when FTS5 is
+        unavailable."""
         holder = self._holder
-        if not holder._fts_enabled or holder.read_only:
+        if holder.read_only or not self._fts_usable():
             return False
+        if holder._fts_stale:
+            return True
         with holder._read_ctx() as conn:
             return (
                 _db_needs_fts_storage_upgrade(conn.cursor())
@@ -452,13 +429,16 @@ class _FtsStorageOptimizer:
     def _demote_legacy_fts_to_trash(self) -> int:
         """Commit the backfill markers before the optimizer recreates the schema with executescript."""
         holder = self._holder
+        # A detached index can leave a second set of trash beside an interrupted run's.
+        tag = f"{_FTS_TRASH_PREFIX}{time.time_ns()}_" if holder._fts_stale else _FTS_TRASH_PREFIX
 
         def _stage(conn):
-            hw = self._demote_fts_tables(conn, _FTS_TRASH_PREFIX)
-            _delete_meta(conn, "fts_optimize_available")
+            hw = self._demote_fts_tables(conn, tag)
+            _delete_meta(conn, "fts_optimize_available", "fts_tool_full_content_high_water", FTS_STALE_KEY)
             return hw
 
         hw = int(holder._execute_write(_stage))
+        holder._fts_stale, holder._fts_enabled = False, True
         # Outside the write transaction (executescript commits); markers are durable.
         self._ensure_v23_fts_tables("failed to create v23 messages_fts during optimize-storage demote")
         return hw
@@ -568,6 +548,8 @@ class _FtsStorageOptimizer:
         Refuses while optimize work remains; an empty base index against non-empty messages
         also refuses (settling there meant permanent search-index loss)."""
         holder = self._holder
+        if _meta_row(conn, FTS_STALE_KEY) is not None:
+            return "index_detached"  # another process detached it while this run was rebuilding
         if _meta_row(conn, "fts_rebuild_high_water") is not None:
             return "backfill_incomplete"
         if _has_fts_trash(holder, conn):
@@ -590,14 +572,15 @@ class _FtsStorageOptimizer:
     ) -> dict[str, Any]:
         """Repair an older FTS layout into the current v23 shape, foreground and to completion:
         legacy-v22 inline -> external-content, or a v23 ``messages_fts_trigram`` that still stores
-        ``tool_calls``. Re-running resumes; a chunk that keeps failing raises (nothing is lost).
+        ``tool_calls``, or an index detached after damage. Re-running resumes; a chunk that keeps failing
+        raises (nothing is lost).
         ``progress_cb`` receives {"phase", "percent", "indexed", "total", "paced"} after every chunk
         (``backfill`` counts messages; plus :meth:`_TeardownProgress.info` fields)
         and every second of the VACUUM (:meth:`_VacuumProgress.info`). Whenever another process holds
         state.db (re-scanned every ``_HOLDER_SCAN_INTERVAL_S``) chunks are paced so its writes get
         through. A missing trigram tokenizer is not fatal (CJK falls back to LIKE)."""
         holder = self._holder
-        if not holder._fts_enabled:
+        if not self._fts_usable():
             return {"ok": False, "reason": "fts5_unavailable"}
         if holder.read_only:
             return {"ok": False, "reason": "read_only"}
@@ -610,7 +593,7 @@ class _FtsStorageOptimizer:
                 raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
             needs_storage_upgrade = _db_needs_fts_storage_upgrade(conn.cursor())
         pending = holder.get_meta("fts_rebuild_high_water") is not None
-        if needs_storage_upgrade and not pending:
+        if holder._fts_stale or (needs_storage_upgrade and not pending):
             self._demote_legacy_fts_to_trash()
         elif pending and not needs_storage_upgrade:
             # Resume mid-demote: the process may have died between the staged demote
@@ -653,38 +636,6 @@ class _FtsStorageOptimizer:
         emit({"phase": "done", "percent": 100, "indexed": 0, "total": 0})
         logger.info("FTS storage optimization complete (layout v%d).", FTS_STORAGE_VERSION)
         return {"ok": True, "vacuumed": vacuum_ok, **({"vacuum_skipped": "in_use"} if vacuum_skipped else {})}
-
-
-class _AlwaysHeld(_HolderWatch):
-    """A holder watch that always reports another holder, so every chunk is short and followed by a pause."""
-
-    def __init__(self) -> None:
-        super().__init__(list, _HOLDER_SCAN_INTERVAL_S)
-
-    @property
-    def held(self) -> bool:
-        return True
-
-
-class _SelfRepairOptimizer(_FtsStorageOptimizer):
-    """The optimizer as the self-repair runs it inside a live gateway: the gateway's own writers share the holder's
-    lock, so chunks are always paced, and once shutdown closes the store no chunk reopens it."""
-
-    def _optimize_drive(self, step: Callable[[], bool], info: Optional[Callable[[], dict[str, Any]]],
-                        emit: Callable[[dict[str, Any]], None], watch: _HolderWatch) -> None:
-        super()._optimize_drive(step, info, emit, _AlwaysHeld())
-
-    def fts_rebuild_step(self, progress: Optional[_BackfillProgress] = None) -> bool:
-        self._stop_once_closed()
-        return super().fts_rebuild_step(progress)
-
-    def _fts_teardown_trash_step(self, progress: Optional[_TeardownProgress] = None) -> bool:
-        self._stop_once_closed()
-        return super()._fts_teardown_trash_step(progress)
-
-    def _stop_once_closed(self) -> None:
-        if self._holder._conn is None:
-            raise StoreContention("the store closed; the search index rebuild resumes at a later start")
 
 
 class MaintenanceAdmin(AdminFile):
@@ -762,6 +713,13 @@ class MaintenanceAdmin(AdminFile):
     def release_auto_maintenance_lock(self, handle: Any) -> None:
         _release_auto_maintenance_lock(handle)
 
+    def detach_fts_indexes(self) -> None:
+        """Stop using damaged search indexes, as a write that hits the damage does. Every open handle sees it on its
+        next search and reads the messages themselves until ``optimize_fts_storage`` rebuilds the indexes."""
+        with self._writer("detach_fts_indexes") as holder:
+            holder._execute_write(lambda conn: _detach_fts(holder, conn.cursor()))
+            _mark_fts_detached(holder)
+
     def fts_optimize_available(self) -> bool:
         with self._reader() as holder:
             return _FtsStorageOptimizer(holder).fts_optimize_available()
@@ -774,44 +732,6 @@ class MaintenanceAdmin(AdminFile):
             if not admitted:
                 return {"ok": False, "reason": "fts_rebuild_busy"}
             return _FtsStorageOptimizer(holder).optimize_fts_storage(progress_cb=progress_cb, vacuum=vacuum)
-
-    def fts_rebuild_interrupted(self) -> bool:
-        """Whether a rebuild started by :meth:`rebuild_fts_indexes` has not finished. One read on a plain read-only
-        connection: no store handle opens, so nothing initialises or records an open error."""
-        from hermes_cli.sqlite_safe_read import connect_tracked
-
-        with translated(), contextlib.closing(connect_tracked(read_only_db_uri(self.db_path), uri=True, timeout=1.0,
-                                                              tracking_path=self.db_path)) as conn:
-            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state_meta'").fetchone():
-                return False
-            return _meta_row(conn, FTS_SELF_REPAIR_KEY) is not None
-
-    def rebuild_fts_indexes(self, *, restart: bool = True, expected_identity: Optional[tuple[int, int]] = None,
-                            progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
-        """Rebuild every search index from the messages, so the store stays in use and the write lock is only held a
-        chunk at a time: one schema-only transaction demotes the indexes (either layout) to trash and creates empty
-        current ones, then the storage optimizer fills them in chunks and deletes the trash in chunks.
-        ``restart=False`` resumes an unfinished run from its saved progress. Holds the rebuild authority throughout,
-        refuses a file whose (device, inode) is not ``expected_identity``, and stops between chunks once the store
-        closes. Returns :meth:`optimize_fts_storage`'s answer; an unfinished run stays marked for the next call."""
-        identity = stat_db_file_identity(self.db_path)
-        if identity is None or (expected_identity is not None and identity != expected_identity):
-            raise StoreReplaced(f"{self.db_path} is not the file that was checked")
-        with self._writer("rebuild_fts_indexes", fts_repair_identity=identity) as holder:
-            holder._raise_if_db_corrupt(storage=True)
-            if holder._db_file_identity != identity:
-                raise StoreReplaced(f"{holder.db_path} is not the file that was checked")
-            with fts_rebuild_admission(holder.db_path, timeout_seconds=0) as admitted:
-                if not admitted:
-                    raise StoreContention(
-                        f"another process holds the search index rebuild authority for {self.db_path}")
-                optimizer = _SelfRepairOptimizer(holder)
-                if holder._execute_write(partial(_stage_fts_rebuild, holder, optimizer, restart, identity)) == "done":
-                    return {"ok": True, "vacuumed": None}
-                result = optimizer.optimize_fts_storage(progress_cb=progress_cb, vacuum=False)
-                if result.get("ok"):
-                    holder._execute_write(lambda conn: _delete_meta(conn, FTS_SELF_REPAIR_KEY))
-                return result
 
     def fts_layout_drift(self) -> list[str]:
         """FTS tables on an older release's definition that only ``optimize_fts_storage`` replaces, read on a
@@ -831,7 +751,8 @@ class MaintenanceAdmin(AdminFile):
     def fts_storage_notice(self) -> dict[str, Any]:
         """What the search-index storage notice reads, on one ``mode=ro`` connection that never creates, migrates or
         repairs the file: ``drift`` (as :meth:`fts_layout_drift`), ``legacy_inline`` (``messages_fts`` in a pre-v23
-        shape) and ``interrupted`` (an ``optimize_fts_storage`` run left its backfill markers or trash tables)."""
+        shape), ``interrupted`` (an ``optimize_fts_storage`` run left its backfill markers or trash tables) and
+        ``detached`` (no index is used until ``optimize_fts_storage`` rebuilds it)."""
         with translated():
             holder = StoreHolder(self.db_path, read_only=True)
             try:
@@ -840,6 +761,7 @@ class MaintenanceAdmin(AdminFile):
                     raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
                 cursor = conn.cursor()
                 drift = fts_layout_drift(cursor)
+                detached = _meta_row(cursor, FTS_STALE_KEY) is not None
                 legacy_inline = _db_has_legacy_inline_fts(cursor)
                 interrupted = bool(
                     conn.execute(
@@ -853,7 +775,7 @@ class MaintenanceAdmin(AdminFile):
                 )
             finally:
                 holder.close()
-        return {"drift": drift, "legacy_inline": legacy_inline, "interrupted": interrupted}
+        return {"drift": drift, "legacy_inline": legacy_inline, "interrupted": interrupted, "detached": detached}
 
     def schema_drift_reason(self) -> Optional[str]:
         with translated():
