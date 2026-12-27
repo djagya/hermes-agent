@@ -14,6 +14,7 @@ from cron import incidents
 from cron import scheduler
 from cron.provider_budget import (
     BUDGET_FAILURE_TYPE, TOOL_BUDGET_ERROR_PREFIX, is_provider_budget_error, tool_budget_failure)
+from cron.scheduler_failure_copy import classify_cron_failure_reason
 
 # Verbatim x_search result from the field run (tools/x_search_tool.py::_error_json).
 XAI_SPENDING_LIMIT_RESULT = json.dumps({
@@ -54,7 +55,7 @@ def test_budget_markers_are_provider_wording_not_generic_limits():
         "You have hit your weekly usage limit",
         "Your quota will reset when the current 7-day window ends",
         "Error code: 401 - invalid api key",
-        "credits: Dan Shipper thanked the team",
+        "credits: Alex Example thanked the team",
     ):
         assert not is_provider_budget_error(text), text
 
@@ -64,7 +65,7 @@ def test_budget_markers_are_provider_wording_not_generic_limits():
 
 def test_xai_spending_limit_tool_result_is_a_budget_failure():
     error = tool_budget_failure([
-        {"role": "user", "content": "check @danshipper"},
+        {"role": "user", "content": "check @example_account"},
         _tool("x_search", XAI_SPENDING_LIMIT_RESULT),
         _tool("web_search", json.dumps({"success": True, "data": {"web": []}})),
     ])
@@ -125,6 +126,14 @@ def test_incident_type_is_budget_not_auth_rate_limit_or_script(monkeypatch, tmp_
     # Neighbouring classes keep their types.
     assert incidents._classify_failure_type("HTTP 429: rate limit exceeded") == "rate_limit"
     assert incidents._classify_failure_type("Error code: 401 - unauthorized") == "auth"
+
+
+def test_xai_spending_limit_403_is_billing_not_auth():
+    """The shared classifier reads a 403 as ``auth``, and the notice then said "sign in again"."""
+    text = ("RuntimeError: HTTP 403: personal-team-blocked:spending-limit: You have run out of "
+            "credits or need a Grok subscription.")
+    assert classify_cron_failure_reason(text) == "billing"
+    assert classify_cron_failure_reason("HTTP 403: Forbidden") != "billing"
 
 
 def test_tool_budget_notice_names_the_tool_and_the_fix(monkeypatch):
