@@ -645,7 +645,7 @@ def test_declared_mirror_requires_current_env_source(calls, numbered_grant, fiel
     assert not calls
 
 
-@pytest.mark.parametrize("shape", ["providers", "custom_providers", "camel", "managed"])
+@pytest.mark.parametrize("shape", ["providers", "custom_providers", "camel", "managed", "shadowed"])
 @pytest.mark.parametrize("template", ["${MIRROR_SECRET}", "${env:MIRROR_SECRET}", "prefix-${MIRROR_SECRET}"])
 def test_mirror_revalidates_interpolated_credentials(calls, numbered_grant, monkeypatch, shape, template):
     from hermes_cli.config import reload_env
@@ -656,12 +656,13 @@ def test_mirror_revalidates_interpolated_credentials(calls, numbered_grant, monk
     config = {"providers": {"acme": entry}}
     if shape == "custom_providers":
         config = {"custom_providers": [entry]}
-    if shape == "managed":
+    if shape in ("managed", "shadowed"):
         managed = home / "managed"
         managed.mkdir()
         monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
-        (managed / "config.yaml").write_text(json.dumps({"providers": {"acme": {"api_key": template}}}))
-        entry["api_key"] = B  # a shadowed literal must not authorize the expanded value
+        # A managed literal the user's own template shadows must not authorize the expanded value.
+        seed = entry.pop("api_key") if shape == "managed" else B
+        (managed / "config.yaml").write_text(json.dumps({"providers": {"acme": {"api_key": seed}}}))
     (home / "config.yaml").write_text(json.dumps(config))
     path.write_text(f"MIRROR_SECRET={B}\n")
     reload_env()

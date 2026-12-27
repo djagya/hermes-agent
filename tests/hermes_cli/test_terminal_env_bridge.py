@@ -86,8 +86,8 @@ def test_falsy_explicit_values_override_env_and_defaults():
     assert res.values["TERMINAL_DOCKER_ENV"] == "{}"
 
 
-def test_apply_terminal_config_to_env_preserves_managed_pin_and_env_expansion(tmp_path, monkeypatch):
-    """Default bridge path must honor managed-scope pins and ${VAR} expansion from load_config_readonly."""
+def test_apply_terminal_config_to_env_preserves_managed_seed_and_env_expansion(tmp_path, monkeypatch):
+    """Default bridge path must honor managed-scope seeds and ${VAR} expansion from load_config_readonly."""
     home = tmp_path / "home"
     managed = tmp_path / "managed"
     home.mkdir()
@@ -100,10 +100,10 @@ def test_apply_terminal_config_to_env_preserves_managed_pin_and_env_expansion(tm
     monkeypatch.setattr(hc_config, "_RAW_CONFIG_CACHE", {})
 
     (home / "config.yaml").write_text(
-        "terminal:\n  backend: local\n  cwd: ${REPRO_PROJ_DIR}\n", encoding="utf-8",
+        "terminal:\n  cwd: ${REPRO_PROJ_DIR}\n", encoding="utf-8",
     )
     (managed / "config.yaml").write_text(
-        "terminal:\n  backend: docker\n", encoding="utf-8",
+        "terminal:\n  backend: docker\n  cwd: /srv/seed\n", encoding="utf-8",
     )
 
     env: dict[str, str] = {"TERMINAL_DOCKER_ENV": '{"KEEP": "1"}'}
