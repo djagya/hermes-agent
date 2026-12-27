@@ -1584,6 +1584,9 @@ def _deliver_via_live_adapter(
             adapter_ok = _resolve_named_dm_topic(
                 t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
         if adapter_ok and not timed_out and media_files:
+            if t.platform.value == "telegram" and _requires_native_image_album(media_files, text_to_send):
+                # A media-only image set must land as ONE album or not at all (fail closed).
+                media_metadata = {**(media_metadata or {}), "_require_native_media_group": True}
             _live_send_media(t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
         elif timed_out and media_files:
             _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
@@ -1679,7 +1682,11 @@ def _prepare_target_delivery(
     origin = _resolve_origin(job) or {}
     origin_thread = origin.get("thread_id")
     if origin_thread and not thread_id:
-        logger.warning(
+        # Only an origin-resolved target can "lose" the origin thread. A user-written
+        # bare platform (home channel), explicit target or broadcast is a deliberate
+        # destination, not a propagation bug — warning on those every fire is noise.
+        log = logger.warning if target.get("_resolved_from") == "origin" else logger.debug
+        log(
             "Job '%s': origin has thread_id=%s but delivery target lost it (deliver=%s, target=%s)",
             job["id"], origin_thread, job.get("deliver", "local"), target)
     elif thread_id:
@@ -1992,7 +1999,7 @@ from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
-from cron.scheduler_delivery_media import _send_media_via_adapter
+from cron.scheduler_delivery_media import _requires_native_image_album, _send_media_via_adapter
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (
