@@ -1,4 +1,4 @@
-"""Managed browser-control client (HER-130).
+"""Managed browser-control client.
 
 When ``HERMES_BROWSER_CONTROL_URL`` or ``browser.control_url`` is set,
 every browser entry point must acquire a gated CDP URL from monolith
@@ -7,12 +7,13 @@ browser-control. Ambient ``BU_CDP_*``, ``BROWSER_CDP_URL`` and
 generation and ownership epoch.
 
 This module is stdlib-only and must stay aligned with
-``scripts/pylib/monolith/browser_route.py`` in djagya/monolith.
+``scripts/pylib/monolith/browser_route.py`` in the monolith repo.
 """
 
 from __future__ import annotations
 
 import atexit
+import errno
 import http.client
 import json
 import logging
@@ -53,6 +54,8 @@ OPERATOR_DISABLED_ERROR = "unavailable: browsing disabled by operator"
 # time out a request the server then completed, orphaning the lease.
 CONTROL_TIMEOUT_S = 60.0
 STATUS_TIMEOUT_S = 10.0
+CONNECT_RETRY_S = 15.0  # control may start after the gateway
+_NOT_UP_ERRNOS = frozenset({errno.ECONNREFUSED, errno.EHOSTUNREACH})  # its server, its container
 # A queued acquire waits in control's fair order this long by default
 # (callers pass a smaller budget from their own timeout). Each retry
 # honours control's ``retry_after_s``, clamped to this range.
@@ -103,8 +106,7 @@ def _retire_daemon(name: str) -> None:
     """Stop the harness daemon of a lease this process let go (released, or found dead).
 
     The daemon is named per lease and never exits when control fences its CDP
-    socket, so every recycled lease left one behind (21 in the gateway on
-    2026-10-26). Off-thread: ``--reload`` can take seconds.
+    socket, so every recycled lease left one behind. Off-thread: ``--reload`` can take seconds.
     """
     if not str(name or "").startswith("bu-ctrl-"):
         return
@@ -112,7 +114,7 @@ def _retire_daemon(name: str) -> None:
         from hermes_constants import hermes_home_key
         from tools.browser_use_cli import stop_harness_daemon
     except ImportError as exc:
-        # Visible, not silent: a retire that cannot run leaves the lease's daemon behind (10-26 leak).
+        # Visible, not silent: a retire that cannot run leaves the lease's daemon behind.
         logger.warning("browser control: cannot retire harness daemon %s: %s", name, exc)
         return
     # The owning profile is read here, on the caller's thread: lease names are per controller, so two
@@ -369,6 +371,20 @@ def busy_wait_budget(timeout_s: Any = None) -> float:
     return max(budget, 0.0)
 
 
+def _open(req: Request, timeout: float) -> Any:
+    """``urlopen``, trying again for ``CONNECT_RETRY_S`` while control is not up yet. Nothing was sent on such a
+    connection, so a repeat is safe; a /stop ends the wait. For taking and checking a slot and leaving the queue;
+    status reads and the capture guard answer at once."""
+    deadline = _monotonic() + CONNECT_RETRY_S
+    while True:
+        try:
+            return urlopen(req, timeout=timeout)
+        except URLError as exc:
+            if (getattr(exc.reason, "errno", None) not in _NOT_UP_ERRNOS or _monotonic() >= deadline
+                    or not _pause(1.0)):
+                raise
+
+
 def _post(control: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
     body = json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
@@ -381,8 +397,10 @@ def _post(control: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         method="POST",
         headers=headers,
     )
+    # A control that is down has no lease to free, and a gateway stop must not wait for it.
+    connect = urlopen if path == "/v1/release" else _open
     try:
-        with urlopen(req, timeout=CONTROL_TIMEOUT_S) as resp:
+        with connect(req, timeout=CONTROL_TIMEOUT_S) as resp:
             raw = resp.read()
     except HTTPError as exc:
         try:
@@ -424,7 +442,7 @@ def _lease_alive(control: str, lease_id: str) -> Optional[bool]:
         headers=headers,
     )
     try:
-        with urlopen(req, timeout=STATUS_TIMEOUT_S) as resp:
+        with _open(req, timeout=STATUS_TIMEOUT_S) as resp:
             data = json.loads(resp.read().decode("utf-8") or "{}")
     except HTTPError as exc:
         try:
@@ -542,16 +560,16 @@ def held_leases_for_task(task_id: Optional[str]) -> list[dict[str, str]]:
     return out
 
 
-# Handoffs this process minted: (task, slot, agent lease) -> expiry (monotonic). dlz: Codex recheck
-# P1 — a claim here never wakes a session on its own (the handback route needs control's
+# Handoffs this process minted: (task, slot, agent lease) -> expiry (monotonic).
+# dlz: a claim here never wakes a session on its own (the handback route needs control's
 # confirmation of the exact event for every wake); the route forgets it once the wake is admitted.
 _HANDOFF_MAX_S = 2 * 3600.0
 _handoffs_lock = threading.Lock()
 _minted_handoffs: dict[tuple[str, str, str], float] = {}
 
 
-# dlz: recheck P2 (board Take). A held lease this task found dead (control: no longer the agent's, e.g.
-# Danil pressed Take on the slots board, which mints no link) is forgotten so the next call re-acquires;
+# dlz: A held lease this task found dead (control: no longer the agent's, e.g.
+# the owner pressed Take on the slots board, which mints no link) is forgotten so the next call re-acquires;
 # its (task, slot, lease) stays claimable here for one Return, bounded in count and time.
 _LOST_MAX = 64
 _lost_leases: dict[tuple[str, str, str], float] = {}
@@ -749,7 +767,7 @@ def _pause(seconds: float) -> bool:
 
 def _interrupted() -> bool:
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
     except ImportError:
         return False
     return is_interrupted()
@@ -989,14 +1007,14 @@ def release_lease(env: dict[str, str]) -> Optional[str]:
     return release_lease_outcome(env, retry=False)[1]
 
 
-# dlz: release outcomes besides "released" that are not errors (fault-hunt B22, G2-R7).
+# dlz: release outcomes besides "released" that are not errors.
 RELEASE_ALREADY_ENDED = "already_ended"
 RELEASE_DEFERRED = "deferred"
 RELEASE_DEFERRED_REVOCABLE = "deferred_revocable"
 
 
 def _forget_minted_handoffs(slot: str, lease_id: str) -> None:
-    """dlz: D10-B. Drop every handoff claim this process holds for the (slot, lease) pair."""
+    """dlz: Drop every handoff claim this process holds for the (slot, lease) pair."""
     if not slot or not lease_id:
         return
     with _handoffs_lock:
@@ -1080,7 +1098,7 @@ def release_lease_outcome(
         return "", _format_error(result)
     if not result.get("error"):
         if revoke_unused_handoff:
-            # D10-B: the withdrawn link's claim must not outlive the lease it pointed at.
+            # the withdrawn link's claim must not outlive the lease it pointed at.
             _forget_minted_handoffs(str(env.get(MANAGED_SLOT_ENV) or ""), lease_id)
         return "released", None
     if _handoff_deferral(result):
@@ -1099,7 +1117,7 @@ def release_lease_outcome(
 
 
 def _handoff_open(snapshot: dict[str, str]) -> bool:
-    """dlz: D10-B. True while a handoff link this process minted for the snapshot's lease is open."""
+    """dlz: True while a handoff link this process minted for the snapshot's lease is open."""
     slot, lease = str(snapshot.get(MANAGED_SLOT_ENV) or ""), str(snapshot.get(MANAGED_LEASE_ENV) or "")
     if not slot or not lease:
         return False
@@ -1121,7 +1139,7 @@ def release_task_leases(owners: Any) -> int:
         return 0
     with _held_lock:
         keys = [key for key in _held_leases if key.split("|", 1)[0] in wanted]
-        # dlz: D10-B — a lease Danil may be about to take through an open handoff link stays held
+        # dlz: a lease the owner may be about to take through an open handoff link stays held
         # (control keeps it too); the handback claim still finds it after /new, /reset or cron end.
         keys = [key for key in keys if not _handoff_open(_held_leases[key])]
         held = [(key, _held_leases.pop(key)) for key in keys]
@@ -1161,7 +1179,7 @@ def release_all_held_leases() -> None:
     released = []
     for key, snapshot in held:
         if _handoff_open(snapshot):
-            # dlz: D10-B — exit (atexit) must not release the lease an open handoff link points at.
+            # dlz: exit (atexit) must not release the lease an open handoff link points at.
             logger.warning("browser control: exit keeps lease slot=%s: a handoff link is open",
                            snapshot.get(MANAGED_SLOT_ENV, ""))
         else:

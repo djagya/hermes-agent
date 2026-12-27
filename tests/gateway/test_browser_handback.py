@@ -67,7 +67,7 @@ def _run(runner, session="s-1", lease="lease-1", event_id=EVENT_ID, **kw):
 
 
 def test_a_local_claim_alone_never_wakes_control_must_confirm_every_event(monkeypatch):
-    """Codex recheck P1: a minted handoff and a held lease, but control confirms nothing: no wake."""
+    """A minted handoff and a held lease, but control confirms nothing: no wake."""
     calls, asked = [], []
     runner = _runner(calls)
     route.note_handoff("s-1", "shopping", "lease-1", 1200)
@@ -235,7 +235,6 @@ async def test_the_fifo_admits_one_event_id_once_and_refuses_a_rotated_session(t
     row; an authorized session id the key no longer resolves to is refused."""
     from gateway.platforms.event import MessageEvent
     from gateway.session_ingress_context import native_callback
-    from hermes_state_runtime import list_session_admissions
     from tests.gateway.test_automation_notification_category import _SOURCE, _native_owner
 
     runner, authority, adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, "human-1")
@@ -250,22 +249,22 @@ async def test_the_fifo_admits_one_event_id_once_and_refuses_a_rotated_session(t
         with native_callback(runner, human, tmp_path):
             await authority.admit_native(human)
         assert await runner._dispatch_plugin_message_injection(**kw) is True
-        rows = [r for r in list_session_admissions(authority.db, session_id=authority.logical_owner(sid),
-                                                   pending_only=False)
-                if (r["payload"].get("native_text_v1") or {}).get("automation")]
+        rows = [r for r in authority.persistence.admissions.list(session_id=authority.logical_owner(sid),
+                                                                 pending_only=False)
+                if (r.payload.get("native_text_v1") or {}).get("automation")]
         assert len(rows) == 1
         # /new rotated the key: an event authorized for an older conversation is refused there.
         assert await runner._dispatch_plugin_message_injection(
             **{**kw, "expected_session_id": "s-older", "admission_id": "handback:" + "f" * 32}) is False
         # A replay whose borrowed envelope changed conflicts on the digest: the row at that identity
         # exists, so it is the same admission; a conflict for an id never admitted stays refused.
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
 
         async def conflict(*_a, **_k):
-            raise RuntimeStoreError("admission_conflict")
+            raise AuthorityRefusal("admission_conflict")
 
         monkeypatch.setattr(authority, "admit_automation", conflict)
         assert await runner._dispatch_plugin_message_injection(**kw) is True
         assert await runner._dispatch_plugin_message_injection(**{**kw, "admission_id": "handback:" + "d" * 32}) is False
     finally:
-        authority.db.close()
+        authority.runner.session_store.close_all_db_handles()

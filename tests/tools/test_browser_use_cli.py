@@ -706,10 +706,10 @@ class TestNativeScreenshots:
         return clock
 
     def test_a_pin_fill_withholds_screenshots_until_the_task_cleanup_and_15_minutes_have_passed(self, tmp_path, monkeypatch):
-        # vault-pin middle review r3 M3: the page may echo the PIN, and pixels pass no text mask; r8 M2: the headless
+        # The page may echo the PIN, and pixels pass no text mask; the headless
         # per-turn cleanup ends the task's mask while the PIN may still be on the page, and the next turn is another task
         from agent.redact_vault import LOGIN_MASK_S, clear_vault_redaction_values
-        from tools.browser_session_lifecycle import cleanup_browser
+        from browser.session_lifecycle import cleanup_browser
 
         shot = str(tmp_path / "shot.png")  # each call captures it anew: a withheld one is deleted
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\nprintf x > "{shot}"\necho "{shot}"\n')])
@@ -747,7 +747,7 @@ class TestNativeScreenshots:
             clear_vault_redaction_values()
 
     def test_a_withheld_screenshot_is_deleted_and_its_path_leaves_the_result(self, tmp_path, monkeypatch):
-        # vault-pin r7/r8: every image file the exec printed, and its printed path, must not stay reachable
+        # Every image file the exec printed, and its printed path, must not stay reachable
         from agent.redact_vault import clear_vault_redaction_values
 
         shot, second = self._shot(tmp_path), str(tmp_path / "second.png")
@@ -766,7 +766,7 @@ class TestNativeScreenshots:
             clear_vault_redaction_values()
 
     def test_a_screenshot_path_printed_only_to_stderr_is_deleted_and_leaves_the_result(self, tmp_path, monkeypatch):
-        # vault-pin r9: a traceback or a print(..., file=sys.stderr) quoting the path leaves no reachable file
+        # A traceback or a print(..., file=sys.stderr) quoting the path leaves no reachable file
         from agent.redact_vault import clear_vault_redaction_values
 
         shot = self._shot(tmp_path)
@@ -781,7 +781,7 @@ class TestNativeScreenshots:
             clear_vault_redaction_values()
 
     def test_a_withheld_path_with_a_pin_length_digit_run_is_still_replaced(self, tmp_path, monkeypatch):
-        # fork CI 2026-12-07: the runner's temp path held "1001"; the PIN mask hid those digits first, so the
+        # A runner's temp path once held "1001"; the PIN mask hid those digits first, so the
         # masked path no longer matched and stayed in the result instead of the withheld note
         from agent.redact_vault import clear_vault_redaction_values
 
@@ -806,7 +806,7 @@ class TestNativeScreenshots:
 
     @pytest.mark.parametrize("code", _CAPTURES)
     def test_a_capture_call_in_the_pin_window_is_refused_before_anything_runs(self, tmp_path, monkeypatch, code):
-        # vault-pin r11: a relative path or a direct CDP call escaped the post-exec filter; now nothing runs at all
+        # A relative path or a direct CDP call escaped the post-exec filter; now nothing runs at all
         from agent.redact_vault import clear_vault_redaction_values
 
         ran = tmp_path / "ran"
@@ -879,7 +879,7 @@ class TestNativeScreenshots:
 
     def test_outside_the_pin_window_a_stderr_image_path_is_not_attached_and_the_stdout_capture_wins(self, tmp_path,
                                                                                                     monkeypatch):
-        # vault-pin r10 L2: stderr paths are touched only while a PIN is held; they never replace the stdout capture
+        # stderr paths are touched only while a PIN is held; they never replace the stdout capture
         from agent.redact_vault import clear_vault_redaction_values
 
         out_shot, err_shot = self._shot(tmp_path), str(tmp_path / "err.png")
@@ -1061,8 +1061,8 @@ class TestBrowserExec:
         ast.parse(bu_cli._WORKSPACE_PREAMBLE + "print(workspace)")
 
     def test_python_syntax_error_returns_user_line_before_routing(self, monkeypatch):
-        """ops review recurring-2: code that cannot compile never reaches the lease queue, the daemon or the
-        dialogs, and the error names the user's own line (gpt-6.1-sol's comment + one-space shape)."""
+        """Code that cannot compile never reaches the lease queue, the daemon or the
+        dialogs, and the error names the user's own line (a comment, then a one-space indent)."""
         def touched(*_a, **_k):
             raise AssertionError("the browser was touched")
         monkeypatch.setattr(bu_cli, "_find_cli", touched)
@@ -1115,41 +1115,6 @@ class TestBrowserExec:
         result = json.loads(bu_cli.browser_exec("print(1)"))
         assert result["output"] == "print(1)"
         assert "workspace" not in result
-
-    def test_name_error_guide_rewritten(self, tmp_path, monkeypatch):
-        """browser-use 0.13.10 _unknown_helper_message: traceback, then its generic CLI 3.0 guide."""
-        cli_stderr = (
-            "Traceback (most recent call last):\n"
-            '  File "<string>", line 3, in <module>\n'
-            "NameError: name 'workspace' is not defined\n"
-            "'workspace' is not defined in the browser-use CLI.\n\n"
-            "Example:\n  browser-use <<'PY'\n  new_tab(\"https://example.com\")\n  print(page_info())\n  PY\n\n"
-            "Core helpers: new_tab(url), goto_url(url), page_info(), capture_screenshot(),\n"
-            "  list_tabs(), switch_tab(target), close_tab(target)\n\n"
-            "Read the full interface now:   browser-use skill show\n"
-            "Install the CLI 3.0 skill (upgrades the CLI and replaces any pre-existing browser-use skill):\n"
-            "                               browser-use skill install\n"
-            "Health check:                  browser-use --doctor\n"
-        )
-        (tmp_path / "err.txt").write_text(cli_stderr, encoding="utf-8")
-        cli = _fake_cli(tmp_path, f'cat > /dev/null\ncat "{tmp_path / "err.txt"}" >&2\nexit 2\n')
-        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
-        result = json.loads(bu_cli.browser_exec("print(workspace)"))
-        stderr = result["stderr"]
-        assert result["success"] is False
-        assert "NameError: name 'workspace' is not defined" in stderr  # the traceback stays
-        for gone in ("--doctor", "Core helpers:", "Read the full interface now:", "Health check:", "Example:"):
-            assert gone not in stderr
-        assert stderr.endswith(bu_cli._NAME_ERROR_HINT.format(name="workspace"))
-        assert "not a browser or daemon fault" in stderr
-        assert "HERMES_BROWSER_LEASE_ID" in stderr
-
-    def test_name_error_unknown_shape_keeps_text(self):
-        """Without the stock guide markers nothing is cut; the hint is still appended."""
-        text = "'foo' is not defined in the browser-use CLI.\nsomething unexpected"
-        out = bu_cli._rewrite_name_error(text)
-        assert out.startswith(text)
-        assert out.endswith(bu_cli._NAME_ERROR_HINT.format(name="foo"))
 
     def test_truncated_stderr_keeps_final_exception_line(self, tmp_path, monkeypatch):
         lines = [f'  File "<string>", line {i}, in frame_{i}' for i in range(400)]

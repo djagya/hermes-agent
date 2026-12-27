@@ -67,7 +67,7 @@ class FakeHarness:
         if expr.startswith("typeof axe"):
             return {"result": {"value": self.axe_loaded}}
         if "axe.run" in expr:
-            node = {"target": ['input[value="4111111111111111"]'], "summary": 'Fix: <b data-u="danil">x</b>',
+            node = {"target": ['input[value="4111111111111111"]'], "summary": 'Fix: <b data-u="ownername">x</b>',
                     "html": '<input id="cc" type="text" value="4111111111111111" data-token="s3cr3t" aria-label="Card">'}
             out = {"version": "4.14.0", "url": "https://example.test/", "passes": 30, "incomplete": [],
                    "violations": [{"id": "color-contrast", "impact": "serious", "help": "contrast", "nodes": 3,
@@ -371,7 +371,7 @@ def test_axe_markup_is_scrubbed_before_it_is_written(cap, tmp_path):
     ux.env[h.AXE_PATH_ENV + "_SHA256"] = hashlib.sha256(axe.read_bytes()).hexdigest()
     out = ux.run("a").audit_a11y()
     text = open(out["path"], encoding="utf-8-sig").read()
-    assert "4111" not in text and "s3cr3t" not in text and "danil" not in text and "Card" not in text
+    assert "4111" not in text and "s3cr3t" not in text and "ownername" not in text and "Card" not in text
     assert 'id=\\"cc\\"' in text and 'type=\\"text\\"' in text
 
 

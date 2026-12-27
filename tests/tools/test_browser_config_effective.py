@@ -1,7 +1,12 @@
 """``browser.*`` reads go through the effective user config: the managed overlay wins over the profile's
 file and ``${VAR}`` references expand, as for every other runtime reader (hermes_cli/AGENTS.md, Three
 loaders). A raw read would launch Chromium on a literal ``${HOME}/...`` dir under HERMES_HOME, or ignore
-an administrator's pinned profile and flags."""
+an administrator's pinned profile and flags.
+
+dlz: on the fork the managed layer is a SEED (``bec93f287d``, ``managed_scope.apply_managed_overlay``):
+it fills leaves the user file omits, and a present user leaf wins. So each managed case below leaves
+the key out of the user file (a raw read would then miss the managed value), and
+``test_managed_profile_pin_and_flags_seed_the_user_file`` also pins that a present user leaf wins."""
 
 import textwrap
 
@@ -56,27 +61,26 @@ def test_user_data_dir_and_chromium_args_expand_env_references(homes, tmp_path, 
     assert chromium_args() == ["--lang=de"]
 
 
-def test_managed_profile_pin_and_flags_win_over_the_user_file(homes, tmp_path):
+def test_managed_profile_pin_and_flags_seed_the_user_file(homes, tmp_path):
     from browser.session_cloud import chromium_args, user_data_dir
 
     home, managed = homes
-    _write(home / "config.yaml", f"""
-        browser:
-          user_data_dir: {tmp_path / "mine"}
-          chromium_args: ["--lang=fr"]
-        """)
     _write(managed / "config.yaml", f"""
         browser:
           user_data_dir: {tmp_path / "pinned"}
           chromium_args: ["--proxy-server=http://proxy.corp:3128"]
         """)
-    assert user_data_dir() == str(tmp_path / "pinned")
-    assert chromium_args() == ["--proxy-server=http://proxy.corp:3128"]
+    _write(home / "config.yaml", f"""
+        browser:
+          user_data_dir: {tmp_path / "mine"}
+        """)
+    assert user_data_dir() == str(tmp_path / "mine")  # dlz: a present user leaf wins over the seed
+    assert chromium_args() == ["--proxy-server=http://proxy.corp:3128"]  # omitted leaf: seeded
 
 
-def test_managed_local_cloud_provider_wins_over_the_user_file(homes, monkeypatch):
-    """The cloud-provider read is a ``browser.*`` read too: a managed ``local`` keeps the user's own
-    Browserbase selection (and its credentials) from routing every page to the cloud."""
+def test_managed_local_cloud_provider_reaches_the_cloud_provider_read(homes, monkeypatch):
+    """The cloud-provider read is a ``browser.*`` read too: with Browserbase credentials in the env, a
+    managed ``local`` keeps pages off the cloud when the user file does not choose a provider."""
     from browser.session_cloud import get_cloud_provider
 
     home, managed = homes
@@ -84,7 +88,7 @@ def test_managed_local_cloud_provider_wins_over_the_user_file(homes, monkeypatch
     monkeypatch.setenv("BROWSERBASE_PROJECT_ID", "bb-project")
     _write(home / "config.yaml", """
         browser:
-          cloud_provider: browserbase
+          headless: true
         """)
     _write(managed / "config.yaml", """
         browser:
@@ -101,7 +105,7 @@ def test_browser_exec_cloud_routing_reads_the_managed_gateway_selection(homes):
     home, managed = homes
     _write(home / "config.yaml", """
         browser:
-          cloud_provider: browser-use
+          headless: true
         """)
     _write(managed / "config.yaml", """
         browser:
@@ -118,7 +122,7 @@ def test_real_profile_pin_follows_the_managed_overlay(homes):
     home, managed = homes
     _write(home / "config.yaml", """
         browser:
-          real_profile_pin: Profile 2
+          headless: true
         """)
     _write(managed / "config.yaml", """
         browser:
@@ -135,7 +139,7 @@ def test_browser_status_reports_the_cdp_url_the_browser_tool_reads(homes, monkey
     monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
     _write(home / "config.yaml", """
         browser:
-          cdp_url: http://user-host:9222
+          headless: true
         """)
     _write(managed / "config.yaml", """
         browser:

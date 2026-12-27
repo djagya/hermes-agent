@@ -313,7 +313,19 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
 
 
 def _create_session_for_key(cache_key: str, force_local: bool) -> dict[str, Any]:
-    """Fresh session (runs OUTSIDE the lock: cloud mode makes a network call, a launch takes seconds)."""
+    """Fresh session (runs OUTSIDE the lock: cloud mode makes a network call, a launch takes seconds).
+
+    dlz: managed mode (monolith browser-control) refuses here, before any CDP override, cloud provider,
+    sandbox, Lightpanda or packaged-Chromium launch: browser_exec acquires its slot from control first
+    (``browser_use_cli._resolve_backend_cdp``), so reaching this is a routing bug and must fail closed."""
+    from browser.session_cdp import managed_browser
+    if managed_browser():
+        try:
+            from tools.browser_control_route import ManagedBrowserError
+        except Exception as exc:  # health: allow BLE001 -- still refuse, with the cause
+            raise RuntimeError("unavailable: managed browser route import failed; "
+                               "refusing local/cloud fallback") from exc
+        raise ManagedBrowserError("scope_denied: managed browser mode; only browser_exec slot leases are allowed")
     from browser.session_cdp import get_cdp_override
     from browser.session_cloud import get_cloud_provider
     override = get_cdp_override()
