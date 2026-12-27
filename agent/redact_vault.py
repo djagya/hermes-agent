@@ -558,7 +558,7 @@ _JSON_ESCAPE = re.compile(r"(?<!\\)\\+(?:u([0-9a-fA-F]{4})|[nrt])")
 
 
 def _plain(text: object) -> str:
-    return _JSON_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else " ", str(text))
+    return _JSON_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else "\n", str(text))
 
 
 def _squash(name: object) -> str:
@@ -640,6 +640,6 @@ def _mask_otps(node, vault: bool):
         vault = True
     elif name and not vault and "toolcall" not in name and node.get("calls") is None:
         return {**node, "function": _mask_otps(node["function"], False)} if "function" in node else node
-    # The tool's old name ends like a code argument, but what stands under it is a whole call.
-    return {k: REDACTED_VAULT_VALUE if v and _is_otp_key(k) and not names_vault_tool(k)
+    # The tool's old name ends like a code argument, but a whole call can stand under it.
+    return {k: REDACTED_VAULT_VALUE if v and _is_otp_key(k) and not (names_vault_tool(k) and "{" in str(v))
             else _mask_otps(v, vault) for k, v in node.items()}

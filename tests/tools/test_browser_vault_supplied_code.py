@@ -347,7 +347,13 @@ class TestExplicitCodeMode:
         # The tool's old name ends like a code: the call under it keeps its other arguments.
         ("tool_call", '{"calls": [{"browser_vault_enter_code": {"action": "enter_code", "handle": "h", "code": "042172"}}]}',
          {"calls": [{"browser_vault_enter_code": {"action": "enter_code", "handle": "h", "code": "«redacted-vault-secret»"}}]}),
+        # Without a call under it, a name that holds the tool's is a code argument like any other.
+        ("tool_call", '{"calls": [{"browser_vault_enter_code": "042172"}, {"browser_vault_enter_code": ["A7K2Q9"]}]}',
+         {"calls": [{"browser_vault_enter_code": "«redacted-vault-secret»"}, {"browser_vault_enter_code": "«redacted-vault-secret»"}]}),
+        ("browser_vault", '{"action": "enter_code", "browser_vault_code": "042172", "browser_vault_otp": "A7K2Q9"}',
+         {"action": "enter_code", "browser_vault_code": "«redacted-vault-secret»", "browser_vault_otp": "«redacted-vault-secret»"}),
         # A postcode is one name: a value that happens to end in "Post" does not excuse the code after it.
+        ("tool_call", r'{"calls":[{"name":"browser_vault","arguments":"label: Deutsche Post\ncode: A7K2Q9"}', {}),
         ("tool_call", json.dumps({"calls": [{"name": "browser_vault",
                                              "arguments": "action: enter_code\nlabel: Deutsche Post\ncode: A7K2Q9"}]}),
          {"calls": [{"name": "browser_vault", "arguments": "«redacted-vault-secret»"}]}),
