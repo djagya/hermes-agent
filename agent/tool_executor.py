@@ -704,7 +704,8 @@ def mask_supplied_otps(function_name: str, raw_arguments: Any) -> Any:
 
     The call runs from the live tool-call object, so this changes only what is stored and replayed. Unlike a
     masked credential in a command (#43083) it is safe to replay: a one-time code is not used twice, and the
-    handler refuses the placeholder as too long. Arguments that do not parse never run, so they are dropped."""
+    handler refuses the placeholder as too long. Arguments that do not parse never run: they are dropped if a
+    code argument is named in them."""
     from tools.tool_search_catalog import TOOL_CALL_NAME
     from tools.tool_search_validation import normalize_tool_call_entries
 
@@ -716,7 +717,8 @@ def mask_supplied_otps(function_name: str, raw_arguments: Any) -> Any:
     entries = normalize_tool_call_entries(args)[0] if bridged else [{"name": name, "arguments": args}]
     kept = [{**entry, "arguments": _redact_tool_args_for_display(entry["name"], entry["arguments"])}
             if entry["name"] in SUPPLIED_OTP_TOOLS else entry for entry in entries]
-    if args and kept == entries != []:
+    readable = args and entries
+    if kept == entries and (readable or not any(arg in str(raw_arguments) for arg in SUPPLIED_OTP_ARGS)):
         return raw_arguments  # no code in it: keep the model's own bytes
     return json.dumps({"calls": kept} if bridged else kept[0]["arguments"], ensure_ascii=False)
 

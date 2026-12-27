@@ -19,6 +19,8 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
     before it is persisted; never rewrite an earlier conversation message.
     Connector-only batches keep their existing dispatcher and wire shape.
     """
+    from agent.tool_executor import mask_supplied_otps
+
     expanded, replacements = [], {}
     for call in tool_calls:
         if call.function.name != TOOL_CALL_NAME:
@@ -44,8 +46,9 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
             else:
                 # A new entry must not inherit the parent's Responses item id or
                 # provider signature. IDs are deterministic for stable replay.
+                stored = mask_supplied_otps(TOOL_CALL_NAME, arguments)
                 child = ToolCall(
-                    id=deterministic_call_id(TOOL_CALL_NAME, parent_id + arguments, index),
+                    id=deterministic_call_id(TOOL_CALL_NAME, parent_id + stored, index),
                     name=TOOL_CALL_NAME, arguments=arguments,
                 )
             expanded.append(child)

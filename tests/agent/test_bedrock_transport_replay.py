@@ -49,6 +49,27 @@ def _raw_response():
     }
 
 
+def test_supplied_one_time_code_is_not_replayed():
+    """The ordered sidecar keeps the raw input; the request must carry the masked one from tool_calls."""
+    from agent.bedrock_adapter import convert_messages_to_converse, normalize_converse_response
+    from agent.chat_completion_helpers import build_assistant_message
+    from agent.transports.bedrock import BedrockTransport
+
+    direct = {"action": "enter_code", "code": "042172"}
+    bridged = {"calls": [{"name": "browser_vault", "arguments": direct}]}
+    normalized = BedrockTransport().normalize_response(normalize_converse_response({
+        "output": {"message": {"role": "assistant", "content": [
+            {"toolUse": {"toolUseId": "t1", "name": "browser_vault", "input": direct}},
+            {"toolUse": {"toolUseId": "t2", "name": "tool_call", "input": bridged}},
+        ]}}, "stopReason": "tool_use"}))
+    history = build_assistant_message(_FakeAgent(), normalized, "tool_calls")
+    _system, messages = convert_messages_to_converse([{"role": "user", "content": "go"}, history])
+    first, second = (block["toolUse"]["input"] for block in messages[1]["content"])
+    masked = {"action": "enter_code", "code": "«redacted-vault-secret»"}
+    assert first == masked
+    assert second == {"calls": [{"name": "browser_vault", "arguments": masked}]}
+
+
 def _stream_response():
     return {"stream": [
         {"messageStart": {"role": "assistant"}},

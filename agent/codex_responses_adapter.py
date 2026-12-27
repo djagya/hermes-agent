@@ -416,7 +416,8 @@ def _resolve_call_id(
     if not _nonblank(call_id) and canonicalize_fc:
         call_id = _canonical_call_id_from_fc(embedded_response_item_id)
     if not _nonblank(call_id):
-        call_id = deterministic_call_id(fn_name, arguments, index)
+        from agent.tool_executor import mask_supplied_otps
+        call_id = deterministic_call_id(fn_name, mask_supplied_otps(fn_name, arguments), index)
     return call_id.strip()
 
 

@@ -1122,6 +1122,8 @@ class TestExplicitCodeMode:
         ("tool_call", '{"calls": [{"name": "terminal", "arguments": {"command": "echo 042172"}}]}'),
         ("execute_code", '{"code": "print(42172)"}'),
         ("terminal", '{"command": "PIN=042172"'),
+        ("browser_vault", '{ }'),
+        ("tool_call", '{"calls":[{"name":"tool_describe","arguments":{"name":"browser_vault"}}, {}]}'),
     ])
     def test_transcript_keeps_other_arguments_byte_for_byte(self, name, raw):
         from agent.tool_executor import mask_supplied_otps
@@ -1168,6 +1170,33 @@ class TestExplicitCodeMode:
             )
         assert "042172" not in json.dumps(staged["row"], default=str)
         assert json.loads(staged["live"])["code"] == "042172"
+
+    @pytest.mark.parametrize("site", ["chat", "responses", "batch"])
+    def test_a_derived_call_id_does_not_confirm_a_guessed_code(self, site):
+        """A call without a provider id gets a stored hash id. Hashing the live arguments would let anyone
+        who reads the row try every six-digit code against it."""
+        from types import SimpleNamespace
+
+        def minted(code):
+            args = {**self.CODE_ARGS, "code": code}
+            if site == "chat":
+                from agent.chat_completion_helpers import _assistant_tool_call_dict
+                from run_agent import AIAgent
+                call = SimpleNamespace(id=None, type="function", function=SimpleNamespace(
+                    name="browser_vault", arguments=json.dumps(args)))
+                return _assistant_tool_call_dict(AIAgent.__new__(AIAgent), call, 0)["id"]
+            if site == "responses":
+                from agent.codex_responses_adapter import _resolve_call_id
+                return _resolve_call_id(None, None, "browser_vault", json.dumps(args), 0, canonicalize_fc=False)
+            from agent.tool_call_batches import expand_local_tool_batches
+            entries = [{"name": "terminal", "arguments": {}}, {"name": "browser_vault", "arguments": args}]
+            batch = SimpleNamespace(id="parent", type="function", function=SimpleNamespace(
+                name="tool_call", arguments=json.dumps({"calls": entries})))
+            _first, second = expand_local_tool_batches([batch])
+            assert json.loads(second.function.arguments)["calls"][0]["arguments"]["code"] == code
+            return second.id
+
+        assert minted("042172") == minted("731904")
 
     def test_handler_passes_code_through_the_page_fence(self):
         from tools import browser_vault_tool

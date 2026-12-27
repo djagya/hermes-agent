@@ -72,8 +72,9 @@ def run_tool_round(
         agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
 
     if agent.verbose_logging:
+        from agent.tool_executor import mask_supplied_otps
         for tc in assistant_message.tool_calls:
-            raw_args = tc.function.arguments
+            raw_args = mask_supplied_otps(tc.function.name, tc.function.arguments)
             args_preview = raw_args[:200] if isinstance(raw_args, str) else repr(raw_args)[:200]
             logging.debug("Tool call: %s with args: %s...", tc.function.name, args_preview)
 

@@ -1570,6 +1570,9 @@ def _assistant_content_for_storage(agent, assistant_message):
 
 
 def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
+    from agent.tool_executor import mask_supplied_otps
+    # The one exception to "NOT redacted" below: no later call needs a one-time code.
+    name, arguments = tool_call.function.name, mask_supplied_otps(tool_call.function.name, tool_call.function.arguments)
     raw_id = getattr(tool_call, "id", None)
     call_id = getattr(tool_call, "call_id", None)
     if not isinstance(call_id, str) or not call_id.strip():
@@ -1578,9 +1581,7 @@ def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
         if isinstance(raw_id, str) and raw_id.strip():
             call_id = raw_id.strip()
         else:
-            _fn = getattr(tool_call, "function", None)
-            call_id = agent._deterministic_call_id(getattr(_fn, "name", "") if _fn else "",
-                getattr(_fn, "arguments", "{}") if _fn else "{}", index)
+            call_id = agent._deterministic_call_id(name, arguments, index)
     call_id = call_id.strip()
 
     response_item_id = getattr(tool_call, "response_item_id", None)
@@ -1588,14 +1589,9 @@ def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
         _, response_item_id = agent._split_responses_tool_id(raw_id)
     response_item_id = agent._derive_responses_function_call_id(call_id,
         response_item_id if isinstance(response_item_id, str) else None)
-    # Arguments are deliberately NOT redacted: this dict is replayed to the model every
-    # turn, so a ``***`` mask would break credential-dependent commands (#43083).
-    # One exception: a one-time code supplied to ``browser_vault``, which no later call needs.
-    from agent.tool_executor import mask_supplied_otps
-    name = tool_call.function.name
     tc_dict = {"id": call_id, "call_id": call_id, "response_item_id": response_item_id,
         "type": tool_call.type,
-        "function": {"name": name, "arguments": mask_supplied_otps(name, tool_call.function.arguments)}}
+        "function": {"name": name, "arguments": arguments}}
     # Preserve extra_content (Gemini thought_signature) or Gemini 3 thinking
     # models 400 on the next request.
     # Tool-call arguments are intentionally NOT redacted here. This dict enters the in-memory conversation

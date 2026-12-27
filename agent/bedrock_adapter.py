@@ -775,9 +775,10 @@ def _decode_redacted(encoded) -> Optional[bytes]:
         return None
 
 
-def _replay_ordered_blocks(ordered_blocks: list) -> list[dict]:
+def _replay_ordered_blocks(ordered_blocks: list, args: dict) -> list[dict]:
     """Rebuild the exact Bedrock block sequence captured at normalization time; redacted reasoning is
-    stored base64 (JSON-safe sidecar) and undecodable entries are skipped."""
+    stored base64 (JSON-safe sidecar) and undecodable entries are skipped. A tool call's input comes from
+    the redacted tool_calls (``args`` by call id), like the Anthropic carrier's below."""
     content_blocks: list[dict] = []
     for block in ordered_blocks:
         if not isinstance(block, dict):
@@ -802,7 +803,8 @@ def _replay_ordered_blocks(ordered_blocks: list) -> list[dict]:
                     content_blocks.append({"reasoningContent": {"redactedContent": redacted}})
         elif "toolUse" in block and isinstance(block["toolUse"], dict):
             tu = block["toolUse"]
-            content_blocks.append(_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input", {})))
+            tool_id = tu.get("toolUseId", "")
+            content_blocks.append(_tool_use_block(tool_id, tu.get("name", ""), args.get(tool_id, tu.get("input", {}))))
     return content_blocks
 
 
@@ -837,11 +839,15 @@ _ANTHROPIC_TO_CONVERSE = {
 }
 
 
-def _anthropic_ordered_blocks(msg: dict) -> list[dict]:
-    args = {
+def _tool_call_inputs(msg: dict) -> dict:
+    return {
         tc.get("id"): _parse_tool_args((tc.get("function") or {}).get("arguments", "{}"))
         for tc in (msg.get("tool_calls") or []) if isinstance(tc, dict)
     }
+
+
+def _anthropic_ordered_blocks(msg: dict) -> list[dict]:
+    args = _tool_call_inputs(msg)
     converted = (
         _ANTHROPIC_TO_CONVERSE[b["type"]](b, args)
         for b in (msg.get("anthropic_content_blocks") or [])
@@ -879,7 +885,7 @@ def _assistant_blocks(msg: dict, content, claude: bool = True, own: bool = False
     else thinking from ``reasoning_details`` followed by text, then tool calls. Anthropic-shaped carriers
     hold Claude signatures, so other models never read them."""
     ordered_blocks = msg.get("bedrock_content_blocks")
-    if isinstance(ordered_blocks, list) and (content_blocks := _replay_ordered_blocks(ordered_blocks)):
+    if isinstance(ordered_blocks, list) and (content_blocks := _replay_ordered_blocks(ordered_blocks, _tool_call_inputs(msg))):
         return content_blocks
     if claude and (content_blocks := _anthropic_ordered_blocks(msg)):
         return content_blocks

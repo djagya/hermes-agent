@@ -521,7 +521,8 @@ def _tc_set(tc: Any, key: str, value: Any) -> None:
 # prompt caches. HARD INVARIANT: everything here must stay deterministic (never uuid4) and byte-identical
 # for existing inputs — these ids feed prompt-cache prefixes.
 def deterministic_call_id(fn_name: str, arguments: str, index: int = 0) -> str:
-    """Deterministic call_id fallback when the API omits one (random ids would break caching)."""
+    """Deterministic call_id fallback when the API omits one (random ids would break caching). The id is stored:
+    pass arguments through ``mask_supplied_otps`` first, or it confirms a guessed one-time code."""
     seed = f"{fn_name}:{arguments}:{index}"
     return f"call_{hashlib.sha256(seed.encode('utf-8', errors='replace')).hexdigest()[:12]}"
 
