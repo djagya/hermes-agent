@@ -1728,11 +1728,11 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     result.update({"dialogs": dialogs} if dialogs else {})
     with browser_result_slot(result_slot):
         stderr = redact_sensitive_text(raw_stderr.strip(), force=True, vault="browser")
+    if _JS_SYNTAX_RE.search(stderr) and "Failed to execute 'querySelector" not in stderr:
+        stderr = _JS_SYNTAX_HINT + "\n" + stderr
     if managed:
         stderr = slot_failures.explain(stderr, env, started, never_started=never_started,
                                        failed=proc.returncode != 0)
-    if _JS_SYNTAX_RE.search(stderr) and "Failed to execute 'querySelector" not in stderr:
-        stderr = _JS_SYNTAX_HINT + "\n" + stderr
     stderr = _cap_stderr(stderr)
     if stderr:
         result["stderr"] = stderr

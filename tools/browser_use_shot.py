@@ -153,26 +153,27 @@ def _work_in_front(helpers: Any) -> None:
     """dlz: on a managed slot the tab the agent drives is the visible, focused one. The harness opens and takes tabs
     in the background, where a site sees a page nobody looks at, Chrome slows its timers, and a person handed the
     slot finds another tab. A slot belongs to one lease, so this displaces nobody. The daemon makes and switches tabs
-    itself, so it hangs on the requests: before the first page command of a call (or after a closed tab, when the
-    daemon opens a new one), and right after each new or switched tab, before its navigation.
+    itself, so it hangs on the requests: before the first page command of a call, and right after each new or switched
+    tab, before its navigation. A try that fails is made again before the next page command: the daemon answers the
+    first one after a closed tab with a note instead of opening the next tab.
     ``Page.bringToFront``, not ``Target.activateTarget``: that leaves the window without keyboard focus."""
     send, in_front = helpers._send, False
 
-    def bring_to_front() -> None:
+    def bring_to_front() -> bool:
         try:
-            helpers.cdp("Page.bringToFront")
+            send({"method": "Page.bringToFront", "params": {}, "session_id": None})
         except (OSError, RuntimeError, ValueError) as e:  # the agent's own command reports what is wrong
             _log.debug("Page.bringToFront failed: %s", e)
+            return False
+        return True
 
     def send_in_front(req, *args, **kwargs):
         nonlocal in_front
         if not in_front and _drives_own_tab(req):
-            in_front = True
-            bring_to_front()
+            in_front = bring_to_front()
         result = send(req, *args, **kwargs)
         if req.get("meta") in ("new_tab", "switch_tab"):
-            in_front = True
-            bring_to_front()
+            in_front = bring_to_front()
         elif req.get("meta") == "close_tab":
             in_front = False
         return result

@@ -696,7 +696,7 @@ admin.ensure_daemon = admin.print_update_banner = lambda *a, **k: None
 admin.daemon_alive = lambda *a, **k: True
 telemetry.is_enabled = lambda: False
 telemetry.capture_cli_event = lambda *a, **k: None
-budgets, sent = h.budgets, h.sent = [], []
+budgets, sent, gone = h.budgets, h.sent, h.gone = [], [], []
 class Conn:
     def settimeout(self, seconds): budgets.append(seconds)
     def close(self): pass
@@ -706,6 +706,10 @@ def request(conn, token, req):
     sent.append(name)
     if name == "Page.bringToFront" and os.environ.get("FAKE_FRONT_FAILS"):
         return {"error": "not attached"}
+    if req.get("method") and gone:  # the real daemon: one note instead of the first command after a closed tab
+        return {"error": gone.pop()}
+    if name == "close_tab":
+        gone.append("tab-closed: call new_tab(url)")
     return {"result": {}, "events": [], "tabs": [], "target_id": "T2", "session_id": "S2", "closed": "T2"}
 h.ipc.request = request
 """
@@ -747,16 +751,16 @@ _FRONT = "Page.bringToFront"
     ("new_tab('https://a.example')", ["new_tab", _FRONT, "Page.navigate"]),
     ("switch_tab('T2')\nnew_tab()", ["switch_tab", _FRONT, "new_tab", _FRONT]),
     ("cdp('DOM.getDocument')\ncdp('DOM.getDocument')", [_FRONT, "DOM.getDocument", "DOM.getDocument"]),
-    ("cdp('DOM.enable')\nclose_tab('T2')\ncdp('DOM.enable')",
-     [_FRONT, "DOM.enable", "close_tab", _FRONT, "DOM.enable"]),
+    ("cdp('DOM.enable')\nclose_tab('T2')\ncdp('DOM.enable')\ncdp('DOM.enable')",
+     [_FRONT, "DOM.enable", "close_tab", _FRONT, "DOM.enable", _FRONT, "DOM.enable"]),
     ("drain_events()\nlist_tabs()", ["drain_events", "tabs"]),
 ], ids=["new-tab-before-its-navigation", "switched-tab", "once-per-call", "after-a-closed-tab", "no-page-command"])
-def test_a_slot_works_in_its_front_tab(tmp_path, monkeypatch, code, sent):
+def test_a_slot_works_in_its_front_tab(tmp_path, monkeypatch, public_dns, code, sent):
     out = _run_real_harness(tmp_path, monkeypatch, f"import browser_harness.helpers as h\n{code}\nprint('SENT', h.sent)")
     assert f"SENT {sent}" in out
 
 
-def test_a_tab_that_cannot_come_to_the_front_does_not_break_the_call(tmp_path, monkeypatch):
+def test_a_tab_that_cannot_come_to_the_front_does_not_break_the_call(tmp_path, monkeypatch, public_dns):
     monkeypatch.setenv("FAKE_FRONT_FAILS", "1")
     assert "tab T2" in _run_real_harness(tmp_path, monkeypatch, "print('tab', new_tab('https://a.example'))")
 
