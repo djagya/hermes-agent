@@ -35,6 +35,11 @@ def root(tmp_path, monkeypatch):
     managed_scope.invalidate_managed_cache()
 
 
+def _leave_routes_to_the_managed_seed(root):
+    """A managed ``profile_routes`` only fills in for a primary that names none itself."""
+    (root / "config.yaml").write_text(yaml.safe_dump({"gateway": {"multiplex_profiles": True}}), encoding="utf-8")
+
+
 def _routes_for(home):
     token = set_hermes_home_override(str(home))
     try:
@@ -185,6 +190,7 @@ def test_racing_directory_resolutions_keep_published_result(root, monkeypatch, s
 
 
 def test_unreadable_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch):
+    _leave_routes_to_the_managed_seed(root)
     managed = tmp_path / "managed"
     managed.mkdir()
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
@@ -192,7 +198,7 @@ def test_unreadable_managed_layer_is_not_shared_across_the_pass(root, tmp_path, 
     (managed / "config.yaml").write_text("gateway: [unclosed\n", encoding="utf-8")
     sat = root / "profiles" / "sat-a"
     with preflight.primary_routes_pass():
-        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        assert _routes_for(sat) == []
         (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
             {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
             encoding="utf-8")
@@ -203,6 +209,7 @@ def test_managed_failure_during_the_read_is_not_shared(root, tmp_path, monkeypat
     # The managed file is healthy before and after, but the read that applies the overlay fails.
     from gateway import config_loader
 
+    _leave_routes_to_the_managed_seed(root)
     managed = tmp_path / "managed"
     managed.mkdir()
     (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
@@ -293,6 +300,7 @@ def test_failed_fallback_adopts_a_table_published_meanwhile(root, monkeypatch):
 
 @pytest.mark.parametrize("text", ["- gateway\n", "false\n"])
 def test_non_mapping_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch, text):
+    _leave_routes_to_the_managed_seed(root)
     managed = tmp_path / "managed"
     managed.mkdir()
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
@@ -303,7 +311,7 @@ def test_non_mapping_managed_layer_is_not_shared_across_the_pass(root, tmp_path,
         managed_scope.load_managed_config(strict=True)
     sat = root / "profiles" / "sat-a"
     with preflight.primary_routes_pass():
-        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        assert _routes_for(sat) == []
         (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
             {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
             encoding="utf-8")
@@ -314,6 +322,7 @@ def test_unreadable_managed_dir_is_not_shared_across_the_pass(root, tmp_path, mo
     # Path.is_dir() answers False when the stat fails; that must not read as "no managed scope".
     from pathlib import Path
 
+    _leave_routes_to_the_managed_seed(root)
     managed = tmp_path / "managed"
     managed.mkdir()
     (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
@@ -336,12 +345,13 @@ def test_unreadable_managed_dir_is_not_shared_across_the_pass(root, tmp_path, mo
     assert managed_scope.load_managed_config() == {}
     sat = root / "profiles" / "sat-a"
     with preflight.primary_routes_pass():
-        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        assert _routes_for(sat) == []
         broken["on"] = False
         assert _routes_for(sat) == ["managed-a"]
 
 
 def test_readable_managed_layer_is_read_once_per_pass(root, tmp_path, monkeypatch):
+    _leave_routes_to_the_managed_seed(root)
     managed = tmp_path / "managed"
     managed.mkdir()
     (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
