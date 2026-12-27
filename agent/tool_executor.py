@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from agent.display import (
+    SUPPLIED_OTP_ARGS,
+    SUPPLIED_OTP_TOOLS,
     KawaiiSpinner,
     build_tool_preview as _build_tool_preview,
     build_tool_label as _build_tool_label,
@@ -676,29 +678,19 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         return None, ref.args
 
 
-# Folded ``browser_vault`` (any action) plus the old ``browser_vault_enter_code`` name for older transcripts.
-_SUPPLIED_OTP_TOOLS = frozenset({"browser_vault", "browser_vault_enter_code"})
-_OTP_TOOL_ARG_NAMES = ("code", "otp", "one_time_code", "one_time_password")
-
-
 def _register_supplied_otp_for_redaction(function_name: str, function_args: dict) -> None:
     """Register an explicitly supplied one-time code with the redaction boundary.
 
-    ``browser_vault(action=enter_code, code=...)`` carries a live OTP in its tool arguments; the handler
-    registers the value only once it starts, but by then the arguments were already captured by the
-    assistant's tool_calls row, request dumps and plugin-hook copies. Registering earlier means every
-    surface that scrubs registered vault values (session DB tool_calls projection, request dumps, log
-    formatter) replaces the exact bytes. Runs at the dispatch chokepoint (before pre_tool_call hooks) and,
-    earlier, from :func:`register_supplied_otps` before the turn's tool-call row is persisted.
-    Any action counts: a code on another action is still live bytes. The model itself saw the code; this
-    closes the persistence surfaces, not the model context, as the tool description says.
+    Runs at the dispatch chokepoint, before pre_tool_call hooks, so a page or a hook that echoes the code is
+    scrubbed; the call's own arguments are masked earlier, by :func:`mask_supplied_otps`. Any action counts:
+    a code on another action is still live bytes.
     """
-    if function_name not in _SUPPLIED_OTP_TOOLS or not isinstance(function_args, dict):
+    if function_name not in SUPPLIED_OTP_TOOLS or not isinstance(function_args, dict):
         return
     from agent.redact import register_vault_redaction_value
     from tools.browser_vault_tool import _validate_supplied_otp
 
-    for name in _OTP_TOOL_ARG_NAMES:
+    for name in SUPPLIED_OTP_ARGS:
         # Only a value the handler would accept: a malformed or 1-3 character one is refused
         # before any fill, and registering it would scrub that text from every later output.
         code, _error = _validate_supplied_otp(function_args.get(name))
@@ -706,28 +698,27 @@ def _register_supplied_otp_for_redaction(function_name: str, function_args: dict
             register_vault_redaction_value(code, known_to_model=True)
 
 
-def register_supplied_otps(tool_calls) -> None:
-    """Register the supplied one-time codes of a new assistant turn BEFORE its tool-call row is persisted.
+def mask_supplied_otps(function_name: str, raw_arguments: Any) -> Any:
+    """A new call's arguments as the transcript keeps them: a one-time code supplied to ``browser_vault``,
+    directly or through the ``tool_call`` bridge, is the placeholder.
 
-    ``run_tool_round`` writes that row before any tool runs (persist-before-execute), so registering only
-    at dispatch would let that first flush store the live code. Structural only, no scope or schema probe:
-    a call that never dispatches is persisted all the same. ``tool_call`` bridge entries are unwrapped too."""
+    The call runs from the live tool-call object, so this changes only what is stored and replayed. Unlike a
+    masked credential in a command (#43083) it is safe to replay: a one-time code is not used twice, and the
+    handler refuses the placeholder as too long. Arguments that do not parse never run, so they are dropped."""
     from tools.tool_search_catalog import TOOL_CALL_NAME
     from tools.tool_search_validation import normalize_tool_call_entries
 
-    for tool_call in tool_calls or ():
-        function = getattr(tool_call, "function", None)
-        name = _canonical_tool_name(str(getattr(function, "name", "") or ""))
-        raw_arguments = getattr(function, "arguments", None)
-        bridged = name == TOOL_CALL_NAME and isinstance(raw_arguments, str) and any(t in raw_arguments for t in _SUPPLIED_OTP_TOOLS)
-        if name not in _SUPPLIED_OTP_TOOLS and not bridged:
-            continue
-        args, parse_error = _parse_tool_arguments(raw_arguments)
-        if parse_error is not None:
-            continue
-        entries = normalize_tool_call_entries(args)[0] if bridged else [{"name": name, "arguments": args}]
-        for entry in entries:
-            _register_supplied_otp_for_redaction(entry["name"], entry["arguments"])
+    name = _canonical_tool_name(str(function_name or ""))
+    bridged = name == TOOL_CALL_NAME and any(tool in str(raw_arguments) for tool in SUPPLIED_OTP_TOOLS)
+    if name not in SUPPLIED_OTP_TOOLS and not bridged:
+        return raw_arguments
+    args, _error = _parse_tool_arguments(raw_arguments)
+    entries = normalize_tool_call_entries(args)[0] if bridged else [{"name": name, "arguments": args}]
+    kept = [{**entry, "arguments": _redact_tool_args_for_display(entry["name"], entry["arguments"])}
+            if entry["name"] in SUPPLIED_OTP_TOOLS else entry for entry in entries]
+    if args and kept == entries != []:
+        return raw_arguments  # no code in it: keep the model's own bytes
+    return json.dumps({"calls": kept} if bridged else kept[0]["arguments"], ensure_ascii=False)
 
 
 def _dispatch_authorized_once(

@@ -1092,75 +1092,82 @@ class TestExplicitCodeMode:
         finally:
             clear_vault_redaction_values()
 
-    def test_direct_and_bridged_calls_registered_before_persistence(self):
-        from types import SimpleNamespace
+    CODE_ARGS = {"action": "enter_code", "code": "042172", "expected_origin": "https://github.com"}
 
-        from agent.redact import clear_vault_redaction_values
-        from agent.session_persistence import _durable_tool_calls
-        from agent.tool_executor import register_supplied_otps
+    @pytest.mark.parametrize("name, raw, kept", [
+        ("browser_vault", json.dumps(CODE_ARGS), {**CODE_ARGS, "code": "«redacted-vault-secret»"}),
+        ("browser_vault", json.dumps({**CODE_ARGS, "code": "A7K2Q9"}), {**CODE_ARGS, "code": "«redacted-vault-secret»"}),
+        ("browser_vault", json.dumps({**CODE_ARGS, "code": 42172}), {**CODE_ARGS, "code": "«redacted-vault-secret»"}),
+        ("browser_vault_enter_code", '{"otp": "042172"}', {"otp": "«redacted-vault-secret»"}),
+        ("tool_call", json.dumps({"calls": [{"name": "browser_vault", "arguments": CODE_ARGS},
+                                            {"name": "execute_code", "arguments": {"code": "print(1)"}}]}),
+         {"calls": [{"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}},
+                    {"name": "execute_code", "arguments": {"code": "print(1)"}}]}),
+        ("tool_call", json.dumps({"calls": json.dumps([{"name": "browser_vault", "arguments": json.dumps(CODE_ARGS)}])}),
+         {"calls": [{"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}}]}),
+        ("tool_call", json.dumps({"name": "browser_vault", "arguments": CODE_ARGS}),
+         {"calls": [{"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}}]}),
+        # Arguments that do not parse never run: nothing of them is kept.
+        ("browser_vault", '{"action": "enter_code", "code": "042172"', {}),
+        ("tool_call", '{"calls": [{"name": "browser_vault", "arguments": "{\\"code\\": \\"042172"}]}', {"calls": []}),
+    ])
+    def test_transcript_keeps_the_placeholder_for_a_supplied_code(self, name, raw, kept):
+        from agent.tool_executor import mask_supplied_otps
 
-        def call(name, args):
-            return SimpleNamespace(function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+        assert json.loads(mask_supplied_otps(name, raw)) == kept
 
-        calls = [
-            call("browser_vault", {"action": "enter_code", "code": "042172", "expected_origin": self.PAGE_ORIGIN}),
-            call("tool_call", {"calls": [{"name": "browser_vault", "arguments": {"action": "enter_code", "code": "A7-99Z"}}]}),
-            call("browser_type", {"text": "555111"}),
-        ]
-        try:
-            register_supplied_otps(calls)
-            rows = [{"function": {"name": c.function.name, "arguments": c.function.arguments}} for c in calls]
-            out = _durable_tool_calls(rows)
-            assert "042172" in out[0]["function"]["arguments"]  # r9: a pure-digit code the model typed: never registered
-            assert "A7-99Z" not in out[1]["function"]["arguments"]
-            assert out[2] is rows[2]  # other tools' args are not registered
-        finally:
-            clear_vault_redaction_values()
+    @pytest.mark.parametrize("name, raw", [
+        ("browser_vault", '{ "action":"list" }'),
+        ("tool_call", '{"calls": [ {"name":"browser_vault","arguments":{"action":"list"}} ]}'),
+        ("tool_call", '{"calls": [{"name": "terminal", "arguments": {"command": "echo 042172"}}]}'),
+        ("execute_code", '{"code": "print(42172)"}'),
+        ("terminal", '{"command": "PIN=042172"'),
+    ])
+    def test_transcript_keeps_other_arguments_byte_for_byte(self, name, raw):
+        from agent.tool_executor import mask_supplied_otps
 
-    def test_code_registered_before_the_tool_call_row_is_staged(self, monkeypatch):
-        """run_tool_round flushes the tool-call row BEFORE dispatch; the code must already be registered."""
+        assert mask_supplied_otps(name, raw) is raw
+
+    def test_code_is_masked_in_the_staged_row_and_live_in_the_call(self, monkeypatch):
+        """The row run_tool_round flushes BEFORE dispatch, and replays later, holds the placeholder;
+        the call object the tool runs from still holds the code."""
         from types import SimpleNamespace
 
         import agent.turn_tool_round as round_module
         import hermes_cli.observability.shared_metrics_model as metrics
-        from agent.redact import clear_vault_redaction_values
-        from agent.session_persistence import _durable_tool_calls
         from run_agent import AIAgent
 
         class _Staged(Exception):
             pass
 
-        staged = {}
+        staged, stage = {}, round_module.stage_tool_call_message
 
         def _capture(agent, *, assistant_message, **kwargs):
-            staged["rows"] = _durable_tool_calls([
-                {"function": {"name": tc.function.name, "arguments": tc.function.arguments}}
-                for tc in assistant_message.tool_calls
-            ])
+            staged["row"], _ = stage(agent, assistant_message=assistant_message, **kwargs)
+            staged["live"] = assistant_message.tool_calls[0].function.arguments
             raise _Staged
 
         monkeypatch.setattr(metrics, "record_tool_call_quality", lambda *a, **k: None)
         monkeypatch.setattr(round_module, "stage_tool_call_message", _capture)
         agent = AIAgent.__new__(AIAgent)
         agent.provider, agent.model, agent.session_id, agent.tools = "nous", "m", "s1", []
+        agent.base_url, agent.api_mode = "https://api.example", "chat_completions"
         agent.valid_tool_names = {"browser_vault"}
         agent.log_prefix, agent.quiet_mode, agent.verbose_logging = "", True, False
+        agent.reasoning_callback = agent.stream_delta_callback = agent._stream_callback = None
         agent._invalid_tool_retries = agent._invalid_json_retries = 0
         tool_call = SimpleNamespace(id="call_0", type="function", function=SimpleNamespace(
-            name="browser_vault", arguments=json.dumps({"action": "enter_code", "code": "A7K2Q9",
-                                                        "expected_origin": self.PAGE_ORIGIN})))
-        try:
-            with pytest.raises(_Staged):
-                round_module.run_tool_round(
-                    agent, assistant_message=SimpleNamespace(content="", tool_calls=[tool_call]),
-                    finish_reason="tool_calls", messages=[], conversation_history=[], api_call_count=1,
-                    effective_task_id="t", user_message="log in", system_message="", active_system_prompt="",
-                    compression_attempts=0, max_compression_attempts=1, final_response=None, failed=False,
-                    _turn_exit_reason=None, truncated_tool_call_retries=0, current_turn_user_idx=0,
-                )
-            assert "A7K2Q9" not in staged["rows"][0]["function"]["arguments"]
-        finally:
-            clear_vault_redaction_values()
+            name="browser_vault", arguments=json.dumps(self.CODE_ARGS)))
+        with pytest.raises(_Staged):
+            round_module.run_tool_round(
+                agent, assistant_message=SimpleNamespace(content="", tool_calls=[tool_call]),
+                finish_reason="tool_calls", messages=[], conversation_history=[], api_call_count=1,
+                effective_task_id="t", user_message="log in", system_message="", active_system_prompt="",
+                compression_attempts=0, max_compression_attempts=1, final_response=None, failed=False,
+                _turn_exit_reason=None, truncated_tool_call_retries=0, current_turn_user_idx=0,
+            )
+        assert "042172" not in json.dumps(staged["row"], default=str)
+        assert json.loads(staged["live"])["code"] == "042172"
 
     def test_handler_passes_code_through_the_page_fence(self):
         from tools import browser_vault_tool

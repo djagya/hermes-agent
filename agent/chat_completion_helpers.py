@@ -1590,9 +1590,12 @@ def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
         response_item_id if isinstance(response_item_id, str) else None)
     # Arguments are deliberately NOT redacted: this dict is replayed to the model every
     # turn, so a ``***`` mask would break credential-dependent commands (#43083).
+    # One exception: a one-time code supplied to ``browser_vault``, which no later call needs.
+    from agent.tool_executor import mask_supplied_otps
+    name = tool_call.function.name
     tc_dict = {"id": call_id, "call_id": call_id, "response_item_id": response_item_id,
         "type": tool_call.type,
-        "function": {"name": tool_call.function.name, "arguments": tool_call.function.arguments}}
+        "function": {"name": name, "arguments": mask_supplied_otps(name, tool_call.function.arguments)}}
     # Preserve extra_content (Gemini thought_signature) or Gemini 3 thinking
     # models 400 on the next request.
     # Tool-call arguments are intentionally NOT redacted here. This dict enters the in-memory conversation
