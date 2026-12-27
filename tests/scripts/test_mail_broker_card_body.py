@@ -647,7 +647,7 @@ def test_a_gap_the_email_shows_apart_between_number_characters_shows_the_mark_in
     pytest.param("flowed", "\u20ac \n500", ["\u20ac ¦ 500"], id="a-currency-sign-first-in-the-part-shows-the-mark"),
     pytest.param("flowed; delsp=yes", "Pay 1 \n,-500", ["Pay 1 ¦ ,-500"], id="two-marks-before-the-number-show-the-mark"),
     pytest.param("flowed; delsp=yes", "Pay 1-. \n1", ["Pay 1-. ¦ 1"], id="two-marks-after-the-number-show-the-mark"),
-    pytest.param("flowed; delsp=yes", "Hello \n-- \nDanil", ["Hello", "-- ", "Danil"], id="a-signature-mark-after-a-flowed-line-starts-its-own"),
+    pytest.param("flowed; delsp=yes", "Hello \n-- \nDana", ["Hello", "-- ", "Dana"], id="a-signature-mark-after-a-flowed-line-starts-its-own"),
     pytest.param("flowed", "a \nb \nc\nd", ["a b c", "d"], id="three-lines-one-paragraph"),
     pytest.param("flowed", "> a \n> b\nc", ["> a b", "c"], id="a-quote-and-the-line-after-it"),
     pytest.param("flowed", "> a \nb", ["> a ", "b"], id="another-quote-depth-ends-a-paragraph"),

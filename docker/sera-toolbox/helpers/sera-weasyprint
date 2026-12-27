@@ -35,7 +35,7 @@ def main(argv: list[str]) -> int:
 
     # Disk HTML has no HTTP charset hint; WeasyPrint then defaults to
     # Latin-1 and stores UTF-8 bytes as WinAnsi (Cyrillic becomes
-    # mojibake). Local Sera documents are UTF-8.
+    # mojibake). The agent's local documents are UTF-8.
     HTML(filename=str(src), encoding="utf-8", url_fetcher=_refusing_fetcher()).write_pdf(
         str(dest)
     )

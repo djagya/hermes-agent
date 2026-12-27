@@ -39,7 +39,7 @@ _spec.loader.exec_module(broker)
 
 SHA = "a" * 64
 USER = 4242  # a made-up Telegram user id: the owner's, as the broker config holds it
-CHAT = -1001234567890  # a made-up Telegram group id: Sera's group, as the broker config holds it
+CHAT = -1001234567890  # a made-up Telegram group id: the agent's group, as the broker config holds it
 TOKEN = "123456:" + "T" * 35  # a made-up bot token
 
 
@@ -1035,7 +1035,7 @@ def test_the_owners_approve_sends_once_end_to_end(live_broker, tmp_path):
 
 
 def _batch_file(tmp_path: Path, count: int = 2) -> tuple[Path, list[dict]]:
-    """Sera's batch file: each entry as one send takes it, with the path of its reviewed .eml."""
+    """The agent's batch file: each entry as one send takes it, with the path of its reviewed .eml."""
     entries, messages = [], []
     for n in range(1, count + 1):
         raw = _message(Subject=f"Unsubscribe {n}")
@@ -1094,7 +1094,7 @@ def test_send_fails_closed_when_the_broker_is_down(tmp_path):
 
 def test_the_s6_service_runs_the_broker_as_mailsend(tmp_path):
     """The broker must run as its own user: as root it would be more than needed, as hermes
-    the credentials would be Sera's again."""
+    the credentials would be the agent's again."""
     log = tmp_path / "calls.log"
     bindir = write_recorders(tmp_path / "bin", log, {"install": "", "s6-setuidgid": "", "sleep": ""})
     write_fake_id(bindir)  # root
@@ -1105,7 +1105,7 @@ def test_the_s6_service_runs_the_broker_as_mailsend(tmp_path):
     assert done.returncode == 0, done.stderr
     assert records(log) == [
         ["install", "-d", "-o", "mailsend", "-g", "mailsend", "-m", "0755", "/run/hermes-mail"],
-        # its own HOME and -I: nothing Sera can write is imported
+        # its own HOME and -I: nothing the agent can write is imported
         ["s6-setuidgid", "mailsend", "/usr/bin/env", "HOME=/opt/mail-broker", "/opt/hermes/.venv/bin/python3", "-I",
          "/usr/local/libexec/hermes-mail-broker"],
     ]
@@ -1248,7 +1248,7 @@ def test_every_grammar_command_is_in_the_guards_read_or_write_tables(monkeypatch
     assert {("message", "send"), ("gmail", "messages", "send"), ("gmail", "drafts", "send")}.isdisjoint(broker.GRAMMAR)
 
 
-# The command lines Sera's skills and scripts use (monolith hermes/identity), ids made concrete.
+# The command lines the agent's skills and scripts use, ids made concrete.
 SKILL_LINES = [
     "--json account list", "account check -a azoth", "-a fastmail mailbox list", "mailbox list -a fastmail --json",
     "envelope list -a fastmail -m inbox -p 1 -s 50", "-a fastmail --json envelope list -m inbox -s 100",
@@ -1283,7 +1283,7 @@ SKILL_LINES = [
 
 
 @pytest.mark.parametrize("line", SKILL_LINES)
-def test_the_commands_seras_skills_use_fit_the_grammar(monkeypatch, line):
+def test_the_commands_the_agents_skills_use_fit_the_grammar(monkeypatch, line):
     guard = _guard_module(monkeypatch, broker_user=False)
     request, attach, _, _ = guard.run_request(shlex.split(line))
     command, _options, _positionals, names = broker.run_request(request, 3 + len(attach))
@@ -1552,7 +1552,7 @@ def test_draft_saves_go_through_the_broker_end_to_end(run_broker, tmp_path):
     assert seen["argv"][5].startswith("--attach=") and seen["argv"][5].endswith("/in/0/invoice.pdf")
 
 
-def test_attachment_downloads_come_back_to_sera_end_to_end(run_broker, tmp_path):
+def test_attachment_downloads_come_back_to_the_agent_end_to_end(run_broker, tmp_path):
     sock, _ = run_broker
     downloads = tmp_path / "dl"
     downloads.mkdir()
@@ -1561,7 +1561,7 @@ def test_attachment_downloads_come_back_to_sera_end_to_end(run_broker, tmp_path)
     assert got.returncode == 0, got.stderr
     argv = json.loads(got.stdout.splitlines()[0])["argv"]
     assert argv[:3] == ["attachment", "download", "--account=fastmail"] and argv[3].startswith("--dir=")
-    assert str(downloads) not in " ".join(argv)  # the broker's own dir, never Sera's path
+    assert str(downloads) not in " ".join(argv)  # the broker's own dir, never the agent's path
     assert (downloads / "invoice (1).pdf").read_bytes() == b"%PDF-1.7"
     assert (downloads / "invoice.pdf").read_bytes() == b"older"
     assert f"wrote {downloads / 'invoice (1).pdf'}" in got.stderr
@@ -1575,7 +1575,7 @@ def test_attachment_downloads_come_back_to_sera_end_to_end(run_broker, tmp_path)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-0 file")
-def test_an_attachment_sera_cannot_read_is_refused_end_to_end(run_broker, tmp_path):
+def test_an_attachment_the_agent_cannot_read_is_refused_end_to_end(run_broker, tmp_path):
     sock, _ = run_broker
     secret = tmp_path / "secret.token"
     secret.write_text("t")
@@ -1585,7 +1585,7 @@ def test_an_attachment_sera_cannot_read_is_refused_end_to_end(run_broker, tmp_pa
 
 
 @pytest.mark.parametrize("args", [["--config=caller.toml"], ["-c", "caller.toml"]])
-def test_a_config_file_sera_can_read_is_still_refused_end_to_end(run_broker, tmp_path, args):
+def test_a_config_file_the_agent_can_read_is_still_refused_end_to_end(run_broker, tmp_path, args):
     """A himalaya config can name token commands, which would run as mailsend with the credentials."""
     sock, _ = run_broker
     (tmp_path / "caller.toml").write_text('[accounts.x.jmap.auth.bearer.command]\nraw = "sh -c id"\n')
@@ -1595,7 +1595,7 @@ def test_a_config_file_sera_can_read_is_still_refused_end_to_end(run_broker, tmp
 
 
 def _run_raw(sock: str, request: dict, tmp_path: Path) -> dict:
-    """A run request written straight to the socket, as any Sera-uid process can."""
+    """A run request written straight to the socket, as any process with the agent's uid can."""
     with (tmp_path / "out").open("wb") as out, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.connect(sock)
         line = json.dumps({"op": "run", **request}).encode() + b"\n"
@@ -1759,7 +1759,7 @@ def test_a_batch_the_guard_cannot_read_is_refused_before_the_broker(monkeypatch,
 
 
 def test_the_guard_as_mailsend_refuses_a_batch_send(monkeypatch, tmp_path, capsys):
-    """As mailsend the guard sends one approved email per run, the broker's own; a batch is only Sera's request."""
+    """As mailsend the guard sends one approved email per run, the broker's own; a batch is only the agent's request."""
     guard = _guard_module(monkeypatch, broker_user=True)
     path, _ = _batch_file(tmp_path, 2)
     monkeypatch.setenv("HIMALAYA_BROKER_SEND", "1")

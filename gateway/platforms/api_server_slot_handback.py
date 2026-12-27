@@ -1,7 +1,7 @@
 """Wake a session when a human returns its managed browser slot.
 
 The browser control service hands a slot to a human (a handoff link or the slot board) and gets it
-back with **Return to Sera**. It then calls ``POST /v1/browser-slots/handback`` on this API server
+back with the return button. It then calls ``POST /v1/browser-slots/handback`` on this API server
 with the bearer key the agent uses for control (``HERMES_BROWSER_CONTROL_KEY`` or
 ``HERMES_BROWSER_CONTROL_KEY_FILE``), naming the session that holds the lease, the lease that was
 handed off and the ``event_id`` in its own outbox.
@@ -48,7 +48,7 @@ HANDBACK_TEXT = (
     "to the saved handoff target (workspace file handoff-target) before reading or clicking anything, then "
     "check the page's fresh state. If that tab is gone, stop and tell the user."
 )
-# Why a handoff ended without Return to Sera. Only a code from this fixed table reaches the text;
+# Why a handoff ended without the hand-back. Only a code from this fixed table reaches the text;
 # anything else reads as "other".
 HANDOFF_ENDED_REASONS = {
     "human_ended": "the user pressed End on the slot",

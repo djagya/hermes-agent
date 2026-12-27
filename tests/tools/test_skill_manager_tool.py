@@ -1448,14 +1448,14 @@ class TestCuratorConsolidationDeleteGuard:
 
 
 class TestLocalSeraAuthor:
-    def test_create_injects_sera_when_author_omitted(self, tmp_path):
+    def test_create_injects_local_author_when_author_omitted(self, tmp_path):
         with _skill_dir(tmp_path):
             result = _create_skill("my-skill", VALID_SKILL_CONTENT)
         assert result["success"] is True
         fm, _ = parse_frontmatter((tmp_path / "my-skill" / "SKILL.md").read_text())
         assert fm.get("author") == "Sera"
 
-    def test_create_rejects_explicit_non_sera_author(self, tmp_path):
+    def test_create_rejects_explicit_other_author(self, tmp_path):
         content = VALID_SKILL_CONTENT.replace("description:", "author: Other\ndescription:")
         with _skill_dir(tmp_path):
             result = _create_skill("my-skill", content)
@@ -1465,7 +1465,7 @@ class TestLocalSeraAuthor:
         assert "Other" in result["error"]
         assert not (tmp_path / "my-skill").exists()
 
-    def test_edit_cannot_change_sera_author(self, tmp_path):
+    def test_edit_cannot_change_local_author(self, tmp_path):
         with _skill_dir(tmp_path):
             _create_skill("my-skill", VALID_SKILL_CONTENT)
             changed = VALID_SKILL_CONTENT_2.replace("description:", "author: Other\ndescription:")
@@ -1475,7 +1475,7 @@ class TestLocalSeraAuthor:
         fm, _ = parse_frontmatter((tmp_path / "my-skill" / "SKILL.md").read_text())
         assert fm.get("author") == "Sera"
 
-    def test_patch_cannot_change_sera_author(self, tmp_path):
+    def test_patch_cannot_change_local_author(self, tmp_path):
         with _skill_dir(tmp_path):
             _create_skill("my-skill", VALID_SKILL_CONTENT)
             result = _patch_skill("my-skill", "author: Sera", "author: Other")
@@ -1521,7 +1521,7 @@ class TestLocalSeraAuthor:
         fm, _ = parse_frontmatter((tmp_path / "imported" / "SKILL.md").read_text())
         assert fm.get("author") == "Hermes Agent"
 
-    def test_patch_skill_md_file_path_cannot_change_sera_author(self, tmp_path):
+    def test_patch_skill_md_file_path_cannot_change_local_author(self, tmp_path):
         with _skill_dir(tmp_path):
             _create_skill("my-skill", VALID_SKILL_CONTENT)
             result = _patch_skill(
@@ -1532,7 +1532,7 @@ class TestLocalSeraAuthor:
         fm, _ = parse_frontmatter((tmp_path / "my-skill" / "SKILL.md").read_text())
         assert fm.get("author") == "Sera"
 
-    def test_write_file_skill_md_cannot_change_sera_author(self, tmp_path):
+    def test_write_file_skill_md_cannot_change_local_author(self, tmp_path):
         changed = VALID_SKILL_CONTENT_2.replace("description:", "author: Other\ndescription:")
         with _skill_dir(tmp_path):
             _create_skill("my-skill", VALID_SKILL_CONTENT)

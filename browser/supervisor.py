@@ -60,7 +60,7 @@ CDP_CLIENT_TIMEOUT_S = 10.0
 # used the whole start budget before the createTarget fallback ran. The initial attach now runs against
 # one deadline and keeps this much of it for the fresh blank tab.
 CREATE_TARGET_RESERVE_S = 4.0
-# dlz (J-0001): a WebSocket close waits this long for the closing handshake, then the transport is aborted
+# dlz: a WebSocket close waits this long for the closing handshake, then the transport is aborted
 # (inside stop()'s 2 s budget for the close).
 WS_CLOSE_TIMEOUT_S = 1.5
 
@@ -89,7 +89,7 @@ def _redial_refused(exc: BaseException) -> bool:
 
 
 def _shutdown_socket(ws: Any) -> None:
-    """dlz (J-0001): last resort from a thread that is not the loop's: shut the TCP socket under ``ws`` down
+    """dlz: last resort from a thread that is not the loop's: shut the TCP socket under ``ws`` down
     (thread-safe at the OS level, unlike the transport's own close) so the peer sees the end of the stream."""
     import socket
 
@@ -253,7 +253,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisi
             raise RuntimeError(f"CDP supervisor failed to start: {_redact_cdp_error_text(err)}") from None
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Cancel the supervisor task and join the thread. dlz (J-0001): the socket is closed whatever the
+        """Cancel the supervisor task and join the thread. dlz: the socket is closed whatever the
         close does: a failed or slow close aborts the transport on the loop (:meth:`_close_ws`), and a loop
         that never ran the close in time (blocked, or the thread outlived the join) has the socket shut
         down from this thread, so browser-control sees the transport end and the lease can go idle."""
@@ -594,7 +594,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisi
         return True
 
     async def _close_ws(self) -> None:
-        """Detach and close the current WebSocket, swallowing close errors. dlz (J-0001): a close that
+        """Detach and close the current WebSocket, swallowing close errors. dlz: a close that
         raises, hangs past WS_CLOSE_TIMEOUT_S or is cancelled still aborts the transport."""
         ws, self._ws = self._ws, None
         if ws is not None:
@@ -636,7 +636,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisi
             try:
                 self._ws = await asyncio.wait_for(websockets.connect(self.cdp_url, **connect_kwargs),
                                                   timeout=CDP_CLIENT_TIMEOUT_S)
-                if self._stop_requested:  # dlz (J-0001): stop() ran during the dial; its close saw no socket
+                if self._stop_requested:  # dlz: stop() ran during the dial; its close saw no socket
                     await self._close_ws()
                     return
             except Exception as e:
@@ -979,7 +979,7 @@ class _SupervisorRegistry:
             supervisor.stop()
 
     def stop_exact(self, task_id: str, supervisor: CDPSupervisor) -> None:
-        """dlz (J-0001): stop ``supervisor``; unregister it only while ``task_id`` still maps to it, so a
+        """dlz: stop ``supervisor``; unregister it only while ``task_id`` still maps to it, so a
         replacement registered meanwhile is neither removed nor stopped."""
         with self._lock:
             if self._by_task.get(task_id) is supervisor:

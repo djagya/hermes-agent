@@ -189,7 +189,7 @@ def ensure_cdp_supervisor(task_id: str) -> None:
 
 
 def stop_turn_supervisor(task_id: str) -> None:
-    """dlz (J-0001, option c): the turn's own teardown stops ``task_id``'s CDP supervisor, so its automatic CDP
+    """dlz: the turn's own teardown stops ``task_id``'s CDP supervisor, so its automatic CDP
     traffic and redials do not keep the browser lease looking used between turns (the lease then goes idle on
     browser-control's TTL; the next browser call attaches a fresh supervisor). Kept running: a supervisor inside a
     card payment (the lock's native socket is the only way out of it, payment_done / payment_close; a new one would

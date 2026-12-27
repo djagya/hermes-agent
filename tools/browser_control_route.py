@@ -426,7 +426,7 @@ def _lease_alive(control: str, lease_id: str) -> Optional[bool]:
     """True/False from ``GET /v1/status?lease=``; None when control did not answer.
 
     A cached lease dies without this process noticing: idle recycle, an
-    in-code ``/v1/release``, a human take (and Return to Sera, which mints
+    in-code ``/v1/release``, a human take (and the hand-back, which mints
     a new lease), a controller restart. Reusing it made every later call
     fail at the gate (surfacing as the harness's "permission-blocked").
     """

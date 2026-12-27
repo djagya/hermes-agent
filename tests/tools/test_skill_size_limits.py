@@ -44,7 +44,7 @@ class TestCreateSkillSizeLimit:
 
     def test_create_at_limit(self, isolate_skills):
         # Content at exactly the documented limit INCLUDING the injected
-        # 'author: Sera' line (the staging/approval contract pins the
+        # local-author line (the staging/approval contract pins the
         # normalized payload) should succeed.
         frontmatter = "---\nname: edge-skill\ndescription: Edge case\nauthor: Sera\n---\n# Edge\n\n"
         body_budget = MAX_SKILL_CONTENT_CHARS - len(frontmatter)
@@ -76,7 +76,7 @@ class TestPatchSkillSizeLimit:
     def test_patch_that_would_exceed_limit(self, isolate_skills):
         # Create an explicitly authored near-limit skill: the fixture is sized
         # by TOTAL document length (frontmatter + heading + body) and already
-        # carries 'author: Sera', so normalization is a no-op and create must
+        # carries the local author, so normalization is a no-op and create must
         # actually succeed before the patch is attempted.
         frontmatter = (
             "---\nname: near-limit\ndescription: Near-limit fixture\nauthor: Sera\n---\n"

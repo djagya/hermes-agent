@@ -10,5 +10,5 @@ PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 [ "$(/usr/bin/id -u)" = 0 ] || exec /bin/sleep infinity
 install -d -o mailsend -g mailsend -m 0755 /run/hermes-mail
-# Its own HOME and -I: no Sera-writable dir, user site-packages or PYTHON* variable loads.
+# Its own HOME and -I: no agent-writable dir, user site-packages or PYTHON* variable loads.
 exec /command/s6-setuidgid mailsend /usr/bin/env HOME=/opt/mail-broker /opt/hermes/.venv/bin/python3 -I /usr/local/libexec/hermes-mail-broker

@@ -306,7 +306,7 @@ word word word
         without persisting the author inserted for the attempted patch.
         """
         # Create through the local-author policy, then simulate an out-of-band
-        # authorless preimage. Explicit non-Sera authors cannot be created here.
+        # authorless preimage. Other explicit authors cannot be created here.
         assert _create_skill("rollback-skill", SKILL_CONTENT)["success"] is True
         skill_md = self.skills_dir / "rollback-skill" / "SKILL.md"
         # Out-of-band mutation: the on-disk preimage is RAW and authorless.

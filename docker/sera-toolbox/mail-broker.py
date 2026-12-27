@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mail send broker: the one process that can send Sera's mail.
+"""Mail send broker: the one process that can send the agent's mail.
 
 Runs as the `mailsend` user (s6 service `mail-broker`), which alone can read the
 provider credentials and the approval bot's token under /opt/mail-broker. One JSON
@@ -7,7 +7,7 @@ line each way per connection on a unix socket:
 
 - send {account, draft_id, from, sha256, raw_b64[, chat, thread]}: from anyone (the image guard
   `himalaya`). The broker shows the owner its own approval card for that exact message
-  through its own Telegram bot (D-1925 a) in Sera's Telegram group (the operator's
+  through its own Telegram bot in the agent's Telegram group (the operator's
   approval-telegram-chat file; `thread` picks a topic of that group when `chat`, the
   asking turn's chat, is that group; no other chat can be named) and waits up to 9 minutes for his tap.
   Approve sends it once: the guard runs as mailsend and checks the bytes against the
@@ -23,7 +23,7 @@ line each way per connection on a unix socket:
   one failing stops none of the others. The reply holds each email's {exit, stdout, stderr} under `results` and the
   closed card a line per email. Decline or no tap sends none. The card's lock and `sending` are held for the
   whole run, as for one send. The card waits as long as a send's card, and each send has a send's bound: a batch
-  can outlast the caller's 600 s terminal limit, so Sera runs batch-send in the background; a caller that ends
+  can outlast the caller's 600 s terminal limit, so the agent runs batch-send in the background; a caller that ends
   first stops nothing approved, and the closed card still lists each outcome.
 - run {command, argv, attachments, output, write_approved} with the caller's stdin,
   stdout and stderr (and one fd per attachment) passed as SCM_RIGHTS: every read and
@@ -34,7 +34,7 @@ line each way per connection on a unix socket:
   -o/--output go to files it names there and come back in the reply. The guard as
   mailsend refuses a send here (only `send` marks an approved message).
 
-A script with Sera's uid can neither approve (only the owner's tap on the broker's own
+A script with the agent's uid can neither approve (only the owner's tap on the broker's own
 bot counts, and only mailsend reads that bot's token) nor send directly (it cannot
 read the credentials), nor make the broker read or write a file of its choosing: no
 caller value reaches himalaya as a path or as an option the grammar does not list.
@@ -76,7 +76,7 @@ BOT_USER = f"{HOME}/.config/approval-telegram-user"  # the owner's Telegram user
 BOT_CHAT = f"{HOME}/.config/approval-telegram-chat"  # `<chat id>` or `<chat id>:<default topic id>`, same owner and mode
 THREAD_MAX = 2**31 - 1  # a Telegram message_thread_id is a 32-bit message id; 1 is the General topic
 TELEGRAM_API = "https://api.telegram.org"
-TTL_SECONDS = 540  # under the terminal tool's 600 s limit, so Sera reads EXPIRED, not a killed call
+TTL_SECONDS = 540  # under the terminal tool's 600 s limit, so the agent reads EXPIRED, not a killed call
 CARD_LIMIT = 4096  # Telegram's message text limit (UTF-16 units); the bodies are cut to fit, the headers never are
 # Telegram would fetch a link in the body for its preview: an unsent mail's one-time link must not be opened
 NO_PREVIEW = {"link_preview_options": {"is_disabled": True}}
@@ -171,7 +171,7 @@ class Telegram:
 class Bot(NamedTuple):
     telegram: Telegram
     user: int  # the only Telegram user whose tap counts
-    chat: int  # where the card is posted: Sera's group
+    chat: int  # where the card is posted: the agent's group
     thread: int | None  # the group's default topic
 
 
