@@ -149,6 +149,9 @@ def test_a_transient_ioerr_in_the_rank_probe_replays_the_read(tmp_path, monkeypa
             def in_transaction(self):
                 return self._conn.in_transaction
 
+            def create_function(self, *args, **kwargs):  # the LIKE fallback's word-boundary check
+                self._conn.create_function(*args, **kwargs)
+
             def execute(self, sql, *args):
                 if sql.startswith("SELECT bm25(") and not probe_failures:
                     probe_failures.append(sql)
