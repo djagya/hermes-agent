@@ -7,7 +7,7 @@ import pytest
 
 from agent.redact_vault import PLACEHOLDER, mask_supplied_otps
 
-CODE = "073519"
+CODE = "473519"
 VAULT_NAMES = ("browser_vault", "browser_vault_enter_code", "functions.browser_vault", "BrowserVault", "browser-vault")
 CODE_KEYS = ("code", "otp", "one_time_code", "one_time_password", "Code", "oneTimeCode")
 # Another tool's arguments: they name the vault, hold a ``code`` and a ``name``, and must stay as they are.
@@ -28,13 +28,17 @@ def vault_entry(rng, code):
     """A vault call, in an accepted shape or one level off, as (entry, holds a code)."""
     name, key = rng.choice(VAULT_NAMES), rng.choice(CODE_KEYS)
     plain = rng.choice((*NO_CODE, None, None, None, None, None, None))
+    as_number = rng.random() < 0.2
+    if as_number and code == CODE:
+        code = int(code)
     args = dict(plain or {"action": "enter_code", key: code, "expected_origin": "https://a.example"})
     form = rng.choice(("object", "object", "json", "json in json", "text")) if plain is None else rng.choice(("object", "json"))
     text = PLACEHOLDER if code == PLACEHOLDER else "\n".join(f"{k}: {v}" for k, v in args.items())
     given = {"object": args, "json": json.dumps(args), "json in json": json.dumps(json.dumps(args)), "text": text}[form]
     call = {"name": name, "arguments": given}
     return rng.choice((
-        call, call, call, {"name": name, "input": given}, {"tool": name, "arguments": given}, {name: given},
+        call, call, call, {"name": name, "input": given}, {"name": name, "args": given},
+        {"tool": name, "arguments": given}, {"tool_name": name, "parameters": given}, {name: given},
         {"name": name, **args}, {"id": "c1", "type": "function", "function": call}, {"name": "call_1", "function": call},
         {"name": "tool_call", "arguments": {"calls": [call]}}, {"name": "tool_call", "arguments": json.dumps(call)},
     )), plain is None
@@ -58,12 +62,13 @@ def bridge_call(seed, code):
 
 
 def normal(value):
-    """Parsed all the way down: how a string was escaped does not count."""
+    """Parsed all the way down: how a string was escaped does not count, whether a value is text or a number does."""
     if isinstance(value, str):
         try:
-            return normal(json.loads(value))
+            parsed = json.loads(value)
         except ValueError:
             return value
+        return normal(parsed) if isinstance(parsed, (dict, list, str)) else value
     if isinstance(value, list):
         return [normal(item) for item in value]
     return {k: normal(v) for k, v in value.items()} if isinstance(value, dict) else value
