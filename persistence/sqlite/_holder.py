@@ -531,7 +531,9 @@ class StoreHolder:
                     if self._check_drift and (drift := declared_schema_drift(conn, self.db_path.parent)):
                         raise DeclarativeDrift(drift)
                     cursor = conn.cursor()
-                    self._fts_enabled = _fts_table_probe(self, cursor, "messages_fts") is True
+                    base = _fts_table_probe(self, cursor, "messages_fts")
+                    # No index table: a repair dropped it, so search reads the messages themselves.
+                    self._fts_enabled, self._fts_stale = base is True, base is False
                     if self._fts_enabled:
                         self._trigram_available = (
                             _fts_table_probe(self, cursor, "messages_fts_trigram") is True

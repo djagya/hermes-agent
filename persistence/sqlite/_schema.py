@@ -1277,8 +1277,7 @@ def _ensure_fts_schema(holder: StoreHolder, cursor: sqlite3.Cursor, table_name: 
 def _is_fts_write_corruption_error(exc: sqlite3.DatabaseError) -> bool:
     """Corruption SQLite identifies as FTS-scoped (SQLITE_CORRUPT_VTAB, or an ``fts5:``
     report naming ``messages_fts*`` on builds without result codes); a bare malformed
-    image is structural. One rule, shared with ``classify_persistence_error`` and the
-    gateway transcript retry: see :func:`hermes_state_errors.is_fts_scoped_corruption_error`."""
+    image is structural. One rule, shared with ``classify_persistence_error``: see :func:`hermes_state_errors.is_fts_scoped_corruption_error`."""
     return is_fts_scoped_corruption_error(exc)
 
 

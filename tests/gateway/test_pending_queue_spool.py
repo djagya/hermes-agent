@@ -9,7 +9,6 @@ successful transcript flush — not silently discarded (#78182, #82616).
 import json
 import logging
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest

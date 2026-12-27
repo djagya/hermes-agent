@@ -268,6 +268,22 @@ def test_repair_drops_a_damaged_index_and_optimize_storage_rebuilds_it(path):
     with closing(StoreHolder(path)) as holder:
         assert holder._fts_stale is True
         assert _found(holder, "TKtx12") == ["TKtx12 turn"]
+    with closing(StoreHolder(path, read_only=True)) as reader:  # the dashboard's handle
+        assert _found(reader, "TKtx12") == ["TKtx12 turn"]
     assert SQLiteStoreAdmin(path, read_only=False).optimize_fts_storage()["ok"] is True
     assert SQLiteStoreAdmin(path).integrity_check() == "ok"
     assert _query(path, "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'turn'") == [(3,)]
+
+
+def test_a_store_recovered_from_a_detached_one_opens_with_its_index(path, tmp_path):
+    _damage(path)
+    repair_state_db_schema(path)
+    StoreHolder(path).close()
+    assert _query(path, "SELECT count(*) FROM state_meta WHERE key = 'fts_stale'") == [(1,)]
+
+    output = tmp_path / "recovered.db"
+    assert SQLiteStoreAdmin.recover_transcripts(path, output)["complete"] is True
+
+    with closing(StoreHolder(output)) as holder:
+        assert (holder._fts_enabled, holder._fts_stale) == (True, False)
+        assert _found(holder, "TKtx12") == [">>>TKtx12<<< turn"]  # marked by the index

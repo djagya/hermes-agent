@@ -26,11 +26,10 @@ If an FTS write or search reports the corruption error class, the SQLite store:
 3. retries canonical writes without the derived-index sinks; and
 4. serves searches from canonical rows through the `LIKE` fallback.
 
-The failing live operation never runs `FTS5('rebuild')`. Existing recovery
-ownership remains unchanged: a later open of the store may rebuild under the
-cross-process admission lock and foreign-holder guard. If that guarded rebuild
-cannot run, FTS remains detached, canonical writes stay available, and
-`hermes doctor` reports the explicit repair command.
+Neither the failing operation nor a later open of the store runs
+`FTS5('rebuild')`. The index stays detached, canonical writes stay available,
+and `hermes doctor` names the command that builds it again:
+`hermes sessions optimize-storage`, with every Hermes process stopped.
 
 ## Live behavior when the file itself is corrupt
 
@@ -89,10 +88,12 @@ work through the repository's guarded snapshot-and-promotion path. Do not copy
 `state.db`, `state.db-wal`, and `state.db-shm` independently with `cp`; those
 files are one live SQLite image.
 
-After repair, verify the health probe, stale marker, trigger set, and canonical
-row counts before restarting the gateway:
+A repair may drop a damaged search index. Build it again, then verify the health
+probe, stale marker, trigger set, and canonical row counts before restarting the
+gateway:
 
 ```bash
+HERMES_HOME="$HOME/.hermes" hermes sessions optimize-storage
 HERMES_HOME="$HOME/.hermes" hermes sessions repair --check-only
 sqlite3 "$HOME/.hermes/state.db" \
   "SELECT key, value FROM state_meta WHERE key = 'fts_stale';"

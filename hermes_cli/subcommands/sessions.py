@@ -213,7 +213,8 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         description="Recover a state.db whose schema is malformed (e.g. 'table "
             "messages_fts already exists'), which makes Desktop/Dashboard show "
             "no sessions. A backup is made first; sessions and messages are "
-            "preserved and the FTS search index is rebuilt if needed.")
+            "preserved. A damaged search index is dropped; "
+            "'hermes sessions optimize-storage' builds it again.")
     _flag(sessions_repair, "--check-only",
         help="Only report whether the database opens cleanly; do not modify it")
     _flag(sessions_repair, "--no-backup", help="Skip the timestamped backup copy (not recommended)")
