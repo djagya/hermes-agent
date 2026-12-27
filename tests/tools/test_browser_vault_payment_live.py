@@ -13,7 +13,7 @@ import ssl
 import subprocess
 import threading
 import time
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import datetime, timedelta, UTC
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -654,6 +654,14 @@ def payment_browser(tmp_path, record_property):
         log.close()
 
 
+def _name_psp(monkeypatch, store, psp):
+    """Every card of ``store`` names the synthetic PSP, in the approval's read and in the fill's locked one."""
+    from dataclasses import replace
+
+    read = store._meta
+    monkeypatch.setattr(store, "_meta", lambda record: replace(read(record), payment_frame_origins=(psp,)))
+
+
 def navigate(sup, url):
     from browser.supervisor import _schedule
 
@@ -842,18 +850,7 @@ def test_preloaded_second_tab_hosted_native_fill(
         "payment", "Synthetic hosted card", CARD, origin=origins["merchant"]
     )
     monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
-    # Metadata is fresh from storage; bind the synthetic PSP through the backend.
-    original = store.get_meta
-
-    def metadata(handle):
-        from dataclasses import replace
-
-        meta = original(handle)
-        if meta:
-            meta = replace(meta, payment_frame_origins=(origins["psp"],))
-        return meta
-
-    monkeypatch.setattr(store, "get_meta", metadata)
+    _name_psp(monkeypatch, store, origins["psp"])
     # The synthetic PSP joins the REVIEWED list; card metadata alone may only narrow it.
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
     with patch(
@@ -954,7 +951,6 @@ def test_hosted_oopif_identity_races_and_single_use(payment_browser):
 def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, monkeypatch):
     """Number and CVC in separate PSP frames (OOPIFs) plus expiry on the merchant page: one consent
     names both origins, every document gets exactly its fields, and duplicates are refused."""
-    from dataclasses import replace
 
     from agent.vault_store import VaultStore
     from browser.supervisor import _schedule
@@ -964,9 +960,7 @@ def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, 
     store = VaultStore(base_dir=tmp_path / "vault")
     card = store.add_item("payment", "Synthetic split card", CARD, origin=origins["merchant"])
     monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
-    original = store.get_meta
-    monkeypatch.setattr(store, "get_meta", lambda handle: (
-        replace(original(handle), payment_frame_origins=(origins["psp"],)) if original(handle) else None))
+    _name_psp(monkeypatch, store, origins["psp"])
     # The synthetic PSP joins the REVIEWED list; card metadata alone may only narrow it.
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
 
@@ -1021,7 +1015,6 @@ def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, 
 def test_shopify_card_fields_skip_honeypots_and_hidden_issue_frames(payment_browser, tmp_path, monkeypatch):
     """Shopify checkout: number, expiry, CVC and name each in their own PSP frame. Honeypot inputs and
     the hidden Maestro issue frames are never filled; a visible issue date is not taken for the expiry."""
-    from dataclasses import replace
 
     from agent.vault_store import VaultStore
     from browser.supervisor import _schedule
@@ -1032,9 +1025,7 @@ def test_shopify_card_fields_skip_honeypots_and_hidden_issue_frames(payment_brow
     card = store.add_item("payment", "Synthetic Shopify card", {**CARD, "cardholder_name": "Ada Lovelace"},
                           origin=origins["merchant"])
     monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
-    original = store.get_meta
-    monkeypatch.setattr(store, "get_meta", lambda handle: (
-        replace(original(handle), payment_frame_origins=(origins["psp"],)) if original(handle) else None))
+    _name_psp(monkeypatch, store, origins["psp"])
     # The synthetic PSP joins the REVIEWED list; card metadata alone may only narrow it.
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
 
@@ -1576,7 +1567,6 @@ def test_datatrans_shaped_re_render_is_re_pinned_inside_one_approval(payment_bro
     is in) is re-pinned and written inside the same approval; what must still stop stops with nothing more written,
     and the stop names its check. Never submitted."""
     import logging
-    from dataclasses import replace
 
     from agent.vault_store import VaultStore
     from tools.browser_vault_tool import browser_vault_fill
@@ -1587,9 +1577,7 @@ def test_datatrans_shaped_re_render_is_re_pinned_inside_one_approval(payment_bro
     holder = store.add_item("payment", "Synthetic Datatrans card with holder", {**CARD, "cardholder_name": "JANE DOE"},
                             origin=origins["merchant"])
     monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
-    original = store.get_meta
-    monkeypatch.setattr(store, "get_meta", lambda handle: (
-        replace(original(handle), payment_frame_origins=(origins["psp"],)) if original(handle) else None))
+    _name_psp(monkeypatch, store, origins["psp"])
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
     monkeypatch.setattr("tools.browser_vault_payment.payment_repin_enabled", lambda: True)
     monkeypatch.setattr("tools.browser_vault_payment.payment_fill_auto_enabled", lambda: False)  # re-pin needs it off
@@ -1659,7 +1647,6 @@ def test_datatrans_shaped_re_render_stops_the_fill_while_re_pin_is_switched_off(
     it, nothing is re-pinned; the stop record and the log line name the check. Never submitted. The RECEIPT lines
     hold what the base (4ecd5a7afb) reports for the same pages (no stop record there)."""
     import logging
-    from dataclasses import replace
 
     from agent.vault_store import VaultStore
     from tools.browser_vault_tool import browser_vault_fill
@@ -1670,9 +1657,7 @@ def test_datatrans_shaped_re_render_stops_the_fill_while_re_pin_is_switched_off(
     holder = store.add_item("payment", "Synthetic Datatrans card with holder", {**CARD, "cardholder_name": "JANE DOE"},
                             origin=origins["merchant"])
     monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
-    original = store.get_meta
-    monkeypatch.setattr(store, "get_meta", lambda handle: (
-        replace(original(handle), payment_frame_origins=(origins["psp"],)) if original(handle) else None))
+    _name_psp(monkeypatch, store, origins["psp"])
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
     monkeypatch.setattr("tools.browser_vault_payment.payment_repin_enabled", lambda: False, raising=False)
     monkeypatch.setattr("tools.browser_vault_payment.payment_fill_auto_enabled", lambda: False)  # the fill before 11-13
@@ -1714,7 +1699,6 @@ _FA_FULL = {"num": CARD["card_number"], "exp": "07/35", "c3": CARD["cvc"]}
 
 
 def _fa_setup(payment_browser, tmp_path, monkeypatch, *, hosted=False, auto=True, wait=2.0):
-    from dataclasses import replace
 
     from agent.vault_store import VaultStore
 
@@ -1723,9 +1707,7 @@ def _fa_setup(payment_browser, tmp_path, monkeypatch, *, hosted=False, auto=True
     card = store.add_item("payment", "Synthetic card", CARD, origin=origins["merchant"])
     monkeypatch.setattr("agent.vault_store.get_vault_store", lambda: store)
     if hosted:
-        original = store.get_meta
-        monkeypatch.setattr(store, "get_meta", lambda handle: (
-            replace(original(handle), payment_frame_origins=(origins["psp"],)) if original(handle) else None))
+        _name_psp(monkeypatch, store, origins["psp"])
         monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
     monkeypatch.setattr("tools.browser_vault_payment.payment_fill_auto_enabled", lambda: auto)
     monkeypatch.setattr("tools.browser_supervisor_payment_auto._REINSPECT_WAIT_SECONDS", wait)
