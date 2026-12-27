@@ -720,7 +720,9 @@ class MCPServerTask:
                 self._auth_park = None
                 self._header_auth_park = None
                 if self._auth_type == "oauth":
-                    self._attempt_credentials = self._oauth_storage().credential_stamp()
+                    storage = self._oauth_storage(config.get("url"))
+                    await storage.get_tokens()  # writes the URL into an old token file: before the stamp, not after
+                    self._attempt_credentials = storage.credential_stamp()
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None
                 self._reconnect_event.clear()
@@ -948,8 +950,8 @@ class MCPServerTask:
         self._arm_header_auth_park(root)
         return await self._park_and_rearm("from parked state (permanent error)", budget)
 
-    def _oauth_storage(self) -> HermesTokenStorage:
-        return HermesTokenStorage(self.name, hermes_home=get_hermes_home())
+    def _oauth_storage(self, server_url: Optional[str] = None) -> HermesTokenStorage:
+        return HermesTokenStorage(self.name, hermes_home=get_hermes_home(), server_url=server_url)
 
     def _arm_auth_park(self, root: BaseException) -> None:
         if self._auth_type == "oauth" and _errors._is_auth_error(root):

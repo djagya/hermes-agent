@@ -75,6 +75,8 @@ _BAD_TOKEN_MSG = (
 _APP_TOKEN_MSG = (
     "MCP server '{s}' rejected this call with 401: the access token its app published was refused. Do NOT retry "
     "this tool — ask the user to restart the app (or reconnect it in Hermes), then try again.")
+_TRANSPORT_DOWN_MSG = ("MCP server '{s}' transport is down; reconnect requested. Do NOT retry this tool immediately — "
+                       "give it a few seconds to come back.")
 _AUTH_FAILURE_MSG_BY_SHAPE = {"anonymous": _NEEDS_SIGNIN_MSG, "headers": _BAD_TOKEN_MSG, "app": _APP_TOKEN_MSG}
 _STDIO_NO_RESPAWN_MSG = (
     "MCP server '{s}' stdio subprocess had exited (this is not a timeout — the call never reached the server). A "
@@ -126,8 +128,7 @@ def _acquire_call_server(server_name: str, tool_timeout: float):
         getattr(server, "_in_connect_attempt", False) is True
         or (_loop._can_proactively_wake(server) and _loop._wake_if_disconnected(server))
     ):
-        return None, tool_error(f"MCP server '{server_name}' transport is down; reconnect requested. Do NOT retry this "
-                                f"tool immediately — give it a few seconds to come back.")
+        return None, tool_error(_TRANSPORT_DOWN_MSG.format(s=server_name))
     return None, not_connected
 
 
@@ -160,8 +161,9 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str):
 def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
                                  swallowed_401: Callable[[], bool] = lambda: False):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
-    viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. Any
-    failure returns the structured ``needs_reauth`` error so the model stops refreshing.
+    viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. A failure
+    returns the structured ``needs_reauth`` error so the model stops refreshing, unless the sign-in
+    may still be good (an outage of the token endpoint): signing in again would delete it.
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
     if not _is_auth_error(exc) and not swallowed_401():
         return None
@@ -179,6 +181,10 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         result = _retry_once(server_name, retry_call, op_description, "auth recovery")
         if result is not None:
             return result
+    srv = _lookup_reconnectable_server(server_name)
+    if getattr(srv, "_auth_park", None) is None and get_manager().can_refresh(server_name):
+        _loop._wake_if_disconnected(srv)
+        return _strike(server_name, _TRANSPORT_DOWN_MSG.format(s=server_name), server=server_name)
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)
