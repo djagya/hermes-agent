@@ -131,7 +131,7 @@ class TestVolcEngineXmlPollution:
 def test_a_registered_tool_is_not_turned_into_a_lookalike(name):
     """A deferred tool called directly is a real name in the wrong place. Fuzzy matching ran ``browser_dialog``
     with the vault tool's arguments and stored a one-time code under a name nothing masks."""
-    import tools.browser_vault_tool  # noqa: F401  registers browser_vault
+    import tools.browser_vault_tool  # registers browser_vault
     from run_agent import AIAgent
 
     stub = SimpleNamespace(valid_tool_names={"browser_dialog", "browser_vaults", "tool_call"})

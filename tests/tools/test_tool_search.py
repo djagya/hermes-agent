@@ -836,7 +836,7 @@ class TestDeferredCallSchemaProbe:
     def test_a_refused_one_time_code_is_not_repeated(self, code, expected):
         # The refusal is a stored tool result: it says what is allowed, not what was sent.
         pytest.importorskip("jsonschema")
-        import tools.browser_vault_tool  # noqa: F401  registers browser_vault
+        import tools.browser_vault_tool  # registers browser_vault
         from tools.tool_search import validate_deferred_call_args
 
         refusal = json.loads(validate_deferred_call_args("browser_vault", {"action": "enter_code", "code": code}))

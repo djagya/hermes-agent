@@ -2560,14 +2560,8 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     if not tool_name:
         return None
     # VolcEngine api/plan leaks XML attribute fragments into tool_use.name (`terminal"
-    # parameter="command" ...`); trim at the first quote/angle bracket. Do NOT split on whitespace:
-    # "write file" must reach ``_norm`` -> ``write_file``.
-    # `terminal" parameter="command" string="true` `execute_code" parameter="code" string="true`
-    # `session_search" parameter="session_id" string="true` We trim at the first unambiguous XML/quote
-    # character so the rest of the repair pipeline (lowercase / snake_case / fuzzy match) can resolve the
-    # cleaned name to a real tool. Crucially we DO NOT split on whitespace: legitimate inputs like "write
-    # file" must keep flowing through ``_norm`` -> ``write_file`` (covered by test_space_to_underscore in
-    # tests/agent/test_repair_tool_call_name.py). See #33007.
+    # parameter="command" string="true`); trim at the first quote/angle bracket so the rest of the repair can
+    # resolve the name. Do NOT split on whitespace: "write file" must reach ``_norm`` -> ``write_file``. See #33007.
     for _xml_sep in ('"', "'", "<", ">"):
         _idx = tool_name.find(_xml_sep)
         if _idx > 0:
