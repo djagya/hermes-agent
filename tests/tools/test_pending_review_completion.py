@@ -1,7 +1,7 @@
-"""Focused regressions for the two official-core pending-review completion fixes.
+"""Regressions for approving exactly what was reviewed.
 
 1. Atomic skill_manage batch: an operation that RAISES rolls back every
-   already-applied snapshot (and snapshot evidence is retained when rollback
+   already-applied operation (and the snapshot is kept when the rollback
    itself fails), not only operations that return a failure result.
 2. Reviewed expected_payload_sha256: the claim (apply) and discard boundaries
    verify the caller's reviewed payload digest inside the pending-store lock,
@@ -25,6 +25,7 @@ def hermes_home(monkeypatch):
     home = os.path.join(d, ".hermes")
     os.makedirs(home)
     monkeypatch.setenv("HERMES_HOME", home)
+    monkeypatch.setattr(tempfile, "tempdir", d)  # batch snapshots of a test running beside this one stay out
     yield home
     shutil.rmtree(d, ignore_errors=True)
 
@@ -64,7 +65,7 @@ def _apply_memory(record, store):
 
 
 def _stage_memory_add(store, content, target="user"):
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     return wa.stage_write(
         "memory",
         {
@@ -108,7 +109,7 @@ def test_batch_op_failure_result_rolls_back_earlier_ops(hermes_home):
     assert "beta one" in _read(beta)
 
 
-def test_batch_raised_exception_rolls_back_and_propagates(hermes_home, monkeypatch):
+def test_batch_raised_exception_rolls_back(hermes_home, monkeypatch):
     from tools import skill_manager_tool as smt
 
     _set_approval("skills", False)
@@ -127,16 +128,16 @@ def test_batch_raised_exception_rolls_back_and_propagates(hermes_home, monkeypat
     monkeypatch.setattr(smt, "_patch_skill", boom)
 
     before = set(glob.glob(os.path.join(tempfile.gettempdir(), "skill_batch_*")))
-    with pytest.raises(OSError, match="injected disk failure"):
-        smt.skill_manage(
-            action="", name="",
-            operations=[
-                {"action": "patch", "name": "alpha",
-                 "old_string": "one", "new_string": "two"},
-                {"action": "patch", "name": "beta",
-                 "old_string": "one", "new_string": "two"},
-            ],
-        )
+    result = json.loads(smt.skill_manage(
+        action="", name="",
+        operations=[
+            {"action": "patch", "name": "alpha",
+             "old_string": "one", "new_string": "two"},
+            {"action": "patch", "name": "beta",
+             "old_string": "one", "new_string": "two"},
+        ],
+    ))
+    assert result["success"] is False and "injected disk failure" in result["error"], result
 
     # Op 1's mutation is rolled back, and the batch gate bypass is restored.
     assert "one" in _read(alpha) and "two" not in _read(alpha)
@@ -155,7 +156,6 @@ def test_batch_rollback_failure_keeps_snapshot_evidence(hermes_home, monkeypatch
                 "---\nname: beta\ndescription: d.\n---\nbeta one\n")
 
     original_patch = smt._patch_skill
-    original_restore = smb._restore_snapshot
     restore_calls = {"n": 0}
 
     def boom(name, old_string, new_string, file_path=None, replace_all=False):
@@ -163,28 +163,26 @@ def test_batch_rollback_failure_keeps_snapshot_evidence(hermes_home, monkeypatch
             raise OSError("injected disk failure")
         return original_patch(name, old_string, new_string, file_path, replace_all)
 
-    def flaky_restore(pre_dir, snap, post_dir, dir_pre_existed=False, written=()):
+    def failing_restore(*_args):
         restore_calls["n"] += 1
-        if restore_calls["n"] == 1:  # first rollback attempt fails
-            raise OSError("injected restore failure")
-        return original_restore(pre_dir, snap, post_dir, dir_pre_existed, written)
+        raise OSError("injected restore failure")
 
     monkeypatch.setattr(smt, "_patch_skill", boom)
-    monkeypatch.setattr(smb, "_restore_snapshot", flaky_restore)
+    monkeypatch.setattr(smb, "_restore_existing", failing_restore)
 
     before = set(glob.glob(os.path.join(tempfile.gettempdir(), "skill_batch_*")))
-    with pytest.raises(OSError, match="injected disk failure"):
-        smt.skill_manage(
-            action="", name="",
-            operations=[
-                {"action": "patch", "name": "alpha",
-                 "old_string": "one", "new_string": "two"},
-                {"action": "patch", "name": "beta",
-                 "old_string": "one", "new_string": "two"},
-            ],
-        )
+    result = json.loads(smt.skill_manage(
+        action="", name="",
+        operations=[
+            {"action": "patch", "name": "alpha",
+             "old_string": "one", "new_string": "two"},
+            {"action": "patch", "name": "beta",
+             "old_string": "one", "new_string": "two"},
+        ],
+    ))
+    assert result["success"] is False and "injected disk failure" in result["error"], result
 
-    assert restore_calls["n"] >= 1
+    assert restore_calls["n"] == 1 and "ROLLBACK FAILED for 'alpha'" in result["error"], result
     # Rollback of 'alpha' failed and must NOT have been silently dropped: the
     # batch keeps its snapshot directory as recovery evidence.
     kept = [d for d in set(glob.glob(os.path.join(tempfile.gettempdir(),
@@ -193,15 +191,7 @@ def test_batch_rollback_failure_keeps_snapshot_evidence(hermes_home, monkeypatch
     assert kept, "snapshot evidence was deleted despite failed rollback"
     for d in kept:  # clean only this test's own scratch
         shutil.rmtree(d, ignore_errors=True)
-    # The failed skill stays in its post-failure state; the batch reported the
-    # original op exception rather than the rollback failure.
     assert "two" in _read(alpha)
-
-
-def test_batch_atomic_contract_version_declared():
-    from tools import skill_manager_batch as smb
-
-    assert smb.BATCH_ATOMIC_CONTRACT_VERSION == 2
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +200,7 @@ def test_batch_atomic_contract_version_declared():
 
 
 def test_apply_claim_rejects_substituted_payload_before_claiming(hermes_home):
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -239,7 +229,7 @@ def test_apply_claim_rejects_substituted_payload_before_claiming(hermes_home):
 
 
 def test_apply_claim_rejects_malformed_expected_digest(hermes_home):
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -257,7 +247,7 @@ def test_apply_claim_rejects_malformed_expected_digest(hermes_home):
 
 
 def test_discard_with_expected_digest_never_deletes_substitution(hermes_home):
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -277,7 +267,7 @@ def test_discard_with_expected_digest_never_deletes_substitution(hermes_home):
 def test_same_id_substitution_is_never_claimed_under_reviewed_digest(hermes_home):
     """Audit regression: a schema-valid record swapped in under the same id
     must survive an earlier reviewed decision (apply and reject)."""
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -321,7 +311,7 @@ def test_same_id_substitution_is_never_claimed_under_reviewed_digest(hermes_home
 
 def test_bound_official_skill_apply_succeeds_unchanged(hermes_home):
     from tools import skill_manager_tool as smt
-    from tools import write_approval as wa
+    from approval import write_approval as wa
 
     skill_md = _make_skill(
         hermes_home, "demo",
@@ -346,7 +336,7 @@ def test_bound_official_skill_apply_succeeds_unchanged(hermes_home):
 
 
 def test_legacy_callers_without_keyword_are_unchanged(hermes_home):
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -369,7 +359,7 @@ def test_legacy_callers_without_keyword_are_unchanged(hermes_home):
 
 def test_handle_approve_all_with_digest_is_rejected(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -386,7 +376,7 @@ def test_handle_approve_all_with_digest_is_rejected(hermes_home):
 
 def test_handle_bound_approve_and_reject(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -407,7 +397,7 @@ def test_handle_bound_approve_and_reject(hermes_home):
 
 def test_handle_bound_approve_mismatch_reports_without_applying(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -428,7 +418,7 @@ def test_handle_bound_approve_mismatch_reports_without_applying(hermes_home):
 @pytest.mark.parametrize("verb", ["reject", "deny", "drop"])
 def test_bound_reject_cannot_consume_substituted_payload(hermes_home, verb):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore
 
     store = MemoryStore()
@@ -446,6 +436,6 @@ def test_bound_reject_cannot_consume_substituted_payload(hermes_home, verb):
 
 def test_bound_reject_all_refused(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     assert "cannot be combined" in handle_pending_subcommand(
         wa.MEMORY, ["reject", "all"], expected_payload_sha256="0" * 64)

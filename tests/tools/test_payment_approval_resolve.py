@@ -9,10 +9,10 @@ import threading
 
 import pytest
 
-from tools import approval, approval_prompt
-from tools.approval_gateway_wait import _ApprovalEntry, _await_gateway_decision
+from approval import gate as approval, prompt as approval_prompt
+from approval.gateway_wait import _ApprovalEntry, _await_gateway_decision
 from tools.payment_consent_prompt import PaymentPromptFacts, ReceivingOrigin, UNAVAILABLE_APPROVER, \
-    UNAVAILABLE_SURFACE, request_payment_approval
+    UNAVAILABLE_SURFACE, UNAVAILABLE_UNDELIVERED, request_payment_approval
 
 SESSION = "agent:main:telegram:group:-100:1"
 OWNER = "telegram:111"
@@ -111,14 +111,14 @@ def test_identical_exact_requests_are_never_coalesced():
     ("telegram:111", "222, 111", OWNER),
 ])
 def test_payment_approver_must_be_a_listed_telegram_user(monkeypatch, configured, allowed, expected):
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"payment_approver": configured})
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", allowed)
     assert approval_context.payment_approver() == expected
 
 
 def _gateway_session(monkeypatch, *, approver=OWNER, gateway=True):
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: approver)
     monkeypatch.setattr(approval_context, "get_current_session_key", lambda default="default": SESSION)
     monkeypatch.setattr(approval_context, "_no_user_can_answer", lambda: False)
@@ -154,6 +154,19 @@ def test_payment_prompt_is_unavailable_before_anything_is_queued(monkeypatch, se
     assert not getattr(notifier, "sent", [])
 
 
+def test_a_card_that_was_not_sent_is_unavailable_at_once(monkeypatch):
+    _gateway_session(monkeypatch)
+
+    class _Unsent(_CardNotifier):
+        def __call__(self, data):
+            raise ConnectionError("the chat could not be reached")
+
+    approval.register_gateway_notify(SESSION, _Unsent())
+    consent = request_payment_approval(_facts(), timeout_seconds=5)
+    assert (consent.outcome, consent.reason, consent.detail) == ("unavailable", "unavailable", UNAVAILABLE_UNDELIVERED)
+    assert not approval.has_blocking_approval(SESSION)
+
+
 @pytest.mark.parametrize("answer, outcome", [
     ((OWNER, "once"), "accept"),
     ((OWNER, "deny"), "deny"),
@@ -168,6 +181,48 @@ def test_only_the_owners_press_accepts(monkeypatch, answer, outcome):
     (data,) = notifier.sent
     assert data["exact_request"] and data["approver"] == OWNER and data["allow_session"] is False
     assert PaymentPromptFacts.from_dict(data["payment"]) == _facts()
+
+
+def test_payment_prompt_refused_in_preapproved_chat(monkeypatch):
+    """A chat that runs only preapproved actions refuses the payment without a card: neither the mode nor a
+    saved session or permanent grant stands in for the owner's tap, and the payment is listed as skipped."""
+    from approval import preapproved
+
+    _gateway_session(monkeypatch)
+    notifier = _CardNotifier((OWNER, "once"))
+    approval.register_gateway_notify(SESSION, notifier)
+    monkeypatch.setitem(approval._session_approved, SESSION, {"mcp_elicitation"})
+    monkeypatch.setattr(approval, "_permanent_approved", {"mcp_elicitation"})
+    preapproved.enable(SESSION)
+    try:
+        consent = request_payment_approval(_facts(), timeout_seconds=5)
+        skipped = preapproved.skipped(SESSION)
+    finally:
+        preapproved.disable(SESSION)
+    assert (consent.outcome, consent.reason) == ("unavailable", "unavailable")
+    assert not notifier.sent and not approval.has_blocking_approval(SESSION)
+    assert [item["kind"] for item in skipped.items] == ["card payment"]
+    # The same grants with the mode off: the card is still shown and only the owner's tap pays.
+    assert request_payment_approval(_facts(), timeout_seconds=5).outcome == "accept"
+    assert len(notifier.sent) == 1
+
+
+@pytest.mark.parametrize("module", ["gateway.payment_approval", "tools.payment_consent_prompt",
+                                    "plugins.platforms.telegram.telegram_approval_cards", "approval.prompt"])
+def test_lazy_imports_on_the_payment_card_path_resolve(module):
+    """The card path imports inside functions and turns a failure into a refused payment, so a moved module would
+    only show as "unavailable". The test run's finder refuses the names upstream moved."""
+    import ast
+    import importlib
+    import inspect
+
+    tree = ast.parse(inspect.getsource(importlib.import_module(module)))
+    names = [(node.module, alias.name) for node in ast.walk(tree)
+             if isinstance(node, ast.ImportFrom) and node.module and not node.level for alias in node.names]
+    assert names
+    for source, name in names:
+        owner = importlib.import_module(source)
+        assert hasattr(owner, name) or importlib.import_module(f"{source}.{name}"), f"{source}.{name}"
 
 
 def test_vault_payment_surface_without_facts_never_prompts(monkeypatch):
@@ -219,7 +274,7 @@ def test_reviewed_fill_goes_through_the_payment_card_and_reads_nothing_without_a
 def test_a_local_viewer_is_offered_only_deny_and_cannot_approve():
     from gateway.session_events import SessionEvents
     from gateway.session_pending_controls import PendingControls
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
 
     entry = _queue_payment()
     rid = entry.data["request_id"]
@@ -227,7 +282,7 @@ def test_a_local_viewer_is_offered_only_deny_and_cannot_approve():
     controls.register("viewer-session", SESSION, 1, entry.data)
     (prompt,) = controls.snapshot("viewer-session", 1)
     assert prompt["choices"] == ["deny"]
-    with pytest.raises(RuntimeStoreError):
+    with pytest.raises(AuthorityRefusal):
         controls.respond("viewer-session", 1, rid, {"choice": "once"})
     assert entry.result is None
     assert controls.respond("viewer-session", 1, rid, {"choice": "deny"})["status"] == "resolved"

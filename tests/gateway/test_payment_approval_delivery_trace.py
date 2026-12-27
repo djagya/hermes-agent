@@ -25,9 +25,11 @@ import pytest
 # must happen at collection time, outside the per-test home-I/O guard.
 import gateway.run
 from gateway import payment_approval
-from gateway.config import PlatformConfig
-from tools import approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from gateway.config import Platform, PlatformConfig
+from gateway.run_turn_runner_approval_transport import approval_transport
+from gateway.turn_context import TurnContext
+from approval import gate as approval
+from approval.gateway_wait import _ApprovalEntry
 from tools.payment_consent_prompt import (
     UNAVAILABLE_DEGRADED, UNAVAILABLE_UNDELIVERED, CartItem, PageMatch, PaymentPromptFacts, ReceivingOrigin,
     StatedCart, request_payment_approval)
@@ -43,7 +45,7 @@ ITEM = "Zurich ticket"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
-    from tools import approval_context
+    from approval import context as approval_context
     button = lambda text, callback_data: SimpleNamespace(text=text, callback_data=callback_data)
     markup = lambda rows: SimpleNamespace(inline_keyboard=rows)
     monkeypatch.setattr(approval_context, "payment_approver", lambda: OWNER)
@@ -98,11 +100,11 @@ def _runner(adapter):
         return fut
 
     runner = object.__new__(TurnRunner)
-    runner._ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id=str(OWNER_ID), session_key=SESSION,
-                                  _status_thread_metadata=None)
+    runner._ctx = TurnContext(_status_adapter_pinned=adapter, _status_chat_id=str(OWNER_ID), session_key=SESSION,
+                              source=SimpleNamespace(platform=Platform.TELEGRAM, user_id=None, chat_type="dm"))
     runner._approval_owner = None
     runner._schedule = schedule
-    approval.register_gateway_notify(SESSION, runner._approval_notify_sync)
+    approval.register_gateway_notify(SESSION, approval_transport(runner))  # as a turn registers it
     return runner
 
 
@@ -140,7 +142,7 @@ def test_an_answered_card_logs_its_send_and_its_callback(caplog):
     worker = threading.Thread(target=lambda: result.update(consent=_ask(30)[0]))
     worker.start()
     # Armed, not just sent: the card's record is written after the send returns, and a tap before it is refused.
-    assert wait_until(lambda: adapter._bot.send_message.call_count == 1 and adapter._approval_cards, what="card sent")
+    assert wait_until(lambda: adapter._bot.send_message.call_count == 1 and adapter._payment_cards, what="card sent")
     kwargs = adapter._bot.send_message.call_args.kwargs
     approve = kwargs["reply_markup"].inline_keyboard[0][0].callback_data
     import asyncio

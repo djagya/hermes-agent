@@ -56,6 +56,9 @@ def approval_transport(turn):
 
     def notify(data):
         turn._approval_notify_sync(data)
+    # dlz: this notifier shows card-fill approvals (``gateway.payment_approval``). A notifier without the marker
+    # (``background_notify``, a managed worker's, the TUI's) makes ``approval.prompt`` refuse one before queueing.
+    notify.renders_payment_cards = True  # ty: ignore[unresolved-attribute]
 
     refused = False
 

@@ -11,7 +11,7 @@ process is involved — the fixtures are plain source strings.
 from __future__ import annotations
 
 import tools.approval_cell_provenance as prov
-from tools import approval as A
+from approval import gate as A
 
 S = "prov-test-session"
 
@@ -62,6 +62,11 @@ class TestRecordingAndClassification:
         prov.record_cell(key, "def broken(:\n    pass")
         assert prov.classify_name(key, "broken") == "unknown"
 
+    def test_a_cell_too_deep_to_walk_records_nothing_and_does_not_raise(self):
+        key = _fresh("t-deep")
+        prov.record_cell(key, "def deep():\n    return " + " + ".join(["1"] * 5000) + "\n")
+        assert prov.classify_name(key, "deep") == "unknown"
+
     def test_registry_is_bounded(self):
         key = _fresh("t-bounded")
         for i in range(200):
@@ -110,16 +115,14 @@ class TestProvenanceContext:
     def test_guard_context_lists_helpers_with_classification(self):
         key = _fresh("t-ctx")
         prov.record_cell(key, SCAN_CELL)
-        text = A._undefined_name_provenance(
-            "results = ThreadPoolExecutor(3).map(scan, urls)", key)
+        text = prov.context_for_cell(key, "results = ThreadPoolExecutor(3).map(scan, urls)")
         assert "scan: known" in text
         assert "ThreadPoolExecutor" in text
         assert "statically parsed, never evaluated" in text
 
     def test_no_context_when_everything_is_defined(self):
         key = _fresh("t-ctx2")
-        text = A._undefined_name_provenance("x = 1 + 2\nprint(x)", key)
-        assert text == ""
+        assert prov.context_for_cell(key, "x = 1 + 2\nprint(x)") == ""
 
     def test_rebound_name_flagged_against_current_cell(self):
         assert prov.names_rebound_in_current_cell("scan = lambda u: u\nprint(scan('x'))",
@@ -133,9 +136,18 @@ class TestLifecycle:
         A.clear_session(key)
         assert prov.classify_name(key, "g") == "unknown"
 
-    def test_kernel_record_hook_exists_and_never_raises(self):
-        from tools.code_kernel import _record_cell_for_provenance
-        _record_cell_for_provenance("t-kernel", "def k():\n    return 1\n")
-        _record_cell_for_provenance("", "def k2():\n    return 1\n")  # no owner: no-op
-        _record_cell_for_provenance("t-kernel", "def broken(:\n")  # unparsable: no-op
-        prov.forget_session("t-kernel")
+    def test_the_kernel_records_each_cell_under_its_owner_and_an_unreadable_one_is_skipped(self, monkeypatch):
+        import threading
+        import tools.code_kernel as kernel_module
+
+        key = _fresh("t-kernel")
+        fake = type("Kernel", (), {"attached": 1, "last_used": 0.0, "lock": threading.Lock(), "teardown": lambda self: None})()
+        monkeypatch.setattr(kernel_module, "_resolve_owner", lambda task_id: key)
+        monkeypatch.setattr(kernel_module, "_acquire_kernel", lambda *a, **k: (fake, False))
+        monkeypatch.setattr(kernel_module, "_run_cell", lambda *a, **k: "{}")
+        for code in ("def k():\n    return 1\n", "def broken(:\n"):
+            assert kernel_module.execute_in_session_kernel(
+                code, task_id="t", mode="local", child_python="/usr/bin/python3", child_cwd="", sandbox_tools=frozenset(),
+                timeout=1, max_tool_calls=1, reset=False, is_interrupted=lambda: False) == "{}"
+        assert prov.classify_name(key, "k") == "known" and prov.classify_name(key, "broken") == "unknown"
+        prov.forget_session(key)

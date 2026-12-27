@@ -88,18 +88,6 @@ def _strip_quotes(command: str) -> str:
     return re.sub(r"`[^`]*`", "``", result)
 
 
-# Mask installed-package paths only for file readers. Python/node can execute those paths too.
-_PACKAGE_PATH_READERS = re.compile(
-    r"(?:^|[;&|\n])\s*(?:cat|ls|grep|rg|head|tail|stat|wc|cd|dir|type)\b[^;&|\n$()]*",
-    re.IGNORECASE,
-)
-_PACKAGE_PATH = re.compile(r"[^\s;&|$()]*\b(?:(?:site|dist)-packages|node_modules)[/\\][^\s;&|$()]*", re.IGNORECASE)
-
-
-def _mask_read_package_paths(command: str) -> str:
-    """Keep launched scripts visible, including compound commands and command substitutions."""
-    return _PACKAGE_PATH_READERS.sub(lambda match: _PACKAGE_PATH.sub("", match[0]), command)
-
 _LONG_LIVED_FOREGROUND_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
     r"\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch)\b",
     r"\bdocker\s+compose\s+up\b",
@@ -452,7 +440,7 @@ def _foreground_background_guidance(command: str) -> str | None:
     backgrounding (it should be a managed background session), else None."""
     if _looks_like_help_or_version_command(command):
         return None
-    unquoted = _mask_read_package_paths(_strip_quotes(command))
+    unquoted = _strip_quotes(command)
     return next((msg for hit, msg in _FOREGROUND_GUIDANCE if hit(unquoted)), None)
 
 
@@ -602,14 +590,11 @@ def gateway_lifecycle_block(
         return None
     from cron.lifecycle_guard import (
         _MAX_REFERENCED_SCRIPT_BYTES,
-        INCONCLUSIVE_BUDGET_SCAN,
-        INCONCLUSIVE_OVERSIZE_SCAN,
-        classify_gateway_lifecycle_scan,
         HOST_INTERPRETER_KILL_REJECTION,
         contains_host_interpreter_kill,
         contains_launchctl_submit_command,
         lifecycle_scan_root_within_budget,
-
+        scan_gateway_lifecycle,
     )
     # Keep the specific launchctl diagnostic when this optional pre-scan fits the
     # budget. The full fail-closed guard below still runs when it does not, so
@@ -632,13 +617,7 @@ def gateway_lifecycle_block(
         mounted_host=getattr(env, "host_cwd", None),
         env=env,
     )
-    # Typed verdicts, not a bare boolean: an inconclusive scan (oversized or
-    # budget-limited reference that was refused WITHOUT being scanned) must fail
-    # closed WITHOUT surfacing the restart-implying refusal text — the cron path
-    # already words this honestly ("no lifecycle command was found in what was
-    # scanned"), and the terminal surface is the same guard, not a different one.
-    # The observed-block message keeps its exact prior text.
-    verdict = classify_gateway_lifecycle_scan(
+    unsafe, refusal = scan_gateway_lifecycle(
         command,
         cwd=guard_cwd,
         # Local backend only: the command shares this process's PID namespace, and the probe above
@@ -646,18 +625,18 @@ def gateway_lifecycle_block(
         gateway_pid=os.getpid() if env_type == "local" else None,
         read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
     )
-    if verdict.kind in (INCONCLUSIVE_BUDGET_SCAN, INCONCLUSIVE_OVERSIZE_SCAN):
+    if unsafe and refusal:
         # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,
         # size, device, live SQLite, cloud placeholder). Say so, or the model rewords and retries
         # the same command in a loop (#113944).
         return _blocked_json(
-            f"Blocked: the lifecycle guard could not scan this command or referenced script: {verdict.detail}. "
+            f"Blocked: the lifecycle guard could not scan this command or referenced script: {refusal}. "
             "Nothing in the command is known to contain a gateway lifecycle command, but a "
             "script the command executes must be scannable (a regular text file under 1 MiB) "
             "before it can run inside the gateway process.",
             "error",
         )
-    if verdict.blocked:
+    if unsafe:
         # Name the ownership-scoped route for image-name kills: the intent is almost always "stop
         # MY background job", and re-rolling the same over-broad spelling is what takes the gateway down.
         if lifecycle_scan_root_within_budget(command) and contains_host_interpreter_kill(command):

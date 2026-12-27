@@ -314,7 +314,7 @@ word word word
         skill_md.write_text(raw_authorless, encoding="utf-8")
         monkeypatch.setattr(
             "tools.skill_manager_tool._security_scan_skill",
-            lambda _skill_dir: "blocked",
+            lambda _skill_dir, _baseline=None, _files=None: "blocked",
         )
 
         result = _patch_skill("rollback-skill", "Step 1: Do the thing.", "blocked patch")

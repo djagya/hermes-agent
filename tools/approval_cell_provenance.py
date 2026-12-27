@@ -1,4 +1,4 @@
-"""Bounded helper provenance for persistent-kernel cells (:mod:`tools.approval`).
+"""Bounded helper provenance for persistent-kernel cells (:mod:`approval.gate`).
 
 dlz: fork module, renamed from ``tools/approval_provenance.py`` in the v0.23.0 port
 because upstream took that name for pre-approval provenance.
@@ -120,9 +120,13 @@ def record_cell(session_key: str, code: str) -> None:
     if not session_key or not code or not code.strip():
         return
     try:
-        tree = ast.parse(code)
-    except (SyntaxError, ValueError):
-        return  # unparsable fragment: record nothing, stay conservative
+        _record_cell(session_key, code)
+    except Exception:  # health: allow BLE001 -- unparsable or too deep: the cell already ran, its result must survive
+        logger.debug("cell provenance not recorded", exc_info=True)
+
+
+def _record_cell(session_key: str, code: str) -> None:
+    tree = ast.parse(code)
     with _lock:
         state = _get_session(session_key)
         state.cell_count += 1
@@ -160,7 +164,6 @@ def record_cell(session_key: str, code: str) -> None:
                     if len(state.order) > _MAX_DEFS_PER_SESSION:
                         forgotten = state.order.pop(0)
                         state.defs.pop(forgotten, None)
-    return
 
 
 def _format_args(node) -> str:
@@ -368,6 +371,33 @@ def describe_name(session_key: str, name: str, code: str) -> Optional[str]:
         return redact_sensitive_text("\n".join(parts), force=True)[:_MAX_MARKER_CHARS + 900]
     except Exception:
         return "\n".join(parts)[:_MAX_MARKER_CHARS + 900]
+
+
+# Names an earlier cell usually imported or that are builtin: nothing to add for the reviewer.
+_ORDINARY_NAMES = frozenset({
+    "print", "len", "range", "open", "str", "int", "float", "list", "dict", "set", "tuple", "json", "os", "sys",
+    "re", "time", "math", "sorted", "sum", "enumerate"})
+
+
+def context_for_cell(session_key: str, code: str) -> str:
+    """What this session's earlier cells defined for the first few names *code* uses but does not define:
+    ``- name: classification: description`` lines for whoever approves, or "" (nothing to add, or any failure)."""
+    try:
+        parts = []
+        for name in undefined_names_in_cell(code)[:5]:
+            classification = classify_name(session_key, name)
+            if classification != UNKNOWN:
+                description = describe_name(session_key, name, code) or ""
+            elif name in _ORDINARY_NAMES:
+                continue
+            else:
+                description = "(no recorded definition in this session's kernel)"
+            parts.append(f"- {name}: {classification}: {description}")
+        return "\n".join(["Defined in earlier cells (statically parsed, never evaluated; may be incomplete):", *parts]) \
+            if parts else ""
+    except Exception:  # health: allow BLE001 -- context only: the reviewer then judges the cell alone
+        logger.debug("helper provenance context failed", exc_info=True)
+        return ""
 
 
 def _strip_inline_comment(line: str) -> str:

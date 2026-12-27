@@ -9,25 +9,30 @@ the generic file tools (``write_file``/``patch``) do not consult it (#60440
 tracks closing that gap). ``false`` (default) writes freely; ``true`` never
 commits directly: it prompts inline (memory, interactive CLI only) or **stages**
 the write under
-``<HERMES_HOME>/pending/{memory,skills}/<id>.json`` for out-of-band review.
+``<HERMES_HOME>/pending/{memory,skills}/<id>.json`` for out-of-band review. An unreadable
+config or value counts as ``true``: the write waits for review instead of slipping past it.
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import os
 import re
 import time
 import uuid
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+from tools.skill_usage import skill_file_lock
 from utils import atomic_json_write
+from utils.files import fsync_directory
 
 logger = logging.getLogger(__name__)
 
@@ -39,38 +44,52 @@ _SUBSYSTEMS = (MEMORY, SKILLS)
 # Per-subsystem config key. Intentionally a single boolean with no "block all writes"
 # state — to disable a subsystem use its own enable flag (e.g. ``memory.memory_enabled``).
 CONFIG_KEY = "write_approval"
-_TRUTHY_STRINGS = frozenset({"on", "true", "yes", "1", "approve", "enabled"})
+_FALSY_STRINGS = frozenset({"off", "false", "no", "0", "disabled"})
+PENDING_SCHEMA_VERSION = 2
+
+
+class PendingWriteError(RuntimeError):
+    """A pending record could not be stored, or cannot be trusted."""
+
+
+# Set while ``apply_pending_record`` runs its callback: the one write it may make, once.
+_pending_apply_capability: ContextVar[Optional[dict[str, Any]]] = ContextVar("pending_apply_capability", default=None)
 
 
 # --- Config resolution ---
 
 def write_approval_enabled(subsystem: str) -> bool:
-    """Read ``<subsystem>.write_approval``; any unset/invalid value means gate off."""
+    """Read ``<subsystem>.write_approval``: an unset key is off, anything unreadable is on."""
     if subsystem not in _SUBSYSTEMS:
-        return False
+        return True
     try:
         from hermes_cli.config import load_config, cfg_get
         return _normalize_enabled(cfg_get(load_config(), subsystem, CONFIG_KEY, default=False))
     except Exception:
-        return False
+        logger.exception("Cannot read %s.%s; staging writes for approval", subsystem, CONFIG_KEY)
+        return True
 
 
 def _normalize_enabled(value: Any) -> bool:
-    """Coerce a config value to bool; unknown → False (gate off). The string branch
-    covers hand-edited configs (YAML already parses bare on/off/yes/no)."""
+    """Only an explicit "off" value opens the gate. The string branch covers hand-edited
+    configs (YAML already parses bare on/off/yes/no)."""
     if isinstance(value, bool):
         return value
-    return isinstance(value, str) and value.strip().lower() in _TRUTHY_STRINGS
+    return not (isinstance(value, str) and value.strip().lower() in _FALSY_STRINGS)
 
 
 # --- Pending store (file-backed) ---
+#
+# A record is ``pending`` until an approval claims it. The claim (``applying``) is on disk before the
+# target is touched, so an approval that dies half-way leaves a quarantined record, never a second write.
 
 def _pending_dir(subsystem: str) -> Path:
     return get_hermes_home() / "pending" / subsystem
 
 
 def _pending_path(subsystem: str, pending_id: str) -> Path:
-    if not isinstance(pending_id, str) or not re.fullmatch(r"[0-9a-f]{8}", pending_id):
+    # 32 characters: ids minted before this store took over the shorter form.
+    if not isinstance(pending_id, str) or not re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f]{24})?", pending_id):
         raise ValueError("Invalid pending write id")
     return _pending_dir(subsystem) / f"{pending_id}.json"
 
@@ -80,22 +99,100 @@ def _pending_files(subsystem: str) -> list:
     return list(d.glob("*.json")) if d.exists() else []
 
 
-def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
-    """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
-    kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
-    Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
-    the safe failure for an approval gate (nothing silently committed)."""
-    pid = uuid.uuid4().hex[:8]
-    record = {
-        "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
-        "summary": (summary or "").strip(), "origin": origin or "foreground",
-        "created_at": time.time(), "payload": payload,
-    }
+@contextmanager
+def _pending_lock(subsystem: str) -> Iterator[None]:
+    """Hold one subsystem's queue across processes (re-entrant in a thread). Never held while a
+    target is written."""
+    if subsystem not in _SUBSYSTEMS:
+        raise PendingWriteError(f"unknown pending subsystem: {subsystem}")
+    directory = _pending_dir(subsystem)
+    for path in (directory.parent, directory):
+        mkdir_under_hermes_home(path)
+        path.chmod(0o700)
+    with skill_file_lock(directory / ".pending.lock"):
+        yield
+
+
+def _payload_sha256(payload: dict[str, Any]) -> str:
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _read_record(subsystem: str, pending_id: str, *, current: bool = False) -> dict[str, Any]:
+    """One verified record. ``current`` also refuses a record from before payloads were hashed."""
     try:
-        atomic_json_write(_pending_path(subsystem, pid), record)
-    except Exception as e:  # pragma: no cover - disk failure path
-        logger.error("Failed to stage pending %s write: %s", subsystem, e, exc_info=True)
+        record = json.loads(_pending_path(subsystem, pending_id).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        raise PendingWriteError("pending record disappeared") from None
+    if (not isinstance(record, dict) or record.get("id") != pending_id or record.get("subsystem") != subsystem
+            or not isinstance(record.get("payload"), dict)
+            or not isinstance(record.get("created_at"), (int, float))
+            or record.setdefault("state", "pending") not in {"pending", "applying"}):
+        raise PendingWriteError("pending record is malformed")
+    if record.get("schema_version") == PENDING_SCHEMA_VERSION:
+        if record.get("payload_sha256") != _payload_sha256(record["payload"]):
+            raise PendingWriteError("pending record payload hash mismatch")
+    elif current:
+        raise PendingWriteError("pending record must be restaged under the current schema")
     return record
+
+
+def _write_record(record: dict[str, Any]) -> None:
+    """Durably write one record and read it back."""
+    path = _pending_path(record["subsystem"], record["id"])
+    atomic_json_write(path, record, mode=0o600, fsync_dir=True)
+    if _read_record(record["subsystem"], record["id"], current=True) != record:
+        raise PendingWriteError(f"pending record read-back mismatch: {path}")
+
+
+def _remove_record(record: dict[str, Any]) -> None:
+    path = _pending_path(record["subsystem"], record["id"])
+    path.unlink()
+    fsync_directory(path.parent)
+
+
+def _end_claim(claim: dict[str, Any], restore: Optional[dict[str, Any]] = None) -> None:
+    """Put the claimed record back as ``restore``, or delete it, provided the claim is still the one on disk."""
+    with _pending_lock(claim["subsystem"]):
+        if _read_record(claim["subsystem"], claim["id"], current=True) != claim:
+            raise PendingWriteError("the claimed record changed while it was being applied")
+        if restore is None:
+            _remove_record(claim)
+        else:
+            _write_record(restore)
+
+
+def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
+    """Durably persist a pending write and return its record (``id`` + metadata). ``payload`` is the
+    exact kwargs to replay the write on approval; ``origin`` is ``foreground`` or
+    ``background_review``. A payload that is already queued returns its existing record. Raises
+    ``PendingWriteError`` when the record is not safely on disk, so nobody reports a lost write
+    as staged."""
+    try:
+        payload = json.loads(json.dumps(payload))  # as every later reader will see it
+        digest = _payload_sha256(payload)
+        with _pending_lock(subsystem):
+            for queued in list_pending(subsystem):
+                if queued.get("schema_version") == PENDING_SCHEMA_VERSION and queued["payload_sha256"] == digest:
+                    return queued
+            pid = uuid.uuid4().hex[:8]
+            while _pending_path(subsystem, pid).exists():
+                pid = uuid.uuid4().hex[:8]
+            record = {
+                "schema_version": PENDING_SCHEMA_VERSION, "id": pid, "subsystem": subsystem,
+                "action": payload.get("action", ""), "summary": (summary or "").strip(),
+                "origin": origin or "foreground", "created_at": time.time(), "state": "pending",
+                "payload": payload, "payload_sha256": digest,
+            }
+            try:
+                _write_record(record)
+            except BaseException:
+                _pending_path(subsystem, pid).unlink(missing_ok=True)
+                raise
+            return record
+    except Exception as exc:
+        logger.error("Failed to stage pending %s write: %s", subsystem, exc, exc_info=True)
+        raise PendingWriteError(f"failed to durably stage pending {subsystem} write: {exc}") from exc
 
 
 def list_pending(subsystem: str) -> list[dict[str, Any]]:
@@ -107,38 +204,121 @@ def list_pending(subsystem: str) -> list[dict[str, Any]]:
             records.append(record)
         else:
             logger.warning("Skipping unreadable pending record: %s", p)
-    records.sort(key=lambda r: r.get("created_at", 0))
+    records.sort(key=lambda r: r["created_at"])
     return records
 
 
 def get_pending(subsystem: str, pending_id: str) -> Optional[dict[str, Any]]:
-    """Return a single pending record by id, or None."""
+    """Return a single verified record by id, or None."""
     try:
-        path = _pending_path(subsystem, pending_id)
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        return data if isinstance(data, dict) and data.get("id") == pending_id else None
+        return _read_record(subsystem, pending_id)
     except Exception:
         return None
 
 
-def discard_pending(subsystem: str, pending_id: str) -> bool:
-    """Delete a matching pending record. Return True on success."""
+def consume_pending_apply_capability(subsystem: str, payload: dict[str, Any]) -> bool:
+    """Called by the target's writer right before it writes. True once, and only inside
+    ``apply_pending_record`` for this very payload."""
+    capability = _pending_apply_capability.get()
+    if (capability is None or capability["consumed"] or capability["subsystem"] != subsystem
+            or capability["payload_sha256"] != _payload_sha256(payload)):
+        return False
+    capability["consumed"] = True
+    return True
+
+
+def apply_pending_record(subsystem: str, pending_id: str, callback: Callable[[dict[str, Any]], tuple[bool, str]],
+                         expected_payload_sha256: Optional[str] = None) -> tuple[bool, str]:
+    """Claim one pending record, apply it with ``callback(record) -> (ok, message)`` and delete it.
+
+    The digest the approver reviewed (``expected_payload_sha256``) must still be the record's. The
+    callback runs outside the queue lock and must consume the capability before it writes: a failure
+    before that returns the record to ``pending``; after it, the target may have changed, so the
+    record stays quarantined in ``applying`` until ``resolve_applying``.
+    """
     try:
-        if get_pending(subsystem, pending_id) is not None:
-            _pending_path(subsystem, pending_id).unlink()
+        with _pending_lock(subsystem):
+            record = _read_record(subsystem, pending_id, current=True)
+            if expected_payload_sha256 is not None and record["payload_sha256"] != expected_payload_sha256:
+                return False, ("the record is not the one that was reviewed (expected_payload_sha256 mismatch); "
+                               "nothing was applied")
+            if record["state"] != "pending":
+                return False, ("the record is quarantined in applying state: check its target, then use "
+                               f"/{subsystem} resolve {pending_id} applied|not-applied")
+            claim = {**record, "state": "applying", "applying_started_at": time.time()}
+            _write_record(claim)
+
+        capability = {"subsystem": subsystem, "payload_sha256": record["payload_sha256"], "consumed": False}
+        token = _pending_apply_capability.set(capability)
+        ok, message = False, ""
+        try:
+            ok, message = callback(claim)
+        except Exception as exc:
+            logger.exception("Applying pending %s/%s failed", subsystem, pending_id)
+            message = str(exc)
+        finally:
+            _pending_apply_capability.reset(token)
+            if not capability["consumed"]:
+                _end_claim(claim, restore=record)
+        if not capability["consumed"]:
+            return False, "the write reported success without consuming its capability" if ok else message
+        if not ok:
+            return False, f"the write failed after it began; the record remains quarantined in applying state: {message}"
+        try:
+            _end_claim(claim)
+        except Exception as exc:
+            raise PendingWriteError(f"the approved target may already be mutated, but its record could not be "
+                                    f"removed and remains quarantined in applying state: {exc}") from exc
+        return True, message
+    except Exception as exc:
+        logger.error("Failed to apply pending %s/%s: %s", subsystem, pending_id, exc, exc_info=True)
+        return False, str(exc)
+
+
+def discard_pending(subsystem: str, pending_id: str, expected_payload_sha256: Optional[str] = None) -> bool:
+    """Delete a record that is still ``pending``, and only the reviewed one when its digest is given.
+    True on success. An ``applying`` record is the only trace of an uncertain write, so it stays."""
+    try:
+        with _pending_lock(subsystem):
+            record = _read_record(subsystem, pending_id)
+            if record["state"] != "pending" or (
+                    expected_payload_sha256 is not None and record.get("payload_sha256") != expected_payload_sha256):
+                logger.warning("Kept pending %s/%s: quarantined, or not the reviewed record", subsystem, pending_id)
+                return False
+            _remove_record(record)
             return True
-    except Exception as e:  # pragma: no cover
-        logger.error("Failed to discard pending %s/%s: %s", subsystem, pending_id, e)
+    except Exception as e:
+        logger.warning("Did not discard pending %s/%s: %s", subsystem, pending_id, e)
     return False
+
+
+def resolve_applying(subsystem: str, pending_id: str, resolution: str) -> tuple[bool, str]:
+    """End a quarantine after someone checked the target: ``not-applied`` makes the record approvable
+    again, ``applied`` moves it to ``resolved/`` as evidence. Never inspects the target itself."""
+    if resolution not in {"applied", "not-applied"}:
+        return False, "resolution must be 'applied' or 'not-applied'"
+    try:
+        with _pending_lock(subsystem):
+            record = _read_record(subsystem, pending_id, current=True)
+            if record["state"] != "applying":
+                return False, "pending record is not quarantined in applying state"
+            if resolution == "not-applied":
+                _write_record({**{k: v for k, v in record.items() if k != "applying_started_at"}, "state": "pending"})
+                return True, "not applied; the record is pending again"
+            archive = _pending_dir(subsystem) / "resolved" / f"{pending_id}.json"
+            atomic_json_write(archive, {"id": pending_id, "subsystem": subsystem, "resolution": resolution,
+                                        "resolved_at": time.time(), "record": record}, mode=0o600, fsync_dir=True)
+            _remove_record(record)
+            return True, "applied; the record was archived"
+    except Exception as exc:
+        logger.error("Failed to resolve pending %s/%s: %s", subsystem, pending_id, exc, exc_info=True)
+        return False, str(exc)
 
 
 def pending_count(subsystem: str) -> int:
     """Cheap count of pending records (for notification badges)."""
-    d = _pending_dir(subsystem)
-    if not d.exists():
-        return 0
-    with suppress(Exception):
-        return sum(1 for _ in d.glob("*.json"))
+    with suppress(OSError):
+        return len(_pending_files(subsystem))
     return 0
 
 
@@ -159,7 +339,7 @@ def current_origin() -> str:
 class GateDecision:
     """Result of evaluating the write gate; exactly one flag is True. ``allow``: do the real write;
     ``blocked``: user denied the inline prompt (``message`` says why); ``stage``: caller must
-    ``stage_write`` the payload (``message`` is the user-facing "staged for approval" note)."""
+    ``stage_write`` the payload and answer with ``staged_message``."""
 
     allow: bool = False
     blocked: bool = False
@@ -191,15 +371,16 @@ def _slash_review_surface() -> bool:
     return platform not in {"webhook", "msgraph_webhook", "api_server"}
 
 
-def _staged(subsystem: str) -> GateDecision:
-    command = f"/{subsystem} pending"
+def staged_message(subsystem: str, record_id: str, reason: str = "") -> str:
+    """The reply for a staged write: why it waits, its id and the exact commands that review and approve it."""
+    review = f"/skills diff {record_id}" if subsystem == SKILLS else f"/{subsystem} pending"
+    commands = f"{review}, then /{subsystem} approve {record_id}"
     if _slash_review_surface():
-        where = f"review with {command}"
+        where = f"review with {commands}"
     else:
-        where = (f"pending records live in {_pending_dir(subsystem)} "
-                 f"(review from an interactive CLI session with {command})")
-    return GateDecision(stage=True, message=(f"Staged for approval ({subsystem}.write_approval is on). "
-                                             f"Not yet saved — {where}."))
+        where = f"pending records live in {_pending_dir(subsystem)} (from an interactive CLI session: {commands})"
+    return (f"Staged for approval as {record_id} ({reason or f'{subsystem}.write_approval is on'}). "
+            f"Not yet saved — {where}.")
 
 
 def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: str = "") -> GateDecision:
@@ -211,10 +392,10 @@ def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: st
         return GateDecision(allow=True)
     # Skills are too big to review inline; a background write runs in a daemon thread with no user.
     if subsystem == SKILLS or current_origin() == "background_review":
-        return _staged(subsystem)
+        return GateDecision(stage=True)
     granted = _prompt_inline_memory_approval(inline_summary, inline_detail)
     if granted is None:
-        return _staged(MEMORY)
+        return GateDecision(stage=True)
     if granted:
         return GateDecision(allow=True)
     return GateDecision(blocked=True, message="Memory write denied by user. The change was not saved.")
