@@ -428,6 +428,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Any, Callable, Awaitable
 if (_checkout_root := str(Path(__file__).resolve().parents[2])) not in sys.path:
     sys.path.append(_checkout_root)  # append, never prepend: never shadow same-named installed packages
 from gateway.config import Platform, PlatformConfig
+from gateway.dead_targets import send_may_have_landed
 from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
@@ -3425,7 +3426,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             or self._is_retryable_error(error_str)
         )
         # Timeouts: not safe to retry (may have delivered) and not a formatting error.
-        if not is_network and self._is_timeout_error(error_str):
+        if not is_network and send_may_have_landed(result):
             return result
         if is_network:
             # A server-requested retry_after (Telegram FloodWait) overrides backoff, once per send.

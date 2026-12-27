@@ -101,6 +101,19 @@ class TestSendWithRetryNetworkRetry:
         assert not result.success
         assert len(adapter._send_calls) == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [
+        "Timeout sending notification to HA",  # Home Assistant's own wording
+        "Timeout publishing to ntfy",
+    ])
+    async def test_an_adapters_own_timeout_text_is_not_sent_again_as_plain_text(self, error):
+        adapter = _StubAdapter()
+        adapter._send_results = [SendResult(success=False, error=error), SendResult(success=True, message_id="copy")]
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            result = await adapter._send_with_retry("chat1", "**hello**", max_retries=2, base_delay=0)
+        assert not result.success
+        assert [text for _, text, *_ in adapter._send_calls] == ["**hello**"]
+
 
 # ---------------------------------------------------------------------------
 # _send_with_retry — all retries exhausted → user notification
