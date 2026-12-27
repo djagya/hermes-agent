@@ -172,7 +172,7 @@ _MUST_DIFFER = (
     ("TypeError: manifest rejected at sync.mjs:12:19", "TypeError: manifest rejected at sync.mjs:13:19"),
     ("at /tmp/worktree.aB3xY9/scripts/sync.mjs:12:34", "at /tmp/worktree.aB3xY9/scripts/sync.mjs:13:34"),
     ("open /tmp/sums.sha256sum failed", "open /tmp/sums.sha512sum failed"),
-    ("Could not find database with ID: 59833787-2cf9-4fdf-8782-e53db20768a5.",
+    ("Could not find database with ID: 9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f.",
      "Could not find database with ID: 1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d."),
     (_TRACEBACK + "KeyError: 'messages'", _TRACEBACK + "RefreshError: invalid_grant"),  # the cause is last
     ("The model `gpt-4o-2024-05-13` does not exist", "The model `gpt-4o-2024-08-06` does not exist"),
