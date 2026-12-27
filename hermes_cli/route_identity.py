@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
+
+
+# ``model.*`` keys bound to one endpoint: an inline credential and a credential pointer. A route
+# change clears them, and profile inheritance never copies them to another profile.
+ENDPOINT_CREDENTIAL_KEYS = ("api_key", "api")
+ENDPOINT_KEY_POINTER_KEYS = ("key_env", "api_key_env")
 
 
 def normalize_route_base_url(base_url: Any) -> str:
@@ -45,104 +50,9 @@ def normalize_route_base_url(base_url: Any) -> str:
     return normalized
 
 
-# xai-oauth has two spellings of ONE route: the legacy API URL that stored state keeps (auth.json,
-# the pool, config.yaml, session rows; an image rolled back still reads it) and the subscription proxy
-# the runtime uses. ``canonical_xai_route`` is the read side (every comparison), ``persisted_xai_route``
-# the write side (every persisted base_url). Only these exact two URLs alias, only for xai-oauth: the
-# API-key provider ``xai`` keeps api.x.ai as its own route, and a custom ``*.x.ai`` host is its own route.
-# ``tests/hermes_cli/test_xai_route_identity_sites.py`` enumerates every site that must use them.
-XAI_OAUTH_PROVIDER_IDS = frozenset({"xai-oauth", "grok-oauth", "x-ai-oauth", "xai-grok-oauth"})
-
-
-def _xai_oauth_route_pair() -> tuple[str, str]:
-    from hermes_cli.auth_constants import DEFAULT_XAI_OAUTH_BASE_URL, LEGACY_XAI_OAUTH_BASE_URL
-    return DEFAULT_XAI_OAUTH_BASE_URL, LEGACY_XAI_OAUTH_BASE_URL
-
-
-def is_xai_oauth_provider(provider: Any) -> bool:
-    return str(provider or "").strip().lower() in XAI_OAUTH_PROVIDER_IDS
-
-
-def canonical_xai_route(provider: Any, base_url: Any) -> str:
-    """The live spelling of ``base_url`` for comparison: for xai-oauth the stored legacy API URL is the
-    subscription proxy route; any other URL or provider is returned unchanged (as ``str``)."""
-    raw = "" if base_url is None else str(base_url)
-    if is_xai_oauth_provider(provider):
-        live, legacy = _xai_oauth_route_pair()
-        if normalize_route_base_url(raw.strip()) == legacy:
-            return live
-    return raw
-
-
-def persisted_xai_route(provider: Any, base_url: Any) -> str:
-    """The spelling of ``base_url`` to store: for xai-oauth the subscription proxy route is stored as the
-    legacy API URL (rollback-safe; readers map it back); any other URL or provider is returned unchanged."""
-    raw = "" if base_url is None else str(base_url)
-    if is_xai_oauth_provider(provider):
-        live, legacy = _xai_oauth_route_pair()
-        if normalize_route_base_url(raw.strip()) == live:
-            return legacy
-    return raw
-
-
-def xai_oauth_profile_route() -> str:
-    """This profile's live default xai-oauth route: its validated ``HERMES_XAI_BASE_URL`` / ``XAI_BASE_URL`` pin
-    (read through the secret scope, as the runtime resolver reads it), else the subscription proxy."""
-    from agent.secret_scope import get_secret_str
-    from hermes_cli.auth_xai import _xai_validate_inference_base_url
-    pin = get_secret_str("HERMES_XAI_BASE_URL", "").strip() or get_secret_str("XAI_BASE_URL", "").strip()
-    return _xai_validate_inference_base_url(pin, fallback=_xai_oauth_route_pair()[0])
-
-
-def live_xai_route(provider: Any, base_url: Any) -> str:
-    """The URL a stored route dials: ``canonical_xai_route``, and for xai-oauth a default spelling (the legacy API
-    URL or the proxy) is this profile's live default (``xai_oauth_profile_route``), so an operator pin wins over
-    a stored default exactly as it does for the runtime resolver. A custom or foreign URL is never rewritten."""
-    live = canonical_xai_route(provider, base_url)
-    if not is_xai_oauth_provider(provider) or normalize_route_base_url(live.strip()) != _xai_oauth_route_pair()[0]:
-        return live
-    from agent.secret_scope import UnscopedSecretError
-    try:
-        return xai_oauth_profile_route()
-    except UnscopedSecretError:
-        # A multiplexed reader outside any profile scope cannot know whose pin applies: keep the registry route
-        # (the reader's answer before pins were honoured) rather than fail the read.
-        return live
-
-
-def persisted_route_patch(patch: dict) -> dict:
-    """A session ``model_config`` patch with its route ``base_url`` (top level and nested ``gateway_runtime``)
-    in the stored spelling; ``SessionDB.session_gateway_runtime`` reads it back in the live spelling."""
-    out = dict(patch)
-    if out.get("base_url"):
-        out["base_url"] = persisted_xai_route(out.get("provider"), out["base_url"])
-    runtime = out.get("gateway_runtime")
-    if isinstance(runtime, dict) and runtime.get("base_url"):
-        out["gateway_runtime"] = {**runtime, "base_url": persisted_xai_route(runtime.get("provider"), runtime["base_url"])}
-    return out
-
-
-def persisted_model_config_json(raw: Any) -> Any:
-    """``persisted_route_patch`` over a serialized ``model_config`` (``SessionDB.update_session_meta`` takes JSON
-    text). Text that is not a JSON object is returned unchanged, and so is a config with nothing to rewrite."""
-    try:
-        config = json.loads(raw) if isinstance(raw, str) else None
-    except ValueError:
-        return raw
-    if not isinstance(config, dict):
-        return raw
-    patched = persisted_route_patch(config)
-    return raw if patched == config else json.dumps(patched)
-
-
-def route_key(provider: Any, base_url: Any) -> str:
-    """Route-identity key of ``(provider, base_url)``: compare two routes with ``route_key(p1, u1) ==
-    route_key(p2, u2)``, never with raw or merely normalized URLs (the xai-oauth spellings differ).
-    Transport decisions (which URL a client dials, cache keys) keep the raw URL."""
-    return normalize_route_base_url(canonical_xai_route(provider, base_url))
-
-
-def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Optional[bool]:
+def provider_owns_route(
+    provider: Any, base_url: Any, config: Any = None, *, metadata: bool = True
+) -> Optional[bool]:
     """Whether ``model.base_url`` is *provider*'s own endpoint.
 
     ``True``: the host is the provider's registry/plugin endpoint or the endpoint of a
@@ -150,10 +60,17 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     ``custom``/``local`` (the URL *is* the route). ``False``: the host is another known provider's
     stock endpoint, or *provider* names a user entry with a different endpoint. ``None``: unknown
     host (a proxy, a LAN server) — nothing here can say whose it is. Offline: the registry lookup
-    never fetches the models.dev catalog.
+    never fetches the models.dev catalog. *config* is the one whose entries define ownership;
+    ``None`` reads the active profile's, else a user entry's name would own every host.
+    Set *metadata* to false to ignore catalog-only host claims without suppressing inference claims.
     """
-    from hermes_cli.providers import get_provider, normalize_provider, resolve_custom_provider, resolve_user_provider
+    from hermes_cli.providers import (
+        get_provider, normalize_host_provider, normalize_provider, resolve_custom_provider, resolve_user_provider)
     from utils import base_url_hostname
+
+    if config is None:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
 
     host = base_url_hostname(str(base_url or ""))
     if not host:
@@ -175,10 +92,30 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     if pdef is None and user_pdef is None:
         return True
     from agent.model_metadata import _infer_provider_from_url
-    inferred = _infer_provider_from_url(str(base_url))
+    inferred = _infer_provider_from_url(str(base_url), metadata=metadata)
     if inferred is None:
         return None
-    return normalize_provider(inferred) == canonical
+    # The typed name counts too: a legacy typed ``openai`` normalizes to OpenRouter yet runs as
+    # direct OpenAI (expand_direct_api_alias), so api.openai.com stays its own endpoint.
+    return normalize_host_provider(inferred) in (canonical, raw)
+
+
+def provider_bound_base_url(provider: Any, base_url: Any) -> Optional[str]:
+    """*base_url* when a credential the router picks for *provider* may be sent there, else None.
+
+    The provider's own (or regional) host, a bare ``custom``/``local`` route, or Actual's loopback
+    local server (keyless by design). An unknown or foreign host gets None, so the router keeps its
+    pool row's endpoint instead of pairing that row's key with an unrelated destination.
+    """
+    url = str(base_url or "").strip()
+    if not url:
+        return None
+    from hermes_cli.auth import is_actual_local_base_url
+    from hermes_cli.providers import is_actual_route
+
+    if is_actual_route(str(provider or "")) and is_actual_local_base_url(url):
+        return url
+    return url if provider_owns_route(provider, url) else None
 
 
 def drop_stale_model_route(model_cfg: Any, provider: Any, config: Any = None) -> tuple[dict[str, Any], bool]:
@@ -222,3 +159,19 @@ async def should_clear_context_pin_async(*args: Any) -> bool:
     cold-start disk I/O."""
     import asyncio
     return await asyncio.to_thread(should_clear_context_pin, *args)
+
+
+def drop_credentials_of_other_route(model_cfg: dict[str, Any], prior_model_cfg: Any) -> dict[str, Any]:
+    """Drop a stored key unless *model_cfg* still names the route it was entered for.
+
+    A custom endpoint's ``model.api_key`` / ``key_env`` belongs to that ONE endpoint: when the user
+    switches to another endpoint without typing a key, keeping it sends endpoint A's secret to B.
+    Same rule as ``model_switch.model_selection_config_updates`` (same provider and base_url)."""
+    from hermes_cli.config import clear_model_endpoint_credentials
+    prior = prior_model_cfg if isinstance(prior_model_cfg, dict) else {}
+    same_route = (
+        str(prior.get("provider") or "").strip().lower() == str(model_cfg.get("provider") or "").strip().lower()
+        and normalize_route_base_url(prior.get("base_url")) == normalize_route_base_url(model_cfg.get("base_url")))
+    if not same_route:
+        clear_model_endpoint_credentials(model_cfg, clear_api_mode=False)
+    return model_cfg

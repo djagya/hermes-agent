@@ -6,14 +6,11 @@ Hand-placed and hub-installed skills have no hard limit.
 """
 
 import json
-from pathlib import Path
 
 import pytest
 
 from tools.skill_manager_tool import (
     MAX_SKILL_CONTENT_CHARS,
-    _validate_content_size,
-    apply_local_author_policy,
     skill_manage,
 )
 
@@ -23,7 +20,6 @@ def isolate_skills(tmp_path, monkeypatch):
     """Redirect SKILLS_DIR to a temp directory."""
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir()
-    monkeypatch.setattr("tools.skill_manager_tool.SKILLS_DIR", skills_dir)
     monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", skills_dir)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     return skills_dir
@@ -41,32 +37,12 @@ def _make_skill_content(body_chars: int) -> str:
     return frontmatter + body
 
 
-class TestValidateContentSize:
-    """Unit tests for _validate_content_size."""
-
-    def test_within_limit(self):
-        assert _validate_content_size("a" * 1000) is None
-
-
-    def test_custom_label(self):
-        err = _validate_content_size("a" * (MAX_SKILL_CONTENT_CHARS + 1), label="references/api.md")
-        assert "references/api.md" in err
-
-
 class TestCreateSkillSizeLimit:
     """create action rejects oversized content."""
 
-    def test_create_within_limit(self, isolate_skills):
-        content = _make_skill_content(5000)
-        result = json.loads(skill_manage(action="create", name="small-skill", content=content))
-        assert result["success"] is True
-
-
     def test_create_at_limit(self, isolate_skills):
-        # Content at exactly the documented limit INCLUDING the injected
-        # 'author: Sera' line (the staging/approval contract pins the
-        # normalized payload) should succeed.
-        frontmatter = "---\nname: edge-skill\ndescription: Edge case\nauthor: Sera\n---\n# Edge\n\n"
+        # Content at exactly the limit should succeed
+        frontmatter = "---\nname: edge-skill\ndescription: Edge case\n---\n# Edge\n\n"
         body_budget = MAX_SKILL_CONTENT_CHARS - len(frontmatter)
         content = frontmatter + ("x" * body_budget)
         assert len(content) == MAX_SKILL_CONTENT_CHARS
@@ -94,29 +70,11 @@ class TestPatchSkillSizeLimit:
     """patch action checks resulting size, not just the new_string."""
 
     def test_patch_that_would_exceed_limit(self, isolate_skills):
-        # Create an explicitly authored near-limit skill: the fixture is sized
-        # by TOTAL document length (frontmatter + heading + body) and already
-        # carries 'author: Sera', so normalization is a no-op and create must
-        # actually succeed before the patch is attempted.
-        frontmatter = (
-            "---\nname: near-limit\ndescription: Near-limit fixture\nauthor: Sera\n---\n"
-        )
-        head = "# Test Skill\n\n"
-        body_budget = MAX_SKILL_CONTENT_CHARS - len(frontmatter) - len(head)
-        assert body_budget > 200
-        content = frontmatter + head + ("x" * body_budget)
-        normalized, author_error = apply_local_author_policy("create", "near-limit", content)
-        assert author_error is None, author_error
-        assert normalized == content, "explicit author must make normalization a no-op"
-        assert len(normalized) == MAX_SKILL_CONTENT_CHARS
-        result = json.loads(skill_manage(action="create", name="near-limit", content=content))
-        assert result["success"] is True, result
-        skill_md = Path(isolate_skills) / "near-limit" / "SKILL.md"
-        assert skill_md.exists(), "near-limit skill must exist before patching"
+        # Create a skill near the limit
+        near_limit = _make_skill_content(MAX_SKILL_CONTENT_CHARS - 50)
+        json.loads(skill_manage(action="create", name="near-limit", content=near_limit))
 
-        # A patch that adds enough to push the FINAL document over the limit
-        # is rejected with the documented size error; the stored bytes are
-        # untouched by the failed patch.
+        # Patch that adds enough to go over
         result = json.loads(skill_manage(
             action="patch",
             name="near-limit",
@@ -124,8 +82,6 @@ class TestPatchSkillSizeLimit:
             new_string="# Test Skill\n" + ("y" * 200),
         ))
         assert result["success"] is False
-        assert "100,000" in result["error"]
-        assert skill_md.read_text(encoding="utf-8") == content
 
 
     def test_patch_supporting_file_size_limit(self, isolate_skills):

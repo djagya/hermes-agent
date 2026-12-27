@@ -17,8 +17,7 @@ import hermes_yaml as yaml
 import gateway.run as gateway_run
 from gateway.config import GatewayConfig
 from gateway.run import GatewayRunner, _profile_runtime_scope
-from tools import write_approval as wa
-from tools.skill_manager_tool import stage_skill_write
+from approval import write_approval as wa
 
 
 class _Runner(GatewayRunner):
@@ -98,11 +97,14 @@ async def test_memory_and_skills_review_commands_use_routed_profile_from_dispatc
         memory_approve = wa.stage_write(
             wa.MEMORY, {"action": "add", "target": "memory", "content": "routed approved"},
             summary="routed-memory-approve", origin="foreground")
-        skill_reject = stage_skill_write(
-            {"action": "create", "name": "routed-skill", "content": "---\nname: routed-skill\n---\n"},
+        memory_reject = wa.stage_write(
+            wa.MEMORY, {"action": "add", "target": "memory", "content": "routed rejected"},
+            summary="routed-memory-reject", origin="foreground")
+        skill_reject = wa.stage_write(
+            wa.SKILLS, {"action": "create", "name": "routed-skill", "content": "---\nname: routed-skill\n---\n"},
             summary="routed-skill-reject", origin="foreground")
-        skill_approve = stage_skill_write(
-            {"action": "create", "name": "routed-approved-skill",
+        skill_approve = wa.stage_write(
+            wa.SKILLS, {"action": "create", "name": "routed-approved-skill",
                         "content": "---\nname: routed-approved-skill\ndescription: Use when testing routed approval.\n---\n\nVerify the routed profile.\n"},
             summary="routed-skill-approve", origin="foreground")
 
@@ -110,10 +112,6 @@ async def test_memory_and_skills_review_commands_use_routed_profile_from_dispatc
         assert "routed-memory-approve" in await runner.slash("memory", "pending")
         assert "Approved 1 memory write(s)." in await runner.slash("memory", f"approve {memory_approve['id']}")
         assert "routed approved" in (routed_home / "memories" / "MEMORY.md").read_text()
-        with _profile_runtime_scope(routed_home):
-            memory_reject = wa.stage_write(
-                wa.MEMORY, {"action": "add", "target": "memory", "content": "routed rejected"},
-                summary="routed-memory-reject", origin="foreground")
         assert "Rejected pending memory write" in await runner.slash("memory", f"reject {memory_reject['id']}")
         assert "routed-skill-reject" in await runner.slash("skills", "pending")
         assert "Pending skill write" in await runner.slash("skills", f"diff {skill_reject['id']}")

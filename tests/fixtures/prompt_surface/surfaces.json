@@ -2,13 +2,12 @@
   "cli-code.claude": {
     "prompt_tokens": {
       "context": 134,
-      "stable": 1829,
-      "volatile": 1268
+      "stable": 2060,
+      "volatile": 1246
     },
-    "tool_tokens": 11992,
+    "tool_tokens": 10456,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -23,7 +22,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -36,13 +34,12 @@
   "cli.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1225,
-      "volatile": 1268
+      "stable": 1449,
+      "volatile": 1246
     },
-    "tool_tokens": 11992,
+    "tool_tokens": 10456,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -57,7 +54,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -70,13 +66,12 @@
   "cli.gemini": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1646,
-      "volatile": 1266
+      "stable": 1871,
+      "volatile": 1245
     },
-    "tool_tokens": 11992,
+    "tool_tokens": 10456,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -91,7 +86,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -104,13 +98,12 @@
   "cli.gpt": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 2420,
-      "volatile": 1264
+      "stable": 2644,
+      "volatile": 1243
     },
-    "tool_tokens": 12147,
+    "tool_tokens": 10537,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -125,7 +118,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -138,13 +130,12 @@
   "cli.hermes": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1225,
-      "volatile": 1268
+      "stable": 1449,
+      "volatile": 1246
     },
-    "tool_tokens": 11992,
+    "tool_tokens": 10456,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -159,7 +150,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -172,13 +162,12 @@
   "cron.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1211,
-      "volatile": 1268
+      "stable": 1018,
+      "volatile": 1247
     },
-    "tool_tokens": 11992,
+    "tool_tokens": 10456,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -193,7 +182,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -206,13 +194,12 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1473,
-      "volatile": 1269
+      "stable": 1756,
+      "volatile": 1247
     },
-    "tool_tokens": 12647,
+    "tool_tokens": 11112,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -228,7 +215,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -241,13 +227,12 @@
   "discord.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1244,
-      "volatile": 1269
+      "stable": 1469,
+      "volatile": 1247
     },
-    "tool_tokens": 11992,
+    "tool_tokens": 10456,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -262,7 +247,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -275,13 +259,12 @@
   "telegram.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1330,
-      "volatile": 1269
+      "stable": 1555,
+      "volatile": 1248
     },
-    "tool_tokens": 11992,
+    "tool_tokens": 10456,
     "tools": [
       "browser_cdp",
-      "browser_control",
       "browser_dialog",
       "browser_exec",
       "clarify",
@@ -296,7 +279,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",

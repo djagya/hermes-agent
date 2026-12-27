@@ -35,10 +35,10 @@ def _cron_api(**kwargs):
 
 
 def _active_cron_provider_name() -> str:
-    """Resolved cron scheduler provider name ('builtin', 'chronos', …); 'builtin' on failure."""
+    """Name of the scheduler this host runs ('builtin', 'chronos', …); 'builtin' on failure."""
     try:
-        from cron.scheduler_provider import resolve_cron_scheduler
-        return resolve_cron_scheduler().name or "builtin"
+        from cron.scheduler_provider import effective_cron_scheduler
+        return effective_cron_scheduler().name or "builtin"
     except Exception:
         return "builtin"
 
@@ -57,13 +57,20 @@ def _builtin_gateway_liveness() -> Optional[bool]:
         # The runtime lock is held for exactly the gateway's lifetime — more reliable than PID
         # scanning (find_gateway_pids transiently misses the gateway right after a restart, and
         # inside the gateway it must never say "not running"). A crashing probe is "unknown".
-        with contextlib.suppress(Exception):
-            from gateway.status import is_gateway_runtime_lock_active
-            if is_gateway_runtime_lock_active():
-                return True
+        from gateway.run_sessions_only import owner_is_sessions_only, sessions_only_active
         from hermes_cli.gateway import find_gateway_pids, named_profile_served_by_running_multiplexer
-        if find_gateway_pids():
-            return True
+        from hermes_constants import get_hermes_home
+        # The dashboard relay's ``gateway run --sessions-only`` holds the lock but runs no ticker: only
+        # a fresh heartbeat from a live writer (Desktop's in-process ticker) proves a scheduler beside it.
+        # In that gateway's own process (the cronjob tool's turn) the process flag answers for every profile.
+        sessions_only = sessions_only_active() or owner_is_sessions_only(get_hermes_home())
+        if not sessions_only:
+            with contextlib.suppress(Exception):
+                from gateway.status import is_gateway_runtime_lock_active
+                if is_gateway_runtime_lock_active():
+                    return True
+            if find_gateway_pids():
+                return True
         from cron.jobs import get_ticker_heartbeat_age, ticker_heartbeat_writer_alive
         if not _ticker_age_is_fresh(get_ticker_heartbeat_age()):
             return False
@@ -71,7 +78,7 @@ def _builtin_gateway_liveness() -> Optional[bool]:
         # record already proves. Any other writer (the in-process ticker, a shared gateway whose
         # record omits this profile) must itself still be running: a killed ticker's last stamp
         # reads fresh for ~3 minutes and would queue manual runs nobody picks up.
-        return named_profile_served_by_running_multiplexer() or ticker_heartbeat_writer_alive()
+        return (not sessions_only and named_profile_served_by_running_multiplexer()) or ticker_heartbeat_writer_alive()
     except Exception:
         return None
 
@@ -125,6 +132,17 @@ def _next_run_overdue_seconds(next_run_at: Any) -> Optional[float]:
     return (now().astimezone(UTC) - dt.astimezone(UTC)).total_seconds()
 
 
+def _effective_overdue_seconds(job: Optional[dict[str, Any]], next_run_at: Any) -> Optional[float]:
+    """Seconds past the job's effective due instant (nominal ``next_run_at`` plus any deterministic
+    spread offset), so a job intentionally held inside its jitter window is not flagged overdue."""
+    overdue_s = _next_run_overdue_seconds(next_run_at)
+    if overdue_s is None or job is None:
+        return overdue_s
+    from cron.occurrences import spread_offset_seconds
+
+    return overdue_s - spread_offset_seconds(job, next_run_at)
+
+
 def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     """``("Next run" | "Overdue", value)`` for one job.
 
@@ -132,7 +150,7 @@ def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
     """
     stamp = job.get("next_run_at", "?")
-    overdue_s = _next_run_overdue_seconds(stamp)
+    overdue_s = _effective_overdue_seconds(job, stamp)
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
         return ("Next run", stamp)
@@ -228,17 +246,6 @@ def _last_run_display(job: dict[str, Any]) -> str:
     return display
 
 
-def _fallback_display(job: dict[str, Any]) -> str:
-    """``provider:model`` list of the job's own opt-in fallbacks, in walk order ('' when none)."""
-    entries = job.get("fallback_providers")
-    if not isinstance(entries, list):
-        return ""
-    return ", ".join(
-        f"{e['provider']}:{e['model']}" for e in entries
-        if isinstance(e, dict) and isinstance(e.get("provider"), str) and isinstance(e.get("model"), str)
-        and e["provider"] and e["model"])
-
-
 def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
     """``(label, value)`` detail rows for one job in ``cron list``."""
     # `repeat` / `deliver` may be present-but-null (dict-default only covers a missing key).
@@ -252,11 +259,6 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
     monitor_source = job.get("monitor_script") or job.get("monitor_url")
     mon_state = job.get("monitor_state") or {}
     latest_execution = job.get("latest_execution") or {}
-    # dlz: legacy per-job ``catch_up_missed`` still counts until a job is edited onto ``catch_up``
-    # (cron.missed_runs.job_catches_up reads it as the fallback).
-    own_catch_up = job.get("catch_up")
-    if not isinstance(own_catch_up, bool):
-        own_catch_up = job.get("catch_up_missed")
     optional = [
         ("Skills", ", ".join(skills) if skills else ""),
         ("Script", job.get("script")),
@@ -265,15 +267,11 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
         ("Changed", mon_state.get("last_changed_at") if monitor_source else ""),
         ("Mode", color("no-agent", Colors.DIM) + " (script stdout delivered directly)"
          if job.get("no_agent") else ""),
-        ("Fallback", _fallback_display(job)),
         ("Timezone", job.get("timezone")),
         ("Grace", f"{job['grace_minutes']} min" if job.get("grace_minutes") is not None else ""),
+        ("Jitter", f"up to {job['jitter_seconds']}s" if job.get("jitter_seconds") else ""),
         ("Workdir", job.get("workdir")),
         ("Python", job.get("interpreter")),
-        ("Timeout", f"{job['script_timeout_seconds']}s script timeout"
-         if job.get("script_timeout_seconds") else ""),
-        ("Catch-up", ("one missed slot" if own_catch_up else "off")
-         if isinstance(own_catch_up, bool) else ""),
         ("Last run", f"{job.get('last_run_at', '?')}  {_last_run_display(job)}"
          if job.get("last_status") else ""),
         ("Dispatch", _dispatch_display(job.get("last_dispatch"))),
@@ -363,15 +361,38 @@ def cron_tick():
     return 0
 
 
+# What happened to the run's message, as `cron runs` prints it.
+_DELIVERY_OUTCOME_LABELS = {
+    "delivered": ("delivered", Colors.GREEN),
+    "failed": ("NOT delivered", Colors.RED),
+    "unknown": ("unknown (may have arrived)", Colors.YELLOW),
+    "unverified": ("failed or cut off (queue unreadable)", Colors.YELLOW),
+    "queued": ("delivery pending", Colors.YELLOW),
+    "not_configured": ("not delivered: no target", Colors.YELLOW),
+    "suppressed": ("nothing sent", Colors.DIM),
+    "suppressed_acked": ("notice withheld", Colors.DIM),
+}
+
+
+def _delivery_outcome_label(outcome: Optional[str]) -> str:
+    if not outcome:
+        return "-"
+    label, label_color = _DELIVERY_OUTCOME_LABELS.get(outcome, (outcome, Colors.DIM))
+    return color(label, label_color)
+
+
 def cron_runs(job_id: Optional[str] = None, limit: int = 20):
-    """Show indexed durable cron execution history."""
+    """Show indexed durable cron execution history, with what became of each run's message."""
+    from cron.delivery_outcome import reported_outcomes
     from cron.executions import list_executions
     records = list_executions(job_id=job_id, limit=limit)
     if not records:
         print("No cron execution attempts recorded.")
         return
+    outcomes = reported_outcomes(records)
     for record in records:
         print(f"{record.get('id', '?')}  {record.get('status', '?'):<9}  "
+              f"delivery={_delivery_outcome_label(outcomes[record['id']])}  "
               f"job={record.get('job_id', '?')}  source={record.get('source', '?')}  "
               f"{record.get('claimed_at', '?')}")
         if record.get("error"):
@@ -654,12 +675,19 @@ def _print_active_jobs_summary(jobs) -> None:
     # job its configured zone), so order by instant, never by ISO text; display the stored stamp.
     # `_parse_aware` hands back one shared ZoneInfo, and Python compares same-tzinfo datetimes
     # by wall clock (wrong across a DST fold) — normalise to UTC before ordering.
-    next_runs = [(parsed.astimezone(UTC), j["next_run_at"]) for j in jobs
-                 if (parsed := _parse_aware(j.get("next_run_at"))) is not None]
+    from datetime import timedelta
+    from cron.occurrences import spread_offset_seconds
+
+    next_runs = [
+        (parsed.astimezone(UTC) + timedelta(seconds=spread_offset_seconds(j, j["next_run_at"])),
+         j["next_run_at"], j)
+        for j in jobs
+        if (parsed := _parse_aware(j.get("next_run_at"))) is not None
+    ]
     print(f"  {len(jobs)} active job(s)")
     if next_runs:
-        earliest = min(next_runs, key=lambda run: run[0])[1]
-        overdue_by = _next_run_overdue_seconds(earliest)
+        _, earliest, earliest_job = min(next_runs, key=lambda run: run[0])
+        overdue_by = _effective_overdue_seconds(earliest_job, earliest)
         if overdue_by is not None and overdue_by > _OVERDUE_GRACE_SECONDS:
             # #114309: a dead scheduler leaves next_run_at stranded in the past; presenting it
             # as an upcoming "Next run" hides the outage. Same 15m grace as `cron doctor`
@@ -713,9 +741,9 @@ def _script_health_issue(script: str) -> Optional[str]:
 _OVERDUE_GRACE_SECONDS = 15 * 60
 
 
-def _next_run_overdue_issue(next_run: str) -> Optional[str]:
+def _next_run_overdue_issue(next_run: str, job: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Issue string when ``next_run_at`` is parked in the past."""
-    overdue_s = _next_run_overdue_seconds(next_run)
+    overdue_s = _effective_overdue_seconds(job, next_run)
     if overdue_s is None:
         return f"next_run_at is not a valid timestamp: {next_run!r}"
     if overdue_s <= _OVERDUE_GRACE_SECONDS:
@@ -747,7 +775,7 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
         issues.append(_missed_fire_issue(job, fire_err))
     if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
         next_run = str(job.get("next_run_at") or "").strip()
-        issue = _next_run_overdue_issue(next_run) if next_run else "active job has no next_run_at"
+        issue = _next_run_overdue_issue(next_run, job=job) if next_run else "active job has no next_run_at"
         if issue:
             issues.append(issue)
     script = str(job.get("script") or "").strip()
@@ -803,19 +831,13 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("monitor_script", "monitor_script"), ("monitor_url", "monitor_url"),
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
-                   ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
-                   ("script_timeout_seconds", "script_timeout_seconds"))
+                   ("grace_minutes", "grace_minutes"), ("jitter_seconds", "jitter_seconds"),
+                   ("catch_up", "catch_up"), ("wrap_response", "wrap_response"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
     """Collect the create/update kwargs shared by ``cron create`` and ``cron edit``."""
-    kwargs = {api_key: getattr(args, attr, None) for api_key, attr in _JOB_ARG_FIELDS}
-    # --fallback is repeatable (order kept); --clear-fallback (edit only) sends [] = clear.
-    if getattr(args, "clear_fallback", False):
-        kwargs["fallback_providers"] = []
-    else:
-        kwargs["fallback_providers"] = getattr(args, "fallback", None) or None
-    return kwargs
+    return {api_key: getattr(args, attr, None) for api_key, attr in _JOB_ARG_FIELDS}
 
 
 _JOB_DETAIL_LINES = (
@@ -826,18 +848,14 @@ _JOB_DETAIL_LINES = (
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),
     ("workdir", "  Workdir: {}"),
-    ("fallback_providers", "  Fallback: {}"),
-    ("interpreter", "  Python: {}"),
-    ("alert_after_consecutive_failures", "  Alerts: after {} failed runs in a row"),
-    ("alert_when_stale_minutes", "  Alerts: once failing for {} min"))
+    ("interpreter", "  Python: {}"))
 
 
 def _print_job_details(job_data: dict[str, Any]) -> None:
     """Print the optional Script/Monitor/Mode/Continuity/Workdir lines of a job record."""
     for key, template in _JOB_DETAIL_LINES:
         if job_data.get(key):
-            value = _fallback_display(job_data) if key == "fallback_providers" else job_data[key]
-            print(template.format(value))
+            print(template.format(job_data[key]))
 
 
 def cron_create(args):
@@ -895,10 +913,7 @@ def cron_edit(args):
     result = _cron_api(action="update", job_id=args.job_id,
                        schedule=getattr(args, "schedule", None),
                        prompt=getattr(args, "prompt", None), skills=final_skills,
-                       no_agent=getattr(args, "no_agent", None),
-                       alert_after_consecutive_failures=getattr(args, "alert_after_failures", None),
-                       alert_when_stale_minutes=getattr(args, "alert_when_stale_minutes", None),
-                       **_job_api_kwargs(args))
+                       no_agent=getattr(args, "no_agent", None), **_job_api_kwargs(args))
     if not result.get("success"):
         print(color(f"Failed to update job: {result.get('error', 'unknown error')}", Colors.RED))
         return 1

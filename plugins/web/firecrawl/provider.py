@@ -15,6 +15,7 @@ import httpx
 from plugins.web._common import BaseWebSearchProvider, keyless_extract, keyless_search, search_fail, search_ok, setup_schema, with_origin_status
 from tools import managed_tool_gateway as _gateway
 from tools import tool_backend_helpers as _backend_helpers
+from utils.url_safety import is_safe_url
 # Module-level (cheap import) so tests can monkeypatch the policy gate on this module.
 from tools.website_policy import check_website_access
 
@@ -38,7 +39,7 @@ def _load_firecrawl_cls() -> type:
             pass
         except Exception as exc:
             raise ImportError(str(exc))
-        from firecrawl import Firecrawl as _cls  # noqa: WPS433 — deliberately lazy
+        from firecrawl import Firecrawl as _cls  # deliberately lazy
         _FIRECRAWL_CLS_CACHE = _cls
     return _FIRECRAWL_CLS_CACHE
 
@@ -278,6 +279,7 @@ def _error_entry(url: str, error: str, *, title: str = "", raw: bool = False, bl
 
 
 _SCRAPE_TIMEOUT_MSG = "Scrape timed out after 60s — page may be too large or unresponsive. Try browser_exec instead."
+_UNSAFE_REDIRECT_MSG = "Blocked: URL targets a private or internal network address"
 
 
 def _final_url(metadata: dict[str, Any], requested: str) -> str:
@@ -287,9 +289,8 @@ def _final_url(metadata: dict[str, Any], requested: str) -> str:
 
 
 async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> dict[str, Any]:
-    """Scrape one URL (60s timeout) after the website policy check. The post-redirect URL it reports is
-    re-gated by ``web_tools_extract._gate_final_urls``. Never raises for scrape errors; returns an error entry
-    instead."""
+    """Scrape one URL (60s timeout) and re-check SSRF + website policy against the
+    post-redirect URL. Never raises for scrape errors; returns an error entry instead."""
     if blocked := check_website_access(url):
         logger.info("Blocked web_extract for %s by rule %s", blocked["host"], blocked["rule"])
         return _error_entry(url, blocked["message"], blocked=blocked)
@@ -317,9 +318,15 @@ async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> di
         # SDK may return a typed object for metadata (raw __dict__ here, unlike _to_plain_object).
         if not isinstance(metadata, dict):
             metadata = metadata.model_dump() if hasattr(metadata, "model_dump") else getattr(metadata, "__dict__", {})
-        # The redirect gate and the extract cache compare ``sourceURL`` with the URL we asked for.
-        metadata["sourceURL"] = url
+        # The v4 SDK names it ``source_url``; the extract cache keys a redirected page by ``sourceURL``.
+        metadata.setdefault("sourceURL", metadata.get("source_url") or url)
         title, final_url = metadata.get("title", ""), _final_url(metadata, url)
+        if not is_safe_url(final_url):
+            logger.info("Blocked redirected web_extract for unsafe final URL: %s", final_url)
+            return _error_entry(final_url, _UNSAFE_REDIRECT_MSG, title=title, raw=True)
+        if final_blocked := check_website_access(final_url):
+            logger.info("Blocked redirected web_extract for %s by rule %s", final_blocked["host"], final_blocked["rule"])
+            return _error_entry(final_url, final_blocked["message"], title=title, raw=True, blocked=final_blocked)
         markdown, html = payload.get("markdown"), payload.get("html")
         content = markdown if format == "markdown" or (format is None and markdown) else html or markdown or ""
         entry = {"url": final_url, "title": title, "content": content, "raw_content": content, "metadata": metadata}
@@ -343,7 +350,7 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
         """Pre-flight errors (ValueError / ImportError) propagate so the dispatcher emits
         the legacy ``tool_error`` envelope; in-flight errors become failure dicts."""
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return search_fail("Interrupted")
         if _use_keyless_ring("search"):
@@ -361,7 +368,7 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
     async def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         """Per-URL scrape; failures become items with an ``error`` field.
         ``format``: "markdown" | "html" | both (markdown preferred)."""
-        from tools.interrupt import is_interrupted as _is_interrupted
+        from tools.context import is_interrupted as _is_interrupted
         if _is_interrupted():
             return [{"url": u, "error": "Interrupted", "title": ""} for u in urls]
         if _use_keyless_ring("extract"):
@@ -379,4 +386,5 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
             "Firecrawl", "keyless/paid · optional gateway",
             "Full search + extract; supports keyless cloud, direct API, and Nous tool-gateway routing.",
             "FIRECRAWL_API_KEY", "Firecrawl API key (optional; blank = keyless cloud or self-hosted)", "https://docs.firecrawl.dev/introduction",
+            optional=True,
         )

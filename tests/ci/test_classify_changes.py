@@ -3,21 +3,18 @@
 Check some common patterns of file modifications and the CI lanes they should run.
 We should always fail open. We may run a lane we didn't need, never skip one a
 change could have broken.
-
-The three JSON-contract cases intentionally carry ``os_tests=True``: these
-generated artifacts are asserted about by ``tests/tui_gateway/``, which lives
-under the ``tests/hermes_cli/`` OS-lane prefix, so dropping the desktop lane
-would skip the very suite that fails when a generated contract goes stale on
-a Windows/macOS-only change. The frontend cases also expect concrete
-workspaces (the shared contract is consumed by both apps).
 """
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import inspect
 import io
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -53,13 +50,8 @@ DEFAULT = {
     "npm_lock": True,
     "bootstrap": True,
     "desktop_updater": True,
+    "windows_arm64": True,
     "rust": True,
-    # Fail-open: full suite, all workspaces, both OS lanes, mode=full.
-    "py_scope": "full",
-    "py_roots": json.dumps([["tests"]]),
-    "frontend_workspaces": json.dumps([]),
-    "os_tests": True,
-    "mode": "full",
     "remote_backends": True,
     "catalog": True,
 }
@@ -67,7 +59,7 @@ DEFAULT = {
 SLOW_LANES = {"docker", "nix", "e2e", "e2e_upgrade", "e2e_desktop_core", "e2e_desktop_update"}
 
 
-def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, installer=False, bootstrap=False, desktop_updater=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, py_full=None, py_roots=None, workspaces=None, os_tests=False, mode="selective", remote_backends=False, catalog=False) -> dict[str, object]:
+def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, windows_arm64=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False) -> dict[str, bool]:
     # python_prod tracks python except for tests-only diffs; default it to
     # python so the majority of cases don't need to spell it out.
     #
@@ -76,20 +68,6 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
     # the PR. Docker meta files are docker-lane paths, so docker follows
     # docker_meta unless the case says otherwise.
     _python_prod = python if python_prod is None else python_prod
-    # py_full defaults to python: a Python-relevant change runs the FULL suite
-    # unless the case explicitly proves a selective root set (py_roots).
-    if py_full is None:
-        py_full = python
-    if not python:
-        py_scope = "none"
-        roots_json = json.dumps([])
-    elif py_full:
-        py_scope = "full"
-        roots_json = json.dumps([["tests"]])
-    else:
-        py_scope = "selective"
-        assert py_roots is not None, "selective cases must state their root groups"
-        roots_json = json.dumps(py_roots)
     return {
         "python": python,
         "python_prod": _python_prod,
@@ -108,46 +86,44 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
         "npm_lock": npm_lock,
         "bootstrap": bootstrap,
         "desktop_updater": desktop_updater,
+        "windows_arm64": windows_arm64,
         "rust": rust,
-        "py_scope": py_scope,
-        "py_roots": roots_json,
-        # Empty list = all workspaces (fail-open encoding).
-        "frontend_workspaces": json.dumps(workspaces or []),
-        "os_tests": os_tests,
-        "mode": mode,
         "remote_backends": remote_backends,
         "catalog": catalog,
     }
 
 
 CASES = {
+    "SDK declarations drive the public reference": (["hermes_sdk/plugin.py"], _lanes(python=True, site=True, scan=True)),
+    # The reference also renders classes the SDK re-exports, and reads its module list from this file.
+    "SDK event sources → site": (["hermes_cli/plugin_events.py"], _lanes(python=True, site=True, scan=True)),
+    "revoked skills list → python + the site lane's feed validation": (
+        ["hermes_cli/data/revoked-skills.json"], _lanes(python=True, site=True)),
+    "SDK module list → site": (["hermes_cli/data/plugin_api.json"], _lanes(python=True, site=True)),
     # source_build runs it on every source update, and the Desktop build steps
     # through the same compilers (tests/ci/test_update_ci_routing.py).
     "shared JS builder → frontend + both update suites": (
         ["scripts/build/web.mjs"],
-        _lanes(python=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True, docker=True, os_tests=True),
+        _lanes(python=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True, docker=True),
+    ),
+    # The desktop build imports it and its JS tests judge every pattern RegExp compiles.
+    "shared build data → frontend + both update suites": (
+        ["scripts/build/transient-failures.json"],
+        _lanes(python=True, python_prod=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True,
+               docker=True),
     ),
     # The image builds the Webapp through this recipe; Desktop sources do not route to docker.
     "webapp build recipe → docker": (
         ["apps/desktop/scripts/build-webapp.mjs"],
-        _lanes(
-            frontend=True, e2e_upgrade=True, e2e_desktop_core=True, e2e_desktop_update=True, docker=True,
-            workspaces=["apps/desktop", "apps/shared"], os_tests=True,
-        ),
+        _lanes(frontend=True, e2e_upgrade=True, e2e_desktop_core=True, e2e_desktop_update=True, docker=True),
     ),
     "root JS tests → frontend": (["tests-js/product-builders.test.mjs"], _lanes(python=True, frontend=True)),
     # The bridge's node --test suites run in the JS & TS job (js-tests.yml).
-    # dlz: the fork classifier arms the OS lanes for a full-scope Python run and
-    # resolves a plugin source to selective roots (scripts/ci/classify_changes.py);
-    # the WhatsApp adapter's roots also carry its tests/gateway/test_whatsapp*.py.
     "whatsapp bridge → frontend": (
-        ["scripts/whatsapp-bridge/bridge_helpers.js"], _lanes(python=True, frontend=True, os_tests=True),
+        ["scripts/whatsapp-bridge/bridge_helpers.js"], _lanes(python=True, frontend=True),
     ),
     "whatsapp adapter → frontend": (
-        ["plugins/platforms/whatsapp/adapter.py"],
-        _lanes(python=True, frontend=True, scan=True, py_full=False,
-               py_roots=[["tests/plugins/test_adapter*.py", "tests/test_adapter*.py", "tests/plugins/",
-                          "tests/gateway/test_whatsapp*.py"]]),
+        ["plugins/platforms/whatsapp/adapter.py"], _lanes(python=True, frontend=True, scan=True),
     ),
     "docs-only → nothing heavy": (["README.md", "docs/guide.md"], _lanes()),
     "python source → python": (["run_agent.py"], _lanes(python=True, scan=True)),
@@ -157,93 +133,94 @@ CASES = {
     # install, so they start those slow lanes on the PR itself.
     "dep manifest → python": (
         ["pyproject.toml"],
-        _lanes(python=True, scan=True, deps=True, uv_lock=True, desktop_updater=True, docker=True, nix=True, e2e_upgrade=True, os_tests=True),
+        _lanes(python=True, scan=True, deps=True, uv_lock=True, desktop_updater=True, windows_arm64=True, docker=True, nix=True, e2e_upgrade=True),
     ),
-    "uv.lock → python": (["uv.lock"], _lanes(python=True, uv_lock=True, docker=True, nix=True, e2e_upgrade=True, os_tests=True)),
-    "ts package → frontend": (
-        ["apps/desktop/src/app.tsx"],
-        _lanes(frontend=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
-    ),
-    "ui-tui → frontend": (["ui-tui/src/entry.ts"], _lanes(frontend=True, workspaces=["ui-tui"])),
-    "ui-tui package → umbrella + package": (
-        ["ui-tui/packages/hermes-ink/src/x.ts"],
-        _lanes(frontend=True, workspaces=["ui-tui", "ui-tui/packages/hermes-ink"]),
-    ),
+    "uv.lock → python": (["uv.lock"], _lanes(python=True, uv_lock=True, windows_arm64=True, docker=True, nix=True, e2e_upgrade=True)),
+    "ts package → frontend": (["apps/desktop/src/app.tsx"], _lanes(frontend=True)),
+    "ui-tui → frontend": (["ui-tui/src/entry.ts"], _lanes(frontend=True)),
     # Lockfile bump shifts every TS package's tree, but not the Python suite.
     "root lockfile → frontend, not python": (["pnpm-lock.yaml"], _lanes(frontend=True, npm_lock=True, docker=True, nix=True)),
     # The workspace config (overrides, release-age policy) shifts the same trees.
     "workspace config → frontend, not python": (["pnpm-workspace.yaml"], _lanes(frontend=True, docker=True, nix=True)),
-    "nested lockfile → npm_lock": (["website/package-lock.json"], _lanes(site=True, npm_lock=True)),
-    # A website file the Python suite cannot read stays site-only.
-    "website config → site": (["website/docusaurus.config.ts"], _lanes(site=True)),
+    "docs app lockfile → site + npm_lock, not frontend": (
+        ["apps/docs/package-lock.json"],
+        _lanes(site=True, npm_lock=True),
+    ),
+    # The docs app has its own lane (site → docs-site-checks.yml); it must not
+    # select the whole-product TypeScript matrix merely because it lives under
+    # apps/ — that lane builds desktop/TUI/web and cannot fail on a docs change.
+    "docs app source → site, not frontend": (
+        ["apps/docs/src/components/CatalogFilters.tsx"],
+        _lanes(site=True),
+    ),
+    # A docs app file the Python suite cannot read stays site-only.
+    "docs app config → site": (["apps/docs/next.config.mjs"], _lanes(site=True)),
+    # Both published model catalogs are pinned byte-for-byte by the Python
+    # consumer contract, so either copy changing must run that suite.
+    "legacy model catalog copy → python + site": (
+        ["website/static/api/model-catalog.json"], _lanes(python=True, site=True),
+    ),
+    "canonical model catalog copy → python + site": (
+        ["apps/docs/public/api/model-catalog.json"], _lanes(python=True, site=True),
+    ),
+    "other catalog feeds → site only": (
+        ["apps/docs/public/api/plugins.json"], _lanes(site=True),
+    ),
+    "model catalog path lookalikes → site only": (
+        ["apps/docs/public/api/model-catalog.json.map", "website/static/api/model-catalog.json.map"],
+        _lanes(site=True),
+    ),
     # uv lock --check re-resolves against PyPI, so it must stay off for any
     # diff that can't desync the lockfile — a registry blip on a docs PR
     # otherwise shows up as a blocking "uv.lock out of sync" red X.
     "docs → no uv_lock": (
-        ["website/docs/developer-guide/plugins/index.md"],
-        # dlz: plus the plugin-docs import check, which reads the developer guide.
-        _lanes(python=True, site=True, py_full=False, py_roots=[["tests/website/", "tests/hermes_cli/test_plugin_docs_public_imports.py"]]),
-    ),
-    "other docs page → website tests only": (
-        ["website/docs/user-guide/other.md"],
-        _lanes(python=True, site=True, py_full=False, py_roots=[["tests/website/"]]),
-    ),
-    "frontend → no uv_lock": (
-        ["apps/desktop/src/store/profile.ts"],
-        _lanes(frontend=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
+        ["apps/docs/content/en/developer-guide/plugins/index.md"],
+        _lanes(python=True, site=True),
     ),
     # Cross-language contract JSON under apps/: the pytest that pins it against
     # the Python side must run even when nothing else in the PR is Python.
-    # apps/ is an OS-lane source prefix and both apps consume the shared
-    # contract, so these carry os_tests=True and the concrete workspace pair.
     "generated gateway contract → python + frontend": (
         ["apps/shared/src/gateway-contract.generated.ts"],
-        _lanes(python=True, frontend=True, e2e_desktop_core=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
+        _lanes(python=True, frontend=True, e2e_desktop_core=True),
     ),
     "gateway OpenRPC document → python + frontend": (
         ["apps/shared/src/gateway-contract.openrpc.json"],
-        _lanes(python=True, frontend=True, e2e_desktop_core=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
+        _lanes(python=True, frontend=True, e2e_desktop_core=True),
     ),
     "control-socket vectors → python + frontend": (
         ["apps/shared/src/node/control-socket.vectors.json"],
-        _lanes(python=True, frontend=True, e2e_desktop_core=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
+        _lanes(python=True, frontend=True, e2e_desktop_core=True),
     ),
     "desktop slash-registry JSON → python + frontend": (
         ["apps/desktop/src/lib/desktop-slash-registry.json"],
-        _lanes(python=True, frontend=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
+        _lanes(python=True, frontend=True),
     ),
     "desktop card-tool names → python + frontend": (
         ["apps/desktop/src/lib/tool-render-class.ts"],
-        _lanes(python=True, frontend=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(python=True, frontend=True),
     ),
     # The published CIMD document is asserted about by the Python suite, so a
     # lone edit there must not skip the lane that would catch a bad edit.
     "cimd document → python + site": (
-        ["website/static/oauth/client-metadata.json"],
-        _lanes(python=True, site=True, py_full=False, py_roots=[["tests/website/"]]),
+        ["apps/docs/public/oauth/client-metadata.json"],
+        _lanes(python=True, site=True),
     ),
-    # A new docs page must reach llms.txt, and the generator that puts it there
-    # has its own tests. Skipping Python on either is how the index drifted to
-    # 53% coverage while every PR stayed green.
+    # tests/docs_site/ reads docs pages and the scripts that generate them.
     "docs page → python + site": (
-        ["website/docs/user-guide/bot-mode.md"],
-        _lanes(python=True, site=True, py_full=False, py_roots=[["tests/website/"]]),
+        ["apps/docs/content/en/user-guide/bot-mode.md"],
+        _lanes(python=True, site=True),
     ),
     "docs generator → python + site": (
-        ["website/scripts/generate-llms-txt.py"],
-        _lanes(python=True, scan=True, site=True, py_full=False, py_roots=[["tests/website/test_generate-llms-txt*.py", "tests/test_generate-llms-txt*.py", "tests/website/"]]),
+        ["apps/docs/scripts/generate-skill-docs.py"],
+        _lanes(python=True, scan=True, site=True),
     ),
     # SKILL.md reads like docs, but the skill-doc tests read skills/, so a
     # skill edit must still run Python.
-    "skill md → python + site": (
-        ["skills/github/SKILL.md"],
-        _lanes(python=True, site=True, py_full=False, py_roots=[["tests/skills/"]]),
-    ),
+    "skill md → python + site": (["skills/github/SKILL.md"], _lanes(python=True, site=True)),
     "dockerfile → docker meta": (["Dockerfile"], _lanes(docker_meta=True)),
     # The hadolint step runs it, so editing it alone must still run that step.
     "docker lint script → docker meta, no image build": (
-        ["scripts/ci/lint_docker.sh"],
-        _lanes(python=True, docker_meta=True, docker=False, py_full=False, py_roots=[["tests/ci/"]], os_tests=True),
+        ["scripts/ci/lint_docker.sh"], _lanes(python=True, docker_meta=True, docker=False),
     ),
     # Only the flake reads these, so they run nix alone. No Python test opens
     # them, unlike pyproject.toml and uv.lock below.
@@ -251,29 +228,16 @@ CASES = {
     "flake.nix → nix only": (["flake.nix"], _lanes(nix=True)),
     "flake.lock → nix only": (["flake.lock"], _lanes(nix=True)),
     # A flake-only file must not mask a Python change beside it.
-    "nix + python → both": (
-        ["nix/checks.nix", "agent/x.py"],
-        _lanes(python=True, scan=True, nix=True, py_full=False, py_roots=[["tests/agent/test_x*.py", "tests/test_x*.py", "tests/agent/"]]),
-    ),
-    # Product Python can still break the flake (nine checks run the built
-    # binary), but the flake meets it on main, not on the PR.
-    "product python → no nix on the PR": (
-        ["hermes_cli/config.py"],
-        _lanes(python=True, scan=True, os_tests=True, py_full=False, py_roots=[["tests/hermes_cli/test_config*.py", "tests/test_config*.py", "tests/hermes_cli/"]]),
-    ),
-    # tests/ is not packaged, so the built binary cannot change.
-    "tests-only → no nix": (
-        ["tests/agent/test_foo.py"],
-        _lanes(python=True, python_prod=False, scan=True, py_full=False, py_roots=[["tests/agent/test_foo.py"]]),
-    ),
-    # Prose cannot change the closure or the binary.
-    "docs-only → no nix": (["README.md"], _lanes()),
+    "nix + python → both": (["nix/checks.nix", "agent/x.py"], _lanes(python=True, scan=True, nix=True)),
     # install.ps1 and its PowerShell suites are exercised by platforms("windows")
-    # pytest files, so they must turn on python (which gates tests-os) and the
-    # fork's OS lanes.
-    "install.ps1 → python + e2e_upgrade": (["scripts/install.ps1"], _lanes(python=True, e2e_upgrade=True, os_tests=True)),
-    "installer suite → python": (["scripts/tests/test-install-ps1-longpath.ps1"], _lanes(python=True, os_tests=True)),
-    "python source alone → no installer lane": (["run_agent.py"], _lanes(python=True, scan=True)),
+    # pytest files, so they must turn on python (which gates tests-os). It picks
+    # native ARM64 Python, which only the Windows ARM64 slices exercise.
+    "install.ps1 → python + windows_arm64 + e2e_upgrade": (["scripts/install.ps1"], _lanes(python=True, windows_arm64=True, e2e_upgrade=True)),
+    "installer suite → python + windows_arm64": (["scripts/tests/test-install-ps1-longpath.ps1"], _lanes(python=True, windows_arm64=True)),
+    "installer pytest → windows_arm64": (
+        ["tests/scripts/install/test_install_ps1_managed_python_provenance.py"],
+        _lanes(python=True, python_prod=False, scan=True, windows_arm64=True),
+    ),
     # The Windows desktop-update hand-off is a PowerShell integration surface:
     # its tests spawn the real script and poll its loopback server. They run
     # when the script, the Electron side that launches it, or their own test
@@ -282,78 +246,70 @@ CASES = {
     # the install + update journey, so it starts e2e_upgrade as well.
     "windows.ps1 → desktop_updater": (
         ["scripts/desktop-update/windows.ps1"],
-        _lanes(python=True, desktop_updater=True, e2e_upgrade=True, e2e_desktop_update=True, os_tests=True),
+        _lanes(python=True, desktop_updater=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
     # The shipped updater page is exercised by the desktop Electron suite;
     # a page-only change must run that suite as well as the server tests.
     "updater ui.html → frontend + desktop_updater": (
         ["scripts/desktop-update/ui.html"],
-        _lanes(python=True, frontend=True, desktop_updater=True, e2e_upgrade=True, e2e_desktop_update=True, workspaces=["apps/desktop"], os_tests=True),
+        _lanes(python=True, frontend=True, desktop_updater=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
     # tests-js/desktop-build-cache-inputs.test.mjs checks the key owner against the Node graph.
     "desktop cache key owner → python + frontend": (
-        ["scripts/ci/desktop_build_cache.py"],
-        _lanes(
-            python=True, frontend=True, scan=True, py_full=False, os_tests=True,
-            py_roots=[["tests/ci/test_desktop_build_cache*.py", "tests/test_desktop_build_cache*.py", "tests/ci/"]],
-        ),
+        ["scripts/ci/desktop_build_cache.py"], _lanes(python=True, frontend=True, scan=True),
     ),
     "desktop-update test → desktop_updater": (
         ["tests/scripts/desktop_update/test_desktop_update_windows_progress.py"],
-        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True, os_tests=True, py_full=False, py_roots=[["tests/scripts/desktop_update/test_desktop_update_windows_progress.py"]]),
+        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True),
     ),
     "updater-process.ts → desktop_updater": (
         ["apps/desktop/electron/updater-process.ts"],
-        _lanes(frontend=True, desktop_updater=True, e2e_desktop_update=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
+        _lanes(frontend=True, desktop_updater=True, e2e_desktop_update=True),
     ),
-    "python source alone → no desktop_updater lane": (["gateway/run.py"], _lanes(python=True, scan=True, py_full=False, py_roots=[["tests/gateway/test_run*.py", "tests/relay/test_run*.py", "tests/test_run*.py", "tests/gateway/", "tests/relay/"]])),
     # `.rs` lives under apps/, so it matches `frontend` too. That lane builds
     # TypeScript and cannot notice a Rust error — before `rust` existed it was
     # the ONLY lane a Rust change ran, and the crate's tests never executed.
     "rust source → rust": (
         ["apps/bootstrap-installer/src-tauri/src/powershell.rs"],
-        _lanes(frontend=True, bootstrap=True, rust=True, workspaces=["apps/bootstrap-installer"], os_tests=True),
+        _lanes(frontend=True, bootstrap=True, rust=True),
     ),
     "cargo lockfile → rust": (
         ["apps/bootstrap-installer/src-tauri/Cargo.lock"],
-        _lanes(frontend=True, bootstrap=True, rust=True, workspaces=["apps/bootstrap-installer"], os_tests=True),
+        _lanes(frontend=True, bootstrap=True, rust=True),
     ),
     # Non-.rs files in the crate still change what cargo builds.
     "tauri config → rust": (
         ["apps/bootstrap-installer/src-tauri/tauri.conf.json"],
-        _lanes(frontend=True, bootstrap=True, rust=True, workspaces=["apps/bootstrap-installer"], os_tests=True),
+        _lanes(frontend=True, bootstrap=True, rust=True),
     ),
     "ts source alone → no rust lane": (
         ["apps/bootstrap-installer/src/main.tsx"],
-        _lanes(frontend=True, bootstrap=True, workspaces=["apps/bootstrap-installer"], os_tests=True),
+        _lanes(frontend=True, bootstrap=True),
     ),
     # Unknown top-level file keeps Python on rather than risk a silent skip.
     "unknown toplevel → python": (["Makefile"], _lanes(python=True)),
-    "mixed docs+python → python": (
-        ["README.md", "agent/x.py"],
-        _lanes(python=True, scan=True, py_full=False, py_roots=[["tests/agent/test_x*.py", "tests/test_x*.py", "tests/agent/"]]),
-    ),
-    "mixed docs+frontend → frontend": (["README.md", "apps/x.tsx"], _lanes(frontend=True, os_tests=True)),
+    "mixed docs+python → python": (["README.md", "agent/x.py"], _lanes(python=True, scan=True)),
+    "mixed docs+frontend → frontend": (["README.md", "apps/x.tsx"], _lanes(frontend=True)),
     # tests-only diffs: pytest lanes stay ON, product jobs (Desktop E2E,
     # Docker) gate on python_prod and skip.
     "tests-only → python without python_prod": (
         ["tests/agent/test_foo.py"],
-        _lanes(python=True, python_prod=False, scan=True, py_full=False, py_roots=[["tests/agent/test_foo.py"]]),
+        _lanes(python=True, python_prod=False, scan=True),
     ),
     # conftest.py owns the _OS_MARKS skip logic, so it re-arms the
     # desktop_updater integration tests too (fail-open).
     # The shared harness can break every Python E2E suite.
     "conftest → python + desktop_updater + python e2e": (
         ["tests/conftest.py"],
-        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True, e2e=True, e2e_upgrade=True, os_tests=True),
+        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True, e2e=True, e2e_upgrade=True),
     ),
     "conftest fixture module → python + desktop_updater + python e2e": (
         ["tests/_fixtures/platform_gating.py"],
-        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True, e2e=True, e2e_upgrade=True, os_tests=True, py_full=False, py_roots=[["tests/_fixtures/platform_gating.py"]]),
+        _lanes(python=True, python_prod=False, scan=True, desktop_updater=True, e2e=True, e2e_upgrade=True),
     ),
     "tests + prod source → both lanes": (
         ["tests/agent/test_foo.py", "agent/x.py"],
-        _lanes(python=True, scan=True, py_full=False, py_roots=[["tests/agent/test_foo.py"], ["tests/agent/test_x*.py", "tests/test_x*.py", "tests/agent/"]]),
+        _lanes(python=True, scan=True),
     ),
     # Runner infrastructure is NOT tests-only — a bad runner edit can mask
     # real failures, so it keeps the conservative full lane set. The .py
@@ -361,204 +317,150 @@ CASES = {
     # .py/.pth payloads are what it scans for).
     "test runner script → python_prod stays on": (
         ["scripts/run_tests_parallel.py"],
-        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True, os_tests=True),
+        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
     ),
     "runner launch module → same lanes as the runner": (
         ["scripts/run_tests_launch.py"],
-        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True, os_tests=True),
+        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
     ),
     "fork-server child → same lanes as the runner": (
         ["scripts/run_tests_fork_child.py"],
-        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True, os_tests=True),
+        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
+    ),
+    "bytecode precompile step → same lanes as the runner": (
+        ["scripts/run_tests/precompile.py"],
+        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
     ),
     # Supply-chain lanes
     ".pth file → scan": (["evil.pth"], _lanes(python=True, scan=True)),
-    "setup.py → scan": (["setup.py"], _lanes(python=True, scan=True, docker=True, nix=True, e2e_upgrade=True, os_tests=True)),
-    # Files CODEOWNERS owns carry no lane of their own: they only route as code.
-    "mcp catalog manifest → python only": (
-        ["optional-mcps/foo/manifest.yaml"],
-        _lanes(python=True),
+    "setup.py → scan": (["setup.py"], _lanes(python=True, scan=True, docker=True, nix=True, e2e_upgrade=True)),
+    "shared oxlint config → frontend": (
+        ["oxlint.config.shared.mts"],
+        _lanes(frontend=True),
     ),
-    "mcp_catalog.py → python + scan": (
-        ["hermes_cli/mcp_catalog.py"],
-        _lanes(python=True, scan=True, os_tests=True, py_full=False, py_roots=[["tests/hermes_cli/test_mcp_catalog*.py", "tests/test_mcp_catalog*.py", "tests/hermes_cli/"]]),
+    "oxlint diff-warning wrapper → python + frontend": (
+        ["scripts/ci/oxlint-check.mjs"],
+        _lanes(python=True, frontend=True),
     ),
-    "eslint config → frontend": (
-        ["apps/desktop/eslint.config.mjs"],
-        _lanes(frontend=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
-    ),
-    "shared eslint config → python": (
-        ["eslint.config.shared.mjs"],
-        _lanes(python=True),
-    ),
-    "ui-tui eslint config → frontend": (
-        ["ui-tui/eslint.config.mjs"],
-        _lanes(frontend=True, workspaces=["ui-tui"]),
-    ),
-    "web eslint config → frontend": (
-        ["web/eslint.config.js"],
-        _lanes(frontend=True, workspaces=["web"]),
-    ),
-    "shared package eslint config → frontend": (
-        ["apps/shared/eslint.config.mjs"],
-        _lanes(frontend=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
-    ),
-    "bootstrap-installer eslint config → frontend + bootstrap": (
-        ["apps/bootstrap-installer/eslint.config.mjs"],
-        _lanes(frontend=True, bootstrap=True, workspaces=["apps/bootstrap-installer"], os_tests=True),
-    ),
-    "prettier config → python": (
-        [".prettierrc"],
-        _lanes(python=True),
-    ),
-    # Selective-scope fixtures: a subsystem-local change runs its mirrored
-    # subtree (+ twin globs) instead of all ~4000 files, and pays no OS-lane
-    # minutes when the OS-marked suites exercise none of its subjects.
-    "cron module → tests/cron only, no OS lanes": (
-        ["cron/jobs.py"],
-        _lanes(python=True, scan=True, py_full=False, py_roots=[["tests/cron/test_jobs*.py", "tests/test_jobs*.py", "tests/cron/"]]),
-    ),
-    "gateway module → gateway + relay subtrees": (
-        ["gateway/run.py"],
-        _lanes(python=True, scan=True, py_full=False, py_roots=[["tests/gateway/test_run*.py", "tests/relay/test_run*.py", "tests/test_run*.py", "tests/gateway/", "tests/relay/"]]),
-    ),
-    "acp adapter → acp subtrees": (
-        ["acp_adapter/server.py"],
-        _lanes(python=True, scan=True, py_full=False, py_roots=[["tests/acp_adapter/test_server*.py", "tests/acp/test_server*.py", "tests/test_server*.py", "tests/acp_adapter/", "tests/acp/"]]),
-    ),
-    # tui_gateway has no mirrored test subtree; no honest mapping → full suite.
-    # (It IS an OS-marked surface — the desktop/TUI process topology differs
-    # per host — so the OS lanes stay armed.)
-    "tui_gateway → full suite": (["tui_gateway/server.py"], _lanes(python=True, scan=True, os_tests=True)),
-    # A root-level hub module is imported by everything: full suite.
-    "hub module → full suite": (["model_tools.py"], _lanes(python=True, scan=True)),
-    # tests/fakes and tests/fixtures reshape collection for the whole suite.
-    "tests/fakes → full suite": (
-        ["tests/fakes/fake_gateway.py"],
-        _lanes(python=True, python_prod=False, scan=True, e2e=True, e2e_upgrade=True),
-    ),
-    # A change mixing a mapped file and an unmapped one fails open to full —
-    # selective coverage is only as strong as its weakest file.
-    "mapped + unmapped → full suite": (
-        ["agent/x.py", "tui_gateway/server.py"],
-        _lanes(python=True, scan=True, os_tests=True),
-    ),
-    "workflow yml → fail-open all": (
-        [".github/workflows/typecheck.yml"],
-        DEFAULT,
+    "web oxlint config → frontend": (
+        ["web/oxlint.config.ts"],
+        _lanes(frontend=True),
     ),
     # The bootstrap installer lane: shell installer, dev-checkout wrapper,
-    # and the Tauri app; Rust sources additionally arm the rust lane.
+    # and the Tauri app's non-Rust sources.
     "install.sh → bootstrap lane": (
         ["scripts/install.sh"],
-        _lanes(python=True, bootstrap=True, python_prod=True, e2e_upgrade=True, e2e_desktop_update=True, os_tests=True),
+        _lanes(python=True, bootstrap=True, python_prod=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
     "setup-hermes.sh → bootstrap lane": (
         ["setup-hermes.sh"],
         _lanes(python=True, bootstrap=True, python_prod=True, e2e_upgrade=True),
-    ),
-    "tauri installer source → bootstrap + rust": (
-        ["apps/bootstrap-installer/src-tauri/src/lib.rs"],
-        _lanes(frontend=True, bootstrap=True, rust=True, workspaces=["apps/bootstrap-installer"], os_tests=True),
-    ),
-    "composite action → fail-open all": (
-        [".github/actions/retry/action.yml"],
-        DEFAULT,
-    ),
-    "desktop src → frontend only": (
-        ["apps/desktop/src/app.tsx"],
-        _lanes(frontend=True, workspaces=["apps/desktop", "apps/shared"], os_tests=True),
     ),
     # Slow lanes on a pull request: an ordinary product change starts none of
     # them; the suite, its harness, or the code it guards starts its own.
     # Real SSH/Docker backend lane: the backends, the terminal tool, the real tests
     # and their sshd harness start it; neighbouring tools code does not.
     "ssh backend → remote_backends": (
-        ["tools/environments/ssh.py"], _lanes(python=True, scan=True, remote_backends=True, py_full=False, py_roots=[["tests/tools/test_ssh*.py", "tests/test_ssh*.py", "tests/tools/"]], os_tests=True)),
+        ["terminal_backends/ssh.py"], _lanes(python=True, scan=True, remote_backends=True)),
     "docker backend → remote_backends": (
-        ["tools/environments/docker.py"], _lanes(python=True, scan=True, remote_backends=True, py_full=False, py_roots=[["tests/tools/test_docker*.py", "tests/test_docker*.py", "tests/tools/"]], os_tests=True)),
+        ["terminal_backends/docker.py"], _lanes(python=True, scan=True, remote_backends=True)),
     "terminal tool sibling → remote_backends": (
-        ["tools/terminal_tool_backends.py"], _lanes(python=True, scan=True, remote_backends=True, py_full=False, py_roots=[["tests/tools/test_terminal_tool_backends*.py", "tests/test_terminal_tool_backends*.py", "tests/tools/"]], os_tests=True)),
+        ["terminal_backends/backends.py"], _lanes(python=True, scan=True, remote_backends=True)),
     "real docker backend test → remote_backends": (
         ["tests/tools/test_docker_backend_real.py"],
-        _lanes(python=True, python_prod=False, scan=True, remote_backends=True, py_full=False, py_roots=[["tests/tools/test_docker_backend_real.py"]], os_tests=True)),
+        _lanes(python=True, python_prod=False, scan=True, remote_backends=True)),
     "mocked docker unit test → no remote_backends": (
-        ["tests/tools/test_docker_environment.py"], _lanes(python=True, python_prod=False, scan=True, py_full=False, py_roots=[["tests/tools/test_docker_environment.py"]], os_tests=True)),
+        ["tests/terminal_backends/test_docker_environment.py"], _lanes(python=True, python_prod=False, scan=True)),
     "sshd harness → remote_backends": (
-        ["scripts/ci/start_test_sshd.sh"], _lanes(python=True, remote_backends=True, py_full=False, py_roots=[["tests/ci/"]], os_tests=True)),
+        ["scripts/ci/start_test_sshd.sh"], _lanes(python=True, remote_backends=True)),
     "sshd container setup → remote_backends": (
-        ["scripts/ci/test_sshd_container_setup.sh"], _lanes(python=True, remote_backends=True, py_full=False, py_roots=[["tests/ci/"]], os_tests=True)),
-    "other tool → no remote_backends": (["tools/file_tools.py"], _lanes(python=True, scan=True, py_full=False, py_roots=[["tests/tools/test_file_tools*.py", "tests/test_file_tools*.py", "tests/tools/"]], os_tests=True)),
-    "gateway python → no slow lane": (["gateway/run.py", "agent/x.py"], _lanes(python=True, scan=True, py_full=False, py_roots=[["tests/gateway/test_run*.py", "tests/relay/test_run*.py", "tests/test_run*.py", "tests/gateway/", "tests/relay/"], ["tests/agent/test_x*.py", "tests/test_x*.py", "tests/agent/"]])),
-    "desktop renderer → no slow lane": (["apps/desktop/src/app/chat/composer.tsx"], _lanes(frontend=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"])),
+        ["scripts/ci/test_sshd_container_setup.sh"], _lanes(python=True, remote_backends=True)),
+    "other tool → no remote_backends": (["tools/builtin/files/tool.py"], _lanes(python=True, scan=True)),
+    "gateway python → no slow lane": (["gateway/run.py", "agent/x.py"], _lanes(python=True, scan=True)),
+    "desktop renderer → no slow lane": (["apps/desktop/src/app/chat/composer.tsx"], _lanes(frontend=True)),
     "python e2e suite → e2e only": (
         ["tests/e2e/core/sqlite/test_torture.py"],
-        _lanes(python=True, python_prod=False, scan=True, e2e=True, py_full=False, py_roots=[["tests/e2e/core/sqlite/test_torture.py"]]),
+        _lanes(python=True, python_prod=False, scan=True, e2e=True),
     ),
-    "state db → e2e": (["hermes_state_wal.py"], _lanes(python=True, scan=True, e2e=True)),
+    "state db → e2e": (["persistence/sqlite/_state/wal.py"], _lanes(python=True, scan=True, e2e=True)),
     "upgrade suite → e2e_upgrade, not e2e": (
         ["tests/e2e/core/upgrade/pm/test_pm_lifecycle.py"],
-        _lanes(python=True, python_prod=False, scan=True, e2e_upgrade=True, py_full=False, py_roots=[["tests/e2e/core/upgrade/pm/test_pm_lifecycle.py"]]),
+        _lanes(python=True, python_prod=False, scan=True, e2e_upgrade=True),
     ),
     "updater → e2e_upgrade + desktop update": (
         ["hermes_cli/update_cmd_git.py"],
-        _lanes(python=True, scan=True, e2e_upgrade=True, e2e_desktop_update=True, os_tests=True, py_full=False, py_roots=[["tests/hermes_cli/test_update_cmd_git*.py", "tests/test_update_cmd_git*.py", "tests/hermes_cli/"]]),
+        _lanes(python=True, scan=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
-    "PM → e2e_upgrade + docker": (["pm/environments.py"], _lanes(python=True, scan=True, e2e_upgrade=True, docker=True)),
+    "PM → e2e_upgrade + docker": (["pm/environments.py"], _lanes(python=True, scan=True, windows_arm64=True, e2e_upgrade=True, docker=True)),
+    "hermes_platform → windows_arm64": (["hermes_platform/host/facts.py"], _lanes(python=True, scan=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True)),
+    "setup-hermes.ps1 → windows_arm64": (["setup-hermes.ps1"], _lanes(python=True, windows_arm64=True)),
+    "main_desktop.py → windows_arm64": (["hermes_cli/main_desktop.py"], _lanes(python=True, scan=True, desktop_updater=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True)),
+    "windows_ssh_runtime.py → windows_arm64": (["hermes_cli/windows_ssh_runtime.py"], _lanes(python=True, scan=True, windows_arm64=True)),
+    "windows build deps → windows_arm64": (["scripts/windows-build-deps.ps1"], _lanes(python=True, windows_arm64=True)),
+    "windows deps entrypoint → windows_arm64": (["scripts/build/windows-deps.ps1"], _lanes(python=True, windows_arm64=True, e2e_upgrade=True, e2e_desktop_update=True, docker=True)),
     # The update pipeline lives beyond the update_* family too: the entry
     # point, launch-time recovery, the gateway restart/pause surface.
     # main.py is also `hermes desktop --build-only`, the update's Desktop rebuild.
     "cmd_update entry → both update suites": (
-        ["hermes_cli/main.py"], _lanes(python=True, scan=True, e2e_upgrade=True, e2e_desktop_update=True, os_tests=True, py_full=False, py_roots=[["tests/hermes_cli/test_main*.py", "tests/test_main*.py", "tests/hermes_cli/"]]),
+        ["hermes_cli/main.py"], _lanes(python=True, scan=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
-    "gateway status stamp → e2e_upgrade": (["gateway/status.py"], _lanes(python=True, scan=True, e2e_upgrade=True, py_full=False, py_roots=[["tests/gateway/test_status*.py", "tests/relay/test_status*.py", "tests/test_status*.py", "tests/gateway/", "tests/relay/"]])),
+    "gateway status stamp → e2e_upgrade": (["gateway/status.py"], _lanes(python=True, scan=True, e2e_upgrade=True)),
     "desktop verify → desktop_updater + both update suites": (
         ["hermes_cli/desktop_update_verify.py"],
-        _lanes(python=True, scan=True, desktop_updater=True, e2e_upgrade=True, e2e_desktop_update=True, os_tests=True, py_full=False, py_roots=[["tests/hermes_cli/test_desktop_update_verify*.py", "tests/test_desktop_update_verify*.py", "tests/hermes_cli/"]]),
+        _lanes(python=True, scan=True, desktop_updater=True, e2e_upgrade=True, e2e_desktop_update=True),
     ),
     "electron main → desktop update": (
         ["apps/desktop/electron/main.ts"],
-        _lanes(frontend=True, e2e_desktop_update=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, e2e_desktop_update=True),
     ),
     "handoff result reader → desktop_updater + desktop update": (
         ["apps/desktop/electron/handoff-result.ts"],
-        _lanes(frontend=True, desktop_updater=True, e2e_desktop_update=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, desktop_updater=True, e2e_desktop_update=True),
     ),
     "desktop backend spawn → desktop core": (
         ["apps/desktop/electron/backend-child.ts"],
-        _lanes(frontend=True, e2e_desktop_core=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, e2e_desktop_core=True),
     ),
     "desktop session resume → desktop core": (
         ["apps/desktop/src/app/session/hooks/use-session-actions/index.ts"],
-        _lanes(frontend=True, e2e_desktop_core=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, e2e_desktop_core=True),
     ),
     "desktop core spec → desktop core": (
         ["apps/desktop/e2e/core/transcript-integrity.spec.ts"],
-        _lanes(frontend=True, e2e_desktop_core=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, e2e_desktop_core=True),
     ),
     "desktop queue panel (lost-turn card) → desktop core": (
         ["apps/desktop/src/app/chat/composer/queue-panel.tsx"],
-        _lanes(frontend=True, e2e_desktop_core=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, e2e_desktop_core=True),
+    ),
+    "desktop chat switch composer → desktop core": (
+        ["apps/desktop/src/app/chat/composer/index.tsx"],
+        _lanes(frontend=True, e2e_desktop_core=True),
+    ),
+    "desktop chat switch status → desktop core": (
+        ["apps/desktop/src/app/chat/connection-status.ts"],
+        _lanes(frontend=True, e2e_desktop_core=True),
+    ),
+    "desktop chat switch delay → desktop core": (
+        ["apps/desktop/src/components/assistant-ui/thread/use-delayed-loading.ts"],
+        _lanes(frontend=True, e2e_desktop_core=True),
     ),
     "desktop profile rail → desktop core": (
         ["apps/desktop/src/app/chat/sidebar/profile-switcher.tsx"],
-        _lanes(frontend=True, e2e_desktop_core=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, e2e_desktop_core=True),
     ),
     "desktop update spec → desktop update, not core": (
         ["apps/desktop/e2e/update/app-update.spec.ts"],
-        _lanes(frontend=True, e2e_desktop_update=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, e2e_desktop_update=True),
     ),
     # The update suite runs on the core suite's harness.
     "desktop core harness → both desktop suites": (
         ["apps/desktop/e2e/core/harness.ts"],
-        _lanes(frontend=True, e2e_desktop_core=True, e2e_desktop_update=True, os_tests=True, workspaces=["apps/desktop", "apps/shared"]),
+        _lanes(frontend=True, e2e_desktop_core=True, e2e_desktop_update=True),
     ),
-    # The image job runs tests/docker; as a Python-lane root the file built the
-    # whole image inside the 600 s file timeout (fork PR #195). No roots left:
-    # select_test_roots fails closed to the full suite, which skips tests/docker.
     "image tests → docker": (
         ["tests/docker/test_image_smoke.py"],
-        _lanes(python=True, python_prod=False, scan=True, docker=True, py_full=False, py_roots=[]),
+        _lanes(python=True, python_prod=False, scan=True, docker=True),
     ),
     # Catalog entry data runs the catalog tests INSTEAD of the Python suite.
     "catalog entry → catalog only": (["plugin-catalog/foo.yaml"], _lanes(catalog=True)),
@@ -569,11 +471,7 @@ CASES = {
     # The rules README is mirrored by a docs-page test, so it keeps the suite.
     "catalog README → python": (["plugin-catalog/README.md"], _lanes(python=True)),
     # Its code examples are held to the plugin API by a Python test.
-    # dlz: selective scope adds the test that reads it (it lives in tests/hermes_cli/).
-    "plugins AGENTS.md → python": (
-        ["plugins/AGENTS.md"],
-        _lanes(python=True, py_full=False, py_roots=[["tests/plugins/", "tests/hermes_cli/test_plugin_docs_public_imports.py"]]),
-    ),
+    "plugins AGENTS.md → python": (["plugins/AGENTS.md"], _lanes(python=True)),
     # Any code next to the entry brings the full suite back.
     "catalog entry + code → python and catalog": (
         ["plugin-catalog/foo.yaml", "agent/display.py"],
@@ -608,21 +506,23 @@ def test_every_slow_lane_path_matches_a_tracked_file():
     """A renamed file silently stops starting its lane on pull requests.
 
     Every prefix in the slow-lane tables must still match something in the
-    tree, or the lane only ever runs on main.
+    tree, or the lane only ever runs on main. A package init listed above a routed
+    module counts when its directory does: it may be a namespace directory.
     """
     tracked = subprocess.run(
         ["git", "ls-files"], cwd=_REPO, capture_output=True, text=True, check=False,
     )
     if tracked.returncode != 0:
         pytest.skip("not a git checkout")
-    files = tracked.stdout.splitlines()
+    files = [_mod.original_path(f) for f in tracked.stdout.splitlines()]
     tables = {**_mod._E2E_LANES, "docker": _mod._DOCKER_PATHS, "nix": _mod._NIX_LANE_PATHS,
-              "remote_backends": _mod._REMOTE_BACKEND_PATHS}
+              "remote_backends": _mod._REMOTE_BACKEND_PATHS,
+              "windows_arm64": _mod._WINDOWS_ARM64_PATHS}
     dead = {
         (lane, prefix)
         for lane, prefixes in tables.items()
         for prefix in prefixes
-        if not any(f.startswith(prefix) for f in files)
+        if not any(f.startswith(prefix.removesuffix("__init__.py")) for f in files)
     }
     assert dead == set()
 
@@ -682,14 +582,14 @@ _DESKTOP_UPDATE_PATH_FILES = (
 
 @pytest.mark.parametrize("path", _UPDATE_PATH_FILES)
 def test_every_update_path_file_starts_the_real_update_suite(path):
-    assert (_REPO / path).is_file(), f"{path} moved: update the classifier and this table"
-    assert classify([path])["e2e_upgrade"], path
+    assert (_REPO / _mod.current_path(path)).is_file(), f"{path} is gone: update the classifier and this table"
+    assert classify([_mod.current_path(path)])["e2e_upgrade"], path
 
 
 @pytest.mark.parametrize("path", _DESKTOP_UPDATE_PATH_FILES)
 def test_every_desktop_update_path_file_starts_the_desktop_update_suite(path):
-    assert (_REPO / path).is_file(), f"{path} moved: update the classifier and this table"
-    assert classify([path])["e2e_desktop_update"], path
+    assert (_REPO / _mod.current_path(path)).is_file(), f"{path} is gone: update the classifier and this table"
+    assert classify([_mod.current_path(path)])["e2e_desktop_update"], path
 
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -707,6 +607,41 @@ def test_every_lane_reaches_the_composite_action():
     lanes = set(classify(["run_agent.py"]))
     action_outputs = set(_yaml(".github/actions/detect-changes/action.yml")["outputs"])
     assert lanes - action_outputs == set(), "lane(s) missing from the composite action's outputs"
+
+
+def test_classifier_runs_in_the_detect_jobs_sparse_checkout(tmp_path):
+    """The detect job checks out only its sparse list; an import outside it fails CI on every PR."""
+    steps = _yaml(".github/workflows/ci.yaml")["jobs"]["detect"]["steps"]
+    sparse = next(s["with"]["sparse-checkout"] for s in steps if "sparse-checkout" in s.get("with", {}))
+    for rel in sparse.split():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        if (_REPO / rel).is_dir():
+            shutil.copytree(_REPO / rel, tmp_path / rel, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(_REPO / rel, tmp_path / rel)
+    # -I -S: only the sparse tree, never the repo or an installed copy, as on the runner.
+    run = subprocess.run([sys.executable, "-I", "-S", "scripts/ci/classify_changes.py"], cwd=tmp_path,
+                         input="gateway/__init__.py\n", capture_output=True, text=True, timeout=60, check=False)
+    assert run.returncode == 0, run.stderr
+    assert "python=true" in run.stdout.splitlines()
+    assert "e2e_upgrade=true" in run.stdout.splitlines()
+
+    pr_env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "GITHUB_EVENT_PATH", "GITHUB_STEP_SUMMARY")}
+    pr_env["EVENT_NAME"] = "pull_request"
+    pr_run = subprocess.run(
+        [sys.executable, "-I", "-S", "scripts/ci/classify_changes.py"],
+        cwd=tmp_path,
+        env=pr_env,
+        input="apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tmodified\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert pr_run.returncode == 0, pr_run.stderr
+    pr_lines = pr_run.stdout.splitlines()
+    assert "desktop_core_deflake=true" in pr_lines
+    assert 'desktop_core_deflake_specs=["apps/desktop/e2e/core/boot-lifecycle.spec.ts"]' in pr_lines
 
 
 def test_ci_jobs_only_gate_on_detect_outputs_that_detect_actually_declares():
@@ -751,6 +686,7 @@ def _iter_if_expressions(job: object):
 _REAL_UPDATE_LANES = (
     ("ci.yaml", "tests", "tests.yml", "e2e_upgrade"),
     ("ci.yaml", "tests-os", "tests-os.yml", "e2e_upgrade"),
+    ("ci.yaml", "e2e-desktop-core", "e2e-desktop-core.yml", "desktop_core_deflake"),
     ("ci.yaml", "e2e-desktop-update", "e2e-desktop-update.yml", "e2e_desktop_update"),
     ("tests-os.yml", "install-update-e2e", "windows-install-update-e2e.yml", "e2e_upgrade"),
     # Not an update suite, but the same contract: the real SSH/Docker backend lane.
@@ -819,7 +755,7 @@ def test_pull_request_changed_files_skips_without_pr_number(tmp_path, monkeypatc
     monkeypatch.setenv("EVENT_NAME", "pull_request")
     monkeypatch.setenv("REPO", "NousResearch/hermes-agent")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(_write_event(tmp_path, number=None)))
-    assert pull_request_changed_files() == []
+    assert pull_request_changed_files() is None
 
 
 def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
@@ -831,7 +767,10 @@ def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(
             args[0],
             0,
-            stdout="scripts/install.sh\ntests/scripts/install/test_install_sh_node_deps_workspaces.py\n",
+            stdout=(
+                "scripts/install.sh\ntests/scripts/install/test_install_sh_node_deps_workspaces.py\n"
+                " apps/desktop/e2e/core/new.spec.ts\told\u2028name\trenamed\n"
+            ),
             stderr="",
         )
 
@@ -839,10 +778,11 @@ def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
     assert pull_request_changed_files() == [
         "scripts/install.sh",
         "tests/scripts/install/test_install_sh_node_deps_workspaces.py",
+        " apps/desktop/e2e/core/new.spec.ts\told\u2028name\trenamed",
     ]
 
 
-def test_pull_request_changed_files_returns_empty_when_gh_fails(tmp_path, monkeypatch):
+def test_pull_request_changed_files_reports_failure_when_gh_fails(tmp_path, monkeypatch):
     monkeypatch.setenv("EVENT_NAME", "pull_request")
     monkeypatch.setenv("REPO", "NousResearch/hermes-agent")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(_write_event(tmp_path)))
@@ -851,7 +791,7 @@ def test_pull_request_changed_files_returns_empty_when_gh_fails(tmp_path, monkey
         return subprocess.CompletedProcess(args[0], 1, stdout="", stderr="gh: Not Found")
 
     monkeypatch.setattr(_mod.subprocess, "run", fake_run)
-    assert pull_request_changed_files() == []
+    assert pull_request_changed_files() is None
 
 
 def test_main_recovers_pr_files_instead_of_fail_open(monkeypatch, capsys):
@@ -920,23 +860,12 @@ def test_catalog_lane_runs_every_test_that_reads_the_shipped_catalog():
         "tests/hermes_cli/test_plugin_catalog.py",
         "tests/scripts/test_validate_plugin_catalog.py",
         "tests/scripts/test_contributor_map.py",
-        "tests/website/test_extract_plugins.py",
+        "tests/docs_site/test_extract_plugins.py",
     ):
         assert must in files
     assert not any(f.startswith("tests/e2e/") for f in files)
     text = (_REPO / ".github/workflows/catalog-tests.yml").read_text(encoding="utf-8-sig")
     assert "scripts/ci/catalog_test_files.py" in text and "scripts/run_tests.sh" in text
-
-
-def test_whatsapp_adapter_change_selects_its_gateway_tests():
-    """dlz: the adapter's suites live in tests/gateway/, outside the plugins/ subtree."""
-    spec = importlib.util.spec_from_file_location("select_test_roots", _REPO / "scripts/ci/select_test_roots.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    groups = json.loads(classify(["plugins/platforms/whatsapp/adapter.py"])["py_roots"])
-    roots = mod.resolve_roots(groups, str(_REPO))
-    expected = sorted(p.relative_to(_REPO).as_posix() for p in (_REPO / "tests/gateway").glob("test_whatsapp*.py"))
-    assert expected and set(expected) <= set(roots)
 
 
 def test_a_rename_counts_under_its_old_path_too(monkeypatch, capsys):
@@ -958,3 +887,70 @@ def test_a_list_at_the_compare_cap_runs_every_lane(monkeypatch, capsys):
     assert main() == 0
     out = capsys.readouterr().out
     assert "python=true" in out and all(f"{lane}=true" in out for lane in SLOW_LANES)
+
+
+def test_main_emits_deflake_outputs_and_preserves_lane_routing_for_status_tsv(
+    tmp_path, monkeypatch, capsys,
+):
+    stdin_lines = "\n".join([
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts\t\tmodified",
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tadded",
+        "apps/desktop/e2e/core/line\u2028separator.spec.ts\t\tmodified",
+        "apps/desktop/e2e/core/deleted.spec.ts\t\tremoved",
+        "apps/desktop/e2e/core/process-census.unit.test.ts\t\tmodified",
+        "docs/moved.md\tDockerfile\trenamed",
+    ]) + "\n"
+    gh_output = tmp_path / "github_output.txt"
+    gh_summary = tmp_path / "step_summary.md"
+    monkeypatch.setattr(_mod, "pull_request_labels", list)
+    monkeypatch.setenv("EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(gh_summary))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_lines))
+
+    assert main() == 0
+    capsys.readouterr()
+    outputs = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines())
+    assert outputs["desktop_core_deflake"] == "true"
+    assert json.loads(outputs["desktop_core_deflake_specs"]) == [
+        "apps/desktop/e2e/core/boot-lifecycle.spec.ts",
+        "apps/desktop/e2e/core/line\u2028separator.spec.ts",
+        "apps/desktop/e2e/core/no-idle-reap.spec.ts",
+    ]
+    # Status words ("added", "removed", "renamed") must never leak into lane paths as unknown files.
+    assert outputs["python"] == "false"
+    assert outputs["frontend"] == "true"
+    assert outputs["docker"] == "true"
+    assert outputs["e2e_desktop_core"] == "true"
+    assert "boot-lifecycle.spec.ts" in gh_summary.read_text(encoding="utf-8")
+
+    # On push, the same input produces empty deflake outputs.
+    gh_output_push = tmp_path / "github_output_push.txt"
+    monkeypatch.setenv("EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(gh_output_push))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_lines))
+    assert main() == 0
+    capsys.readouterr()
+    push_outputs = dict(
+        line.split("=", 1) for line in gh_output_push.read_text(encoding="utf-8").splitlines()
+    )
+    assert push_outputs["desktop_core_deflake"] == "false"
+    assert push_outputs["desktop_core_deflake_specs"] == ""
+
+
+def test_every_core_file_defining_an_sdk_export_runs_the_docs_lane():
+    """generate-sdk-docs.py renders these files; griffe, which it needs, is only in the docs lane."""
+    root = _PATH.parents[2]
+    api = json.loads((root / "hermes_cli/data/plugin_api.json").read_text(encoding="utf-8"))
+    modules = {e for g in api["groups"] for e in g["entries"] if e.split(".")[0] == "hermes_sdk"}
+    sources = set()
+    for module in map(importlib.import_module, modules):
+        for export in (getattr(module, name) for name in module.__all__):
+            for owner in inspect.getmro(export) if inspect.isclass(export) else [export]:
+                path = getattr(sys.modules.get(getattr(owner, "__module__", None) or ""), "__file__", None)
+                if path and Path(path).is_relative_to(root):
+                    sources.add(Path(path).relative_to(root).as_posix())
+    assert "hermes_cli/plugin_events.py" in sources
+    assert not {path for path in sources if not classify([path])["site"]}
+    assert all((root / _mod.current_path(path)).is_file() for path in _mod._SDK_DOC_SOURCES)

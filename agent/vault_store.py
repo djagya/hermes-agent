@@ -19,13 +19,11 @@ Design notes:
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import os
+import ipaddress
 import re
-import secrets
 import threading
 import uuid
 from contextlib import contextmanager, suppress
@@ -86,6 +84,10 @@ class VaultError(Exception):
     """Vault failure that is safe to surface (never contains secret values)."""
 
 
+class VaultRevisionConflict(VaultError):
+    """The item changed after the caller opened it."""
+
+
 _OTP_ALGOS = {"SHA1": "sha1", "SHA256": "sha256", "SHA512": "sha512"}
 
 
@@ -93,12 +95,21 @@ def normalize_otp_secret(value: str) -> str:
     """Accept a raw base32 seed or an ``otpauth://totp/...`` URI. Returns the canonical stored form:
     the bare uppercase base32 seed, followed by ``|digits|period|algo`` ONLY when the URI departs from
     the RFC 6238 defaults (6 / 30 / SHA1), so a plain seed stays a plain seed. Non-default parameters
-    are honoured, not dropped: an 8-digit or 60-second authenticator would otherwise get wrong codes."""
+    are honoured, not dropped: an 8-digit or 60-second authenticator would otherwise get wrong codes.
+    The canonical form itself is accepted too (idempotent), so re-validating a stored item on edit
+    keeps its non-default parameters."""
     value = (value or "").strip()
     if not value:
         return ""
     digits, period, algo = 6, 30, "SHA1"
-    if value.lower().startswith("otpauth://"):
+    if "|" in value:
+        canonical = re.fullmatch(r"([A-Za-z2-7]+)\|([0-9]+)\|([0-9]+)\|([A-Za-z0-9]+)", value)
+        if not canonical:
+            raise VaultError("authenticator key must be a base32 secret or an otpauth:// URI")
+        value, digits, period, algo = canonical[1], int(canonical[2]), int(canonical[3]), canonical[4].upper()
+        if digits not in (6, 7, 8) or period <= 0 or algo not in _OTP_ALGOS:
+            raise VaultError("unsupported authenticator parameters (digits 6-8, period > 0, SHA1/SHA256/SHA512)")
+    elif value.lower().startswith("otpauth://"):
         from urllib.parse import parse_qs, urlparse
         parsed = urlparse(value)
         if parsed.netloc.lower() != "totp":
@@ -142,6 +153,31 @@ def totp_now(seed: str, *, digits: int = 6, period: int = 30, at: Optional[float
     return str(code).zfill(digits)
 
 
+def _serialized_ipv6(host: str) -> str:
+    """An IPv6 host the way a browser serializes it in ``location.origin`` (the URL standard): lowercase
+    hex groups without leading zeros, the first longest run of two or more zero groups as ``::``, and
+    never a dotted IPv4 tail (Python prints IPv4-mapped addresses dotted, a browser does not). So the
+    same address saved as ``[FD00:0DB8:0:0::1]`` and read from the page as ``[fd00:db8::1]`` compare
+    equal. A host that is not an address (a zone id) is kept as given."""
+    try:
+        packed = ipaddress.IPv6Address(host).packed
+    except ValueError:
+        return host
+    groups = [int.from_bytes(packed[i:i + 2], "big") for i in range(0, 16, 2)]
+    start, length, i = -1, 1, 0
+    while i < 8:
+        j = i
+        while j < 8 and groups[j] == 0:
+            j += 1
+        if j - i > length:
+            start, length = i, j - i
+        i = max(j, i + 1)
+    text = [f"{g:x}" for g in groups]
+    if start < 0:
+        return ":".join(text)
+    return ":".join(text[:start]) + "::" + ":".join(text[start + length:])
+
+
 def normalize_origin(url_or_origin: str) -> str:
     """Normalize a URL or origin to ``scheme://host[:port]``.
 
@@ -159,6 +195,11 @@ def normalize_origin(url_or_origin: str) -> str:
     host = (parts.hostname or "").lower()
     if not scheme or not host:
         raise VaultError(f"could not parse origin from {value!r}")
+    if ":" in host:
+        # urlsplit().hostname strips IPv6 brackets; a bare host like
+        # http://fd00:db8::1 is not a serialized origin and never matches
+        # the browser's location.origin, so put the brackets back.
+        host = f"[{_serialized_ipv6(host)}]"
     try:
         port = parts.port
     except ValueError as exc:
@@ -189,13 +230,7 @@ class VaultItemMeta:
     # ``origin`` is the first/primary one). Fill matching stays exact-origin against
     # this list — no wildcard or subdomain inference is ever derived from it.
     allowed_origins: tuple = ()
-    payment_scope: str = "origin_bound"
-    payment_frame_origins: tuple = ()
-    # dlz: a non-secret snapshot id of the stored item as ``key=value`` parts joined by ";" (1Password
-    # ``op.version`` and/or ``op.updated_at``; the local store ``local`` = a keyed digest of the record).
-    # Bound when a card-fill prompt is shown and re-checked when the card is read (``revision_verdict``);
-    # "" = no revision known. Never in to_dict / model output.
-    revision: str = ""
+    revision: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -205,6 +240,8 @@ class VaultItemMeta:
             "origin": self.origin,
             "created_at": self.created_at,
         }
+        if self.revision is not None:
+            out["revision"] = self.revision
         if self.identifier is not None:
             out["identifier"] = self.identifier
             out["identifier_type"] = self.identifier_type
@@ -570,6 +607,128 @@ class VaultStore:
         ``password`` stays in the encrypted secret payload. ``payment`` and
         ``address`` payloads remain fully secret.
         """
+        fields = self._validated(kind, label, secret, origin)
+        item_id = f"vault_{uuid.uuid4().hex[:12]}"
+        record = {
+            "id": item_id,
+            "kind": kind,
+            **fields,
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        with self._locked():
+            items = self._read_all()
+            items.append(record)
+            self._write_all(items)
+        return self._meta(record)
+
+    def update_item(
+        self,
+        item_id: str,
+        *,
+        label: Optional[str] = None,
+        origin: Optional[str] = None,
+        secret: Optional[dict[str, Any]] = None,
+        expected_revision: int | None = None,
+    ) -> VaultItemMeta:
+        """Edit a local item in place. ``None`` (or a secret key left out) keeps the stored value.
+
+        ``secret`` is a partial payload of the same shape ``add_item`` takes: for a login,
+        ``identifier_type`` / ``identifier`` (metadata) and ``password`` / ``otp_secret``;
+        otherwise the kind's canonical fields. An empty value removes an optional field
+        (``otp_secret``, ``address_line2``, ...); the merged item is re-validated exactly as
+        ``add_item`` validates a new one, so a required field can never end up empty. ``id``,
+        ``kind`` and ``created_at`` never change; the write is one read-modify-write under the
+        store lock.
+        """
+        if secret is not None and not isinstance(secret, dict):
+            raise VaultError("secret must be an object")
+        with self._locked():
+            items = self._read_all()
+            index = next((i for i, rec in enumerate(items) if rec.get("id") == item_id), None)
+            if index is None:
+                raise VaultError(f"no vault item with id {item_id!r}")
+            rec = items[index]
+            # Both new and pre-revision items start at zero until their first edit.
+            revision = rec.get("revision", 0)
+            if expected_revision is not None and revision != expected_revision:
+                raise VaultRevisionConflict("This item changed. Reopen it before saving.")
+            kind = str(rec.get("kind", ""))
+            merged: dict[str, Any] = dict(rec.get("secret") or {})
+            if kind == "login":
+                merged["identifier_type"] = rec.get("identifier_type")
+                merged["identifier"] = rec.get("identifier")
+            for key, value in (secret or {}).items():
+                if value is None or str(value) == "":
+                    if key in ("identifier", "password"):
+                        merged[key] = ""  # re-validation rejects it: required for a login
+                    else:
+                        merged.pop(key, None)
+                else:
+                    merged[key] = value
+            fields = self._validated(
+                kind,
+                rec.get("label", "") if label is None else label,
+                merged,
+                rec.get("origin") if origin is None else origin,
+            )
+            updated = {**rec, **fields, "revision": revision + 1, "updated_at": datetime.now(UTC).isoformat()}
+            items[index] = updated
+            self._write_all(items)
+        return self._meta(updated)
+
+    def list_items(self) -> list[VaultItemMeta]:
+        """Metadata-only listing. Secret payloads are never included."""
+        with self._locked():
+            return [self._meta(rec) for rec in self._read_all()]
+
+    def has_items(self) -> bool:
+        try:
+            with self._locked():
+                return bool(self._read_all())
+        except Exception:
+            return False
+
+    def remove_item(self, item_id: str) -> bool:
+        with self._locked():
+            items = self._read_all()
+            remaining = [rec for rec in items if rec.get("id") != item_id]
+            if len(remaining) == len(items):
+                return False
+            self._write_all(remaining)
+            return True
+
+    def get_meta(self, item_id: str) -> Optional[VaultItemMeta]:
+        with self._locked():
+            for rec in self._read_all():
+                if rec.get("id") == item_id:
+                    return self._meta(rec)
+        return None
+
+    def snapshot(self) -> dict[str, tuple[VaultItemMeta, dict[str, Any]]]:
+        """Every item's metadata and secret payload from ONE locked read, by id (server-side only, like
+        ``resolve_secret``): a fill checks the origin and resolves the secret from the same edit."""
+        with self._locked():
+            return {str(rec.get("id")): (self._meta(rec), dict(rec.get("secret") or {}))
+                    for rec in self._read_all()}
+
+    def resolve_secret(self, item_id: str) -> dict[str, Any]:
+        """Resolve the decrypted secret payload for server-side use ONLY.
+
+        Callers must never place the returned values into tool results,
+        logs, exceptions, or any string that reaches the session DB.
+        """
+        with self._locked():
+            for rec in self._read_all():
+                if rec.get("id") == item_id:
+                    return dict(rec.get("secret") or {})
+        raise VaultError(f"no vault item with id {item_id!r}")
+
+    @staticmethod
+    def _validated(
+        kind: str, label: str, secret: dict[str, Any], origin: Optional[str]
+    ) -> dict[str, Any]:
+        """The stored fields (label, origin, identifier_type, identifier, secret) for a full item,
+        or ``VaultError`` — the one validation path ``add_item`` and ``update_item`` share."""
         if kind not in VAULT_KINDS:
             raise VaultError(f"unknown vault kind {kind!r} (expected one of {VAULT_KINDS})")
         label = (label or "").strip()
@@ -605,66 +764,13 @@ class VaultStore:
             if origin:
                 norm_origin = normalize_origin(origin)
 
-        item_id = f"vault_{uuid.uuid4().hex[:12]}"
-        record = {
-            "id": item_id,
-            "kind": kind,
+        return {
             "label": label,
             "origin": norm_origin,
-            "created_at": datetime.now(UTC).isoformat(),
             "identifier_type": identifier_type,
             "identifier": identifier,
             "secret": dict(secret),
         }
-        with self._locked():
-            items = self._read_all()
-            items.append(record)
-            self._write_all(items)
-        return self._meta(record)
-
-    def list_items(self) -> list[VaultItemMeta]:
-        """Metadata-only listing. Secret payloads are never included."""
-        with self._locked():
-            return [self._meta(rec) for rec in self._read_all()]
-
-    def has_items(self) -> bool:
-        try:
-            with self._locked():
-                return bool(self._read_all())
-        except Exception:
-            return False
-
-    def remove_item(self, item_id: str) -> bool:
-        with self._locked():
-            items = self._read_all()
-            remaining = [rec for rec in items if rec.get("id") != item_id]
-            if len(remaining) == len(items):
-                return False
-            self._write_all(remaining)
-            return True
-
-    def get_meta(self, item_id: str) -> Optional[VaultItemMeta]:
-        with self._locked():
-            for rec in self._read_all():
-                if rec.get("id") == item_id:
-                    return self._meta(rec)
-        return None
-
-    def resolve_secret(self, item_id: str) -> dict[str, Any]:
-        """Resolve the decrypted secret payload for server-side use ONLY.
-
-        Callers must never place the returned values into tool results,
-        logs, exceptions, or any string that reaches the session DB.
-        """
-        return self.resolve_secret_with_revision(item_id)[0]
-
-    def resolve_secret_with_revision(self, item_id: str) -> tuple[dict[str, Any], str]:
-        """``resolve_secret`` plus the record's revision, both from the same read."""
-        with self._locked():
-            for rec in self._read_all():
-                if rec.get("id") == item_id:
-                    return dict(rec.get("secret") or {}), _record_revision(rec)
-        raise VaultError(f"no vault item with id {item_id!r}")
 
     @staticmethod
     def _meta(rec: dict[str, Any]) -> VaultItemMeta:
@@ -675,57 +781,11 @@ class VaultStore:
             label=str(rec.get("label", "")),
             origin=rec.get("origin"),
             created_at=str(rec.get("created_at", "")),
+            revision=rec.get("revision", 0),
             identifier_type=rec.get("identifier_type") if identifier else None,
             identifier=identifier or None,
             has_otp=bool((rec.get("secret") or {}).get("otp_secret")),
-            revision=_record_revision(rec),
         )
-
-
-# dlz: per-process key for record revisions. A plain hash of a record would be a hash of card digits
-# (brute-forceable); a keyed digest only says "same record or not" inside this process, which is all a
-# fill compares (prompt time vs. read time).
-_REVISION_KEY = secrets.token_bytes(32)
-
-
-def _record_revision(rec: dict[str, Any]) -> str:
-    """A non-secret id of the stored record: changes whenever any field or secret value changes."""
-    canonical = json.dumps(rec, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    return "local=" + hmac.new(_REVISION_KEY, canonical, hashlib.sha256).hexdigest()[:32]
-
-
-def _revision_parts(revision: Optional[str]) -> dict[str, str]:
-    parts: dict[str, str] = {}
-    for part in (revision or "").split(";"):
-        key, sep, value = part.partition("=")
-        if sep and key and value:
-            parts[key] = value
-    return parts
-
-
-def revision_verdict(bound: Optional[str], read: Optional[str]) -> str:
-    """``match`` / ``changed`` / ``unavailable`` for the revision a prompt was shown for and one read later.
-
-    dlz (Codex A2 r3 #4): both sides must carry the SAME parts, and every part must agree. A part only one
-    side has (``op.version`` from the reveal, none in the listing) is not comparable: ``unavailable``, so an
-    item edited within one ``updated_at`` value cannot pass on the timestamp alone. Both sides empty is
-    ``unavailable`` too, never a match."""
-    a, b = _revision_parts(bound), _revision_parts(read)
-    if not a or a.keys() != b.keys():
-        return "unavailable"
-    return "match" if all(a[k] == b[k] for k in a) else "changed"
-
-
-def revision_binding(revision: Optional[str]) -> str:
-    """How strongly a bound revision ties the read card to the approved item, for the fill result (never a
-    value): ``version`` (1Password item version), ``record`` (local keyed digest), ``updated_at_only``
-    (1Password reported no version anywhere; an edit within the same timestamp is not seen), ``none``."""
-    parts = _revision_parts(revision)
-    if "op.version" in parts:
-        return "version"
-    if "local" in parts:
-        return "record"
-    return "updated_at_only" if "op.updated_at" in parts else "none"
 
 
 def get_vault_store() -> VaultStore:

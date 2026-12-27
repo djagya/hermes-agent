@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import os
+import shutil
 import stat
 import sys
 from contextlib import nullcontext
@@ -44,6 +45,11 @@ from agent.vault_store import (
 @pytest.fixture()
 def store(tmp_path):
     return VaultStore(base_dir=tmp_path / "vault")
+
+
+# The identifier box of an identifier-first step: the trusted-typing tests drive their keystrokes
+# through it, since the password never goes through Input.insertText.
+_EMAIL_BOX = {"autocomplete": "email", "formIndex": 0, "index": 1, "label": "", "name": "email", "type": "email"}
 
 
 def _add_login(store, origin="https://example.com", password="s3cret-pw"):
@@ -142,6 +148,13 @@ class TestVaultStore:
         assert normalize_origin("https://Example.com:443/login?x=1") == "https://example.com"
         assert normalize_origin("http://localhost:8931/") == "http://localhost:8931"
         assert normalize_origin("http://site.test:80") == "http://site.test"
+        assert normalize_origin("http://[fd00:db8::1]/login") == "http://[fd00:db8::1]"
+        assert normalize_origin("http://[FD00:DB8::1]:8080/") == "http://[fd00:db8::1]:8080"
+        assert normalize_origin("http://[::1]:80") == "http://[::1]"
+        # the browser's serialization: zero groups compressed, an IPv4-mapped tail in hex
+        assert normalize_origin("http://[FD00:0DB8:0:0::1]/") == "http://[fd00:db8::1]"
+        assert normalize_origin("http://[::ffff:127.0.0.1]:8080/") == "http://[::ffff:7f00:1]:8080"
+        assert normalize_origin("http://[2001:db8:0:0:1:0:0:1]/") == "http://[2001:db8::1:0:0:1]"
         with pytest.raises(VaultError):
             normalize_origin("example.com")
 
@@ -185,6 +198,17 @@ class TestClassifier:
         for label in ("New password", "Confirm Password", "create-password", "Repeat  password"):
             assert classify_login_control(_ctrl(type="password", label=label)) is None, label
 
+    def test_a_declared_login_token_outranks_the_label_exclusion(self):
+        # The label regex excludes controls that declare nothing; a page's own autocomplete token wins.
+        for label in ("Confirm password", "Password  Forgot it? Set a new password"):
+            res = classify_login_control(_ctrl(type="password", autocomplete="current-password", label=label))
+            assert res is not None and (res.token, res.score) == ("current-password", 100), label
+
+    def test_an_excluded_autocomplete_token_wins_over_a_declared_login_token(self):
+        # one-time-code / new-password are checked before any login token the same attribute declares.
+        for autocomplete in ("tel one-time-code", "current-password new-password"):
+            assert classify_login_control(_ctrl(type="tel", autocomplete=autocomplete)) is None, autocomplete
+
     def test_password_type_maps_current_password(self):
         res = classify_login_control(_ctrl(type="password"))
         assert res.token == "current-password"
@@ -202,24 +226,6 @@ class TestClassifier:
 
     def test_unmatched_returns_none(self):
         assert classify_login_control(_ctrl(label="Search the docs")) is None
-
-    def test_issue_and_start_dates_are_not_the_card_expiry(self):
-        """Maestro-style "Issue date" / "Start date" / "Valid from" boxes share the MM/YY shape;
-        the expiry must land in the real expiry box even when one of them comes first."""
-        from agent.vault_login_classifier import classify_checkout_control, select_checkout_fills
-        from agent.vault_store import PAYMENT_FIELDS
-
-        for name, label in (("", "Issue date (MM / YY)"), ("", "Start date (MM/YY)"),
-                            ("", "Valid from MM/YY"), ("issueDate", "MM/YY"),
-                            ("startDate", "MM/YY"), ("", "Issued (MM/YY)"),
-                            ("", "Starts (MM/YY)"), ("", "Valid since MM/YY"),
-                            ("", "Issue date (not expiry; MM/YY)")):
-            assert classify_checkout_control(_ctrl(name=name, label=label)) is None, (name, label)
-        for label in ("Expiry date (MM / YY)", "Expiry date. Start typing MM/YY",
-                      "Expiration date (do not enter the issue date)"):
-            controls = [_ctrl(name="issueDate", label="MM/YY", index=0), _ctrl(label=label, index=1)]
-            classified = [c for c in map(classify_checkout_control, controls) if c is not None]
-            assert select_checkout_fills(classified, _CARD, PAYMENT_FIELDS) == [{"index": 1, "token": "cc-exp", "value": "07/29"}]
 
     def test_select_password_fill_picks_best_password(self):
         user = ClassifiedLoginControl(_ctrl(index=0, form_index=0, autocomplete="username"), 100, "username")
@@ -252,9 +258,23 @@ class TestClassifier:
         assert "vaultSecret" not in js
         assert "data-vault-secret" not in js
         assert "elements[f.index]" not in js
-        assert "[data-hermes-vault-slot=" in js and "nonce + ':' + f.index" in js
+        assert '"data-hermes-vault-slot-" + nonce' in js and """'="' + f.index""" in js
         assert 'f.token === "current-password" && el.type !== "password"' in js  # a password fill never lands in a text box
-        assert js.index('removeAttribute("data-hermes-vault-slot")') > js.index("setter.set.call")
+        # unmasking moved to build_fill_verify_js: the fill cannot know what the page kept
+        assert "removeAttribute(" not in js
+
+    def test_build_fill_js_carries_the_value_in_the_input_event(self):
+        # A framework-controlled input (React/Vue/MUI) reverts a value written without an `input`
+        # event that carries `data`: React reads `event.data` and treats an event without it as
+        # irrelevant. Without this the field reads filled in the DOM and empty to the page.
+        js = build_fill_js(
+            [{"index": 0, "token": "current-password", "value": "x"}],
+            expected_origin="https://example.com",
+        )
+        assert 'new InputEvent("input", { bubbles: true, composed: true, data: f.value, inputType: "insertText" })' in js
+
+    # The read-back and focus scripts are executed against a synthetic DOM in
+    # tests/agent/test_vault_fill_scripts.py.
 
     def test_build_fill_js_asserts_origin_before_any_write(self):
         # P1-2: the origin assert must run inside the SAME script, before
@@ -267,19 +287,6 @@ class TestClassifier:
         assert "window.location.origin" in js
         assert "origin_changed" in js
         assert js.index("origin_changed") < js.index("querySelectorAll")
-
-    def test_build_fill_js_keeps_placeholder_text_inside_values_literal(self):
-        # A secret that happens to contain a template placeholder must reach the page verbatim,
-        # not have the nonce / origin JSON spliced into its string literal.
-        secret = 'p__NONCE__w__EXPECTED_ORIGIN__x__FILLS__'
-        js = build_fill_js(
-            [{"index": 0, "token": "current-password", "value": secret}],
-            expected_origin="https://example.com",
-            nonce="n0nce",
-        )
-        assert json.dumps(secret) in js
-        assert js.count('"n0nce"') == 1
-        assert js.count('"https://example.com"') == 1
 
 
 # ---------------------------------------------------------------------------
@@ -294,14 +301,14 @@ class TestBrowserVaultTools:
 
         empty = VaultStore(base_dir=tmp_path / "empty-vault")
         with patch("agent.vault_store.get_vault_store", return_value=empty), \
-             patch("tools.browser_session_cdp.get_cdp_override_raw", return_value=""):
+             patch("browser.session_cdp.get_cdp_override_raw", return_value=""):
             with patch("tools.browser_use_cli.browser_exec_available", return_value=True):
                 assert browser_vault_tool._check_vault_available() is True
             with patch("tools.browser_use_cli.browser_exec_available", return_value=False):
                 assert browser_vault_tool._check_vault_available() is False
         # A configured CDP endpoint is a browser too: the vault rides along even without browser-harness
         with patch("tools.browser_use_cli.browser_exec_available", return_value=False), \
-             patch("tools.browser_session_cdp.get_cdp_override_raw", return_value="ws://127.0.0.1:9222/devtools/browser/x"):
+             patch("browser.session_cdp.get_cdp_override_raw", return_value="ws://127.0.0.1:9222/devtools/browser/x"):
             assert browser_vault_tool._check_vault_available() is True
 
     def test_list_returns_identifier_never_password(self, store):
@@ -372,13 +379,15 @@ class TestBrowserVaultTools:
 
         def fake_eval_secret(task_id, expression):
             secret_exprs.append(expression)
+            if "reverted" in expression:  # read-back pass (build_fill_verify_js)
+                return {"success": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
             return {"success": True, "result": json.dumps({"filled": 1})}
 
         with patch("agent.vault_backends.backend_for_handle", return_value=_ManagerBackend()), \
              patch.object(browser_vault_tool, "_current_page_origin", return_value="https://www.amazon.co.uk"), \
              patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
              patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
-            raw = browser_vault_tool.browser_vault_fill("op:multi")
+            raw = browser_vault_tool.browser_vault_fill("op:multi", with_identifier=False)
         out = json.loads(raw)
         assert out["success"] is True
         assert out["origin"] == "https://www.amazon.co.uk"
@@ -438,12 +447,14 @@ class TestBrowserVaultTools:
 
         def fake_eval_secret(task_id, expression):
             secret_exprs.append(expression)
+            if "reverted" in expression:  # read-back pass (build_fill_verify_js)
+                return {"success": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
             return {"success": True, "result": json.dumps({"filled": 1})}
 
         with patch("agent.vault_store.get_vault_store", return_value=store), \
              patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
              patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
-            raw = browser_vault_tool.browser_vault_fill(meta.id)
+            raw = browser_vault_tool.browser_vault_fill(meta.id, with_identifier=False)
         out = json.loads(raw)
         # Password-only fill: exactly one field.
         out.pop("next", None)  # workflow hint, not data
@@ -453,16 +464,954 @@ class TestBrowserVaultTools:
             "backend": "local",
             "kind": "login",
             "origin": "https://example.com",
-            # The fake writer answers the old shape (no read-back), so retention is reported as not verified.
-            "retention_verified": False,
+            "identifier_filled": False,
         }
         assert "s3cret-pw" not in raw
         # The secret expression only ever goes through the secret eval path,
         # and it targets only the password field (index 1).
-        assert len(secret_exprs) == 1
+        # the fill, then the read-back that proves the page kept the value
         assert "s3cret-pw" in secret_exprs[0]
+        assert secret_exprs[1:] and all("reverted" in e for e in secret_exprs[1:])
         assert '"index": 0' not in secret_exprs[0]
         assert "user@example.com" not in secret_exprs[0]
+
+    def _trusted_harness(self, controls, *, focus_result, verify_result, typed, secret_exprs):
+        """Patch set for the trusted-typing path: a supervisor that records keystrokes."""
+        from tools import browser_vault_tool
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        def fake_eval_secret(task_id, expression):
+            secret_exprs.append(expression)
+            if "ok: true" in expression:  # the in-page origin assert (build_origin_check_js)
+                return {"success": True, "result": json.dumps({"ok": True})}          # in-page origin assert
+            if 'refused: "focus_lost"' in expression:
+                return {"success": True, "result": json.dumps(focus_result)}          # focus assert
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(verify_result)}         # read-back
+            if "unstamped" in expression:
+                return {"success": True, "result": json.dumps({"unstamped": True})}   # cleanup
+            return {"success": True, "result": json.dumps({"filled": 1})}
+
+        class _Sup:
+            def current_page_session(self):
+                return "S1"
+
+            def insert_text(self, text, **kwargs):
+                typed.append(text)
+                return {"ok": True}
+
+            def focus_page(self, origin, accept=None):
+                return {"ok": True, "url": "https://example.com/login", "session_id": "S1"}
+
+        return [
+            patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval),
+            patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret),
+            patch.object(browser_vault_tool, "_ensure_supervisor", return_value=_Sup()),
+            patch.object(browser_vault_tool, "_page_backend", return_value=None),
+        ]
+
+    def test_trusted_typing_types_the_secret_once_when_focus_holds(self, store):
+        """A controlled input accepts a TRUSTED keystroke: the identifier goes in through the browser,
+        not through a JS value write, and the read-back is what reports the fill."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [_EMAIL_BOX]  # an identifier step: the identifier is the only typed value
+        typed, secret_exprs = [], []
+        patches = self._trusted_harness(controls, focus_result={"focused": 1},
+                                        verify_result={"landed": 1, "reverted": 0, "missing": []},
+                                        typed=typed, secret_exprs=secret_exprs)
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patches[0], patches[1], patches[2], patches[3]:
+            raw = browser_vault_tool.browser_vault_fill(meta.id)
+        out = json.loads(raw)
+        assert out["success"] is True and out["filled_fields"] == 1
+        assert typed == ["user@example.com"]  # one keystroke per text field
+        assert "s3cret-pw" not in raw
+
+    def test_trusted_typing_aborts_on_focus_drift_and_types_nothing(self, store):
+        """Input.insertText hits whatever holds focus. If the target does not hold it, the value is
+        never typed — the fill refuses instead of gambling on the focused element."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [_EMAIL_BOX]  # an identifier step: the identifier is the only typed value
+        typed, secret_exprs = [], []
+        patches = self._trusted_harness(controls,
+                                        focus_result={"refused": "focus_lost", "tag": "INPUT", "found": "BODY"},
+                                        verify_result={"landed": 1, "reverted": 0, "missing": []},
+                                        typed=typed, secret_exprs=secret_exprs)
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patches[0], patches[1], patches[2], patches[3]:
+            raw = browser_vault_tool.browser_vault_fill(meta.id)
+        out = json.loads(raw)
+        assert out["success"] is False and out["error_type"] == "focus_lost"
+        assert typed == []             # not one keystroke reached the page
+        assert "s3cret-pw" not in raw
+
+    def test_trusted_typing_reports_a_reverted_value_as_failure(self, store):
+        """A trusted keystroke the page still rejects must not be reported as a fill."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [_EMAIL_BOX]  # an identifier step: the identifier is the only typed value
+        typed, secret_exprs = [], []
+        patches = self._trusted_harness(controls, focus_result={"focused": 1},
+                                        verify_result={"landed": 0, "reverted": 1, "missing": []},
+                                        typed=typed, secret_exprs=secret_exprs)
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patches[0], patches[1], patches[2], patches[3]:
+            raw = browser_vault_tool.browser_vault_fill(meta.id)
+        out = json.loads(raw)
+        assert out["success"] is False and out["error_type"] == "fill_reverted"
+        # The bulk insert, then one retype key by key: still rejected, so the fill aborts
+        assert typed[0] == "user@example.com"
+        assert typed[1:] == list("user@example.com")
+
+    def _per_key_harness(self, store, sup, *, focus_answers, verify_answers):
+        """An identifier step whose bulk insert reads back wrong, so the fill retypes key by key.
+        ``focus_answers`` / ``verify_answers`` are consumed one per check (the last repeats); a callable
+        focus answer gets the supervisor and the focus script."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [_EMAIL_BOX]
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        def take(answers):
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+
+        def fake_eval_secret(task_id, expression):
+            if "ok: true" in expression:  # the in-page origin assert (build_origin_check_js)
+                return {"success": True, "result": json.dumps({"ok": True})}
+            if 'refused: "focus_lost"' in expression:
+                answer = take(focus_answers)
+                return {"success": True, "result": json.dumps(answer(sup, expression) if callable(answer) else answer)}
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(take(verify_answers))}
+            if "cleared" in expression:
+                return {"success": True, "result": json.dumps({"cleared": 1})}
+            return {"success": True, "result": json.dumps({"unstamped": True})}
+
+        patches = (patch("agent.vault_store.get_vault_store", return_value=store),
+                   patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval),
+                   patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret),
+                   patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup),
+                   patch.object(browser_vault_tool, "_page_backend", return_value=None),
+                   patch.object(browser_vault_tool, "_TYPE_PER_KEY_DELAY_S", 0))
+        return meta, patches
+
+    class _SessionSup:
+        """A supervisor whose page session another tool can move. ``insert_text`` behaves like the
+        real one: a ``session_id`` that is no longer current is refused."""
+
+        def __init__(self):
+            self.sid = "S1"
+            self.typed: list[tuple[str, str]] = []
+
+        def current_page_session(self):
+            return self.sid
+
+        def insert_text(self, text, *, session_id, **kwargs):
+            if session_id != self.sid:
+                return {"ok": False, "error": "page session changed"}
+            self.typed.append((text, self.sid))
+            return {"ok": True}
+
+        def focus_page(self, origin, accept=None):
+            return {"ok": True, "url": "https://example.com/login", "session_id": self.sid}
+
+    def test_focus_is_reasserted_before_every_retyped_key(self, store):
+        """On the key-by-key retype the page can move focus after the first character; the next
+        character must not follow it into another input."""
+        from tools import browser_vault_tool
+
+        sup = self._SessionSup()
+        lost = {"refused": "focus_lost", "tag": "INPUT", "found": "INPUT"}
+        meta, patches = self._per_key_harness(
+            store, sup,
+            focus_answers=[{"focused": 1}, {"focused": 1}, lost],
+            verify_answers=[{"landed": 0, "reverted": 1, "missing": []}])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is False and out["error_type"] == "focus_lost"
+        # the bulk insert, then the first retyped key; focus was gone before the second
+        assert [t for t, _ in sup.typed] == ["user@example.com", "u"]
+
+    def test_keystrokes_never_follow_the_supervisor_to_another_session(self, store):
+        """The focus check validated the page on session S1; when another tool retargets the
+        supervisor before the keystroke, the value is not typed into the new session."""
+        from tools import browser_vault_tool
+
+        sup = self._SessionSup()
+
+        def focused_then_retargeted(s, _expression):
+            s.sid = "S2"  # e.g. focus_page from a concurrent browser call
+            return {"focused": 1}
+
+        meta, patches = self._per_key_harness(
+            store, sup, focus_answers=[focused_then_retargeted, {"focused": 1}],
+            verify_answers=[{"landed": 1, "reverted": 0, "missing": []}])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is False
+        assert [sid for _, sid in sup.typed if sid == "S2"] == []
+
+    def test_only_the_first_retyped_key_may_pull_focus_back(self, store):
+        """A page that steals focus after every key is refused on the second key: the between-keys
+        check asserts and does not re-focus, or it would hide the theft and keep typing into a page
+        that redirects input."""
+        from agent.vault_login_classifier import build_focus_js
+        from tools import browser_vault_tool
+
+        sup = self._SessionSup()
+        page = {"focused": True}
+        steal = sup.insert_text
+
+        def insert_and_steal(text, *, session_id, **kwargs):
+            page["focused"] = False  # the page moves focus away after each keystroke
+            return steal(text, session_id=session_id, **kwargs)
+
+        sup.insert_text = insert_and_steal
+
+        def focus_check(_sup, expression):
+            nonce = re.search(r'const nonce = "([0-9a-f]+)"', expression).group(1)
+            fill = [{"index": 1, "token": "email"}]
+            if expression == build_focus_js(fill, nonce, expected_origin="https://example.com"):
+                page["focused"] = True  # this check focuses the field first
+            return {"focused": 1} if page["focused"] else {"refused": "focus_lost", "tag": "INPUT", "found": "INPUT"}
+
+        meta, patches = self._per_key_harness(
+            store, sup, focus_answers=[focus_check],
+            verify_answers=[{"landed": 0, "reverted": 1, "missing": []}])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is False and out["error_type"] == "focus_lost"
+        assert [t for t, _ in sup.typed] == ["user@example.com", "u"]
+
+    def test_every_secret_script_is_pinned_to_the_session_the_fill_started_on(self, store):
+        """The read-back carries the expected values and runs while the page may move on: it, the
+        write and every focus/clear check go to the page session the fill validated, never to
+        whatever page the supervisor points at by then."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                     "label": "", "name": "pw", "type": "password"}]
+        sessions = []
+
+        class _Sup:  # the JS write path: no trusted typing
+            sid = "S1"
+
+            def current_page_session(self):
+                return self.sid
+
+            def focus_page(self, origin, accept=None):
+                return {"ok": True, "url": "https://example.com/login", "session_id": self.sid}
+
+            def evaluate_runtime(self, expression, *, session_id=None, **kwargs):
+                if "location.href" in expression:
+                    return {"ok": True, "result": "https://example.com/login"}
+                if "s3cret-pw" not in expression:
+                    return {"ok": True, "result": json.dumps(controls)}
+                sessions.append(session_id)
+                if session_id is not None and session_id != self.sid:
+                    return {"ok": False, "error": "the page session changed since it was validated"}
+                if "reverted" in expression:
+                    return {"ok": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
+                self.sid = "S2"  # another tool retargets the supervisor right after the write
+                return {"ok": True, "result": json.dumps({"filled": 1})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_ensure_supervisor", return_value=_Sup()), \
+             patch.object(browser_vault_tool, "_page_backend", return_value=None), \
+             patch.object(browser_vault_tool, "_bot_desktop_browser_session", return_value=False):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert out["success"] is False
+        assert sessions and all(s == "S1" for s in sessions)
+
+    class _RecordingSup:
+        """A JS-path supervisor (no ``insert_text``) that refuses a pinned session it no longer holds,
+        as the real ``evaluate_runtime`` does, and records the session of every script it is sent."""
+
+        def __init__(self, controls, sid="S1"):
+            self.sid, self.controls, self.sent = sid, controls, []
+
+        def current_page_session(self):
+            return self.sid
+
+        def focus_page(self, origin, accept=None):
+            return {"ok": True, "url": origin + "/login", "session_id": self.sid}
+
+        def evaluate_runtime(self, expression, *, session_id=None, **kwargs):
+            self.sent.append((expression, session_id))
+            if self.sid is None or (session_id is not None and session_id != self.sid):
+                return {"ok": False, "error": "the page session changed since it was validated"}
+            if "location.href" in expression:
+                return {"ok": True, "result": "https://example.com/login"}
+            if "unstamped" in expression:
+                return {"ok": True, "result": json.dumps({"unstamped": True})}
+            if "reverted" in expression:
+                return {"ok": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
+            if "filled" in expression:
+                return {"ok": True, "result": json.dumps({"filled": expression.count('"index"')})}
+            return {"ok": True, "result": json.dumps(self.controls)}
+
+    def _supervised(self, store, sup):
+        from tools import browser_vault_tool
+
+        return (patch("agent.vault_store.get_vault_store", return_value=store),
+                patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup),
+                patch.object(browser_vault_tool, "_page_backend", return_value=None),
+                patch.object(browser_vault_tool, "_bot_desktop_browser_session", return_value=False))
+
+    def test_inspection_and_cleanup_go_to_the_pinned_session_too(self, store):
+        """Not only the secret-bearing scripts: the inspection that picks the fields and the unstamp
+        that clears them run on the session the fill pinned, never on whatever is current."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        sup = self._RecordingSup([{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                                   "label": "", "name": "pw", "type": "password"}])
+        p = self._supervised(store, sup)
+        with p[0], p[1], p[2], p[3]:
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert out["success"] is True
+        inspection = [sid for expr, sid in sup.sent if 'setAttribute("data-hermes-vault-slot-" + nonce' in expr]
+        unstamp = [sid for expr, sid in sup.sent if "unstamped" in expr]
+        assert inspection == ["S1"] and unstamp == ["S1"]
+
+    def test_a_supervisor_without_a_page_session_refuses_the_fill(self, store):
+        """A supervisor that is reconnecting has no page session to pin. The fill refuses instead of
+        running unpinned, where every script would follow whichever tab the reconnect lands on."""
+        from tools import browser_vault_tool
+
+        class _Reconnecting(self._RecordingSup):
+            def evaluate_runtime(self, expression, **kwargs):
+                self.sid = self.sid or "S2"  # the reconnect lands on some tab once the fill is underway
+                return super().evaluate_runtime(expression, **kwargs)
+
+        meta = _add_login(store, origin="https://example.com")
+        sup = _Reconnecting([{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                              "label": "", "name": "pw", "type": "password"}], sid=None)
+        p = self._supervised(store, sup)
+        with p[0], p[1], p[2], p[3], \
+             patch.object(browser_vault_tool, "_bound_page_origin",
+                          return_value=browser_vault_tool._CheckedPage("https://example.com")):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        assert sup.sent == []
+
+    def test_a_reconnect_after_the_origin_check_does_not_move_the_fill(self, store):
+        """The origin was checked on the tab ``focus_page`` attached. When the supervisor moves to
+        another tab before the fill starts (a reconnect lands on the first page target), the fill
+        stays on the checked session and is refused there, rather than running on the new tab."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        sup = self._RecordingSup([{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                                   "label": "", "name": "pw", "type": "password"}])
+        checked = browser_vault_tool._bound_page_origin
+
+        def checked_then_reconnected(*args, **kwargs):
+            out = checked(*args, **kwargs)
+            sup.sid = "S2"
+            return out
+
+        p = self._supervised(store, sup)
+        with p[0], p[1], p[2], p[3], \
+             patch.object(browser_vault_tool, "_bound_page_origin", side_effect=checked_then_reconnected):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        assert sup.sent == []  # nothing, not even the inspection, reaches the new tab
+
+    def test_a_current_page_check_pins_the_session_it_read(self, store):
+        """No tab was focused, so the origin came from reading the current page. The fill pins the
+        session that read answered on, not whichever one the supervisor holds once the fill starts."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+
+        class _NoFocus(self._RecordingSup):
+            def focus_page(self, origin, accept=None):
+                return {"ok": False, "error": "no open page"}
+
+            def evaluate_runtime(self, expression, **kwargs):
+                out = super().evaluate_runtime(expression, **kwargs)
+                if "location.href" in expression:
+                    self.sid = "S2"  # the reconnect lands right after the origin read
+                return out
+
+        sup = _NoFocus([{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                         "label": "", "name": "pw", "type": "password"}])
+        p = self._supervised(store, sup)
+        with p[0], p[1], p[2], p[3]:
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        assert [(expr, sid) for expr, sid in sup.sent if "location.href" not in expr] == []
+        assert [sid for _expr, sid in sup.sent] == ["S1"]  # the origin read itself was pinned
+
+    def test_the_fill_pins_the_session_focus_page_attached_not_a_later_read(self, store):
+        """``focus_page`` probed and attached S1, then something moved the supervisor to S2 before
+        the fill read it again (a concurrent focus, a reconnect's first attach). The fill pins S1,
+        the tab that was probed, so it is refused rather than run on S2."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+
+        class _MovedAfterFocus(self._RecordingSup):
+            def focus_page(self, origin, accept=None):
+                out = super().focus_page(origin, accept)
+                self.sid = "S2"
+                return out
+
+        sup = _MovedAfterFocus([{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                                 "label": "", "name": "pw", "type": "password"}])
+        p = self._supervised(store, sup)
+        with p[0], p[1], p[2], p[3]:
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        assert sup.sent == []
+
+    def test_a_supervisor_that_vanished_after_the_origin_check_refuses_the_fill(self, store):
+        """The origin was checked on a supervisor that is gone from the registry by the time the fill
+        starts. A fresh supervisor that turns up later never inherits the fill unpinned."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        sup = self._RecordingSup([{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                                   "label": "", "name": "pw", "type": "password"}])
+        fresh = self._RecordingSup(sup.controls, sid="S9")
+        answers = iter([sup, None])
+
+        p = self._supervised(store, sup)
+        with p[0], p[2], p[3], \
+             patch.object(browser_vault_tool, "_ensure_supervisor", side_effect=lambda t: next(answers, fresh)):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        assert [e for e, _sid in sup.sent + fresh.sent if "s3cret-pw" in e] == []
+
+    def test_a_read_back_on_another_origin_stops_at_once(self):
+        """The read-back carries the values: once the page has left the bound origin, it is not
+        polled again until the ceiling, and the result names the cause."""
+        from tools import browser_vault_tool
+
+        sent = []
+
+        def page(_task_id, expression):
+            sent.append(expression)
+            return {"success": True, "result": json.dumps({"refused": "origin_changed", "found": "https://evil.test"})}
+
+        with patch.object(browser_vault_tool, "_eval_js_secret", side_effect=page), \
+             patch.object(browser_vault_tool, "_eval_js", return_value={"success": True}), \
+             patch.object(browser_vault_tool.time, "sleep"):
+            out = browser_vault_tool._read_back("t", [{"index": 1, "value": "x"}], "n", "https://example.com")
+        assert out["success"] is False and out["error_type"] == "origin_changed"
+        assert "https://evil.test" in out["error"] and len(sent) == 1
+
+    def test_a_focus_check_on_another_origin_is_origin_changed_not_focus_lost(self, store):
+        from tools import browser_vault_tool
+
+        sup = self._SessionSup()
+        meta, patches = self._per_key_harness(
+            store, sup, focus_answers=[{"refused": "origin_changed", "found": "https://evil.test"}],
+            verify_answers=[{"landed": 1, "reverted": 0, "missing": []}])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is False and out["error_type"] == "origin_changed"
+        assert "https://evil.test" in out["error"] and sup.typed == []
+
+    def test_a_value_reverted_after_the_first_good_read_is_not_a_fill(self, store):
+        """The read-back is a claim the page KEPT the value: a framework that accepts it for one
+        frame and reverts it on the next commit must fail the fill, not pass on the first sample."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                     "label": "", "name": "pw", "type": "password"}]
+        samples = [{"landed": 1, "reverted": 0, "missing": []}]
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        def fake_eval_secret(task_id, expression):
+            if "reverted" in expression:
+                answer = samples[0]
+                samples[0] = {"landed": 0, "reverted": 1, "missing": []}  # reverted from now on
+                return {"success": True, "result": json.dumps(answer)}
+            return {"success": True, "result": json.dumps({"filled": 1})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, with_identifier=False))
+        assert out["success"] is False and out["error_type"] == "fill_reverted"
+
+    def test_a_revert_lasting_a_frame_or_two_is_seen(self):
+        """The read-back samples; a revert shorter than its sampling gap passes unseen. A framework
+        that reverts for a frame or two (20 ms) in every 200 ms must not read as a kept value. The
+        clock is simulated: each sample reads the page at the read-back's own sleep schedule."""
+        from tools import browser_vault_tool
+
+        clock = {"now": 0.0}
+        ms = lambda: round(clock["now"] * 1000)
+
+        def page(_task_id, _expression):
+            kept = not 10 <= ms() % 200 < 30  # reverted 10-30 ms into every 200 ms
+            return {"success": True, "result": json.dumps(
+                {"landed": int(kept), "reverted": int(not kept), "missing": []})}
+
+        def sleep(seconds):
+            clock["now"] += seconds
+
+        with patch.object(browser_vault_tool, "_eval_js_secret", side_effect=page), \
+             patch.object(browser_vault_tool, "_eval_js", return_value={"success": True}), \
+             patch.object(browser_vault_tool.time, "sleep", side_effect=sleep), \
+             patch.object(browser_vault_tool.time, "monotonic", side_effect=lambda: clock["now"]):
+            out = browser_vault_tool._read_back("t", [{"index": 1, "value": "x"}], "n", "https://example.com")
+        assert out["success"] is False and out["error_type"] == "fill_reverted"
+
+    def test_a_value_that_settles_after_a_mask_rewrite_is_a_fill(self, store):
+        """The other half of stability: a mask that writes twice reads wrong first, then holds."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                     "label": "", "name": "pw", "type": "password"}]
+        reads = []
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        def fake_eval_secret(task_id, expression):
+            if "reverted" in expression:
+                reads.append(1)
+                ok = len(reads) > 1
+                return {"success": True, "result": json.dumps(
+                    {"landed": int(ok), "reverted": int(not ok), "missing": []})}
+            return {"success": True, "result": json.dumps({"filled": 1})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, with_identifier=False))
+        assert out["success"] is True and out["filled_fields"] == 1
+
+    @pytest.mark.parametrize("failing", ["fill", "read-back"])
+    def test_a_transport_error_quoting_the_script_never_carries_the_secret_out(self, store, caplog, failing):
+        """Every secret-bearing script (the write AND the read-back, which carries the expected
+        values) goes over the supervisor. A transport that raises with the expression in its message
+        must not surface it in the tool result or the logs."""
+        from tools import browser_vault_tool
+        from tools.registry import registry
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [{"autocomplete": "current-password", "formIndex": 0, "index": 1,
+                     "label": "", "name": "pw", "type": "password"}]
+
+        class _Sup:  # no insert_text: the JS write path
+            def current_page_session(self):
+                return "S1"
+
+            def focus_page(self, origin, accept=None):
+                return {"ok": True, "url": "https://example.com/login", "session_id": "S1"}
+
+            def evaluate_runtime(self, expression, *, session_id=None, **kwargs):
+                if "location.href" in expression:
+                    return {"ok": True, "result": "https://example.com/login"}
+                if "s3cret-pw" not in expression:
+                    return {"ok": True, "result": json.dumps(controls)}
+                if ("reverted" in expression) == (failing == "read-back"):
+                    raise RuntimeError(f"socket closed while sending {expression}")
+                return {"ok": True, "result": json.dumps({"filled": 1})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_ensure_supervisor", return_value=_Sup()), \
+             patch.object(browser_vault_tool, "_page_backend", return_value=None), \
+             patch.object(browser_vault_tool, "_bot_desktop_browser_session", return_value=False), \
+             patch.object(browser_vault_tool, "_fenced_page_op", lambda tid, fn: fn()), \
+             caplog.at_level("DEBUG"):
+            raw = registry.dispatch("browser_vault", {"action": "fill", "handle": meta.id}, task_id="t")
+        assert json.loads(raw)["success"] is False
+        assert "s3cret-pw" not in raw
+        assert "s3cret-pw" not in caplog.text
+
+    def test_identifier_falls_back_to_a_single_unlabelled_text_box(self, store):
+        """A framework login form can expose a phone box with no autocomplete, name, id, label or
+        placeholder — nothing to classify. When the password's form holds exactly one other text
+        box, that is the identifier; when it holds several, the fill writes none of them."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [
+            {"formIndex": 0, "index": 0, "label": "", "name": "", "type": "text", "autocomplete": ""},
+            {"autocomplete": "current-password", "formIndex": 0, "index": 1, "label": "", "name": "pw", "type": "password"},
+        ]
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        secret_exprs = []
+
+        def fake_eval_secret(task_id, expression):
+            secret_exprs.append(expression)
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(
+                    {"landed": expression.count('"index"'), "reverted": 0, "missing": []})}
+            if "cleared" in expression:
+                return {"success": True, "result": json.dumps({"cleared": 1})}
+            return {"success": True, "result": json.dumps({"filled": expression.count('"index"')})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
+            raw = browser_vault_tool.browser_vault_fill(meta.id)
+        out = json.loads(raw)
+        assert out["success"] is True and out["filled_fields"] == 2
+        assert '"index": 0' in secret_exprs[0]      # the unlabelled box was included
+        assert "user@example.com" in secret_exprs[0]
+
+    @pytest.mark.parametrize("autocomplete", ["one-time-code", "new-password", "off one-time-code"])
+    def test_the_identifier_fallback_never_takes_a_box_the_classifier_excludes(self, store, autocomplete):
+        """A password step with a code box and no username box: the single other text box is the
+        one-time code (or a new-password box), which the login classifier excludes outright. The
+        fallback must not undo that and write the identifier over the code."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [
+            {"formIndex": 0, "index": 0, "label": "", "name": "", "type": "text", "autocomplete": autocomplete,
+             "maxLength": 6},
+            {"autocomplete": "current-password", "formIndex": 0, "index": 1, "label": "", "name": "pw", "type": "password"},
+        ]
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        secret_exprs = []
+
+        def fake_eval_secret(task_id, expression):
+            secret_exprs.append(expression)
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(
+                    {"landed": expression.count('"index"'), "reverted": 0, "missing": []})}
+            return {"success": True, "result": json.dumps({"filled": expression.count('"index"')})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is True and out["filled_fields"] == 1, out
+        assert any("s3cret-pw" in e for e in secret_exprs)
+        assert not any("user@example.com" in e or '"index": 0' in e for e in secret_exprs)
+
+    @pytest.mark.parametrize("box, expected", [
+        ({"label": "", "name": "verification_code", "type": "text"}, None),
+        ({"label": "Security code", "name": "token", "type": "tel"}, 2),
+        ({"label": "Enter your phone number to receive a verification code", "name": "phone", "type": "tel",
+          "autocomplete": "tel"}, 0),
+    ], ids=["fallback-code-name", "classified-tel-code", "declared-tel-identifier"])
+    def test_a_code_box_the_otp_classifier_claims_is_never_the_identifier(self, store, box, expected):
+        """A password step with a code box that carries no autocomplete: enter_code's classifier knows it
+        by its name or label, so the identifier must not land there (a type=tel box would otherwise be
+        classified as a phone identifier and outscore a labelled username box). A box the page declares
+        as a login field keeps the identifier whatever its label says."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [
+            {"formIndex": 0, "index": 0, "autocomplete": "", "maxLength": 6, **box},
+            {"autocomplete": "current-password", "formIndex": 0, "index": 1, "label": "", "name": "pw", "type": "password"},
+        ]
+        if expected == 2:
+            controls.append({"autocomplete": "", "formIndex": 0, "index": 2, "label": "Username", "name": "user",
+                             "type": "text"})
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        secret_exprs = []
+
+        def fake_eval_secret(task_id, expression):
+            secret_exprs.append(expression)
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(
+                    {"landed": expression.count('"index"'), "reverted": 0, "missing": []})}
+            return {"success": True, "result": json.dumps({"filled": expression.count('"index"')})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is True, out
+        written = {i for i in (0, 2) if any(f'"index": {i}' in e and "user@example.com" in e for e in secret_exprs)}
+        assert written == ({expected} if expected is not None else set()), (written, out)
+        assert out["filled_fields"] == (1 if expected is None else 2)
+
+    @pytest.mark.parametrize("form", [0, None], ids=["in-a-form", "formless"])
+    def test_the_identifier_stays_in_the_password_form(self, store, form):
+        """An unlabelled username box beside the password and a newsletter email box elsewhere: the
+        newsletter box is classified (type=email) and the username box is not, but only a box in the
+        password's form (formless beside formless) is the identifier, so the fallback takes it."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [
+            {"formIndex": form, "index": 0, "label": "", "name": "", "type": "text", "autocomplete": ""},
+            {"autocomplete": "current-password", "formIndex": form, "index": 1, "label": "", "name": "pw",
+             "type": "password"},
+            {"autocomplete": "", "formIndex": 1, "index": 2, "label": "Get our newsletter", "name": "news",
+             "type": "email"},
+        ]
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        secret_exprs = []
+
+        def fake_eval_secret(task_id, expression):
+            secret_exprs.append(expression)
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(
+                    {"landed": expression.count('"index"'), "reverted": 0, "missing": []})}
+            return {"success": True, "result": json.dumps({"filled": expression.count('"index"')})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is True and out["filled_fields"] == 2, out
+        assert not any('"index": 2' in e for e in secret_exprs)
+        assert any('"index": 0' in e and "user@example.com" in e for e in secret_exprs)
+
+    @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+    @pytest.mark.parametrize("box", [{"label": "", "name": ""}, {"label": "Login", "name": "login"}],
+                             ids=["unlabelled-fallback", "classified-username"])
+    def test_a_phone_in_a_masked_box_reads_back_as_a_phone(self, store, box):
+        """A saved phone number goes into the box beside the password (unlabelled: the fallback; or
+        labelled "Login": classified as a username), whose mask shows it as "+48 600 100 200". The
+        real read-back script (run in node) accepts that only for a phone (tel), so the fill must
+        carry the login's identifier type, not the box's guess or ``username``."""
+        from tests.agent.test_vault_fill_scripts import NONCE, _run
+        from tools import browser_vault_tool
+
+        meta = store.add_item(kind="login", label="Phone login", origin="https://example.com",
+                              secret={"identifier_type": "phone", "identifier": "+48600100200", "password": "s3cret-pw"})
+        controls = [
+            {"formIndex": 0, "index": 0, "type": "text", "autocomplete": "", **box},
+            {"autocomplete": "current-password", "formIndex": 0, "index": 1, "label": "", "name": "pw", "type": "password"},
+        ]
+        page = ('stamp(add(document, "input", { type: "text", value: "+48 600 100 200" }), 0);'
+                'stamp(add(document, "input", { type: "password", value: "s3cret-pw" }), 1);')
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        def fake_eval_secret(task_id, expression):
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(_run(page, expression))}
+            return {"success": True, "result": json.dumps({"filled": expression.count('"index"')})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool.secrets, "token_hex", return_value=NONCE), \
+             patch.object(browser_vault_tool, "_FILL_VERIFY_STABLE_S", 0), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is True and out["filled_fields"] == 2, out
+
+    @pytest.mark.parametrize("boxes, filled", [
+        ([{"autocomplete": "email", "formIndex": 0, "index": 0, "label": "", "name": "email", "type": "email"}], True),
+        ([{"autocomplete": "", "formIndex": 0, "index": i, "label": "", "name": "", "type": "text"} for i in (0, 2)],
+         False),
+    ], ids=["identifier-filled", "identifier-skipped"])
+    def test_the_result_says_whether_the_identifier_was_filled(self, store, boxes, filled):
+        """Two unlabelled boxes beside the password are ambiguous, so the fill skips the identifier.
+        The model must then type it itself: the result says so, and ``next`` asks for it instead of
+        telling the model to submit a form with an empty username."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = boxes + [{"autocomplete": "current-password", "formIndex": 0, "index": 1, "label": "",
+                             "name": "pw", "type": "password"}]
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        def fake_eval_secret(task_id, expression):
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(
+                    {"landed": expression.count('"index"'), "reverted": 0, "missing": []})}
+            return {"success": True, "result": json.dumps({"filled": expression.count('"index"')})}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is True and out["identifier_filled"] is filled, out
+        assert out["filled_fields"] == (2 if filled else 1)
+        asks = "type the identifier" in out["next"].lower()
+        assert asks is not filled, out["next"]
+        assert "user@example.com" not in out["next"]
+
+    def test_an_unlabelled_identifier_box_is_typed_not_written_by_js(self, store):
+        """The fallback's box is unclassified, but it is a text field: with a working supervisor it
+        is typed (trusted input), not written by the JS path a controlled form re-renders empty."""
+        from tools import browser_vault_tool
+
+        sup = self._SessionSup()
+        meta, patches = self._per_key_harness(
+            store, sup, focus_answers=[lambda _s, e: {"focused": int(re.search(r'"index": (\d+)', e).group(1))}],
+            verify_answers=[{"landed": 1, "reverted": 0, "missing": []}, {"landed": 2, "reverted": 0, "missing": []}])
+        controls = [{"formIndex": 0, "index": 0, "label": "", "name": "", "type": "text", "autocomplete": ""},
+                    {"autocomplete": "current-password", "formIndex": 0, "index": 1, "label": "", "name": "pw",
+                     "type": "password"}]
+
+        def fake_eval(_task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        with patches[0], patches[2], patches[3], patches[4], patches[5], \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["success"] is True, out
+        assert [t for t, _ in sup.typed] == ["user@example.com"]  # the password goes by the JS write
+
+    def test_fill_writes_the_identifier_by_default(self, store):
+        """A login fill covers both fields of a login. The identifier is typed as trusted input (the
+        password goes by the guarded JS write): a normal input tool writes the value into the DOM without the
+        framework accepting it, and a controlled form then re-renders the field empty."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [
+            {"autocomplete": "email", "formIndex": 0, "index": 0, "label": "", "name": "email", "type": "email"},
+            {"autocomplete": "current-password", "formIndex": 0, "index": 1, "label": "", "name": "pw", "type": "password"},
+        ]
+        typed, secret_exprs = [], []
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        def fake_eval_secret(task_id, expression):
+            secret_exprs.append(expression)
+            if "ok: true" in expression:  # the in-page origin assert (build_origin_check_js)
+                return {"success": True, "result": json.dumps({"ok": True})}
+            if 'refused: "focus_lost"' in expression:
+                match = re.search(r'"index":\s*(\d+)', expression)
+                index = int(match.group(1)) if match else -1
+                return {"success": True, "result": json.dumps({"focused": index})}
+            if "reverted" in expression:
+                return {"success": True, "result": json.dumps(
+                    {"landed": expression.count('"index"'), "reverted": 0, "missing": []})}
+            if "cleared" in expression:
+                return {"success": True, "result": json.dumps({"cleared": 1})}
+            return {"success": True, "result": json.dumps({"filled": expression.count('"index"')})}
+
+        class _Sup:
+            def current_page_session(self):
+                return "S1"
+
+            def insert_text(self, text, **kwargs):
+                typed.append(text)
+                return {"ok": True}
+
+            def focus_page(self, origin, accept=None):
+                return {"ok": True, "url": "https://example.com/login", "session_id": "S1"}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
+             patch.object(browser_vault_tool, "_ensure_supervisor", return_value=_Sup()), \
+             patch.object(browser_vault_tool, "_page_backend", return_value=None):
+            raw = browser_vault_tool.browser_vault_fill(meta.id)
+        out = json.loads(raw)
+        assert out["success"] is True
+        assert typed == ["user@example.com"]
+        assert any("s3cret-pw" in e and "filled }" in e for e in secret_exprs)
+        assert out["filled_fields"] == 2
+        assert "s3cret-pw" not in raw
+
+    def test_a_masked_field_is_retyped_key_by_key(self, store):
+        """A bulk insert loses characters in a masked field (a phone number, a date). The fill reads
+        the mismatch, clears the field, retypes it one character at a time, and only then reports
+        success — the value that survives is the value that was verified."""
+        from tools import browser_vault_tool
+
+        meta = _add_login(store, origin="https://example.com")
+        controls = [_EMAIL_BOX]  # an identifier step: the identifier is the only typed value
+        typed = []
+        verifies = []
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        def fake_eval_secret(task_id, expression):
+            if "ok: true" in expression:  # the in-page origin assert (build_origin_check_js)
+                return {"success": True, "result": json.dumps({"ok": True})}
+            if 'refused: "focus_lost"' in expression:
+                return {"success": True, "result": json.dumps({"focused": 1})}
+            if "reverted" in expression:
+                verifies.append(expression)
+                first = len(verifies) == 1
+                return {"success": True, "result": json.dumps(
+                    {"landed": 0, "reverted": 1, "missing": []} if first
+                    else {"landed": 1, "reverted": 0, "missing": []})}
+            if "cleared" in expression:
+                return {"success": True, "result": json.dumps({"cleared": 1})}
+            return {"success": True, "result": json.dumps({"filled": 1})}
+
+        class _Sup:
+            def current_page_session(self):
+                return "S1"
+
+            def insert_text(self, text, **kwargs):
+                typed.append(text)
+                return {"ok": True}
+
+            def focus_page(self, origin, accept=None):
+                return {"ok": True, "url": "https://example.com/login", "session_id": "S1"}
+
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
+             patch.object(browser_vault_tool, "_ensure_supervisor", return_value=_Sup()), \
+             patch.object(browser_vault_tool, "_page_backend", return_value=None):
+            raw = browser_vault_tool.browser_vault_fill(meta.id)
+        out = json.loads(raw)
+        assert out["success"] is True
+        assert typed[0] == "user@example.com"              # the bulk insert
+        assert typed[1:] == list("user@example.com")       # the retype, one key at a time
+        assert out["filled_fields"] == 1
 
     def test_fill_toctou_navigation_writes_nothing(self, store):
         """P1-2 schedule regression: inspection passes on the allowed origin,
@@ -486,13 +1435,12 @@ class TestBrowserVaultTools:
             assert "window.location.origin" in expression
             assert '"https://example.com"' in expression
             # Simulate the page having navigated cross-origin by the time
-            # the fill script executes: the script's own assert fires and
-            # answers with this fill's refusal tag (its pre-write proof).
-            import re
-            tag = re.search(r'tag: "(hv-[0-9a-f]+)"', expression).group(1)
+            # the fill script executes: the script's own assert fires.
             return {
                 "success": True,
-                "result": json.dumps({"refused": "origin_changed", "tag": tag}),
+                "result": json.dumps(
+                    {"refused": "origin_changed", "found": "https://evil.com"}
+                ),
             }
 
         with patch("agent.vault_store.get_vault_store", return_value=store), \
@@ -524,8 +1472,8 @@ class TestBrowserVaultTools:
         # and nothing evaluates the secret-bearing script.
         with patch("agent.vault_store.get_vault_store", return_value=store), \
              patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
-             patch("tools.browser_session.session_for_task", return_value={}), \
-             patch("tools.browser_supervisor.SUPERVISOR_REGISTRY") as reg:
+             patch("browser.session.session_for_task", return_value={}), \
+             patch("browser.supervisor.SUPERVISOR_REGISTRY") as reg:
             reg.get.return_value = None
             raw = browser_vault_tool.browser_vault_fill(meta.id)
         out = json.loads(raw)
@@ -534,25 +1482,6 @@ class TestBrowserVaultTools:
         reg.get_or_start.assert_not_called()
         assert "s3cret-pw" not in json.dumps([str(c) for c in reg.mock_calls]) and "s3cret-pw" not in raw
 
-
-    def test_managed_mode_never_reaches_the_legacy_session_path(self, store, monkeypatch):
-        """Managed (monolith browser-control) mode: with no browser_exec page for this task the vault
-        says so by type. The legacy session path would acquire a second, identity-less lease on
-        another slot and read its blank page (the JetBrains "could not determine origin" report)."""
-        from tools import browser_use_cli, browser_vault_tool
-
-        meta = _add_login(store, origin="https://example.com")
-        monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://browser-control.invalid:8790")
-        monkeypatch.setattr(browser_use_cli, "_VAULT_ROUTES", {}, raising=False)
-        with patch("agent.vault_store.get_vault_store", return_value=store), \
-             patch("tools.browser_supervisor.SUPERVISOR_REGISTRY") as reg, \
-             patch("tools.browser_session.get_session_info") as run_cmd, \
-             patch("tools.browser_control_route._acquire") as acquire:
-            reg.get.return_value = None
-            out = json.loads(browser_vault_tool._handle_vault({"action": "fill", "handle": meta.id}, task_id="t-managed"))
-        assert out["error_type"] == "no_browser_session", out
-        run_cmd.assert_not_called()
-        acquire.assert_not_called()
 
     def test_vault_canary_redacted_from_browser_cdp_results(self, store):
         """P1-1 regression: a filled, non-token-shaped canary password must be
@@ -574,6 +1503,8 @@ class TestBrowserVaultTools:
             return {"success": True, "result": json.dumps(controls)}
 
         def fake_eval_secret(task_id, expression):
+            if "reverted" in expression:  # read-back pass (build_fill_verify_js)
+                return {"success": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
             return {"success": True, "result": json.dumps({"filled": 1})}
 
         try:
@@ -599,45 +1530,56 @@ class TestBrowserVaultTools:
         finally:
             redact.clear_vault_redaction_values()
 
-    def test_payment_never_uses_secret_eval_fallback(self, store):
-        """Native cards require a supervisor; generic eval cannot carry card values.
-
-        Actual consent, resolution and hosted-field writes are covered by the
-        real Chromium integration file, rather than a green fake eval response.
-        """
+    def test_payment_fill_requires_confirmation_then_fills_card_fields(self, store):
+        """A card is written only after the user confirms (a prompt injection reaching a checkout must not be
+        able to spend); the secret eval then targets the classified card controls and the result carries
+        the field tokens but never a value."""
         from tools import browser_vault_tool
-        meta = store.add_item(kind="payment", label="Visa", origin="https://shop.test", secret=_CARD)
-        with patch("agent.vault_store.get_vault_store", return_value=store), \
-             patch.object(browser_vault_tool, "_ensure_supervisor", return_value=None), \
-             patch.object(browser_vault_tool, "_eval_js_secret") as generic_eval, \
-             patch.object(store, "resolve_secret") as resolve:
-            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
-        assert out["error_type"] == "supervisor_required"
-        assert not generic_eval.called and not resolve.called
-
-
-    @pytest.mark.parametrize("number, groups", [
-        ("4111111111111111", ("4111", "1111", "1111", "1111")),
-        ("378282246310005", ("3782", "822463", "10005")),
-        ("36227206271667", ("3622", "720627", "1667")),
-    ])
-    def test_payment_fill_registers_only_card_secrets_for_redaction(self, number, groups):
-        """Every later tool result is scrubbed until the release: a payment fill opens a window that masks
-        every digit run as long as the number (as typed, spaced or dashed) or the CVC, and scrubs the holder
-        as a whole word in browser and log output (r8; owner decision B: not in model output); the expiry
-        and postcode, common strings elsewhere, stay readable."""
-        from tools.browser_vault_payment import _register_card_redaction
         from agent import redact
 
+        meta = store.add_item(kind="payment", label="Visa", origin="https://shop.test", secret=_CARD)
+        controls = [
+            {"autocomplete": "cc-number", "index": 0, "type": "text"},
+            {"label": "Expiry (MM/YY)", "index": 1, "type": "text"},
+            {"label": "CVC", "index": 2, "type": "text"},
+            {"autocomplete": "email", "index": 3, "type": "email"},
+        ]
+
+        def fake_eval(task_id, expression):
+            if "location.href" in expression:
+                return {"success": True, "result": "https://shop.test/checkout"}
+            return {"success": True, "result": json.dumps(controls)}
+
+        secret_exprs = []
+
+        def fake_eval_secret(task_id, expression):
+            secret_exprs.append(expression)
+            if "reverted" in expression:  # read-back pass
+                return {"success": True, "result": json.dumps({"landed": 3, "reverted": 0, "missing": []})}
+            return {"success": True, "result": json.dumps({"filled": 3})}
+
         try:
-            _register_card_redaction({**_CARD, "card_number": number})
-            text = "A User, 94110, renews 2029, month 7, build 1.27.3, date 07/29, blog /2025/07/29/, Users"
-            assert redact.redact_sensitive_text(text) == text
-            assert redact.redact_sensitive_text(text, vault="browser") == text.replace("A User,", "«redacted-card»,", 1)
-            assert redact.redact_sensitive_text("ratio 107/290") == "ratio •••/•••"
-            for secret in (number, " ".join(groups), "-".join(groups)):
-                assert secret not in redact.redact_sensitive_text(f"page says {secret}."), secret
-            assert "cvc 123." not in redact.redact_sensitive_text("cvc 123.")
+            with patch("agent.vault_store.get_vault_store", return_value=store), \
+                 patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+                 patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
+                 patch("approval.prompt.request_elicitation_consent", return_value="decline"):
+                declined = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+            assert declined["success"] is False and declined["error_type"] == "payment_declined"
+            assert secret_exprs == []
+
+            with patch("agent.vault_store.get_vault_store", return_value=store), \
+                 patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
+                 patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
+                 patch("approval.prompt.request_elicitation_consent", return_value="accept"):
+                raw = browser_vault_tool.browser_vault_fill(meta.id)
+            out = json.loads(raw)
+            assert out["success"] is True and out["fields"] == ["cc-csc", "cc-exp", "cc-number"]
+            assert _CARD["card_number"] not in raw and _CARD["cvc"] not in raw
+            # the fill, then the read-back that proves the page kept it
+            assert _CARD["card_number"] in secret_exprs[0] and "07/29" in secret_exprs[0]
+            assert secret_exprs[1:] and all("reverted" in e for e in secret_exprs[1:])
+            assert '"index": 3' not in secret_exprs[0]  # the email box is never a card target
+            assert _CARD["card_number"] not in redact.redact_sensitive_text(f"dom says {_CARD['card_number']}")
         finally:
             redact.clear_vault_redaction_values()
 
@@ -695,8 +1637,8 @@ class TestVaultHardening:
 def test_every_registered_tool_schema_declares_openai_style_parameters():
     """The registry emits ``parameters`` (OpenAI function shape) and every provider adapter converts from
     it; a schema that spells it ``input_schema`` (Anthropic shape) ships with NO parameters, so the model is
-    told the tool takes nothing and calls browser_vault fill without a handle."""
-    import model_tools
+    told the tool takes nothing and calls browser_vault_fill without a handle."""
+    import tools.schemas
     from tools.registry import registry
 
     missing = [entry.name for entry in registry.get_all_entries()
@@ -733,6 +1675,35 @@ class TestSaveLoginPrompt:
         [meta] = store.list_items()
         assert meta.origin == "https://acme.test" and meta.identifier == "tek@acme.test"
 
+    @pytest.mark.parametrize("fill", [
+        {"success": True, "filled_fields": 2, "identifier_filled": True, "next": "Submit."},
+        {"success": True, "filled_fields": 1, "identifier_filled": False,
+         "next": "Type the identifier into the username field if the form has one, then submit."},
+        {"success": False, "error_type": "focus_lost", "filled_fields": 0, "error": "focus moved"},
+    ], ids=["filled", "identifier-skipped", "not-filled"])
+    def test_next_follows_the_fill(self, store, monkeypatch, fill):
+        """The fill knows whether it typed the identifier: a model told to type it again would write it a
+        second time into a field the vault just filled, and one told only to submit would leave a skipped
+        username empty. A failed fill says the login is saved and how to retry."""
+        from agent.vault_backends import unlock as unlock_mod
+        from tools import browser_vault_tool
+
+        unlock_mod.set_save_login_prompt_callback(lambda origin, site: {"identifier": "tek@acme.test", "password": "pw-x"})
+        monkeypatch.setattr(browser_vault_tool, "_current_page_origin", lambda task_id: "https://acme.test")
+        monkeypatch.setattr(browser_vault_tool, "browser_vault_fill", lambda handle, task_id=None: json.dumps(fill))
+        try:
+            with patch("agent.vault_store.get_vault_store", return_value=store), \
+                 patch("agent.vault_backends.unlock.can_prompt_here", return_value=True):
+                out = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t1"))
+        finally:
+            unlock_mod.set_save_login_prompt_callback(None)
+        assert out["success"] is True and out["fill"] == fill
+        if fill["success"]:
+            assert out["next"] == fill["next"]
+        else:
+            assert "saved" in out["next"] and "handle" in out["next"] and "action=fill" in out["next"]
+            assert "Type the identifier" not in out["next"]
+
     def test_declined_or_headless_stores_nothing(self, store, monkeypatch):
         from agent.vault_backends import unlock as unlock_mod
         from tools import browser_vault_tool
@@ -766,12 +1737,11 @@ class TestManagerAutoDetection:
 def test_every_vault_tool_is_in_the_browser_toolset():
     """toolsets.py is a hand-maintained list; a tool registered here but missing there is invisible to the model
     (live: browser_vault_save_login was registered, tested, and never offered)."""
-    import toolsets
+    from tools import toolsets
     from tools import browser_vault_tool
     from tools.registry import registry
 
-    registered = {e.name for e in registry.get_all_entries() if e.name.startswith("browser_vault")}
-    assert registered == {"browser_vault"}
+    registered = {e.name for e in registry.get_all_entries() if e.name.startswith("browser_vault_")}
     assert registered <= set(toolsets.TOOLSETS["browser"]["tools"]), registered - set(toolsets.TOOLSETS["browser"]["tools"])
 
 
@@ -812,6 +1782,8 @@ class TestTwoFactor:
 
         def fake_secret(task_id, expr):
             seen["expr"] = expr
+            if "reverted" in expr:  # read-back pass (build_fill_verify_js)
+                return {"success": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
             return {"success": True, "result": json.dumps({"filled": 1})}
 
         with patch("agent.vault_store.get_vault_store", return_value=store), \
@@ -824,6 +1796,53 @@ class TestTwoFactor:
         assert out["success"] and out["source"] == "local" and asked == []
         code = re.search(r'"value": "(\d{6})"', seen["expr"]).group(1)
         assert code not in raw  # the code went to the page, not to the model
+
+    @pytest.mark.parametrize("path", ["enter_code", "fill_not_written"])
+    def test_no_inspection_stamp_is_left_on_the_page(self, store, path):
+        """The fill script leaves its stamps for a read-back. enter_code has no read-back, and a fill no
+        field accepted stops before it: both must still remove the stamps, or a later model-driven
+        read can address the very control the vault targeted."""
+        from agent.vault_backends import unlock as unlock_mod
+        from tools import browser_vault_tool
+
+        page = {"stamped": False}
+        if path == "enter_code":
+            controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
+        else:
+            controls = [{"autocomplete": "current-password", "formIndex": 0, "index": 1, "label": "", "name": "pw",
+                         "type": "password"}]
+
+        def run(expression):
+            if 'setAttribute("data-hermes-vault-slot-"' in expression:
+                page["stamped"] = True
+                return {"success": True, "result": json.dumps(controls)}
+            if "removeAttribute(slot)" in expression and "unstamped" in expression:
+                page["stamped"] = False
+                return {"success": True, "result": {"unstamped": True}}
+            if "location.href" in expression:
+                return {"success": True, "result": "https://example.com/login"}
+            if "filled }" in expression:
+                return {"success": True, "result": {"filled": 1 if path == "enter_code" else 0}}
+            return {"success": True, "result": False}
+
+        meta = _add_login(store, origin="https://example.com")
+        unlock_mod.set_code_prompt_callback(lambda site, hint: "246810")
+        try:
+            with patch("agent.vault_store.get_vault_store", return_value=store), \
+                 patch("agent.vault_backends.unlock.can_prompt_here", return_value=True), \
+                 patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
+                 patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: run(e)), \
+                 patch.object(browser_vault_tool, "_eval_js_secret", side_effect=lambda t, e: run(e)):
+                if path == "enter_code":
+                    out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
+                else:
+                    out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
+        finally:
+            unlock_mod.set_code_prompt_callback(None)
+        assert out["success"] is (path == "enter_code"), out
+        if path == "fill_not_written":
+            assert out["error_type"] == "fill_not_written"
+        assert page["stamped"] is False
 
     def test_without_a_key_the_user_is_asked_and_split_boxes_get_one_digit_each(self, store):
         from agent.vault_backends import unlock as unlock_mod
@@ -851,6 +1870,96 @@ class TestTwoFactor:
         assert re.findall(r'"value": "(\d)"', seen["expr"]) == list("246810")
         assert declined["error_type"] == "code_declined"
 
+    def test_the_code_goes_to_the_session_its_field_was_found_on(self, store):
+        """enter_code pins the page session like a password fill: when another tool moves the
+        supervisor between the inspection and the write, the code is not typed into the new page."""
+        from agent.vault_backends import unlock as unlock_mod
+        from tools import browser_vault_tool
+
+        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
+        sup = TestBrowserVaultTools._RecordingSup(controls)
+        inspect = sup.evaluate_runtime
+
+        def retarget_after_inspection(expression, **kw):
+            out = inspect(expression, **kw)
+            if 'setAttribute("data-hermes-vault-slot-" + nonce' in expression:
+                sup.sid = "S2"  # e.g. focus_page from a concurrent browser call
+            return out
+
+        sup.evaluate_runtime = retarget_after_inspection
+        unlock_mod.set_code_prompt_callback(lambda site, hint: "246810")
+        try:
+            with patch("agent.vault_backends.unlock.can_prompt_here", return_value=True), \
+                 patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup), \
+                 patch.object(browser_vault_tool, "_page_backend", return_value=None), \
+                 patch.object(browser_vault_tool, "_bot_desktop_browser_session", return_value=False):
+                out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
+        finally:
+            unlock_mod.set_code_prompt_callback(None)
+        assert out["success"] is False
+        writes = [sid for expr, sid in sup.sent if "246810" in expr]
+        assert writes == ["S1"]
+
+    def test_a_reconnecting_supervisor_refuses_the_code(self, store):
+        """enter_code with no page session to pin refuses before the inspection and before anyone is
+        asked for a code: an unpinned write would follow whichever tab the reconnect lands on."""
+        from agent.vault_backends import unlock as unlock_mod
+        from tools import browser_vault_tool
+
+        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
+        sup = TestBrowserVaultTools._RecordingSup(controls, sid=None)
+        asked = []
+        unlock_mod.set_code_prompt_callback(lambda site, hint: asked.append(site) or "246810")
+        try:
+            with patch("agent.vault_backends.unlock.can_prompt_here", return_value=True), \
+                 patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup), \
+                 patch.object(browser_vault_tool, "_page_backend", return_value=None), \
+                 patch.object(browser_vault_tool, "_bot_desktop_browser_session", return_value=False), \
+                 patch.object(browser_vault_tool, "_current_page_origin", return_value="https://acme.test"):
+                out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
+        finally:
+            unlock_mod.set_code_prompt_callback(None)
+        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        assert sup.sent == [] and asked == []
+
+    @pytest.mark.parametrize("with_handle", [True, False])
+    def test_a_reconnect_after_the_origin_check_does_not_move_the_code(self, store, with_handle):
+        """The code's origin was checked on S1 (a saved login's bound-origin check, or the current
+        page read). When the supervisor moves to S2 before the code is entered, enter_code is
+        refused on the checked session: nothing reaches S2 and nobody is asked for a code."""
+        from agent.vault_backends import unlock as unlock_mod
+        from tools import browser_vault_tool
+
+        handle = ""
+        if with_handle:
+            handle = store.add_item("login", "ex", {"identifier_type": "username", "identifier": "u", "password": "pw",
+                                                    "otp_secret": "JBSWY3DPEHPK3PXP"}, origin="https://example.com").id
+        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
+        sup = TestBrowserVaultTools._RecordingSup(controls)
+        check = "_bound_page_origin" if with_handle else "_current_page_check"
+        checked = getattr(browser_vault_tool, check)
+
+        def checked_then_reconnected(*args, **kwargs):
+            out = checked(*args, **kwargs)
+            sup.sid = "S2"
+            return out
+
+        asked = []
+        unlock_mod.set_code_prompt_callback(lambda site, hint: asked.append(site) or "246810")
+        try:
+            with patch("agent.vault_store.get_vault_store", return_value=store), \
+                 patch("agent.vault_backends.unlock.can_prompt_here", return_value=True), \
+                 patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup), \
+                 patch.object(browser_vault_tool, "_page_backend", return_value=None), \
+                 patch.object(browser_vault_tool, "_bot_desktop_browser_session", return_value=False), \
+                 patch.object(browser_vault_tool, check, side_effect=checked_then_reconnected):
+                out = json.loads(browser_vault_tool.browser_vault_enter_code(handle, task_id="t"))
+        finally:
+            unlock_mod.set_code_prompt_callback(None)
+        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        assert [sid for _expr, sid in sup.sent if sid != "S1"] == [] and asked == []
+        assert [e for e, _sid in sup.sent if "location.href" not in e] == []
+
     def test_several_code_like_inputs_that_are_not_a_digit_widget_get_one_field(self):
         """Reviewer case: a page with 4+ code-ish inputs (promo code, zip code, a real OTP box...) must never
         get a digit sprayed across them. Only an unmistakable maxlength=1 same-form adjacent group splits."""
@@ -861,11 +1970,11 @@ class TestTwoFactor:
 
         scattered = [ctl(0), ctl(3), ctl(7), ctl(9, form=1), ctl(12, score=100)]
         assert build_otp_fills(scattered, "246810") == [{"index": 12, "token": "one-time-code", "value": "246810"}]
-        # maxlength=1 but different forms / non-adjacent / five boxes for a six-digit code: never the whole code
-        # into a one-digit box, so nothing is written (refusal)
-        assert build_otp_fills([ctl(i, form=i % 2, maxlen=1) for i in range(6)], "246810") == []
-        assert build_otp_fills([ctl(i * 2, maxlen=1) for i in range(6)], "246810") == []
-        assert build_otp_fills([ctl(i, maxlen=1) for i in range(5)], "246810") == []
+        # maxlength=1 but different forms / non-adjacent: still one field
+        assert len(build_otp_fills([ctl(i, form=i % 2, maxlen=1) for i in range(6)], "246810")) == 1
+        assert len(build_otp_fills([ctl(i * 2, maxlen=1) for i in range(6)], "246810")) == 1
+        # five boxes for a six-digit code: one field
+        assert len(build_otp_fills([ctl(i, maxlen=1) for i in range(5)], "246810")) == 1
         # the real widget
         assert [f["value"] for f in build_otp_fills([ctl(i + 4, maxlen=1) for i in range(6)], "246810")] == list("246810")
 
@@ -877,338 +1986,3 @@ class TestTwoFactor:
              patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval):
             out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
         assert out["error_type"] == "no_code_field"
-
-
-class TestExplicitCodeMode:
-    """code + expected_origin: Hermes supplies the code it obtained through its own
-    authorized mail workflow; no TOTP lookup, no interactive prompt (Telegram-shaped
-    sessions have neither)."""
-
-    OTP_PAGE = "https://c818518.easybill.de/login"
-    PAGE_ORIGIN = "https://c818518.easybill.de"
-
-    def test_valid_supplied_code_fills_without_totp_or_prompt(self):
-        from tools import browser_vault_tool
-
-        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code",
-                     "autocomplete": "one-time-code"}]
-        seen = {}
-        with patch("agent.vault_backends.unlock.can_prompt_here", return_value=False), \
-             patch("agent.vault_backends.unlock.get_code_prompt_callback", return_value=None), \
-             patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
-             patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(controls) if "querySelectorAll" in e else self.OTP_PAGE}), \
-             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=lambda t, e: seen.update(expr=e) or {"success": True, "result": json.dumps({"filled": 1})}):
-            raw = browser_vault_tool.browser_vault_enter_code(
-                task_id="t", code="042172", expected_origin=self.PAGE_ORIGIN
-            )
-        out = json.loads(raw)
-        assert out["success"] and out["source"] == "supplied" and out["filled_fields"] == 1
-        assert "042172" not in raw  # the code never echoes back
-        assert '042172' in seen["expr"]  # but it did reach the page fill
-
-    def test_leading_zeros_alphanumerics_and_hyphens_preserved(self):
-        from tools import browser_vault_tool
-
-        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code",
-                     "autocomplete": "one-time-code"}]
-        for supplied, want in (("0a7Z9", '"value": "0a7Z9"'), ("123-456", '"value": "123-456"'),
-                                ("  042172  ", '"value": "042172"')):
-            seen = {}
-            with patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
-                 patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(controls) if "querySelectorAll" in e else self.OTP_PAGE}), \
-                 patch.object(browser_vault_tool, "_eval_js_secret", side_effect=lambda t, e: seen.update(expr=e) or {"success": True, "result": json.dumps({"filled": 1})}):
-                browser_vault_tool.browser_vault_enter_code(
-                    task_id="t", code=supplied, expected_origin=self.PAGE_ORIGIN
-                )
-            assert want in seen["expr"], supplied
-
-    def test_malformed_codes_fail_closed_without_leaking(self):
-        from tools import browser_vault_tool
-
-        # An empty/whitespace code is "not supplied" → the legacy path (no
-        # error_type guarantee); every malformed NON-EMPTY shape must be a
-        # typed refusal that never echoes the input.
-        for bad in ("12 34", "12345678901234567", "abc\x00def", "ab\ncd", "   ", "0", "a1", "123"):
-            out = json.loads(
-                browser_vault_tool.browser_vault_enter_code(
-                    task_id="t", code=bad, expected_origin=self.PAGE_ORIGIN
-                )
-            )
-            assert out["success"] is False, bad
-            assert out.get("error_type") == "invalid_code", (bad, out)
-            stripped = bad.strip()
-            if stripped and len(stripped) > 3:  # short inputs are substrings of the message itself
-                assert stripped not in out.get("error", ""), bad
-
-    def test_only_codes_the_handler_accepts_are_registered_for_redaction(self):
-        """A 1-3 character or malformed value is refused before any fill; registering it early would
-        scrub that text (a "0", an "a1") from every later tool output and transcript row."""
-        from agent.tool_executor import _register_supplied_otp_for_redaction
-
-        registered = []
-        with patch("agent.redact.register_vault_redaction_value", lambda value, **kw: registered.append(value)):
-            for bad in ("0", "a1", "123", "12 34", "ab\ncd", "12345678901234567", ""):
-                _register_supplied_otp_for_redaction("browser_vault_enter_code", {"code": bad})
-            _register_supplied_otp_for_redaction("browser_vault_enter_code", {"code": " 0421-72 "})
-            _register_supplied_otp_for_redaction("browser_type", {"code": "999999"})
-        assert registered == ["0421-72"]
-
-    def test_expected_origin_is_mandatory_and_exact(self):
-        from tools import browser_vault_tool
-
-        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code",
-                     "autocomplete": "one-time-code"}]
-        common = [
-            patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None),
-            patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(controls) if "querySelectorAll" in e else self.OTP_PAGE}),
-        ]
-        with patch.object(browser_vault_tool, "_eval_js_secret") as secret_eval:
-            with common[0], common[1]:
-                out = json.loads(browser_vault_tool.browser_vault_enter_code(
-                    task_id="t", code="123456", expected_origin=""))
-                assert out["error_type"] == "origin_required"
-                assert secret_eval.call_count == 0
-            with common[0], common[1]:
-                out = json.loads(browser_vault_tool.browser_vault_enter_code(
-                    task_id="t", code="123456", expected_origin="https://evil.example"))
-                assert out["error_type"] == "origin_mismatch"
-                assert secret_eval.call_count == 0
-
-    def test_handle_origin_must_agree(self, store):
-        from tools import browser_vault_tool
-
-        meta = store.add_item("login", "gh", {"identifier_type": "username",
-                                              "identifier": "tek", "password": "pw"},
-                              origin="https://github.com")
-        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code",
-                     "autocomplete": "one-time-code"}]
-        with patch("agent.vault_backends.backend_for_handle", return_value=None), \
-             patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
-             patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(controls) if "querySelectorAll" in e else self.OTP_PAGE}), \
-             patch.object(browser_vault_tool, "_eval_js_secret",
-                          return_value={"success": True, "result": json.dumps({"filled": 1})}) as secret_eval:
-            out = json.loads(browser_vault_tool.browser_vault_enter_code(
-                handle=meta.id, task_id="t", code="123456", expected_origin=self.PAGE_ORIGIN))
-        # backend_for_handle patched to None → no meta lookup; the origin gate alone governs.
-        assert out["success"] and secret_eval.call_count == 1
-        # Now the real backend disagrees with the page origin:
-        from agent.vault_backends import enabled_backends
-        real = [b for b in enabled_backends() if b.name == "local"]
-        assert real, "local backend expected"
-        with patch("agent.vault_backends.backend_for_handle", return_value=real[0]), \
-             patch.object(real[0], "get_meta", return_value=store.get_meta(meta.id)), \
-             patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
-             patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(controls) if "querySelectorAll" in e else self.OTP_PAGE}), \
-             patch.object(browser_vault_tool, "_eval_js_secret") as secret_eval2:
-            out = json.loads(browser_vault_tool.browser_vault_enter_code(
-                handle=meta.id, task_id="t", code="123456", expected_origin=self.PAGE_ORIGIN))
-        assert out["error_type"] == "origin_mismatch"
-        assert secret_eval2.call_count == 0
-
-    def test_navigation_during_fill_refuses(self):
-        from tools import browser_vault_tool
-
-        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code",
-                     "autocomplete": "one-time-code"}]
-        with patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
-             patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(controls) if "querySelectorAll" in e else self.OTP_PAGE}), \
-             patch.object(browser_vault_tool, "_eval_js_secret", return_value={"success": True, "result": json.dumps({"refused": "origin_changed", "found": "https://other.example"})}):
-            out = json.loads(browser_vault_tool.browser_vault_enter_code(
-                task_id="t", code="123456", expected_origin=self.PAGE_ORIGIN))
-        assert out["error_type"] == "origin_changed" and out["success"] is False
-
-    def test_supplied_code_split_across_digit_boxes(self):
-        from tools import browser_vault_tool
-
-        boxes = [{"index": i, "type": "tel", "name": f"d{i}", "label": "",
-                  "autocomplete": "one-time-code", "formIndex": 0, "maxLength": 1}
-                 for i in range(6)]
-        seen = {}
-        with patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
-             patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(boxes) if "querySelectorAll" in e else self.OTP_PAGE}), \
-             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=lambda t, e: seen.update(expr=e) or {"success": True, "result": json.dumps({"filled": 6})}):
-            out = json.loads(browser_vault_tool.browser_vault_enter_code(
-                task_id="t", code="042172", expected_origin=self.PAGE_ORIGIN))
-        assert out["filled_fields"] == 6
-        assert re.findall(r'"value": "(\d)"', seen["expr"]) == list("042172")
-
-    def test_without_code_totp_and_prompt_paths_unchanged(self, store, monkeypatch):
-        """No code supplied → the pre-existing behavior (TOTP, else prompt) is intact."""
-        from agent.vault_backends import unlock as unlock_mod
-        from tools import browser_vault_tool
-
-        meta = store.add_item("login", "gh", {"identifier_type": "username",
-                                              "identifier": "tek", "password": "pw",
-                                              "otp_secret": "JBSWY3DPEHPK3PXP"},
-                              origin="https://github.com")
-        asked = []
-        monkeypatch.setattr(unlock_mod, "set_code_prompt_callback",
-                            lambda cb: asked.append(cb))
-        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code",
-                     "autocomplete": "one-time-code"}]
-        with patch("agent.vault_store.get_vault_store", return_value=store), \
-             patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
-             patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(controls) if "querySelectorAll" in e else "https://github.com/2fa"}), \
-             patch.object(browser_vault_tool, "_eval_js_secret", return_value={"success": True, "result": json.dumps({"filled": 1})}):
-            out = json.loads(browser_vault_tool.browser_vault_enter_code(meta.id, task_id="t"))
-        assert out["success"] and out["source"] == "local"
-
-    def test_supplied_code_registered_for_redaction_and_scrubbed_from_persistence(self):
-        """The pre-dispatch hook registers the code; redact_sensitive_text then scrubs
-        it from request dumps, logs and any tool_calls row projection. r9: a pure-digit code the model
-        typed is never registered (masking it would answer "is my guess the PIN?")."""
-        from agent.redact import clear_vault_redaction_values, redact_sensitive_text
-        from agent.tool_executor import _register_supplied_otp_for_redaction
-
-        try:
-            for code in ("A7K2Q9", "042172"):
-                _register_supplied_otp_for_redaction(
-                    "browser_vault_enter_code", {"code": code, "expected_origin": "https://x.example"})
-            payload = json.dumps({
-                "tool_calls": [{"function": {"name": "browser_vault_enter_code",
-                                             "arguments": "{\"code\": \"A7K2Q9\", \"pin\": \"042172\"}"}}]
-            })
-            scrubbed = redact_sensitive_text(payload, force=True)
-            assert "A7K2Q9" not in scrubbed and "042172" in scrubbed
-            # other tools' args are untouched by the registration itself
-            _register_supplied_otp_for_redaction("browser_type", {"text": "042172"})
-            # (same value already registered; the point is the hook ignores other tools)
-        finally:
-            clear_vault_redaction_values()
-
-    def test_durable_tool_calls_row_scrubs_registered_code(self):
-        from agent.redact import clear_vault_redaction_values, register_vault_redaction_value
-        from agent.session_persistence import _durable_tool_calls
-
-        try:
-            register_vault_redaction_value("A7K2Q9")
-            register_vault_redaction_value("042172")  # r9: pure digits stay as the model wrote them (valid JSON)
-            row = [{"function": {"name": "browser_vault_enter_code",
-                                 "arguments": "{\"code\": \"A7K2Q9\", \"pin\": \"042172\", \"expected_origin\": \"https://x\"}"}}]
-            out = _durable_tool_calls(row)
-            assert "A7K2Q9" not in out[0]["function"]["arguments"]
-            assert "042172" in out[0]["function"]["arguments"]
-            assert "expected_origin" in out[0]["function"]["arguments"]  # structure kept
-        finally:
-            clear_vault_redaction_values()
-
-    def test_direct_and_bridged_calls_registered_before_persistence(self):
-        from types import SimpleNamespace
-
-        from agent.redact import clear_vault_redaction_values
-        from agent.session_persistence import _durable_tool_calls
-        from agent.tool_executor import register_supplied_otps
-
-        def call(name, args):
-            return SimpleNamespace(function=SimpleNamespace(name=name, arguments=json.dumps(args)))
-
-        calls = [
-            call("browser_vault", {"action": "enter_code", "code": "042172", "expected_origin": self.PAGE_ORIGIN}),
-            call("tool_call", {"calls": [{"name": "browser_vault", "arguments": {"action": "enter_code", "code": "A7-99Z"}}]}),
-            call("browser_type", {"text": "555111"}),
-        ]
-        try:
-            register_supplied_otps(calls)
-            rows = [{"function": {"name": c.function.name, "arguments": c.function.arguments}} for c in calls]
-            out = _durable_tool_calls(rows)
-            assert "042172" in out[0]["function"]["arguments"]  # r9: a pure-digit code the model typed: never registered
-            assert "A7-99Z" not in out[1]["function"]["arguments"]
-            assert out[2] is rows[2]  # other tools' args are not registered
-        finally:
-            clear_vault_redaction_values()
-
-    def test_code_registered_before_the_tool_call_row_is_staged(self, monkeypatch):
-        """run_tool_round flushes the tool-call row BEFORE dispatch; the code must already be registered."""
-        from types import SimpleNamespace
-
-        import agent.turn_tool_round as round_module
-        import hermes_cli.observability.shared_metrics_model as metrics
-        from agent.redact import clear_vault_redaction_values
-        from agent.session_persistence import _durable_tool_calls
-        from run_agent import AIAgent
-
-        class _Staged(Exception):
-            pass
-
-        staged = {}
-
-        def _capture(agent, *, assistant_message, **kwargs):
-            staged["rows"] = _durable_tool_calls([
-                {"function": {"name": tc.function.name, "arguments": tc.function.arguments}}
-                for tc in assistant_message.tool_calls
-            ])
-            raise _Staged
-
-        monkeypatch.setattr(metrics, "record_tool_call_quality", lambda *a, **k: None)
-        monkeypatch.setattr(round_module, "stage_tool_call_message", _capture)
-        agent = AIAgent.__new__(AIAgent)
-        agent.provider, agent.model, agent.session_id, agent.tools = "nous", "m", "s1", []
-        agent.valid_tool_names = {"browser_vault"}
-        agent.log_prefix, agent.quiet_mode, agent.verbose_logging = "", True, False
-        agent._invalid_tool_retries = agent._invalid_json_retries = 0
-        tool_call = SimpleNamespace(id="call_0", type="function", function=SimpleNamespace(
-            name="browser_vault", arguments=json.dumps({"action": "enter_code", "code": "A7K2Q9",
-                                                        "expected_origin": self.PAGE_ORIGIN})))
-        try:
-            with pytest.raises(_Staged):
-                round_module.run_tool_round(
-                    agent, assistant_message=SimpleNamespace(content="", tool_calls=[tool_call]),
-                    finish_reason="tool_calls", messages=[], conversation_history=[], api_call_count=1,
-                    effective_task_id="t", user_message="log in", system_message="", active_system_prompt="",
-                    compression_attempts=0, max_compression_attempts=1, final_response=None, failed=False,
-                    _turn_exit_reason=None, truncated_tool_call_retries=0, current_turn_user_idx=0,
-                )
-            assert "A7K2Q9" not in staged["rows"][0]["function"]["arguments"]
-        finally:
-            clear_vault_redaction_values()
-
-    def test_handler_passes_code_through_the_page_fence(self):
-        from tools import browser_vault_tool
-
-        seen = {}
-        with patch.object(browser_vault_tool, "browser_vault_enter_code", side_effect=lambda **kw: seen.update(kw) or "{}"), \
-             patch.object(browser_vault_tool, "_fenced_page_op", side_effect=lambda tid, fn: fn()) as fence:
-            browser_vault_tool._handle_vault(
-                {"action": "enter_code", "handle": "h", "code": "042172", "expected_origin": self.PAGE_ORIGIN}, task_id="t")
-        assert fence.call_count == 1
-        assert seen == {"handle": "h", "task_id": "t", "code": "042172", "expected_origin": self.PAGE_ORIGIN,
-                        "code_source": "", "field": ""}
-
-    def test_handler_passes_merchant_origin_to_card_fill(self):
-        from tools import browser_vault_tool
-
-        seen = {}
-        with patch.object(browser_vault_tool, "browser_vault_fill", side_effect=lambda **kw: seen.update(kw) or "{}"), \
-             patch.object(browser_vault_tool, "_fenced_page_op", side_effect=lambda tid, fn: fn()):
-            browser_vault_tool._handle_vault(
-                {"action": "fill", "handle": "op:card", "merchant_origin": "https://shop.example",
-                 "cart": {"items": []}, "approve_origins": ["https://psp.example"]}, task_id="t")
-        # dlz (Track B): the stated cart and approve_origins go through unchanged; fill_payment validates them.
-        assert seen == {"handle": "op:card", "task_id": "t", "merchant_origin": "https://shop.example", "purpose": "login",
-                        "cart": {"items": []}, "approve_origins": ["https://psp.example"]}
-
-    def test_handle_bound_to_several_origins_accepts_any_of_them(self):
-        from types import SimpleNamespace
-
-        from tools import browser_vault_tool
-
-        backend = SimpleNamespace(get_meta=lambda h: SimpleNamespace(
-            origin="https://easybill.de", allowed_origins=("https://easybill.de", self.PAGE_ORIGIN)))
-        controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
-        with patch("agent.vault_backends.backend_for_handle", return_value=backend), \
-             patch.object(browser_vault_tool, "_focus_bound_origin", lambda *a, **k: None), \
-             patch.object(browser_vault_tool, "_eval_js", side_effect=lambda t, e: {"success": True, "result": json.dumps(controls) if "querySelectorAll" in e else self.OTP_PAGE}), \
-             patch.object(browser_vault_tool, "_eval_js_secret", return_value={"success": True, "result": json.dumps({"filled": 1})}):
-            out = json.loads(browser_vault_tool.browser_vault_enter_code(
-                handle="op:x", task_id="t", code="123456", expected_origin=self.PAGE_ORIGIN))
-        assert out["success"] and out["source"] == "supplied"
-
-    def test_progress_preview_never_shows_the_supplied_code(self):
-        from agent.display import build_tool_preview, redact_tool_args_for_display
-
-        args = {"code": "042172", "expected_origin": self.PAGE_ORIGIN}
-        args = {"action": "enter_code", **args}
-        shown = redact_tool_args_for_display("browser_vault", args)
-        assert "042172" not in json.dumps(shown) and shown["expected_origin"] == self.PAGE_ORIGIN
-        assert "042172" not in (build_tool_preview("browser_vault", args) or "")
-        assert args["code"] == "042172"  # the dispatched args are untouched

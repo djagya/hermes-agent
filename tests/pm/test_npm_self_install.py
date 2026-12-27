@@ -61,36 +61,41 @@ def test_npm_self_install_leaves_download_entry_holding_only_the_archive(tmp_pat
     assert caches and not caches[0].is_relative_to(staged)
 
 
-@pytest.mark.platforms("posix")
-def test_npm_self_install_runs_the_grafted_managed_npm_cli(tmp_path, monkeypatch):
-    """The image replaces node's bundled npm with the managed tree; unpack still runs its cli."""
-    from scripts.bundles.payload import graft_npm
+# npm's globalDir, spelled out per target so a wrong expression in pm cannot
+# make this test agree with itself (lib/npm.js: `resolve(globalPrefix, 'lib',
+# 'node_modules')`, or `resolve(globalPrefix, 'node_modules')` on win32).
+NPM_GLOBAL_ROOT = {
+    "win32-x64": "node_modules",
+    "linux-x64": "lib/node_modules",
+    "darwin-arm64": "lib/node_modules",
+}
 
-    target = current_target()
+
+@pytest.mark.parametrize("target", sorted(NPM_GLOBAL_ROOT))
+def test_npm_self_install_precreates_the_global_root(tmp_path, monkeypatch, target):
+    """npm >= 11.19 realpaths the global root while building the ideal tree and
+    exits 254 (`ENOENT lstat <prefix>/lib`) when the --prefix tree is bare."""
     store = Store(tmp_path / "store")
     _fake_node(store, target)
-    node_bin = get_package("node").binary(store.entry("node-1"), target)
-    managed = tmp_path / "managed-npm"
-    package = managed / "lib/node_modules/npm"
-    (package / "bin").mkdir(parents=True)
-    (package / "bin" / "npm-cli.js").write_text("// 12.2.2\n", encoding="utf-8")
-    (package / "package.json").write_text('{"name": "npm", "version": "12.2.2"}', encoding="utf-8")
-    graft_npm(node_bin.parent.parent, managed)
     monkeypatch.setattr(pm.install, "_lockfile", lambda: None)
     monkeypatch.setattr(pm.install, "_installed_location",
                         lambda package, lockfile, target: ({"node": {"entry": "node-1"}}, store))
-    commands: list[list[str]] = []
+
+    roots_when_npm_ran: list[bool] = []
 
     def fake_npm(cmd, **kwargs):
-        commands.append(cmd)
+        prefix = Path(cmd[cmd.index("--prefix") + 1])
+        roots_when_npm_ran.append((prefix / NPM_GLOBAL_ROOT[target]).is_dir())
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(pm.packages.subprocess, "run", fake_npm)
-    archive = store.entry("fetch-" + "b" * 64) / "npm-12.2.2.tgz"
-    archive.parent.mkdir(parents=True)
+
+    entry = store.entry("fetch-" + "b" * 64)
+    entry.mkdir(parents=True)
+    archive = entry / "npm-1.0.0.tgz"
     archive.write_bytes(b"archive")
+    staged = tmp_path / "scratch" / "tree"
 
-    get_package("npm").unpack(archive, tmp_path / "scratch" / "tree", target)
+    get_package("npm").unpack(archive, staged, target)
 
-    cli = Path(commands[0][1])
-    assert cli.read_text(encoding="utf-8") == "// 12.2.2\n"
+    assert roots_when_npm_ran == [True]

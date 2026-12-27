@@ -4,85 +4,44 @@ name: JS Tests
 on:
   workflow_call:
     inputs:
-      workspaces:
-        description: >-
-          JSON array of JS workspace dirs to check (from the classifier's
-          frontend_workspaces output). '[]' or empty = all workspaces —
-          fail-open is deliberate: an unmapped frontend change must run
-          everything, never nothing.
-        type: string
-        required: false
       commit:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      base_sha:
+        description: Pre-push base SHA for diff-scoped lint checks on multi-commit pushes. Empty keeps HEAD^1.
+        type: string
+        default: ''
 
 jobs:
-  workspaces:
-    name: List JS workspaces
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      checks: ${{ steps.set-matrix.outputs.checks }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ inputs.commit }}
-      - uses: ./.github/actions/setup-pm
-        with:
-          toolchain: node
-      - name: Discover workspace check scripts
-        id: set-matrix
-        env:
-          SELECTED_WORKSPACES: ${{ inputs.workspaces }}
-        run: |
-          # dlz: pnpm ls lists the workspace projects (pnpm-workspace.yaml) without an
-          # install, as .github/scripts/run-workspace-checks.mjs discovers them upstream.
-          node -e '
-            const { execFileSync } = require("node:child_process");
-            const { readFileSync, appendFileSync } = require("node:fs");
-            const { join, relative } = require("node:path");
-            const projects = JSON.parse(execFileSync("pnpm", ["ls", "--recursive", "--depth", "-1", "--json"], { encoding: "utf8" }));
-            let selected = [];
-            try { selected = JSON.parse(process.env.SELECTED_WORKSPACES || "[]"); } catch { /* fail open */ }
-            if (!Array.isArray(selected)) selected = [];
-            // The root project runs every workspace check: it is not a unit.
-            const workspaces = [...new Set(projects.map(p => relative(process.cwd(), p.path).split("\\").join("/")).filter(Boolean))];
-            if (!workspaces.length) throw Error("no pnpm workspace projects found");
-            const wanted = selected.length ? workspaces.filter(p => selected.includes(p)) : workspaces;
-            if (!wanted.length) throw Error("workspace selection matched no workspace");
-            const checks = wanted.flatMap(p => {
-              const scripts = JSON.parse(readFileSync(join(p, "package.json"), "utf8")).scripts || {};
-              const subs = Object.keys(scripts).filter(s => /^check:.+$/.test(s));
-              return (subs.length ? subs : scripts.check ? ["check"] : []).map(script => ({ package: p, script }));
-            });
-            if (!checks.length) throw Error("no check scripts in selected workspaces");
-            appendFileSync(process.env.GITHUB_OUTPUT, `checks=${JSON.stringify(checks)}\n`);
-          '
-      - name: Check the checkout is clean
-        # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
-        # leaves an untracked or modified file in the checkout is reported here. Runs only when
-        # every earlier step passed: a step that failed midway can leave its own temp files
-        # (a half-extracted download, a worktree its later cleanup never removed).
-        uses: ./.github/actions/check-clean-worktree
-
   check:
-    name: ${{ matrix.package }} / ${{ matrix.script }}
-    needs: workspaces
-    runs-on: ubuntu-latest
-    # dlz: apps/desktop check:test:ui is one vitest run of the whole renderer suite on a
-    # 4-vCPU runner: 17m10s (run 43106199332) to past 20m (cancelled in 43106216223 and
-    # 43064168539 with tests still passing); 2026-12-05 past 30m twice (47479744347, 47460973527) with no
-    # failing test, so 45. The other legs, and upstream's repository, keep 20.
-    timeout-minutes: ${{ matrix.script == 'check:test:ui' && github.repository != 'NousResearch/hermes-agent' && 45 || 20 }}
+    name: JS & TS checks (${{ matrix.shard }}/${{ strategy.job-total }})
+    # Two 16-core shards. One 16-core job replaced a 14-leg matrix of 4-core
+    # runners, which paid about 371s of repeated setup (14 checkouts, node
+    # installs and node_modules restores) for about 612s of check payload.
+    # That one job then ran CPU-bound for its whole check step (83-93% of 16
+    # vCPU), and the desktop UI suite (1,927 vitest files, 285-374s) alone set
+    # its length. A second runner repeats the 40-50s outside the check step
+    # (about +10-20% vCPU-minutes on a cold cache), so one that takes half of
+    # that suite and half of the other checks is the cheaper fix:
+    # run-workspace-checks.mjs --shard splits the UI suite with vitest --shard
+    # and places every other check in one shard, balanced by measured cost.
+    #
+    # fail-fast is off: a failing shard must not cancel the other, or the run
+    # loses the full failure list. Branch protection requires only the
+    # aggregate check in ci.yaml, which sees one result for the whole matrix.
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.workspaces.outputs.checks) }}
+        shard: [1, 2]
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit }}
+          # Parent commit (HEAD^1) lets diff-scoped oxlint warning checks compare PR/push diffs.
+          fetch-depth: 2
       - name: Set up the locked JS build toolchain
         id: node
         uses: ./.github/actions/setup-pm
@@ -96,7 +55,10 @@ jobs:
 
       - name: Install zsh and a virtual display for Electron
         if: runner.os == 'Linux'
+        # Refresh the package index first, like every other apt step here: a
+        # runner image without a populated list can't resolve zsh/libnotify4.
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y zsh xvfb \
             libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 \
             xdg-utils libatspi2.0-0 libdrm2 libgbm1 libasound2t64
@@ -115,11 +77,16 @@ jobs:
       # The ~/.cache/electron download cache stays out of the key on purpose.
       # ``pnpm install`` is skipped on a hit, so nothing reads that cache. It only
       # makes the archive larger.
+      #
+      # Restore here, save right after the install below: a pull request only
+      # restores (its tree would land in its own scope, where nothing but that
+      # PR reads it), and the saved tree is the install's, before any check
+      # writes into it.
       - name: Restore node_modules
         id: node-modules-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
+          path: &node-modules-trees |
             node_modules
             apps/*/node_modules
             ui-tui/node_modules
@@ -130,10 +97,10 @@ jobs:
 
       # Vitest records each file's duration and result under
       # node_modules/.vite/vitest and orders the next run from it, longest first.
-      # The run that misses the cache writes it before the post step saves the
-      # tree, so every hit until the next lockfile change replays that one run's
-      # order: the slowest jsdom suites all start cold together and starve the
-      # rest past their 15s timeout. Drop it so each run orders from scratch.
+      # A tree saved after the checks would replay that one run's order on every
+      # hit until the next lockfile change: the slowest jsdom suites all start
+      # cold together and starve the rest past their 15s timeout. The save below
+      # runs before the checks; this drops history from trees saved earlier.
       - name: Drop vitest run history from the restored tree
         run: rm -rf node_modules/.vite/vitest apps/*/node_modules/.vite/vitest ui-tui/node_modules/.vite/vitest ui-tui/packages/*/node_modules/.vite/vitest tests-js/node_modules/.vite/vitest web/node_modules/.vite/vitest
 
@@ -158,51 +125,95 @@ jobs:
       - name: Check the install kept pnpm-workspace.yaml as committed
         run: git diff --exit-code -- pnpm-workspace.yaml
 
-      # Electron 42 no longer fetches its binary in postinstall (upstream v0.22.5).
-      - name: Prepare locked Electron runtime
-        if: matrix.package == 'apps/desktop'
+      - name: Prepare locked Electron runtime before parallel checks
         run: just electron-runtime
-      # dlz: one check per matrix leg (the fork has no 32-core runner, so it keeps
-      # the matrix); the step keeps upstream's name, which
-      # tests/ci/test_js_tests_vitest_history.py orders the history drop against.
-      # Upstream runs every unit at once with `just check-js-ci`; one leg runs the
-      # unit the same way run-workspace-checks.mjs does (`pnpm --dir <pkg> run`).
-      # The WhatsApp bridge suites run in the whatsapp-bridge job below.
-      - name: Run all workspace checks
-        env:
-          PACKAGE: ${{ matrix.package }}
-          SCRIPT: ${{ matrix.script }}
-        run: pnpm --dir "$PACKAGE" run "$SCRIPT"
-      - name: Check the checkout is clean
-        # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
-        # leaves an untracked or modified file in the checkout is reported here. Runs only when
-        # every earlier step passed: a step that failed midway can leave its own temp files
-        # (a half-extracted download, a worktree its later cleanup never removed).
-        uses: ./.github/actions/check-clean-worktree
 
-  # dlz: upstream runs these inside its single JS job; the fork's matrix legs are
-  # one workspace check each, so the bridge gets one small leg of its own.
-  whatsapp-bridge:
-    name: scripts/whatsapp-bridge / node --test
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Save node_modules
+        if: github.event_name != 'pull_request' && steps.node-modules-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          ref: ${{ inputs.commit }}
-      - uses: ./.github/actions/setup-pm
-        with:
-          toolchain: node
+          path: *node-modules-trees
+          key: ${{ steps.node-modules-cache.outputs.cache-primary-key }}
+
       # The WhatsApp bridge is a standalone npm package, outside the root
-      # workspaces. Two of its suites import @whiskeysockets/baileys, so install
-      # its own lockfile first; --ignore-scripts because the tests need no
-      # native build.
+      # workspaces, so run-workspace-checks never sees it. Two of its suites
+      # import @whiskeysockets/baileys, so install its own lockfile first;
+      # --ignore-scripts because the tests need no native build. One shard
+      # runs it: shard 2, which the cost balance leaves slightly lighter.
       - name: Install WhatsApp bridge dependencies
+        if: matrix.shard == 2
         uses: ./.github/actions/retry
         with:
           command: just js-install-whatsapp-bridge
       - name: Run WhatsApp bridge node tests
+        if: matrix.shard == 2
         run: just test-whatsapp-bridge
+
+      - name: Fetch push base commit for diff-scoped lint checks
+        id: lint-base
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+              echo "base=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Could not fetch push base commit ${BASE_SHA}; falling back to HEAD^1"
+              echo "base=" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "base=" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Typechecks are incremental (scripts/build/run-tsrs.mjs `withIncremental`): the checker's
+      # build info for each project lives under node_modules/.cache/hermes-tsbuildinfo (web's
+      # `-b` build under web/node_modules/.tmp). Restoring the newest one main saved lets a run
+      # re-check only the files that differ from it; the checker hashes every input, so a stale
+      # file costs time, never a verdict. One key per shard: each shard typechecks its own set.
+      - name: Restore TypeScript build info
+        id: tsbuildinfo-cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &tsbuildinfo |
+            node_modules/.cache/hermes-tsbuildinfo
+            web/node_modules/.tmp
+          key: tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-shard${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-shard${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      # Every check runs at the same time. The step fails only after all of
+      # them finish. There are two reasons this is not ``pnpm -r run check``.
+      #
+      #   * ``-r`` stops at the first workspace that fails. A
+      #     run then reports one failure, where the matrix this replaced
+      #     reported every failure together.
+      #   * The unit of work is a CHECK, and not a workspace. apps/desktop is
+      #     most of the payload, and its own ``check`` is a serial && chain.
+      #     A spread across workspaces alone leaves that chain as the long
+      #     pole. This expands the ``check:*`` sub-scripts of a package, so
+      #     its lint, ui, electron and plugin suites all run together. That
+      #     is the same selection rule the old matrix job used.
+      #
+      # Discovery is ``pnpm ls -r --depth -1 --json``. A new package or a new
+      # ``check:*`` script needs no change here: --shard places it in one
+      # shard. An empty list (or an empty shard) is an error and not an empty
+      # run, because an empty run reports green after it checks nothing.
+      - name: Run all workspace checks
+        env:
+          OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
+        run: just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
+
+      # Pull requests only read it: a PR's cache is visible to that PR alone.
+      - name: Save TypeScript build info
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *tsbuildinfo
+          key: ${{ steps.tsbuildinfo-cache.outputs.cache-primary-key }}
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

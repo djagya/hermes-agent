@@ -13,7 +13,6 @@ the operator (``alerted_at`` = when the latest one did; the scheduler withholds 
 from __future__ import annotations
 
 import hashlib
-import logging
 import re
 import sqlite3
 import threading
@@ -25,67 +24,28 @@ from cron import executions as _executions
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
-logger = logging.getLogger(__name__)
-
 # Optional test override (mirrors ``cron.executions.EXECUTIONS_FILE``).
 EXECUTIONS_FILE: Optional[Path] = None
 
 # ``resolved``: the job ran OK after the failure (auto); ``closed``: the operator acked the signature
 # and wants it silent. Only ``closed`` is terminal; a repeat of a resolved error re-opens it.
 INCIDENT_STATES = ("detected", "alerted", "resolved", "closed")
-# Type for a failure the agent declared itself (``[CRON_FAILURE]``): its prose is a verdict about
-# the job's subject, not runtime evidence, so keyword classification would invent a cause.
-AGENT_REPORTED_FAILURE_TYPE = "agent_reported"
 _FAILURE_TYPE_ORDER = (
-    # Rate-limit evidence only: HTTP 429, its reason phrase, or the SDK's ``RateLimitError`` class. A bare
-    # "quota" is not a signal (it labelled spending, disk and calendar quota errors ``rate_limit``).
-    ("rate_limit", (r"\b429\b", "rate limit", "ratelimit", "rate_limit", "too many requests", "usage limit", "resource_exhausted", "resourceexhausted")),
+    ("rate_limit", (r"\b429\b", "rate limit", "usage limit", "quota")),
     ("timeout", ("timeout", "timed out")),
-    # Runtime auth evidence only: a bare "auth" substring matched agent prose ("OAuth",
-    # "scoped-auth route", "authorized") and mislabelled ordinary verdicts as credential failures.
-    ("auth", (
-        r"\b401\b", "unauthorized", "authentication failed", "authentication error",
-        "authenticationerror", "invalid api key", "invalid_api_key", "invalid_grant",
-        "oauthnoninteractiveerror", "token refresh failed",
-        # A raised auth exception's class name ("AuthError: ...", "AnthropicOAuthError: ..."):
-        # the run path records ``f"{type(e).__name__}: {e}"``, so the name is runtime evidence.
-        r"\b\w*autherror\b",
-    )),
+    ("auth", (r"\b401\b", "unauthorized", "authentication", "auth")),
     ("delivery", ("delivery", "deliver", "delivering")),
     ("config", ("config", "configuration", "validation")),
     ("script", ("script", "no_agent")),
     ("agent", ("agent", "model", "provider", "inference")),
 )
 MAX_ERROR_CHARS = 500
-# Per-run tokens differ for the same failure, so they are masked out of the signature (one incident per
-# real error, not per run). Allow-list only: a mask that over-matches merges two real errors, and a
-# closed incident then hides the second one for good, so only shapes that cannot carry meaning are
-# masked. Date-and-time timestamps (a bare date, as in gpt-4o-2024-05-13, counts), HH:MM:SS clocks, 32-64 hex digests and ids, "N bytes" and
-# measured durations ("idle for 603s", "retry in 12.5 seconds"). Short SHAs, file:LINE:COL, versions,
-# exit codes and other numbers count.
-_PER_RUN_TOKENS = tuple((re.compile(pattern), mask) for pattern, mask in (
-    (r"\b\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2}(?:\.\d+|,\d{3}(?![\d,]))?)?(?:z|[+-]\d{2}:?\d{2})?", "#t"),
-    (r"\b\d{8}[t_-]\d{6}z?\b", "#t"),
-    (r"(?<![:\w.])\d{2}:\d{2}:\d{2}(?:\.\d+|,\d{3}(?![\d,]))?(?!\d|:[\da-f])", "#t"),
-    (r"\b[0-9a-f]{32,64}\b", "#h"),
-    (r"\b\d+\s*bytes?\b", "#b"),
-    (r"\b\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b", "#s"),
-))
-# Temp names by context and template: the entry right under a temp root (``/tmp``, ``/var/tmp``,
-# ``/private/tmp``, macOS ``$TMPDIR`` ``/var/folders/*/*/T``) is masked only when it is Python's
-# ``tempfile`` name (``tmp`` + 8 of ``[a-z0-9_]``; a dot-led ``suffix=`` such as ``.tar.gz`` is kept) or bare
-# ``mktemp``'s ``tmp.XXXXXXXXXX``.
-# A named template (``worktree.XXXXXX``) is not guessed at: its random part looks like a stable name
-# (``report.2024q1``), and one extra alert per run is the safe error. Linear on any error length.
-# no-tmp: ok — matches temp roots in error text; writes nothing there
-_TEMP_ENTRY_RE = re.compile(r"(?<![\w.-])((?:/private)?(?:/tmp|/var/tmp|/var/folders/[^/\s]+/[^/\s]+/T)/)([^/\s:;,'\"()]+)")
-_TEMP_NAME_RE = re.compile(r"tmp(?:[a-z\d_]{8}((?:\.[A-Za-z\d]{1,10})*)|\.[A-Za-z\d]{10})")
-
-
-def _mask_temp_entry(match: re.Match) -> str:
-    name = _TEMP_NAME_RE.fullmatch(match.group(2))
-    return match.group(1) + ("#" + (name.group(1) or "") if name else match.group(2))
-
+_MAX_SIGNATURE_ERROR_CHARS = 200
+# Measured durations ("idle for 603s", "retry in 12.5 seconds") differ run to run for the same
+# failure, so they are masked out of the signature. Status codes and other numbers still count.
+_DURATION_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b"
+)
 
 _lock = threading.RLock()
 
@@ -169,10 +129,8 @@ def _redact_error(error: str) -> str:
 
 
 def _error_signature(job_id: str, error: str) -> str:
-    """Dedup key: stable for same job + same error once per-run tokens are masked."""
-    normalized = _normalize_error(_TEMP_ENTRY_RE.sub(_mask_temp_entry, str(error or "")))
-    for pattern, mask in _PER_RUN_TOKENS:
-        normalized = pattern.sub(mask, normalized)
+    """Dedup key: stable for same job + same normalized error prefix."""
+    normalized = _DURATION_RE.sub("#s", _normalize_error(error))[:_MAX_SIGNATURE_ERROR_CHARS]
     return hashlib.sha256(job_id.encode() + normalized.encode()).hexdigest()[:12]
 
 
@@ -185,12 +143,6 @@ def _classify_failure_type(error: str) -> str:
     text = _normalize_error(error)
     if not text:
         return "unknown"
-    # Exhausted credits first. The provider's wording overlaps the ``rate_limit`` ("quota") and
-    # ``script`` ("subscription") keywords, and xAI sends it as a 403 that reads like ``auth``.
-    from cron.provider_budget import BUDGET_FAILURE_TYPE, is_provider_budget_error
-
-    if is_provider_budget_error(text):
-        return BUDGET_FAILURE_TYPE
     for kind, patterns in _FAILURE_TYPE_ORDER:
         for pattern in patterns:
             if pattern.startswith("\\b") and pattern.endswith("\\b"):
@@ -207,9 +159,7 @@ def upsert_incident(
 ) -> tuple[str, bool]:
     """Record (or refresh) the incident for ``job_id`` + ``error``; returns ``(incident_id,
     is_new)``. An existing row for the signature refreshes
-    ``last_seen_at``/``error``/``output_file`` (and ``failure_type`` when the caller passes one
-    explicitly: the same text can be re-read as a different kind of failure; a keyword-classified
-    type is never re-derived) and keeps its state — a ``closed`` incident stays
+    ``last_seen_at``/``error``/``failure_type``/``output_file`` and keeps its state — a ``closed`` incident stays
     closed, while a ``resolved`` one (job recovered, then broke the same way again) re-opens as
     ``detected`` so the operator is alerted once more. A changed error text mints a new incident."""
     job_id = str(job_id or "")
@@ -217,7 +167,6 @@ def upsert_incident(
     stored_error = _redact_error(error)
     incident_id = _incident_id(job_id, sig)
     now = _hermes_now().isoformat()
-    explicit_failure_type = failure_type
     failure_type = failure_type or _classify_failure_type(error)
     output_file = str(output_file) if output_file is not None else None
 
@@ -229,13 +178,12 @@ def upsert_incident(
             reopen = row["state"] == "resolved"
             conn.execute(
                 """UPDATE cron_incidents
-                   SET last_seen_at=?, error=?, output_file=?,
-                       failure_type=COALESCE(?, failure_type),
+                   SET last_seen_at=?, error=?, failure_type=?, output_file=?,
                        state=CASE WHEN state='resolved' THEN 'detected' ELSE state END,
                        alerted_at=CASE WHEN state='resolved' THEN NULL ELSE alerted_at END,
                        closed_at=CASE WHEN state='resolved' THEN NULL ELSE closed_at END
                    WHERE id=?""",
-                (now, stored_error, output_file, explicit_failure_type, incident_id),
+                (now, stored_error, failure_type, output_file, incident_id),
             )
             return incident_id, reopen
         conn.execute(
@@ -264,8 +212,6 @@ def set_incident_state(incident_id: str, state: str) -> bool:
         if row is None or row["state"] == "closed":
             return False
         if state == "alerted":
-            if row["state"] == "resolved":  # a late delivery mark never re-opens a resolved one
-                return False
             conn.execute(
                 "UPDATE cron_incidents SET state='alerted', alerted_at=? WHERE id=?",
                 (now, incident_id),
@@ -293,6 +239,12 @@ def ack_incident(incident_id: str) -> bool:
     return set_incident_state(incident_id, "closed")
 
 
+DELIVERY_FAILURE_TYPE = "delivery_failed"
+"""``failure_type`` of a lane-keyed incident for a run whose result the platform refused
+(``cron.delivery_outcome``). The run itself may have succeeded, so a successful run does not
+resolve it; only a later clean send does (``resolve_delivery_incidents``)."""
+
+
 def close_incidents_for_recovered_job(job_id: str) -> int:
     """Mark every open incident for ``job_id`` ``resolved`` after a successful run; returns how many.
     Without this the ledger only ever grows: a one-off failure (a config drift skip, a provider
@@ -301,41 +253,25 @@ def close_incidents_for_recovered_job(job_id: str) -> int:
     one install). ``resolved`` is distinct from the operator's ``closed`` on purpose: a repeat of the
     same error re-opens a resolved incident and alerts again (see ``upsert_incident``), whereas
     ``closed`` keeps that signature silent."""
+    return _resolve_open(job_id, "failure_type != ?")
+
+
+def resolve_delivery_incidents(job_id: str) -> int:
+    """Resolve the job's open delivery incidents after a clean send. A successful run resolves
+    every other incident before its own send is known, so it must not touch these: otherwise a
+    lane that refuses every run would re-open (and re-notify) on every tick."""
+    return _resolve_open(job_id, "failure_type = ?")
+
+
+def _resolve_open(job_id: str, type_clause: str) -> int:
     now = _hermes_now().isoformat()
     with _transaction() as conn:
         cursor = conn.execute(
-            """UPDATE cron_incidents SET state='resolved', closed_at=?
-               WHERE job_id=? AND state IN ('detected', 'alerted')""",
-            (now, str(job_id or "")),
+            "UPDATE cron_incidents SET state='resolved', closed_at=?"
+            " WHERE job_id=? AND state IN ('detected', 'alerted') AND " + type_clause,
+            (now, str(job_id or ""), DELIVERY_FAILURE_TYPE),
         )
         return int(cursor.rowcount or 0)
-
-
-def resolve_incidents_if_stopped(job_id: str) -> None:
-    """A paused, disabled or removed job never runs green again, so resolve its open incidents now
-    (an operator's ``closed`` ack stays). ``pause_job``/``remove_job`` call it, and so does every
-    failing run right after recording its incident, which covers an auto-pause or a pause landing
-    while the run was in flight. Best-effort: errors log at debug."""
-    try:
-        from cron.jobs import get_job
-
-        job = get_job(job_id)
-        if job is None or not job.get("enabled", True):
-            close_incidents_for_recovered_job(job_id)
-    except Exception:
-        logger.debug("Failed to resolve incidents for stopped job %s", job_id, exc_info=True)
-
-
-def count_alerted_incidents(job_id: str) -> int:
-    """How many of ``job_id``'s open incidents already pinged the operator (``alerted``). A
-    ledger query for operators and tests; there is no recovery notice to gate (a green run only
-    resolves the incidents, see ``close_incidents_for_recovered_job``)."""
-    with _transaction() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) FROM cron_incidents WHERE job_id=? AND state='alerted'",
-            (str(job_id or ""),),
-        ).fetchone()
-    return int(row[0] or 0) if row else 0
 
 
 def _state_filter(state: Optional[str]) -> tuple[str, tuple]:

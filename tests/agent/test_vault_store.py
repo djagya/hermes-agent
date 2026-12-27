@@ -4,11 +4,12 @@ commands, ``vault.*`` RPC handlers) get the designed error path instead of a raw
 traceback. Corruption arrives via partial-write survivors, manual edits of the
 envelope, or format drift."""
 
-import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
-from agent.vault_store import VaultError, VaultStore
+from agent.vault_store import VaultError, VaultRevisionConflict, VaultStore
 
 
 def _corrupt(store: VaultStore, payload: bytes) -> None:
@@ -24,6 +25,26 @@ def _store(tmp_path) -> VaultStore:
         origin="https://example.com",
     )
     return store
+
+
+def test_only_one_concurrent_update_can_save_the_same_revision(tmp_path):
+    store = _store(tmp_path)
+    item = store.list_items()[0]
+    ready = Barrier(2, timeout=10)
+
+    def rename(label):
+        writer = VaultStore(tmp_path / "vault")
+        ready.wait()
+        try:
+            return writer.update_item(item.id, label=label, expected_revision=item.revision)
+        except VaultRevisionConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(rename, ("First", "Second")))
+
+    assert results.count(None) == 1
+    assert store.list_items() == [result for result in results if result is not None]
 
 
 @pytest.mark.parametrize(
@@ -49,18 +70,3 @@ def test_corrupt_vault_raises_vault_error_on_every_reader(tmp_path, op):
     }[op]
     with pytest.raises(VaultError):
         call()
-
-
-def test_a_payment_record_revision_follows_the_stored_record(tmp_path):
-    """Design v2 A8 (local store): meta and the secret read report the same revision; a record rewritten
-    under the same id (restore, manual edit) gets a new one. The revision is a keyed digest, not the card."""
-    store = VaultStore(tmp_path / "vault")
-    card = {"card_number": "4242424242424242", "exp_month": "07", "exp_year": "2035", "cvc": "837"}
-    meta = store.add_item("payment", "Synthetic card", card)
-    secret, revision = store.resolve_secret_with_revision(meta.id)
-    assert revision == meta.revision == store.get_meta(meta.id).revision and secret["cvc"] == "837"
-    assert re.fullmatch(r"local=[0-9a-f]{32}", revision)  # keyed digest only, never card digits
-    records = store._read_all()
-    records[0]["secret"]["cvc"] = "838"
-    store._write_all(records)
-    assert store.get_meta(meta.id).revision != meta.revision

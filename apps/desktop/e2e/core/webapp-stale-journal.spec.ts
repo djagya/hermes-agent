@@ -13,29 +13,24 @@
  * the other Webapp journeys; needs `pnpm run build:webapp` and a Chromium Playwright can launch.
  */
 
-import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { type Browser, type BrowserContext, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, type BrowserContext, expect, type Page, test } from '@playwright/test'
 
 import {
   backendProcesses,
   composer,
   type CoreSandbox,
-  createCoreSandbox,
   currentSessionId,
-  DESKTOP_ROOT,
-  freePort,
   recordWebSockets,
   renderedTranscript,
-  sandboxProcesses,
   send,
   storedSessionForMarker,
   webappLaunchLink,
-  writeProviderHome
+  withWebapp
 } from './harness'
-import { gate, type Gate, type ScriptedProvider, startScriptedProvider } from './provider'
+import { gate, type Gate, type ScriptedProvider } from './provider'
 
 const nonce = Math.random()
   .toString(36)
@@ -198,22 +193,18 @@ async function phoneDiesMidTurn(browser: Browser, sandbox: CoreSandbox, provider
  *  first newest-page transcript read the reopened renderer makes for the chat. */
 async function phoneReopens(phone: Phone, sandbox: CoreSandbox): Promise<{ tab: Page; newestPage: Promise<string> }> {
   const tab = await phone.context.newPage()
+  await tab.goto(webappLaunchLink(sandbox))
+  await expect(composer(tab)).toBeVisible({ timeout: 180_000 })
 
-  // Listen before the launch link loads: the reopened renderer can restore this chat and read its
-  // newest page while it boots, before the composer shows (CI: that read was over by the time a
-  // listener added after the composer started, so the wait timed out).
   const newestPage = tab
     .waitForResponse(
       response =>
         response.url().includes(`/sessions/${encodeURIComponent(phone.sessionId)}/messages?`) &&
         response.url().includes('order=latest'),
-      { timeout: 240_000 }
+      { timeout: 60_000 }
     )
     .then(response => response.text())
     .catch(() => '')
-
-  await tab.goto(webappLaunchLink(sandbox))
-  await expect(composer(tab)).toBeVisible({ timeout: 180_000 })
 
   await tab.evaluate(id => {
     window.location.hash = `#/${encodeURIComponent(id)}`
@@ -221,50 +212,6 @@ async function phoneReopens(phone: Phone, sandbox: CoreSandbox): Promise<{ tab: 
   await expect.poll(() => currentSessionId(tab)).toBe(phone.sessionId)
 
   return { tab, newestPage }
-}
-
-async function withWebapp(
-  label: string,
-  body: (sandbox: CoreSandbox, provider: ScriptedProvider, browser: Browser) => Promise<void>
-) {
-  test.skip(process.platform !== 'linux', 'runs with the other Webapp journeys (Linux CI)')
-  expect(
-    fs.existsSync(path.join(DESKTOP_ROOT, 'dist-webapp', 'index.html')),
-    'the Webapp renderer is built (pnpm run build:webapp)'
-  ).toBe(true)
-
-  const provider = await startScriptedProvider()
-  const sandbox = createCoreSandbox(label)
-  writeProviderHome(sandbox.hermesHome, provider.url)
-  // todo_list is deferred behind tool_search by default; the scripted model calls it directly.
-  // No compaction: with every tool eager, the 4 x 33 tool rows below reach the mock's 64K
-  // window threshold (~58K tokens) mid-turn. A compaction rewrites the turn (the prompt goes
-  // into the summary, the todo tool re-injects its list as a user row), so the scripted
-  // provider no longer finds the turn's marker and answers "ok": the turn never reaches its
-  // scripted reply. This journey is about the journal, not compaction.
-  fs.appendFileSync(
-    path.join(sandbox.hermesHome, 'config.yaml'),
-    `\nwebapp:\n  enabled: true\n  port: ${await freePort()}\ntools:\n  tool_search:\n    defer: []\ncompression:\n  enabled: false\n`
-  )
-  let browser: Browser | null = null
-
-  try {
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
-    await body(sandbox, provider, browser)
-  } finally {
-    await browser?.close().catch(() => undefined)
-
-    for (const proc of sandboxProcesses(sandbox)) {
-      try {
-        process.kill(proc.pid, 'SIGKILL')
-      } catch {
-        /* already gone */
-      }
-    }
-
-    await provider.close()
-    sandbox.cleanup()
-  }
 }
 
 test('a Webapp tab that died mid-turn does not replay that turn after the newest reply', async () => {

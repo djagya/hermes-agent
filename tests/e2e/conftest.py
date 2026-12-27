@@ -30,7 +30,6 @@ from hermes_cli.version_info import _reset_version_info_cache
 # identity; drop the root conftest's seeded version so in-process lookups agree.
 _reset_version_info_cache()
 
-E2E_MESSAGE_SETTLE_DELAY = 0.3
 
 # Platform library mocks
 
@@ -209,7 +208,6 @@ def make_runner(platform: Platform, session_entry: SessionEntry = None) -> Gatew
 
     runner._running_agents = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._shutdown_event = asyncio.Event()
     runner._exit_reason = None
     runner._exit_code = None
@@ -223,7 +221,6 @@ def make_runner(platform: Platform, session_entry: SessionEntry = None) -> Gatew
     runner._restart_drain_timeout = DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
     runner._stop_task = None
     runner._busy_input_mode = "interrupt"
-    runner._running_agents_ts = {}
     runner._pending_model_notes = {}
     runner._voice_mode = {}
     runner._session_db = None
@@ -304,9 +301,11 @@ async def send_and_capture(adapter, text: str, platform: Platform, **event_kwarg
     event = make_event(platform, text, **event_kwargs)
     adapter.send.reset_mock()
     await adapter.handle_message(event)
-    for _ in range(40):  # up to ~2s; returns as soon as the send lands
-        if adapter.send.called:
-            break
+    # Returns as soon as the send lands; the budget only matters on a starved e2e runner,
+    # where the first parametrization pays cold imports and worker-thread DB hops (2 s
+    # timed out on main twice in a day: runs 35994487653, 35996302026).
+    deadline = asyncio.get_running_loop().time() + 15.0
+    while not adapter.send.called and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.05)
     return adapter.send
 

@@ -13,8 +13,8 @@ import json
 
 import pytest
 
-from tools import browser_session_cloud, browser_url_policy, browser_use_cli
-from tools.url_safety import BLOCKED_URL_REASON
+from browser import session_cloud as browser_session_cloud
+from tools import browser_url_policy, browser_use_cli
 
 PRIVATE_URL = "http://127.0.0.1:8080/secret"
 PUBLIC_URL = "https://example.com/page"
@@ -34,7 +34,7 @@ class TestExpressionPreScan:
 
     def test_blocks_private_fetch_literal(self, monkeypatch):
         self._guard_on(monkeypatch)
-        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: BLOCKED_URL_REASON)
+        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
         monkeypatch.setattr(browser_url_policy, "is_always_blocked_url", lambda url: False)
 
         def _never_spawn():
@@ -47,8 +47,8 @@ class TestExpressionPreScan:
 
     def test_blocks_metadata_fetch_literal(self, monkeypatch):
         self._guard_on(monkeypatch)
-        # Public-safe to url_block_reason, but the always-blocked floor catches IMDS.
-        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: None)
+        # Public-safe to is_safe_url, but the always-blocked floor catches IMDS.
+        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: True)
         monkeypatch.setattr(browser_url_policy, "is_always_blocked_url", lambda url: "169.254.169.254" in url)
 
         verdict = browser_use_cli._code_url_verdict(f"js(\"fetch('{METADATA_URL}')\")")
@@ -57,7 +57,7 @@ class TestExpressionPreScan:
 
     def test_allows_public_fetch_literal(self, monkeypatch):
         self._guard_on(monkeypatch)
-        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: None)
+        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: True)
         monkeypatch.setattr(browser_url_policy, "is_always_blocked_url", lambda url: False)
 
         verdict = browser_use_cli._code_url_verdict(f"js(\"fetch('{PUBLIC_URL}').then(r => r.text())\")")
@@ -66,7 +66,7 @@ class TestExpressionPreScan:
     def test_skips_prescan_when_allow_private(self, monkeypatch):
         monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: False)
         monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: True)
-        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: BLOCKED_URL_REASON)
+        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
         monkeypatch.setattr(browser_url_policy, "is_always_blocked_url", lambda url: False)
 
         verdict = browser_use_cli._code_url_verdict(f"js(\"fetch('{PRIVATE_URL}')\")")
@@ -75,7 +75,7 @@ class TestExpressionPreScan:
 
 class TestExpressionScanHelper:
     def test_returns_first_private_literal(self, monkeypatch):
-        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: BLOCKED_URL_REASON if "127.0.0.1" in url else None)
+        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: "127.0.0.1" not in url)
         monkeypatch.setattr(browser_url_policy, "is_always_blocked_url", lambda url: False)
         out = browser_url_policy.expression_targets_private_url(
             "fetch('https://example.com'); fetch('http://127.0.0.1/x')"
@@ -83,7 +83,7 @@ class TestExpressionScanHelper:
         assert out == "http://127.0.0.1/x"
 
     def test_strips_trailing_punctuation(self, monkeypatch):
-        monkeypatch.setattr(browser_url_policy, "url_block_reason", lambda url: BLOCKED_URL_REASON)
+        monkeypatch.setattr(browser_url_policy, "is_safe_url", lambda url: False)
         monkeypatch.setattr(browser_url_policy, "is_always_blocked_url", lambda url: False)
         out = browser_url_policy.expression_targets_private_url("location.href='http://10.0.0.1/';")
         assert out == "http://10.0.0.1/"
@@ -91,7 +91,8 @@ class TestExpressionScanHelper:
 
 @pytest.mark.parametrize("local_backend,allow_private", [(True, False), (False, True)])
 def test_raw_cdp_keeps_the_metadata_floor_when_the_private_guard_is_off(monkeypatch, local_backend, allow_private):
-    from tools import browser_cdp_tool, browser_session_cloud
+    from browser import session_cloud as browser_session_cloud
+    from tools import browser_cdp_tool
     monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: local_backend)
     monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: allow_private)
     guard = browser_cdp_tool._browser_cdp_private_guard
@@ -111,7 +112,7 @@ def cdp_guard(monkeypatch, local_backend):
     from tools import browser_cdp_tool
     monkeypatch.setattr(browser_session_cloud, "is_local_backend", lambda: local_backend)
     monkeypatch.setattr(browser_session_cloud, "allow_private_urls", lambda: False)
-    monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url", lambda endpoint, target_id, blocked: None)
+    monkeypatch.setattr(browser_cdp_tool, "_current_page_private_url", lambda endpoint, target_id: None)
     return functools.partial(browser_cdp_tool._browser_cdp_private_guard, endpoint="ws://x", target_id="T")
 
 
@@ -207,7 +208,7 @@ def test_raw_cdp_reads_the_host_after_userinfo(cdp_guard, local_backend):
 @pytest.mark.parametrize("local_backend", [False, True])
 def test_raw_cdp_scheme_relative_literals_cost_no_dns_lookup(cdp_guard, monkeypatch):
     """``//word`` comments are judged by their literal host: no resolver call per comment."""
-    from tools import url_safety
+    from utils import url_safety
     lookups = []
     monkeypatch.setattr(url_safety, "_getaddrinfo", lambda host, port=None: lookups.append(host) or [])
     script = "\n".join(f"//step{i} fill the form" for i in range(20)) + "\n//eslint-disable-next-line\nrun()"

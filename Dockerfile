@@ -4,15 +4,11 @@
 # See #70480 and https://sqlite.org/wal.html#walresetbug.
 # Pinned by the multi-arch index digest: uv and node already come from pm's
 # sha-verified lock, and a tag alone would let the base drift under them.
-# dlz: every `FROM debian:` stage uses this one digest (the built libsqlite is
-# linked against its libc); tests/ci/test_dockerfile_debian_pin.py enforces it.
+
 FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS sqlite_build
-ARG DEBIAN_SNAPSHOT=20261216T000000Z
 ARG SQLITE_AUTOCONF_VERSION=3530400
 ARG SQLITE_SHA256=0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c
-COPY docker/sera-toolbox/pin-debian-snapshot.sh /tmp/pin-debian-snapshot.sh
-RUN chmod 0755 /tmp/pin-debian-snapshot.sh && /tmp/pin-debian-snapshot.sh && \
-    apt-get -o Acquire::Retries=3 update && \
+RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         build-essential ca-certificates curl && \
     rm -rf /var/lib/apt/lists/* && \
@@ -47,22 +43,6 @@ RUN chmod 0755 /tmp/pin-debian-snapshot.sh && /tmp/pin-debian-snapshot.sh && \
     make -j"$(nproc)" && \
     make install
 
-# Fork toolbox's guarded mail CLI: preserve the pinned release build as its
-# own stage rather than depending on the removed legacy builder stage.
-FROM rust:1-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS himalaya_build
-ARG HIMALAYA_REV=b1f6dece32c3afc97d44adeb148bf87e89fde140
-ARG HIMALAYA_SHA256=6c99cabff4c9367d53d52537e2cec311c9dbbaff30edde6ff045437e9d60496b
-RUN curl -fsSL --retry 3 -o /tmp/himalaya.tar.gz \
-        "https://github.com/pimalaya/himalaya/archive/${HIMALAYA_REV}.tar.gz" && \
-    printf '%s  %s\n' "${HIMALAYA_SHA256}" /tmp/himalaya.tar.gz > /tmp/himalaya.sha256 && \
-    sha256sum -c /tmp/himalaya.sha256 && \
-    tar -C /tmp -xzf /tmp/himalaya.tar.gz && \
-    rustc --version && \
-    cd "/tmp/himalaya-${HIMALAYA_REV}" && \
-    cargo build --release --locked --features native-tls,vendored && \
-    install -m 0755 target/release/himalaya /usr/local/bin/himalaya.real && \
-    /usr/local/bin/himalaya.real --version
-
 # Same digest as sqlite_build: the built libsqlite must match this libc.
 FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS runtime_base
 
@@ -96,29 +76,15 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/hermes/tools
 # names (see .hermes/plans/termux-removal-commit-spec.md).
 # tmux backs the hermes-agent skill's interactive spawning recipe; the runtime
 # user cannot apt-get it later (no root, and the root fs resets on restart).
+# libportaudio2 is what the baked [audio-io] extra's sounddevice loads (see
+# python_deps); without it the import fails.
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libatomic1 procps git openssh-client docker-cli xz-utils tmux \
+    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 && \
     rm -rf /var/lib/apt/lists/*
 
-# Fork toolbox parsers + bwrap. Separate layer so the compiler line stays cached.
-RUN apt-get -o Acquire::Retries=3 update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    bubblewrap \
-    file jq zip unzip p7zip-full zstd libarchive-tools \
-    poppler-utils qpdf ghostscript \
-    tesseract-ocr tesseract-ocr-eng ocrmypdf \
-    imagemagick \
-    pandoc \
-    libreoffice-writer libreoffice-calc \
-    libimage-exiftool-perl libheif1 libheif-examples \
-    fonts-noto-core fonts-noto-color-emoji fonts-liberation \
-    iproute2 bind9-dnsutils lsof psmisc rclone \
-    shellcheck \
-    libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 shared-mime-info && \
-    rm -rf /var/lib/apt/lists/*
-# Bot Screen (opt-in): PACKAGES["apt"] from tools/bot_desktop/runtime.py plus apt
+# Bot Screen (opt-in): PACKAGES["apt"] from bots/desktop/runtime.py plus apt
 # `chromium` for the restricted-userns sandbox fallback. PM already stages
 # pinned full Chromium for both variants; no separate Playwright install.
 # Nothing starts
@@ -141,9 +107,7 @@ RUN if [ "$HERMES_BOT_DESKTOP" = "1" ]; then \
 # public library name stable so both the system interpreter and the uv-created
 # venv resolve the replacement without changing Python import paths.
 COPY --from=sqlite_build /opt/sqlite-fixed/lib/libsqlite3.so.3.53.4 /usr/local/lib/
-COPY --from=sqlite_build /opt/sqlite-fixed/bin/sqlite3 /usr/local/bin/sqlite3
-RUN chmod 0755 /usr/local/bin/sqlite3 && \
-    ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so.0 && \
+RUN ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so.0 && \
     ln -sf libsqlite3.so.3.53.4 /usr/local/lib/libsqlite3.so && \
     printf '/usr/local/lib\n' > /etc/ld.so.conf.d/000-sqlite-fixed.conf && \
     ldconfig && \
@@ -168,14 +132,17 @@ db.close()"
 # We use `curl` instead of `ADD` for ALL three tarballs: `ADD` evaluates its
 # URL at parse time (no ARG / TARGETARCH substitution) and — critically for
 # CI reliability — cannot retry, so a single GitHub-release CDN blip fails
-# the whole 15-45 min build. curl -fsSL --retry 3 self-heals those blips,
-# and every tarball is still checksum-verified below before extraction.
+# the whole 15-45 min build. curl's retries self-heal those blips, and every
+# tarball is still checksum-verified below before extraction.
 ARG TARGETARCH
-ARG S6_OVERLAY_VERSION=3.2.3.2
-ARG S6_OVERLAY_NOARCH_SHA256=5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12
-ARG S6_OVERLAY_X86_64_SHA256=e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408
-ARG S6_OVERLAY_AARCH64_SHA256=b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c
-ARG S6_OVERLAY_SYMLINKS_SHA256=a215675c375aca9efecde3065df22b19fb8dcdc1362566931c6b5e778099a0fb
+ARG S6_OVERLAY_VERSION=3.2.3.0
+ARG S6_OVERLAY_NOARCH_SHA256=b720f9d9340efc8bb07528b9743813c836e4b02f8693d90241f047998b4c53cf
+ARG S6_OVERLAY_X86_64_SHA256=a93f02882c6ed46b21e7adb5c0add86154f01236c93cd82c7d682722e8840563
+ARG S6_OVERLAY_AARCH64_SHA256=0952056ff913482163cc30e35b2e944b507ba1025d78f5becbb89367bf344581
+ARG S6_OVERLAY_SYMLINKS_SHA256=a60dc5235de3ecbcf874b9c1f18d73263ab99b289b9329aa950e8729c4789f0e
+# --retry alone skips the 618 (jwt:expired) GitHub's release CDN answers with a stale redirect;
+# each retry re-requests the github.com URL, which mints a fresh one. The timeouts turn a stalled
+# connection into a retry rather than a hang. The sha256 check still gates what lands.
 RUN set -eu; \
     case "${TARGETARCH:-amd64}" in \
         amd64) s6_arch="x86_64"; s6_arch_sha="${S6_OVERLAY_X86_64_SHA256}" ;; \
@@ -183,12 +150,10 @@ RUN set -eu; \
         *) echo "Unsupported TARGETARCH=${TARGETARCH} for s6-overlay" >&2; exit 1 ;; \
     esac; \
     base="https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}"; \
-    curl -fsSL --retry 3 -o /tmp/s6-overlay-noarch.tar.xz \
-        "${base}/s6-overlay-noarch.tar.xz"; \
-    curl -fsSL --retry 3 -o /tmp/s6-overlay-symlinks-noarch.tar.xz \
-        "${base}/s6-overlay-symlinks-noarch.tar.xz"; \
-    curl -fsSL --retry 3 -o /tmp/s6-overlay-arch.tar.xz \
-        "${base}/s6-overlay-${s6_arch}.tar.xz"; \
+    fetch() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 15 --max-time 300 -o "$1" "$2"; }; \
+    fetch /tmp/s6-overlay-noarch.tar.xz "${base}/s6-overlay-noarch.tar.xz"; \
+    fetch /tmp/s6-overlay-symlinks-noarch.tar.xz "${base}/s6-overlay-symlinks-noarch.tar.xz"; \
+    fetch /tmp/s6-overlay-arch.tar.xz "${base}/s6-overlay-${s6_arch}.tar.xz"; \
     { \
         printf '%s  %s\n' "${S6_OVERLAY_NOARCH_SHA256}" /tmp/s6-overlay-noarch.tar.xz; \
         printf '%s  %s\n' "${s6_arch_sha}" /tmp/s6-overlay-arch.tar.xz; \
@@ -212,8 +177,11 @@ RUN set -eu; \
 # updated.
 COPY --chmod=0755 docker/tini-shim.sh /usr/bin/tini
 
-# Non-root user for runtime; UID can be overridden via HERMES_UID at runtime
-RUN useradd -u 10000 -m -d /opt/data hermes
+# Non-root user for runtime; UID can be overridden via HERMES_UID at runtime.
+# stage2-hook.sh reads the build UID from /etc/hermes/build-uid: a restarted
+# container keeps its remapped /etc/passwd, which no longer shows it.
+RUN useradd -u 10000 -m -d /opt/data hermes && \
+    mkdir -p /etc/hermes && id -u hermes > /etc/hermes/build-uid
 
 
 WORKDIR /opt/hermes
@@ -230,18 +198,13 @@ WORKDIR /opt/hermes
 # /opt/hermes, outside the /opt/data volume so it survives the overlay.
 # PM alone resolves the pinned uv for dependency preparation; build consumers
 # receive Python environments, never an installer executable.
-# The runtime still exposes that same pinned uv/uvx on PATH: stdio MCP
-# servers and skills launch `uv run` / `uvx` (sera_canvas runs
-# /usr/local/bin/uv). uv is internal PM tooling (installed_package refuses
-# it), so link the toolchain's resolved binary; the version keeps one
-# authority.
 #
 # Full Chromium supports both headed and headless sessions. It is staged
 # here rather than by `npx playwright install`,
 # which fetched whatever revision the npm-resolved playwright wanted,
 # unverified, and recorded no fact. The resolved browser binary path is
 # baked to /etc/hermes/chromium-executable-path: the layout differs per
-# arch (chrome-linux64/chrome on amd64, chromium-linux-arm64/chromium on
+# arch (chrome-linux64/chrome on amd64, chrome-linux-arm64/chrome on
 # arm64), so it is resolved at build time and never hunted at boot.
 # hermes_cli/browser_runtime.py reads it when a volume over the runtime dir
 # hides pm's facts; stage2-hook.sh checks it still names a binary.
@@ -256,10 +219,8 @@ COPY hermes_constants.py hermes_constants.py
 COPY hermes_cli/__init__.py hermes_cli/runtime_state.py hermes_cli/
 COPY scripts/bundles/payload.py scripts/bundles/payload.py
 RUN set -eu; \
-    python3 -c 'from pm import ensure; [ensure(name, explicit=True) for name in ("python", "uv", "chromium", "npm", "ffmpeg", "ripgrep")]'; \
+    python3 -c 'from pm import ensure; [ensure(name, explicit=True) for name in ("uv", "chromium", "npm", "ffmpeg", "ripgrep")]'; \
     python3 -c 'from pathlib import Path; from pm import installed_package; [Path("/usr/local/bin", command).symlink_to(installed_package(package).binary) for command, package in (("python3", "python"), ("node", "node"), ("npm", "npm"), ("ffmpeg", "ffmpeg"), ("rg", "ripgrep"))]; Path("/usr/local/bin/ffprobe").symlink_to(installed_package("ffmpeg").binary.with_name("ffprobe"))'; \
-    python3 -c 'from pathlib import Path; from pm._uv import _toolchain; uv = _toolchain(realize=False)[0]; [Path("/usr/local/bin", name).symlink_to(uv.with_name(name)) for name in ("uv", "uvx")]'; \
-    uv --version >/dev/null; uvx --version >/dev/null; \
     ffmpeg -version >/dev/null; ffprobe -version >/dev/null; rg --version >/dev/null; \
     python3 -c 'import shutil; from pathlib import Path; from pm import env_for; Path("/usr/local/bin/npx").symlink_to(shutil.which("npx", path=env_for("npm", base_env={})["PATH"]))'; \
     node --version; npm --version; \
@@ -267,8 +228,7 @@ RUN set -eu; \
     test -n "$browser_bin"; \
     "$browser_bin" --version; \
     mkdir -p /etc/hermes; \
-    printf '%s' "$browser_bin" > /etc/hermes/chromium-executable-path; \
-    test -s /etc/hermes/chromium-executable-path
+    printf '%s' "$browser_bin" > /etc/hermes/chromium-executable-path
 
 # PM is resident too: never borrow application libraries or create its worker
 # environment under /root (unreachable to the runtime UID).
@@ -292,50 +252,24 @@ FROM runtime_base AS python_deps
 # frontend stats the readme path during dep resolution, so we `touch` an
 # empty placeholder — the real README is restored by `COPY . .` below.
 #
-# `pm.build_env --no-install-project --extra all --extra messaging --extra otlp`
-# installs the deps reachable through the composite `[all]` extra
-# (handpicked set intended for the production image; dependency groups are not selected),
-# plus gateway messaging adapters that should work in the published image
-# without a first-boot lazy install.  We do NOT use `--all-extras`:
-# that would pull in `[rl]` (atroposlib + tinker + torch + wandb from
-# git) and `[yc-bench]` (another git dep), neither of which belongs in
-# the published container.
+# `pm.build_env --all-extras` installs every extra pyproject.toml declares
+# except its `opt-in-extras` (kittentts, whose closure pulls torch): the same set
+# a native bundle builds (scripts/bundles/native.py). The image used to bake a
+# hand-picked --extra list and fell behind the bundles whenever an extra was
+# missing from it: google-chat, fal and documents were added one at a time, and
+# firecrawl never was, so web_extract on hosted agents depended on installing
+# it at first use, which is refused wherever lazy installs are off.
 #
-# Provider packages (anthropic, bedrock, azure-identity) are included
-# so Docker users can use these providers without requiring runtime
-# lazy-install access to PyPI (often blocked in containerized envs).
+# Some extras need system packages from runtime_base: [matrix-e2ee]'s python-olm
+# builds against libolm-dev (#30399), and [audio-io]'s sounddevice loads
+# libportaudio2.
 #
-# The [otlp] extra contains the SDK/exporter imported by Hermes when Gateway
-# Health export is enabled. Collector and observability-backend dependencies
-# remain external and are not part of the Hermes production image.
-#
-# The Matrix gateway's deps ([matrix] extra) are baked in because
-# python-olm (transitive via mautrix[encryption]) builds from source on
-# Python/image combinations without usable wheels. The build stage has
-# libolm-dev and compilers; the final image keeps libolm3 for the extension.
-# Fixes #30399.
-#
-# Google Chat's [google-chat] extra (google-cloud-pubsub + Chat API clients)
-# is baked so hosted/immutable images can enable the adapter without writing
-# the sealed venv.
-# [sera-toolbox] supplies smoke-required parsers and ruff in the production
-# venv; dependency groups are intentionally excluded.
-#
-# [fal] is baked because the image tool's availability check imports
-# fal_client whenever a FAL backend resolves, which the Nous-managed gateway
-# always does on hosted agents. Lazy-installing it at the gateway's first boot
-# builds a whole new venv generation on the volume (about 90s).
-#
-# --record-selection writes these extras to the store's facts.json as the venv
-# selection, as a bundle build does. Without it, the first opt-in extra a
-# container installs on use (FAL, a plugin's deps) records a selection of
-# just that extra, and every later boot runs a generation without the extras
-# baked here (aiohttp, so no API server). stage2's dependency refresh
-# restores this baseline into volumes that already lost it.
-#
-# The [documents] extra (python-docx, openpyxl, python-pptx, reportlab, pypdf;
-# ~25 MB) is baked so the microsoft-office and pdf skills work out of the box:
-# this venv is sealed and has no pip, so the agent could not add them itself.
+# --record-selection records what the build installed (inventoried as a bundle
+# build does) as the store's venv selection. Without it, the first opt-in extra
+# a container installs on use (a plugin's deps) records a selection of just that
+# extra, and every later boot runs a generation without the extras baked here
+# (aiohttp, so no API server). stage2's dependency refresh restores this
+# baseline into volumes that already lost it.
 #
 # Source binding is created after the source copy below. setup.py is copied here too: the
 # recorded selection's stamp hashes the packaging files, and must match the full tree copied below.
@@ -346,22 +280,9 @@ RUN touch ./README.md
 # Do not leave the cache at its default: HERMES_HOME is not set yet in this
 # stage, so the default is /root/.hermes/cache/uv, which nothing reads. A plugin
 # install then runs with an empty cache and builds python-olm from source.
-#
-# dlz: the seed is pruned with `uv cache prune --ci` right after the build.
-# The runtime image has no make, compiler or libolm headers, so a PM sync
-# that includes [matrix] fails building python-olm unless the seed carries
-# the wheel built here. The full seed is about 960 MB: archive-v0 holds an
-# unpacked copy of every wheel in .venv. Upstream keeps those as hardlinks
-# inside one layer, but the fork assembler COPYs .venv in a separate layer,
-# so the links break and every byte is stored twice. The pruned seed keeps
-# only locally built wheels (python-olm) and is about 1.2 MB; other wheels
-# download on a sync.
 RUN python3 -m pm.build_env --source /opt/hermes --python /usr/local/bin/python3 \
     --cache /opt/hermes/uv-cache \
-    --out /opt/hermes/.venv --no-install-project --sealed --record-selection \
-    --extra all --extra messaging --extra otlp --extra anthropic --extra bedrock \
-    --extra azure-identity --extra matrix --extra google-chat --extra fal --extra documents --extra sera-toolbox
-RUN python3 -m pm.build_env --prune-cache --ci --cache /opt/hermes/uv-cache
+    --out /opt/hermes/.venv --no-install-project --sealed --all-extras --record-selection
 
 # Icons render on the runtime environment: Pillow and resvg-py are core
 # dependencies. A stage of its own so the frontend stage keeps building its
@@ -416,14 +337,7 @@ RUN node apps/desktop/scripts/build-webapp.mjs --deps-only
 COPY apps/ apps/
 RUN node apps/desktop/scripts/build-webapp.mjs
 
-# dlz: upstream's `runtime` stage is the fork's assembler; the published
-# `runtime` stage below copies its trees onto a clean Debian base.
-FROM python_deps AS assembled_build
-ARG HERMES_GIT_SHA=
-ARG HERMES_IMAGE_NAME=nousresearch/hermes-agent
-ARG HERMES_BUILD_REF=
-LABEL HERMES_GIT_SHA="${HERMES_GIT_SHA}" \
-      org.opencontainers.image.revision="${HERMES_GIT_SHA}"
+FROM python_deps AS runtime
 # Standalone TypeScript linting is a runtime feature; Vite/esbuild are not.
 COPY --from=frontend_build /opt/products/typescript /opt/hermes/node_modules/typescript
 RUN mkdir -p /opt/hermes/node_modules/.bin && \
@@ -471,44 +385,6 @@ COPY --link --chmod=a+rX,go-w . .
 # The shared assembler binds the prepared environment and frontend products.
 RUN /opt/hermes/.venv/bin/python -m docker.build_agent
 
-# PM's npm shim lives in the sealed tool store, so npm's implicit global
-# prefix is that store, not /usr/local. Install the toolbox packages into the
-# runtime-copied /usr/local tree used by smoke.sh and start-baked-mcp.sh.
-# axe-core is data, not a command: browser_exec's ux_capture.audit_a11y()
-# injects axe.min.js into the page and refuses a file whose sha256 differs
-# from AXE_SHA256 in tools/browser_capture_harness.py (bump both together).
-RUN npm install -g --prefix /usr/local --omit=dev \
-        markdownlint-cli2@0.24.1 \
-        caldav-mcp@0.10.0 \
-        axe-core@4.14.0 && \
-    test -x /usr/local/bin/markdownlint-cli2 && \
-    test -f /usr/local/lib/node_modules/caldav-mcp/package.json && \
-    printf '%s  %s\n' 20c09fe157a8a34a30e241aaa1fcdade657734f08ab379ecfbeb7d45cc46e878 \
-        /usr/local/lib/node_modules/axe-core/axe.min.js > /tmp/axe.sha256 && \
-    sha256sum -c /tmp/axe.sha256 && \
-    rm -f /tmp/axe.sha256
-
-# clickup-mcp 1.8.0 (and 1.9.0) pin @modelcontextprotocol/sdk 1.15.1
-# exactly (CVE-2026-104850 fixed in 1.31.0; CVE-2026-111767/111768 in
-# 1.32.0); body-parser 2.4.0 is overridden for CVE-2026-111181 and cross-spawn
-# 7.1.0 for CVE-2026-137198/137199. `npm install -g` ignores
-# `overrides`, so install it from its lock project (SDK override,
-# integrity-hashed) with the shallow global layout, then move the package
-# dir into the global tree and link its bin the way `npm install -g` does.
-RUN cp -r docker/sera-toolbox/clickup-mcp /tmp/clickup-mcp && \
-    cd /tmp/clickup-mcp && \
-    npm ci --omit=dev --ignore-scripts --no-audit --no-fund --fetch-retries=5 && \
-    mkdir -p /usr/local/lib/node_modules/@hauptsache.net && \
-    mv node_modules/@hauptsache.net/clickup-mcp /usr/local/lib/node_modules/@hauptsache.net/clickup-mcp && \
-    ln -s ../lib/node_modules/@hauptsache.net/clickup-mcp/dist/index.js /usr/local/bin/clickup-mcp && \
-    chmod 0755 /usr/local/lib/node_modules/@hauptsache.net/clickup-mcp/dist/index.js && \
-    cd / && rm -rf /tmp/clickup-mcp && npm cache clean --force && \
-    m=/usr/local/lib/node_modules/@hauptsache.net/clickup-mcp && \
-    test "$(node -p "require('$m/package.json').version")" = 1.8.0 && \
-    test "$(node -p "require('$m/node_modules/@modelcontextprotocol/sdk/package.json').version")" = 1.32.1 && \
-    test "$(node -p "require('$m/node_modules/body-parser/package.json').version")" = 2.4.0 && \
-    test "$(node -p "require('$m/node_modules/cross-spawn/package.json').version")" = 7.1.1
-
 # Wire the exec shim and install-method stamp.  Files under /opt/hermes are
 # already root-owned (COPY, dep assembly, npm install all run as root) and
 # read-only for the hermes user (go-w from the --chmod above).
@@ -543,12 +419,6 @@ RUN mkdir -p /opt/hermes/bin && \
 # reports "(unknown)". updateMechanism is `external`: the image is rebuilt
 # and re-pulled, it never updates itself.
 #
-# runtimeDir names the sealed tool store in the stamp itself, so processes
-# started without the image ENV (operator s6 services with a plain `#!/bin/sh`
-# run script, `docker exec env -i ...`) resolve the same store instead of
-# falling back to $HERMES_HOME/tools and reporting the baked ffmpeg/node/npm/
-# ripgrep as "not installed or outdated".
-#
 # The versioned, non-secret provenance marker is the authoritative runtime
 # signal that this filesystem came from an immutable image.  It deliberately
 # lives outside both /opt/hermes (which operators sometimes bind-mount as a
@@ -557,17 +427,12 @@ RUN mkdir -p /opt/hermes/bin && \
 # to null.
 RUN set -eu; \
     if [ ! -f /opt/hermes/install-stamp.json ]; then \
-        printf '{"schemaVersion":2,"commit":"%s","distribution":"docker","source":"fallback","updateMechanism":"external"}\n' \
-            "${HERMES_GIT_SHA:-0000000000000000000000000000000000000000}" \
+        printf '{"schemaVersion":2,"commit":"0000000000000000000000000000000000000000","distribution":"docker","source":"fallback","updateMechanism":"external"}\n' \
             > /opt/hermes/install-stamp.json; \
     fi; \
-    python3 -c 'import json; from pathlib import Path; path = Path("/opt/hermes/install-stamp.json"); stamp = json.loads(path.read_text()); stamp["pmRuntime"] = "/opt/hermes/pm-runtime"; stamp["runtimeDir"] = "/opt/hermes/tools"; path.write_text(json.dumps(stamp) + "\n")'; \
+    python3 -c 'import json; from pathlib import Path; path = Path("/opt/hermes/install-stamp.json"); stamp = json.loads(path.read_text()); stamp["pmRuntime"] = "/opt/hermes/pm-runtime"; path.write_text(json.dumps(stamp) + "\n")'; \
     mkdir -p /etc/hermes; \
-    python3 -c 'import json, os, pathlib, tomllib; project = tomllib.loads(pathlib.Path("/opt/hermes/pyproject.toml").read_text(encoding="utf-8"))["project"]; stamp = json.loads(pathlib.Path("/opt/hermes/install-stamp.json").read_text(encoding="utf-8")); commit = stamp.get("commit"); revision = commit if commit and set(commit) != {"0"} else None; marker = pathlib.Path("/etc/hermes/image-provenance.json"); marker.write_text(json.dumps({"schema": 1, "deployment_kind": "image", "manager": "docker", "image": os.environ.get("HERMES_IMAGE_NAME", "nousresearch/hermes-agent"), "version": project["version"], "revision": revision}, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8"); marker.chmod(0o444)'
-
-# Restore the managed-policy seed from the fork builder stage. The source
-# copy above only places this file under /opt/hermes/docker, not /etc/hermes.
-COPY --chmod=0444 docker/sera-toolbox/managed-config.yaml /etc/hermes/config.yaml
+    python3 -c 'import json, pathlib, tomllib; project = tomllib.loads(pathlib.Path("/opt/hermes/pyproject.toml").read_text(encoding="utf-8"))["project"]; stamp = json.loads(pathlib.Path("/opt/hermes/install-stamp.json").read_text(encoding="utf-8")); commit = stamp.get("commit"); revision = commit if commit and set(commit) != {"0"} else None; marker = pathlib.Path("/etc/hermes/image-provenance.json"); marker.write_text(json.dumps({"schema": 1, "deployment_kind": "image", "manager": "docker", "image": "nousresearch/hermes-agent", "version": project["version"], "revision": revision}, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8"); marker.chmod(0o444)'
 
 # ---------- s6-overlay service wiring ----------
 # Static services declared at build time: main-hermes, dashboard and
@@ -578,9 +443,6 @@ COPY --chmod=0444 docker/sera-toolbox/managed-config.yaml /etc/hermes/config.yam
 # root /run/service scandir, and are reconciled on container restart by
 # /etc/cont-init.d/02-reconcile-profiles (Phase 4 Task 4.0).
 COPY docker/s6-rc.d/ /etc/s6-overlay/s6-rc.d/
-# The user bundle lists which services start at boot (s6-overlay 3.2.3.2 reads it from
-# user-bundles.d; an s6-rc.d/user directory makes rc.init fail for a non-root --user start).
-COPY docker/user-bundles.d/ /etc/s6-overlay/user-bundles.d/
 
 # stage2-hook handles UID/GID remap, volume chown, config seeding,
 # skills sync — all the work the old entrypoint.sh did before
@@ -591,7 +453,7 @@ COPY docker/user-bundles.d/ /etc/s6-overlay/user-bundles.d/
 # slots from $HERMES_HOME/profiles/<name>/ after a container restart
 # (the /run/hermes-service/ scandir is tmpfs and wiped on restart). Phase 4.
 RUN mkdir -p /etc/cont-init.d && \
-    printf '#!/command/with-contenv sh\nexec /opt/hermes/docker/stage2-hook.sh\n' \
+    printf '#!/command/with-contenv /bin/sh\nexec /opt/hermes/docker/stage2-hook.sh\n' \
         > /etc/cont-init.d/01-hermes-setup && \
     chmod +x /etc/cont-init.d/01-hermes-setup
 COPY --chmod=0755 docker/cont-init.d/015-supervise-perms /etc/cont-init.d/015-supervise-perms
@@ -641,31 +503,6 @@ ENV XDG_RUNTIME_DIR=/tmp/hermes-runtime
 # the opt-out env var (HERMES_DOCKER_EXEC_AS_ROOT=1).
 COPY --chmod=0755 docker/hermes-exec-shim.sh /opt/hermes/bin/hermes
 COPY --chmod=0755 docker/entrypoint-dispatch.sh /opt/hermes/docker/entrypoint-dispatch.sh
-COPY --chmod=0755 docker/sera-toolbox/wrap /opt/hermes/docker/sera-toolbox/wrap
-COPY --chmod=0755 docker/sera-toolbox/check-archive-members.py /opt/hermes/docker/sera-toolbox/check-archive-members.py
-COPY --chmod=0755 docker/sera-toolbox/disk-gate.sh /opt/hermes/docker/sera-toolbox/disk-gate.sh
-COPY --chmod=0755 docker/sera-toolbox/helpers/ /opt/hermes/docker/sera-toolbox/helpers/
-COPY docker/sera-toolbox/libreoffice/ /etc/sera-toolbox/libreoffice/
-COPY --chmod=0755 docker/sera-toolbox/install-wrappers.sh /opt/hermes/docker/sera-toolbox/install-wrappers.sh
-COPY --chmod=0755 docker/sera-toolbox/install-network-bins.sh /opt/hermes/docker/sera-toolbox/install-network-bins.sh
-COPY --chmod=0755 docker/sera-toolbox/smoke.sh /opt/hermes/docker/sera-toolbox/smoke.sh
-COPY --chmod=0755 docker/sera-toolbox/start-baked-mcp.sh /opt/hermes/docker/sera-toolbox/start-baked-mcp.sh
-COPY --chmod=0755 docker/sera-toolbox/hermes-image-info.sh /usr/local/bin/hermes-image-info
-COPY --chmod=0755 docker/sera-toolbox/hermes-image-doctor.sh /usr/local/bin/hermes-image-doctor
-COPY --chmod=0755 docker/sera-toolbox/write-toolchain-manifest.sh /opt/hermes/docker/sera-toolbox/write-toolchain-manifest.sh
-COPY --chmod=0755 docker/sera-toolbox/adversarial/ /opt/hermes/docker/sera-toolbox/adversarial/
-COPY --chmod=0755 docker/sera-toolbox/golden-smoke.sh /opt/hermes/docker/sera-toolbox/golden-smoke.sh
-COPY docker/sera-toolbox/seccomp-bwrap.json /opt/hermes/docker/sera-toolbox/seccomp-bwrap.json
-COPY docker/sera-toolbox/ImageMagick/ /etc/sera-toolbox/ImageMagick/
-COPY --chmod=0755 docker/sera-toolbox/measure-image-budget.sh /opt/hermes/docker/sera-toolbox/measure-image-budget.sh
-RUN /opt/hermes/docker/sera-toolbox/install-wrappers.sh
-RUN /opt/hermes/docker/sera-toolbox/install-network-bins.sh
-COPY --from=himalaya_build /usr/local/bin/himalaya.real /usr/local/bin/himalaya.real
-COPY --chmod=0755 docker/sera-toolbox/himalaya-guard.sh /usr/local/bin/himalaya
-COPY --chmod=0755 docker/sera-toolbox/mail-broker.py /usr/local/libexec/hermes-mail-broker
-COPY --chmod=0755 docker/sera-toolbox/hermes-healthcheck.sh /usr/local/bin/hermes-healthcheck
-COPY docker/sera-toolbox/hermes-path.sh /etc/profile.d/hermes-path.sh
-RUN /opt/hermes/docker/sera-toolbox/write-toolchain-manifest.sh
 
 # Pre-s6 entrypoint.sh did `source .venv/bin/activate` which exported
 # the venv bin onto PATH; Architecture B's main-wrapper.sh does the
@@ -678,127 +515,30 @@ RUN /opt/hermes/docker/sera-toolbox/write-toolchain-manifest.sh
 # shim wins PATH resolution. The shim's last act is to exec the venv
 # binary by absolute path, so this PATH ordering is transparent to
 # every other consumer.
-ENV PATH="/opt/hermes/bin:/opt/hermes/.venv/bin:/opt/data/.local/bin:${PATH}"
+#
+# Only root-owned directories go here: this PATH is also the PATH of
+# PID 1, of every with-contenv script and of root `docker exec`, and
+# root boot scripts additionally pin a system-only PATH. The hermes
+# user's ~/.local/bin (profile wrappers, pip --user, uv tool) is added
+# right after the venv bin, where this PATH used to list it, only after
+# the switch to the hermes user: login shells (profile.d below), the
+# dropped CMD, the dashboard and the supervised gateways.
+ENV PATH="/opt/hermes/bin:/opt/hermes/.venv/bin:${PATH}"
 # Login shells re-read /etc/profile, which resets PATH; this re-adds the dirs above.
 COPY --chmod=0644 docker/profile-hermes-path.sh /etc/profile.d/hermes.sh
 # PM's atomic writer creates private facts for source installs. In the
 # image these are shared, non-secret package metadata, read by UID 10000.
 # uv's environment locks are build-only and may be world-writable. Remove
 # them after all builds; never relax permissions on mutable PM/home state.
+# uv also creates its cache locks 0666 (the root .lock and one <entry>.lock
+# per wheel/sdist entry), and the seed copy into $HERMES_HOME/cache/uv keeps
+# modes. Drop the world bit instead of deleting by name: "*.lock" also matches
+# files inside unpacked wheels (setuptools/_vendor/.lock).
 RUN mkdir -p /opt/data && chmod 0644 /opt/hermes/tools/facts.json && \
-    rm -f /opt/hermes/.venv/.lock /opt/hermes/pm-runtime/.lock
-
-# The pm archive includes ffplay (~173 MB), but Docker's PATH only exposes
-# ffmpeg and ffprobe. Do not copy the unexposed player into the sealed image;
-# keep the pinned capture/transcode binaries and their store metadata intact.
-# Prune in the assembler, before the final-stage COPY, not in the published
-# image (a later rm would leave the bytes in an earlier layer).
-# The same RUN replaces the npm bundled inside the Node tarball with the
-# managed, sha-verified npm tree (its vendored undici/tar/brace-expansion/
-# ip-address lag the managed npm). The tree stays in place: pm's npm install
-# runs node's lib/node_modules/npm/bin/npm-cli.js to unpack the pinned npm,
-# and node's bin/npm|npx links point at it. Pruning changes tool bytes after
-# pm recorded their digests, so refresh them once pruning is done and assert
-# they match (a stale digest fails `hermes pm doctor` and rejects the baked
-# entry on an explicit install).
-RUN python3 -c 'from pm import installed_package; p = installed_package("ffmpeg").binary.with_name("ffplay"); p.unlink()' && \
-    python3 -c 'from pm import installed_package; from scripts.bundles.payload import graft_npm; graft_npm(installed_package("node").binary.resolve().parent.parent, installed_package("npm").binary.parent.parent)' && \
-    python3 -c 'from pathlib import Path; from scripts.bundles.payload import rehash_tools, verify_tools; root = Path("/opt/hermes"); rehash_tools(root); print("verified", verify_tools(root), "payload tools")' && \
-    npm --version && \
-    node "$(python3 -c 'from pm import installed_package; print(installed_package("node").binary.resolve().parent.parent / "lib/node_modules/npm/bin/npm-cli.js")')" --version && \
-    mkdir -p /runtime-cut && \
-    mv /opt/hermes/tools /opt/hermes/.venv /runtime-cut/
-
-# Compilers, headers and build-only transitive packages live in runtime_base,
-# not the published image. Purging them after this stage would leave their
-# bytes in earlier Docker layers. Assemble the sealed product above and copy
-# only its runtime trees onto the same pinned Debian base instead.
-FROM debian:trixie-20261020@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308 AS runtime
-ARG HERMES_GIT_SHA=
-LABEL HERMES_GIT_SHA="${HERMES_GIT_SHA}" \
-      org.opencontainers.image.revision="${HERMES_GIT_SHA}"
-ARG HERMES_BOT_DESKTOP=0
-ARG DEBIAN_SNAPSHOT=20261216T000000Z
-COPY docker/sera-toolbox/pin-debian-snapshot.sh /tmp/pin-debian-snapshot.sh
-RUN chmod 0755 /tmp/pin-debian-snapshot.sh && /tmp/pin-debian-snapshot.sh && \
-    apt-get -o Acquire::Retries=3 update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --only-upgrade --no-install-recommends \
-      bsdutils gzip libblkid1 liblastlog2-2 libmount1 libpcre2-8-0 libsmartcols1 \
-      libsqlite3-0 libuuid1 login login.defs passwd mount util-linux \
-      libssl3t64 openssl openssl-provider-legacy apt libapt-pkg7.0 zlib1g libc6 libc-bin && \
-    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    ca-certificates curl iputils-ping python3 python-is-python3 python3-venv \
-    libffi8 libolm3 libatomic1 procps git openssh-client xz-utils tmux \
-    libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
-    bubblewrap file jq zip unzip p7zip-full zstd libarchive-tools \
-    poppler-utils qpdf ghostscript tesseract-ocr tesseract-ocr-eng ocrmypdf \
-    imagemagick pandoc libreoffice-writer libreoffice-calc \
-    libimage-exiftool-perl libheif1 libheif-examples \
-    fonts-noto-core fonts-noto-color-emoji fonts-liberation \
-    iproute2 bind9-dnsutils lsof psmisc rclone shellcheck \
-    libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 shared-mime-info && \
-    if [ "$HERMES_BOT_DESKTOP" = "1" ]; then \
-        DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-        tigervnc-standalone-server xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-terminal \
-        dbus-x11 x11-xserver-utils x11-utils x11-xkb-utils xauth fonts-dejavu-core chromium; \
-    fi && \
-    rm -rf /var/lib/apt/lists/*
-# mailsend: the mail send broker's own user (s6 service mail-broker). It alone reads the
-# provider credentials, bind-mounted at /opt/mail-broker (root:10050 0750, outside the
-# hermes-chowned /opt/data; the monolith's move-mail-credentials.sh chowns 0:10050), so Sera's
-# uid can send mail only through the broker and a card approval. Group id 10050 is explicit.
-RUN useradd -u 10000 -m -d /opt/data hermes && \
-    groupadd --system -g 10050 mailsend && \
-    useradd --system -u 10050 -g mailsend -M -d /opt/mail-broker -s /usr/sbin/nologin mailsend && \
-    install -d -o root -g mailsend -m 0750 /opt/mail-broker && \
-    mkdir -p /tmp/.X11-unix /tmp/hermes-runtime && \
-    chmod 1777 /tmp/.X11-unix && chmod 0700 /tmp/hermes-runtime
-COPY --from=assembled_build /opt/hermes /opt/hermes
-COPY --from=assembled_build /runtime-cut/tools /opt/hermes/tools
-COPY --from=assembled_build /runtime-cut/.venv /opt/hermes/.venv
-COPY --from=assembled_build /usr/local /usr/local
-COPY --from=assembled_build /usr/libexec/sera-toolbox /usr/libexec/sera-toolbox
-COPY --from=assembled_build /etc/hermes /etc/hermes
-COPY --from=assembled_build /etc/sera-toolbox /etc/sera-toolbox
-COPY --from=assembled_build /etc/profile.d/hermes-path.sh /etc/profile.d/hermes-path.sh
-COPY --from=assembled_build /etc/profile.d/hermes.sh /etc/profile.d/hermes.sh
-COPY --from=assembled_build /etc/cont-init.d /etc/cont-init.d
-COPY --from=assembled_build /etc/s6-overlay /etc/s6-overlay
-COPY --from=assembled_build /etc/ld.so.conf.d/000-sqlite-fixed.conf /etc/ld.so.conf.d/000-sqlite-fixed.conf
-COPY --from=assembled_build /init /init
-COPY --from=assembled_build /command /command
-COPY --from=assembled_build /package /package
-COPY --from=assembled_build /usr/bin/tini /usr/bin/tini
-RUN ldconfig && \
-    python3 -c 'import sqlite3; assert sqlite3.sqlite_version_info >= (3, 51, 3)' && \
-    case "$(readlink -f /opt/hermes/.venv/bin/python3)" in \
-        /opt/hermes/tools/python/*|/opt/hermes/tools/python-*/bin/python3*) ;; \
-        *) echo "toolbox helper interpreter escapes pinned Python store: $(readlink -f /opt/hermes/.venv/bin/python3)" >&2; exit 1 ;; \
-    esac && \
-    test ! -x /usr/bin/gcc && test ! -x /usr/bin/g++ && test ! -x /usr/bin/docker && \
-    test -r /etc/hermes/config.yaml && test -x /init && \
-    test -s /etc/hermes/chromium-executable-path && tmux -V >/dev/null && \
-    test -x /opt/hermes/.venv/bin/hermes && \
-    test -x /usr/local/bin/markdownlint-cli2 && \
-    test -x /usr/local/bin/uv && test -x /usr/local/bin/uvx && \
-    test -f /usr/local/lib/node_modules/@hauptsache.net/clickup-mcp/package.json && \
-    test -f /usr/local/lib/node_modules/caldav-mcp/package.json && \
-    test -f /usr/local/lib/node_modules/axe-core/axe.min.js
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/hermes/tools HERMES_RUNTIME_DIR=/opt/hermes/tools
-# TUI gateway children need the sealed runtime, not the build-helper system Python (upstream 48353b2b89).
+    rm -f /opt/hermes/.venv/.lock /opt/hermes/pm-runtime/.lock && \
+    find /opt/hermes/uv-cache ! -type l -perm -0002 -exec chmod o-w {} +
+# Build helpers use system Python above; TUI gateway children need the sealed runtime.
 ENV HERMES_PYTHON=/opt/hermes/.venv/bin/python
-ENV HERMES_WEB_DIST=/opt/hermes/hermes_cli/web_dist HERMES_TUI_DIR=/opt/hermes/ui-tui
-ENV HERMES_HOME=/opt/data HERMES_WRITE_SAFE_ROOT=/opt/data:/opt/vault:/tmp HERMES_DISABLE_LAZY_INSTALLS=1
-ENV HERMES_CHILD_HOME=/opt/data/home
-ENV XDG_CACHE_HOME=/opt/data/cache UV_CACHE_DIR=/opt/data/cache/uv
-ENV HERMES_MODEL_ROOT=/opt/data/models HF_HOME=/opt/data/models/huggingface
-ENV TRANSFORMERS_CACHE=/opt/data/models/huggingface HUGGINGFACE_HUB_CACHE=/opt/data/models/huggingface
-ENV NPM_CONFIG_CACHE=/opt/data/cache/npm NPM_CONFIG_UPDATE_NOTIFIER=false
-ENV npm_config_install_links=false
-ENV XDG_RUNTIME_DIR=/tmp/hermes-runtime
-ENV PATH="/opt/hermes/bin:/opt/hermes/.venv/bin:/command:/opt/data/.local/bin:${PATH}"
-WORKDIR /opt/hermes
 VOLUME [ "/opt/data" ]
 
 # The image ENTRYPOINT is a tiny dispatcher rather than `/init` directly.
@@ -833,13 +573,5 @@ VOLUME [ "/opt/data" ]
 # supervised PID-1 path and the non-PID-1 fallback path. Without the
 # wrapper-as-ENTRYPOINT, leading-dash args like `--version` would be
 # intercepted by /init's POSIX shell.
-
 ENTRYPOINT [ "/opt/hermes/docker/entrypoint-dispatch.sh" ]
-CMD []
-HEALTHCHECK --interval=30s --timeout=10s --start-period=300s --retries=3 \
-    CMD hermes-healthcheck
-
-# Fork release workflow runs isolated toolbox fixtures against this explicit
-# target; normal publisher workflows must select runtime, not this test stage.
-FROM runtime AS test
-COPY docker/sera-toolbox/fixtures/ /opt/hermes/docker/sera-toolbox/fixtures/
+CMD [ ]

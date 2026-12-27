@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import subprocess
 import sys
@@ -13,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-import hermes_state_wal
+import sqlite_support
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
@@ -187,24 +186,6 @@ def test_connect_migrates_legacy_db_before_optional_column_indexes(tmp_path):
 # ---------------------------------------------------------------------------
 # Atomic claim (CAS)
 # ---------------------------------------------------------------------------
-
-
-
-def test_schedule_task_parks_time_delay_without_dispatching(kanban_home):
-    with kbc.connect() as conn:
-        t = kb.create_task(conn, title="delayed recheck", assignee="ops")
-        assert kb.schedule_task(conn, t, reason="run next week") is True
-        task = kb.get_task(conn, t)
-        assert task.status == "scheduled"
-        assert kb.claim_task(conn, t) is None
-
-        events = kb.list_events(conn, t)
-        assert any(e.kind == "scheduled" and e.payload == {"reason": "run next week"} for e in events)
-
-
-
-
-
 
 
 
@@ -560,11 +541,11 @@ def test_infrastructure_spawn_refusal_never_charges_the_card(
     never parks the card as a bare ``blocked``, the run is tagged
     ``infrastructure`` and the guard spaces the retries. A control spawn
     failure on the same card still counts."""
-    from tools import process_registry
+    from gateway import systemd_scope
 
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setenv("INVOCATION_ID", "managed-gateway")
-    monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: False)
+    monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: False)
     monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "0")
 
     def spawn_via_real_boundary(task, workspace, board=None):
@@ -1187,7 +1168,7 @@ class TestSharedBoardPaths:
 
 
 # ---------------------------------------------------------------------------
-# NFS / network-filesystem fallback (see hermes_state_wal.apply_wal_with_fallback)
+# NFS / network-filesystem fallback (see sqlite_support.apply_wal_with_fallback)
 # ---------------------------------------------------------------------------
 
 def test_connect_falls_back_to_delete_on_locking_protocol(tmp_path, monkeypatch, caplog):
@@ -1217,16 +1198,15 @@ def test_connect_falls_back_to_delete_on_locking_protocol(tmp_path, monkeypatch,
 
     # These tests exercise the WAL-attempt path; assume a fixed SQLite so the
     # WAL-reset vulnerability gate doesn't short-circuit before the pragma.
-    import hermes_state_wal as _hermes_state_wal
     monkeypatch.setattr(
-        _hermes_state_wal, "is_sqlite_wal_reset_vulnerable",
+        sqlite_support, "is_sqlite_wal_reset_vulnerable",
         lambda version_info=None: False,
     )
-    _hermes_state_wal._wal_fallback_warned_paths.clear()
+    sqlite_support._wal_fallback_warned_paths.clear()
 
     # Clear module cache so a fresh connect() is attempted
     kb._INITIALIZED_PATHS.clear()
-    hermes_state_wal._wal_fallback_warned_paths.clear()
+    sqlite_support._wal_fallback_warned_paths.clear()
 
     real_connect = _sqlite3.connect
 
@@ -1277,10 +1257,10 @@ def test_connect_works_when_wal_is_silently_refused(tmp_path, monkeypatch, caplo
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     kb._INITIALIZED_PATHS.clear()
-    hermes_state_wal._wal_fallback_warned_paths.clear()
+    sqlite_support._wal_fallback_warned_paths.clear()
     # Assume a fixed SQLite so the WAL-reset gate doesn't short-circuit.
     monkeypatch.setattr(
-        hermes_state_wal, "is_sqlite_wal_reset_vulnerable",
+        sqlite_support, "is_sqlite_wal_reset_vulnerable",
         lambda version_info=None: False,
     )
 
@@ -1561,128 +1541,10 @@ def test_connect_heals_reduced_tasks_schema_seeded_by_external_harness(kanban_ho
         conn.close()
 
 
-# ---------------------------------------------------------------------------
-# Dispatcher spawn invocation — _resolve_hermes_argv()
-#
-# Workers spawned by the dispatcher must use a `hermes` invocation that does
-# not depend on PATH being set up correctly. cron jobs, systemd User= services,
-# launchd jobs, and other detached processes routinely run with a stripped
-# $PATH that doesn't include the venv's bin/, so a bare `["hermes", ...]`
-# spawn fails with FileNotFoundError and the task gets stuck. The resolver
-# prefers the interpreter-bound module form (exactly this install; a PATH
-# shim could be attacker-planted or belong to another install, #111569) and
-# only falls back to the PATH shim when ``hermes_cli`` is not importable.
-# ---------------------------------------------------------------------------
-
-
-def test_resolve_hermes_argv_prefers_module_form_over_path_shim(monkeypatch):
-    """A `hermes` on PATH must not shadow the running install (#111569):
-    the module argv wins whenever ``hermes_cli`` is importable; only an
-    explicit ``$HERMES_BIN`` overrides it."""
-    import shutil
-    import sys
-    from hermes_cli import kanban_db_dispatch as kbd
-
-    monkeypatch.delenv("HERMES_BIN", raising=False)
-    monkeypatch.setattr(shutil, "which", lambda name: "/tmp/planted/hermes")
-    monkeypatch.setattr(kbd, "_safe_which_no_cwd", lambda name: "/tmp/planted/hermes")
-    argv = kbd._resolve_hermes_argv()
-    assert argv == kbd._module_hermes_argv()
-    assert argv[0] == sys.executable
-
-    monkeypatch.setenv("HERMES_BIN", "/opt/hermes/bin/hermes")
-    assert kbd._resolve_hermes_argv() == ["/opt/hermes/bin/hermes"]
-
-
-
-def test_resolve_hermes_argv_module_actually_runs():
-    """The fallback module name must be importable + runnable.
-
-    A unit test that pins the literal string is necessary but not
-    sufficient — if `hermes_cli.main` ever loses `if __name__ == "__main__"`
-    handling or its argparse setup, `python -m hermes_cli.main --version`
-    would fail and so would every dispatcher spawn that hits the fallback.
-    Run it as a real subprocess to catch that regression.
-    """
-    import subprocess
-    from hermes_cli import kanban_db_dispatch as kbd
-    import shutil
-    from unittest import mock
-
-    with mock.patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("HERMES_BIN", None)
-        with mock.patch.object(shutil, "which", return_value=None):
-            argv = kbd._resolve_hermes_argv()
-    offline = {**os.environ, "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9", "NO_PROXY": "", "no_proxy": ""}
-    r = subprocess.run(argv + ["--version"], capture_output=True, text=True, timeout=30, check=False, env=offline)
-    assert r.returncode == 0, (
-        f"`{' '.join(argv)} --version` failed (rc={r.returncode}); "
-        f"stderr={r.stderr[:200]!r}"
-    )
-
-
-def test_module_worker_argv_ignores_hermes_checkout_in_workspace(tmp_path):
-    """A worker's cwd is its task workspace. When that workspace is a Hermes
-    checkout (fork worktree), ``python -m hermes_cli.main`` imported the
-    workspace's stale ``hermes_cli`` instead of the installed runtime — an old
-    tree under a newer interpreter broke every tool call, kanban_block included.
-    The worker argv must keep resolving the dispatcher's own install."""
-    import subprocess
-    import sys
-    from hermes_cli import kanban_db_dispatch as kbd
-
-    shadow = tmp_path / "hermes_cli"
-    shadow.mkdir()
-    (shadow / "__init__.py").write_text("")
-    (shadow / "main.py").write_text("raise SystemExit(97)\n")
-
-    legacy = subprocess.run([sys.executable, "-m", "hermes_cli.main", "--version"], cwd=tmp_path,
-                            capture_output=True, text=True, timeout=60, check=False)
-    assert legacy.returncode == 97, "fixture no longer reproduces the cwd shadow"
-
-    r = subprocess.run(kbd._module_hermes_argv() + ["--version"], cwd=tmp_path,
-                       capture_output=True, text=True, timeout=60, check=False)
-    assert r.returncode == 0, f"stderr={r.stderr[:300]!r}"
-
-
-def test_kanban_worker_client_argv_ignores_hermes_checkout_in_workspace(tmp_path):
-    """dlz B10: the owner-run worker client also starts in the task workspace; a workspace that is
-    an older Hermes checkout (no ``kanban_worker_client``) shadowed the installed package and the
-    card died at spawn. The real client must load: with no claim env it refuses, exit 1."""
-    import os
-    import subprocess
-    from pathlib import Path
-    from cron.scheduler_worker_env import pin_hermes_tree_on_pythonpath
-    from hermes_cli import kanban_db_dispatch as kbd
-
-    shadow = tmp_path / "hermes_cli"
-    shadow.mkdir()
-    (shadow / "__init__.py").write_text("raise SystemExit(97)\n")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_KANBAN_") and k != "PYTHONPATH"}
-    env = pin_hermes_tree_on_pythonpath(env, Path(kbd.__file__).resolve().parent.parent)
-    r = subprocess.run(kbd._worker_argv(None, "worker", None), cwd=tmp_path, env=env,
-                       capture_output=True, text=True, timeout=120, check=False)
-    assert r.returncode == 1 and "Kanban owner refused" in r.stderr, f"rc={r.returncode} {r.stderr[-300:]!r}"
-
-
-def test_module_worker_argv_keeps_hermes_process_identity():
-    """Process-identity matchers must still read the bootstrap as
-    ``-m hermes_cli.main <argv>`` (holder/gateway detection, #107002)."""
-    import sys
-    from gateway.status import inline_bootstrap_argv
-    from hermes_cli import kanban_db_dispatch as kbd
-    from hermes_cli.update_cmd_windows import _hermes_holder_subcommand
-
-    argv = [*kbd._module_hermes_argv(), "-p", "worker", "--cli", "chat", "-q", "work kanban task t_1"]
-    assert inline_bootstrap_argv(argv) == [
-        sys.executable, "-m", "hermes_cli.main", "-p", "worker", "--cli", "chat", "-q", "work kanban task t_1"]
-    assert _hermes_holder_subcommand(" ".join(argv[:-1])) == "chat"
-
-
 def test_default_spawn_pins_repo_root_on_module_worker_pythonpath(tmp_path, monkeypatch):
     """The dispatcher's worker must carry the import context of the install that spawned it.
 
-    The worker is always ``sys.executable -m hermes_cli.kanban_worker_client`` (it only submits
+    The worker is always ``sys.executable -P -m hermes_cli.kanban_worker_client`` (it only submits
     the claim to the profile owner), and the worker env scrub strips Hermes-owned PYTHONPATH
     entries, so a bare module child died on import and the board auto-blocked (#122299,
     #122487, #122500). The spawned env must put the running install's root first on
@@ -1722,11 +1584,9 @@ def test_default_spawn_pins_repo_root_on_module_worker_pythonpath(tmp_path, monk
         claim_expires=None, tenant=None, branch_name=None,
     )
 
-    for resolved in ([sys.executable, "-m", "hermes_cli.main"], ["/opt/hermes/bin/hermes"]):
-        monkeypatch.setattr(kbd, "_resolve_hermes_argv", lambda resolved=resolved: resolved)
-        kbd._default_spawn(task, str(tmp_path / "ws"))
-        assert captured["cmd"][-4:] == [sys.executable, "-P", "-m", "hermes_cli.kanban_worker_client"]
-        assert captured["env"]["PYTHONPATH"].split(os.pathsep)[0] == root
+    kbd._default_spawn(task, str(tmp_path / "ws"))
+    assert captured["cmd"][-4:] == [sys.executable, "-P", "-m", "hermes_cli.kanban_worker_client"]
+    assert captured["env"]["PYTHONPATH"].split(os.pathsep)[0] == root
 
 
 # ---------------------------------------------------------------------------

@@ -37,23 +37,14 @@ class SummaryModel(CatalogModel):
 
 
 # The managed_workers=True rows live in test_session_mutation_compress_managed.py: every turn
-# spawns a fresh agent.managed_worker interpreter, and all five rows in one file ran ~360 s, over
-# the per-file cap.
+# spawns a fresh agent.managed_worker interpreter (~5-7 s x 10 turns per row), and all five rows
+# in one file ran ~360 s, over the per-file cap.
 @pytest.mark.parametrize(('mode', 'in_place'), [('normal', True), ('normal', False), ('safe', None)])
 def test_compress_preserves_configured_history_and_admission_owner(tmp_path, mode, in_place):
     run_compress_case(tmp_path, mode, in_place)
 
 
-# The configured tail only has to exceed what the token-budget tail keeps on its own (4 user turns
-# with these replies, protect_last_n=2), so that a dropped frozen policy (the profile edit to 1)
-# fails the tail assertion: 5 of 8 does, with HISTORY_0 the protected head and HISTORY_1-2
-# summarized. 16 of 8 tested the same and cost 17 turns a row: the managed rows (a fresh worker
-# interpreter per turn) ran 270-300+ s on CI against the 300 s per-file cap, these 170-265 s.
-HISTORY_TURNS, MIN_TAIL_USERS = 8, 5
-
-
 def run_compress_case(tmp_path, mode, in_place):
-    history_count, min_tail = HISTORY_TURNS, MIN_TAIL_USERS
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
@@ -69,7 +60,7 @@ def run_compress_case(tmp_path, mode, in_place):
                       'compression': {'provider': 'custom', 'model': 'summary', 'base_url': url}},
         'platform_toolsets': {'cli': []},
         'compression': {'protect_first_n': 1, 'protect_last_n': 2,
-                        'min_tail_user_messages': min_tail, 'in_place': in_place if in_place is not None else False}}
+                        'min_tail_user_messages': 6, 'in_place': in_place if in_place is not None else False}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 1000000, 'output': 4000}}
@@ -87,6 +78,9 @@ def run_compress_case(tmp_path, mode, in_place):
             sid = (await call('session.create', source='cli', request_id='owner', toolsets=[],
                               model='original', provider='custom', base_url=url,
                               safe_mode=mode == 'safe'))['session_id']
+            created = await call('session.resume', session_id=sid)
+            await call('session.mutate', session_id=sid, request_id='name', operation='rename',
+                       payload={'title': 'Named chat'}, expected_revision=created['revision'])
             physical = sid
             if in_place is True:
                 initial = await call('session.resume', session_id=sid)
@@ -103,6 +97,11 @@ def run_compress_case(tmp_path, mode, in_place):
                     return row and row[0] == 'terminal'
                 await async_wait_until(terminal, timeout=30, what=f'{text} terminal')
                 return await call('session.resume', session_id=sid)
+            # The configured tail (6) must beat what a leaked profile edit (tail=1) still keeps by
+            # token budget (~4 user turns), and leave older turns to compress: 9 turns do both.
+            # Safe mode ignores the profile, keeps one tail turn and runs each turn in a fresh
+            # managed worker (~2 s each): 4 turns already leave history to compress.
+            history_count = 4 if mode == 'safe' else 9
             for i in range(history_count):
                 before = await turn('HISTORY_' + str(i))
             params = dict(session_id=sid, request_id='compress', operation='compress', payload={},
@@ -155,6 +154,11 @@ def run_compress_case(tmp_path, mode, in_place):
                                   (branch['branched_session_id'],)).fetchall() == [(result['target_session_id'],)]
                 archived = db.execute('SELECT count(*) FROM messages WHERE session_id=? AND active=0 AND compacted=1', (physical,)).fetchone()[0]
                 assert (archived > 0) is effective_in_place
+                # A rotation moves the conversation's name onto its live segment, as automatic
+                # compression does (the in-place row reset first, so it never carried one).
+                if not effective_in_place:
+                    titled = db.execute('SELECT id FROM sessions WHERE title=?', ('Named chat',)).fetchall()
+                    assert titled == [(result['target_session_id'],)]
                 if mode != 'normal':
                     assert not db.execute("SELECT execution_id FROM worker_executions WHERE status!='terminal'").fetchall()
                     journals = list((home / 'worker-outboxes').rglob('pending.json'))

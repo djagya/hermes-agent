@@ -11,7 +11,7 @@ Four owners supply them:
   preset's own fields and its aggregator slot fields qualify, not arbitrary descendants of ``moa.presets``.
 * ACTIVE plugins: a ``config_keys`` list in ``plugin.yaml`` (or ``extensions.com.nousresearch.hermes``
   in a portable ``plugin.json``) names core-section paths the plugin's code reads, e.g.
-  ``memory.retaindb``. Plugins are found and gated by the loader's own discovery
+  ``memory.mem0``. Plugins are found and gated by the loader's own discovery
   (``plugins_discovery``), plus the memory provider ``memory.provider`` selects. A declared path is
   at least two segments deep, is ignored when DEFAULT_CONFIG already defines it, and covers itself
   and everything below it.
@@ -31,29 +31,9 @@ logger = logging.getLogger(__name__)
 CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
-    "dashboard.font": "hermes_cli/web_routers/dashboard_ui.py get_dashboard_font() (unset = theme)",
-    "dashboard.hidden_plugins": "hermes_cli/web_routers/dashboard_ui.py get_dashboard_plugins() (unset = none)",
-    "agent.prefill_messages_file": "gateway/run_config_loaders.py _load_prefill_messages() (unset = none)",
-    "agent.system_prompt": "hermes_cli/cli_commands_mixin.py _handle_personality_command() (unset = empty)",
-    "database.synchronous": "hermes_state_wal.py apply_database_pragmas() (unset = the built-in pragma)",
-    "display.busy_text_mode": "gateway/run_config_loaders.py _busy_modes_from_config() (unset = fallback)",
-    "display.tool_progress": "hermes_cli/setup.py, gateway/session_tui_config.py (unset = per-platform default)",
-    "gateway.standalone": "hermes_cli/profiles.py profile_is_standalone() (unset = not standalone)",
-    "terminal.credential_files": "tools/credential_files.py _load_config_files() (unset = none)",
-    # dlz: fork-owned keys DEFAULT_CONFIG leaves unseeded (config_defaults.py is at its line cap). Absent keeps
-    # each reader's own default, so listing them here changes no runtime behaviour.
-    "cron.quiet_network_failures": "cron/scheduler.py _quiet_network_failures() (unset = off; literal true only)",
-    "cron.retry_unreachable": "cron/unreachable_retry.py retry_enabled() (unset = on; literal false only)",
-    "cron.cleanup_timeout_seconds": "cron/scheduler.py _cron_cleanup_timeout_seconds() (unset = 10)",
-    "cron.misfire_grace_minutes": "cron/scheduler_provider.py _misfire_grace_minutes() (unset = 10)",
-    "cron.standalone_send_timeout_seconds": "cron/scheduler_delivery.py (unset = 60)",
-    "vault.payment_pay_once": "tools/payment_consent_prompt.py payment_pay_once_enabled() (unset = on)",
-    "vault.payment_fill_auto": "agent/vault_payment_policy.py payment_fill_auto_enabled() (unset = on)",
-    "vault.payment_repin": "agent/vault_payment_policy.py payment_repin_enabled() (unset = off; literal true only)",
-    "vault.payment_providers": "agent/vault_payment_policy.py enabled_providers() (unset = the default providers)",
-    "vault.payment_consent_strict_exposure": "agent/vault_payment_policy.py destination_policy() (unset = off)",
-    "vault.letter_intake.enabled": "agent/vault_letter.py letter_intake_enabled() (unset = intake off)",
-    "vault.letter_intake.ttl_hours": "agent/vault_letter.py _ttl_seconds() (unset = the default TTL)",
+    # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
+    "agent.personalities": "hermes_cli/personality.py available_personalities()",
+    "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
 }
 
 
@@ -104,8 +84,9 @@ def _active_manifests() -> Iterator:
     directory_keys = {manifest_key(m) for m in manifests}
     manifests += [m for m in discover_entrypoint_manifests() if manifest_key(m) not in directory_keys]
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    for manifest in resolve_manifest_winners(manifests).values():
-        verdict = gate_manifest(manifest, disabled, enabled)
+    winners = resolve_manifest_winners(manifests)
+    for manifest in winners.values():
+        verdict = gate_manifest(manifest, disabled, enabled, frozenset(winners))
         if (verdict.action != "placeholder" or verdict.enabled) and requires_hermes_error(manifest) is None:
             yield manifest
     memory = _selected_memory_provider_manifest()

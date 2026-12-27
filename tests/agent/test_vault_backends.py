@@ -20,7 +20,6 @@ import pytest
 
 from agent.vault_backends import unlock as unlock_mod
 from agent.vault_backends.bitwarden import BitwardenLoginBackend
-from agent.vault_backends.onepassword import OnePasswordLoginBackend
 
 # A stand-in `bw` that mimics the three commands the backend uses and the real CLI's password contract
 # (bw 2026.x rejects a piped password: "Master password is required"; it reads --passwordenv <VAR>).
@@ -51,34 +50,6 @@ if argv[:2] == ["get", "password"]:
 sys.exit(2)
 '''
 
-_FAKE_OP = r'''#!/usr/bin/env python3
-import json, os, sys
-log = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "op.log"), "a")
-argv = sys.argv[1:]
-log.write(json.dumps({"argv": argv}) + "\n")
-if argv[:2] == ["item", "list"]:
-    print(json.dumps([{"id": "abc", "title": "Example", "additional_information": "jane@example.com",
-                       "vault": {"id": "vault-123", "name": "Hermes"},
-                       "urls": [{"href": "https://example.com/login"}]}])); sys.exit(0)
-if argv[:2] == ["item", "get"]:
-    if "--vault" not in argv or argv[argv.index("--vault") + 1] != "vault-123":
-        sys.stderr.write("a vault query must be provided when this command is called by a service account\n"); sys.exit(1)
-    if "--otp" in argv:
-        print("123456"); sys.exit(0)
-    item_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "item.json")
-    item = json.load(open(item_path, encoding="utf-8")) if os.path.exists(item_path) else {"id": "abc", "fields": [
-        {"id": "username", "type": "STRING", "purpose": "USERNAME", "label": "username", "value": "jane@example.com"},
-        {"id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "label": "password",
-         "value": "plain sentence nobody would flag 8"}]}
-    if "--fields" in argv:  # real op prints the value CSV-quoted when it holds a quote, comma or space edge
-        value = next(f["value"] for f in item["fields"] if f.get("label") == "password")
-        print('"' + value.replace('"', '""') + '"' if any(c in value for c in '",\n') or value != value.strip() else value)
-        sys.exit(0)
-    if "--format" in argv and "--reveal" in argv:
-        print(json.dumps(item)); sys.exit(0)
-sys.exit(2)
-'''
-
 
 pytestmark = pytest.mark.platforms("posix")  # fake bw is a shebang script; the backend under test is host-agnostic
 
@@ -100,70 +71,6 @@ def _enabled(exe):
     the sibling's own binding — patch both so the fake is the only backend anywhere."""
     backend = BitwardenLoginBackend({"enabled": True, "binary_path": str(exe)})
     return patch("agent.vault_backends.base.enabled_backends", return_value=[backend]), backend
-
-
-def test_onepassword_handles_carry_vault_scope_and_legacy_handles_resolve(tmp_path, monkeypatch):
-    exe = tmp_path / "op"
-    exe.write_text(_FAKE_OP, encoding="utf-8")
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-    log = tmp_path / "op.log"
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    backend = OnePasswordLoginBackend({"enabled": True, "binary_path": str(exe)})
-    backend._service_token = "service-token"
-
-    listed = backend.list_items()
-    assert [item.id for item in listed] == ["op:vault-123:abc"]
-    legacy_meta = backend.get_meta("op:abc")
-    assert legacy_meta is not None
-    assert legacy_meta.id == "op:vault-123:abc"
-    assert backend.resolve_password("op:vault-123:abc") == "plain sentence nobody would flag 8"
-    assert backend.resolve_password("op:abc") == "plain sentence nobody would flag 8"
-    assert backend.resolve_otp("op:vault-123:abc") == "123456"
-    assert backend.resolve_otp("op:abc") == "123456"
-
-    calls = [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()]
-    get_calls = [call for call in calls if call[:2] == ["item", "get"]]
-    assert get_calls and all("--vault" in call and call[call.index("--vault") + 1] == "vault-123"
-                             for call in get_calls)
-
-
-def _op_backend(tmp_path, monkeypatch, fields):
-    exe = tmp_path / "op"
-    exe.write_text(_FAKE_OP, encoding="utf-8")
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-    (tmp_path / "item.json").write_text(json.dumps({"id": "abc", "fields": fields}), encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    backend = OnePasswordLoginBackend({"enabled": True, "binary_path": str(exe)})
-    backend._service_token = "service-token"
-    return backend
-
-
-@pytest.mark.parametrize("password", ['pa"ss,wo""rd', "  spaced both ends  ", "пароль-ünïcødé 🔑", "a,b", "'single'"])
-def test_onepassword_password_is_byte_exact(tmp_path, monkeypatch, password):
-    """R-sera-2026-10-19-2: the CSV-quoted ``--fields`` output put literal quotes into the filled password."""
-    backend = _op_backend(tmp_path, monkeypatch, [
-        {"id": "username", "purpose": "USERNAME", "label": "username", "value": "jane"},
-        {"id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "label": "password", "value": password}])
-    assert backend.resolve_password("op:vault-123:abc") == password
-
-
-def test_onepassword_password_field_choice_and_repeated_labels(tmp_path, monkeypatch):
-    from agent.vault_backends.base import BackendError
-
-    # The built-in PASSWORD field wins over a custom field that is also labelled "password".
-    backend = _op_backend(tmp_path, monkeypatch, [
-        {"id": "x1", "section": {"id": "s"}, "label": "password", "value": "old one"},
-        {"id": "password", "purpose": "PASSWORD", "label": "password", "value": "the login one"}])
-    assert backend.resolve_password("op:vault-123:abc") == "the login one"
-    # Repeated labels with the same value are fine; different values are refused, never guessed.
-    backend = _op_backend(tmp_path, monkeypatch, [
-        {"id": "a", "label": "password", "value": "same"}, {"id": "b", "label": "Password", "value": "same"}])
-    assert backend.resolve_password("op:vault-123:abc") == "same"
-    backend = _op_backend(tmp_path, monkeypatch, [
-        {"id": "a", "label": "password", "value": "first-secret"}, {"id": "b", "label": "password", "value": "second-secret"}])
-    with pytest.raises(BackendError) as exc:
-        backend.resolve_password("op:vault-123:abc")
-    assert "secret" not in str(exc.value.detail) and "secret" not in str(exc.value)
 
 
 def test_locked_manager_is_reported_not_prompted_when_headless(fake_bw, monkeypatch):
@@ -205,21 +112,21 @@ def test_unlock_uses_vendor_passwordenv_contract_then_fill_routes_by_prefix(fake
              patch("tools.browser_vault_tool._eval_js", return_value={"success": True, "result": json.dumps([
                  {"tag": "input", "type": "password", "name": "password", "id": "pw", "autocomplete": "current-password",
                   "visible": True}])}), \
-             patch("tools.browser_vault_tool._eval_js_secret", return_value={"success": True, "result": json.dumps(
-                 {"filled": 1})}) as secret_eval:
+             patch("tools.browser_vault_tool._eval_js_secret", side_effect=lambda task_id, expr: {
+                 "success": True, "result": json.dumps(
+                     {"landed": 1, "reverted": 0, "missing": []} if "reverted" in expr else {"filled": 1})}) as secret_eval:
             out = json.loads(browser_vault_fill("bw:abc", task_id="t"))
             out.pop("next")
-            # retention_verified False: the fake writer answers the old shape (no read-back).
             assert out == {"success": True, "filled_fields": 1, "backend": "bitwarden", "kind": "login",
-                           "origin": "https://example.com", "retention_verified": False}
+                           "origin": "https://example.com", "identifier_filled": False}
             assert prompts == [("bitwarden", "Bitwarden")]
             # Now unlocked: listing exposes metadata only, never the password.
             listed = json.loads(browser_vault_list())
             assert listed["items"][0]["handle"] == "bw:abc"
             assert listed["items"][0]["identifier"] == "jane@example.com"
             assert "plain sentence nobody would flag 7" not in json.dumps(listed)
-            # The password reached the fill script, and only there.
-            assert "plain sentence nobody would flag 7" in secret_eval.call_args.args[1]
+            # The password reached the fill script (and its read-back), never a listing.
+            assert "plain sentence nobody would flag 7" in secret_eval.call_args_list[0].args[1]
     finally:
         unlock_mod.set_unlock_prompt_callback(None)
 
@@ -262,6 +169,40 @@ def test_lock_during_unlock_wins_and_only_the_owning_session_release_drops_a_tok
         unlock_mod.release_session("sess-A")
         assert not backend.is_unlocked()
         unlock_mod.set_current_session_id(None)
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_npm_installed_bw_uses_hermes_node_in_place(tmp_path, monkeypatch, sealed):
+    """Only the writable Hermes node can successfully run the npm wrapper in this fixture."""
+    store, writable, user, npm = (tmp_path / name for name in ("WindowsApps", "writable", "user", "npm"))
+    for directory, name, script in (
+        (store, "node", "#!/bin/sh\necho 'Access is denied.' >&2\nexit 1\n"),
+        (writable, "node", "#!/bin/sh\nprintf SESSION-TOKEN-123\n"),
+        (user, "node", "#!/bin/sh\nexit 2\n"),
+        (npm, "bw", "#!/usr/bin/env node\n"),
+    ):
+        directory.mkdir()
+        (directory / name).write_text(script, encoding="utf-8")
+        (directory / name).chmod(0o755)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr("pm.install._store_path_dirs", lambda: [str(store)])
+    monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
+    monkeypatch.setattr("pm.user_facing._sealed_dirs", lambda name: [str(store)] if name == "node" else [])
+    monkeypatch.setattr("pm.user_facing._copy_dirs", lambda name: [str(writable)])
+    rest = [str(npm), str(user), "/usr/bin", "/bin"]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(store), *rest]))
+    unlock_mod.lock()
+    backend = BitwardenLoginBackend()
+    try:
+        assert backend._env(None)["PATH"].split(os.pathsep) == [str(writable if sealed else store), *rest]
+        if sealed:
+            backend.unlock("correct horse")
+            assert backend.is_unlocked()
+        else:
+            with pytest.raises(RuntimeError, match="Access is denied"):
+                backend.unlock("correct horse")
+    finally:
+        unlock_mod.lock()
 
 
 def test_bitwarden_multi_uri_item_binds_every_saved_web_origin():
@@ -329,7 +270,7 @@ def test_onepassword_backend_env_forwards_config_directory(monkeypatch):
 
 # A stand-in `op` holding the real CLI's service-account rule: `item get` without a vault query exits 1
 # with op's own message (op 2.32 checks this client-side, before it even decodes the token).
-_FAKE_OP_SA = r'''#!/usr/bin/env python3
+_FAKE_OP = r'''#!/usr/bin/env python3
 import json, os, sys
 argv = sys.argv[1:]
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "op.log"), "a") as log:
@@ -342,11 +283,7 @@ if argv[:2] == ["item", "get"]:
         sys.stderr.write("a vault query must be provided when this command is called by a service account\n"); sys.exit(1)
     if "item-c" in argv:  # a revoked/garbled token: op's own wording mentions a session
         sys.stderr.write("error initializing client: Validation: (failed to session.DecodeSACredentials)\n"); sys.exit(1)
-    if "--otp" in argv:
-        print("123456"); sys.exit(0)
-    # dlz: password reads take the whole item as JSON (``--format json``), not CSV-quoted ``--fields``.
-    print(json.dumps({"id": argv[2], "fields": [{"id": "password", "purpose": "PASSWORD", "label": "password",
-                                                 "value": "dummy-password"}]})); sys.exit(0)
+    print("123456" if "--otp" in argv else "dummy-password"); sys.exit(0)
 sys.exit(2)
 '''
 
@@ -356,7 +293,7 @@ def fake_op_service_account(tmp_path):
     from agent.vault_backends.onepassword import OnePasswordLoginBackend
 
     exe = tmp_path / "op"
-    exe.write_text(_FAKE_OP_SA, encoding="utf-8")
+    exe.write_text(_FAKE_OP, encoding="utf-8")
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
     token = lambda name, default="": "dummy-sa-token" if name == "OP_SERVICE_ACCOUNT_TOKEN" else default
     with patch("agent.secret_scope.get_secret", side_effect=token):
@@ -371,11 +308,10 @@ def test_onepassword_service_account_reads_name_the_items_own_vault(fake_op_serv
     fill = new_backend()  # a fill: get_meta proves handle + origin, then the read reuses that listing
     assert fill.get_meta("op:item-b") is not None
     assert fill.resolve_password("op:item-b") == "dummy-password"
-    # dlz: a fresh backend reuses the TTL-cached listing (1Password read budget) and still proves the handle.
-    assert new_backend().resolve_otp("op:item-a") == "123456"
+    assert new_backend().resolve_otp("op:item-a") == "123456"  # a code read on a fresh backend lists once
     calls = [a[:2] if a[:2] == ["item", "list"] else a for a in map(json.loads, log.read_text(encoding="utf-8-sig").splitlines())]
-    assert calls == [["item", "list"], ["item", "get", "item-b", "--vault", "vault-b", "--format", "json", "--reveal"],
-                     ["item", "get", "item-a", "--vault", "vault-a", "--otp"]]
+    assert calls == [["item", "list"], ["item", "get", "item-b", "--vault", "vault-b", "--fields", "label=password", "--reveal"],
+                     ["item", "list"], ["item", "get", "item-a", "--vault", "vault-a", "--otp"]]
 
 
 def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_service_account):
@@ -386,8 +322,5 @@ def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_servic
         new_backend().resolve_password("op:--help")
     assert new_backend().resolve_otp("op:ghost") is None
     assert all(json.loads(a)[:2] != ["item", "get"] for a in log.read_text(encoding="utf-8-sig").splitlines())
-    # dlz: typed cause (a token cannot be fixed by an interactive unlock), op's own words kept in the detail.
-    from agent.vault_backends.base import BackendAuthExpired
-    with pytest.raises(BackendAuthExpired) as expired:
+    with pytest.raises(RuntimeError, match="DecodeSACredentials"):
         new_backend().resolve_password("op:item-c")
-    assert "DecodeSACredentials" in expired.value.detail
