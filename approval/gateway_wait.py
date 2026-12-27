@@ -217,7 +217,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     if identity is not None:
         # Two commands that render alike after redaction must not share one session/always answer.
         entry.identity = _identity_digest(identity)
-    if not coalesce:
+    if not coalesce or approval_data.get("exact_request"):  # dlz: an exact request never shares a card
         # Unique per request: no follower can join it, and it joins no leader.
         entry.identity = _identity_digest(f"uncoalesced:{entry.data['request_id']}")
     entry.owner = owner

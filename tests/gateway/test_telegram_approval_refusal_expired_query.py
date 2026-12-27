@@ -26,10 +26,9 @@ async def test_refused_tap_on_an_expired_query_does_not_raise(monkeypatch):
     session = "agent:main:telegram:group:1:9"
     alice = pending_from("alice", "Alice", session)
     adapter = _make_adapter()
-    # dlz: Telegram cards are nonce-bound records (telegram_approval_cards), not _approval_state ids.
-    adapter._arm_approval_card("n4", "ea", MagicMock(chat_id=1, message_id=7, message_thread_id=None), chat_id="1",
-                               session_key=session, request_id=alice.data["request_id"], choices=("once", "deny"))
-    query = AsyncMock(data="ea:once:n4", message=MagicMock(chat_id=1, message_id=7, message_thread_id=None, text_html="x"),
+    adapter._approval_state = {4: session}
+    adapter._approval_request_ids = {4: alice.data["request_id"]}
+    query = AsyncMock(data="ea:once:4", message=MagicMock(chat_id=1, text_html="x"),
                       from_user=MagicMock(first_name="Bob", id="bob"))
     query.answer.side_effect = BadRequest("Query is too old and response timeout expired or query id is invalid")
 
@@ -37,4 +36,4 @@ async def test_refused_tap_on_an_expired_query_does_not_raise(monkeypatch):
 
     assert query.answer.await_args.kwargs.get("show_alert") is True
     assert not alice.event.is_set()
-    assert "n4" in adapter._approval_cards  # Alice's card still answers
+    assert 4 in adapter._approval_state  # Alice's card still answers

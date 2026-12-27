@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import pytest
 
-import tools.approval as approval_module
-from tools import approval_context
-from tools.approval import check_all_command_guards, clear_session
-from tools.approval_context import set_current_session_key
+import approval.gate as approval_module
+from approval import context as approval_context
+from approval.gate import check_all_command_guards, clear_session
+from approval.context import set_current_session_key
 
 
 @pytest.fixture

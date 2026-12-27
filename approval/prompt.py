@@ -401,7 +401,7 @@ def _elicit_payment(message: str, description: str, *, timeout_seconds: int | No
                      "exact_request": True, "approver": approver, "payment": dict(payment)}
     try:
         decision = _gw._await_gateway_decision(session_key, notify_cb, approval_data, surface="vault-payment",
-                                               timeout_s=timeout_seconds, coalesce=False)
+                                               timeout_s=timeout_seconds)
     except Exception as exc:
         logger.error("Payment approval dispatch failed: %s", type(exc).__name__)
         return (*unavailable, _pay.UNAVAILABLE_INCOMPLETE)

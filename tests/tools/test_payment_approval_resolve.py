@@ -9,8 +9,8 @@ import threading
 
 import pytest
 
-from tools import approval, approval_prompt
-from tools.approval_gateway_wait import _ApprovalEntry, _await_gateway_decision
+from approval import gate as approval, prompt as approval_prompt
+from approval.gateway_wait import _ApprovalEntry, _await_gateway_decision
 from tools.payment_consent_prompt import PaymentPromptFacts, ReceivingOrigin, UNAVAILABLE_APPROVER, \
     UNAVAILABLE_SURFACE, request_payment_approval
 
@@ -111,14 +111,14 @@ def test_identical_exact_requests_are_never_coalesced():
     ("telegram:111", "222, 111", OWNER),
 ])
 def test_payment_approver_must_be_a_listed_telegram_user(monkeypatch, configured, allowed, expected):
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"payment_approver": configured})
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", allowed)
     assert approval_context.payment_approver() == expected
 
 
 def _gateway_session(monkeypatch, *, approver=OWNER, gateway=True):
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: approver)
     monkeypatch.setattr(approval_context, "get_current_session_key", lambda default="default": SESSION)
     monkeypatch.setattr(approval_context, "_no_user_can_answer", lambda: False)
@@ -219,7 +219,7 @@ def test_reviewed_fill_goes_through_the_payment_card_and_reads_nothing_without_a
 def test_a_local_viewer_is_offered_only_deny_and_cannot_approve():
     from gateway.session_events import SessionEvents
     from gateway.session_pending_controls import PendingControls
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
 
     entry = _queue_payment()
     rid = entry.data["request_id"]
@@ -227,7 +227,7 @@ def test_a_local_viewer_is_offered_only_deny_and_cannot_approve():
     controls.register("viewer-session", SESSION, 1, entry.data)
     (prompt,) = controls.snapshot("viewer-session", 1)
     assert prompt["choices"] == ["deny"]
-    with pytest.raises(RuntimeStoreError):
+    with pytest.raises(AuthorityRefusal):
         controls.respond("viewer-session", 1, rid, {"choice": "once"})
     assert entry.result is None
     assert controls.respond("viewer-session", 1, rid, {"choice": "deny"})["status"] == "resolved"

@@ -2041,13 +2041,19 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # display; the raw code is what gets assessed and run.
     from agent.redact import redact_approval_display
     from tools.approval_cell_provenance import context_for_cell
+    helpers = context_for_cell(session_key, script) if tool == "execute_code" else ""  # dlz
+
+    def pending_body() -> str:
+        shown = f"**Code:**\n```python\n{redact_approval_display(script)}\n```"
+        return shown + (f"\n\n**Kernel helpers:**\n```\n{redact_approval_display(helpers, force=True)}\n```" if helpers else "")
+
     return _human_decision(
         gate_spec, command=command, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,
-        provenance=context_for_cell(session_key, script) if tool == "execute_code" else "",
+        provenance=helpers,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
-        pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
+        pending_body=pending_body,
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
 

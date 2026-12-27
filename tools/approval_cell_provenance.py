@@ -121,7 +121,7 @@ def record_cell(session_key: str, code: str) -> None:
         return
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return  # unparsable fragment: record nothing, stay conservative
     with _lock:
         state = _get_session(session_key)
@@ -378,7 +378,7 @@ _ORDINARY_NAMES = frozenset({
 
 def context_for_cell(session_key: str, code: str) -> str:
     """What this session's earlier cells defined for the first few names *code* uses but does not define:
-    ``- name: classification: description`` lines for the guardian, or "" (nothing to add, or any failure)."""
+    ``- name: classification: description`` lines for whoever approves, or "" (nothing to add, or any failure)."""
     try:
         parts = []
         for name in undefined_names_in_cell(code)[:5]:
@@ -390,7 +390,8 @@ def context_for_cell(session_key: str, code: str) -> str:
             else:
                 description = "(no recorded definition in this session's kernel)"
             parts.append(f"- {name}: {classification}: {description}")
-        return "\n".join(parts)
+        return "\n".join(["Defined in earlier cells (statically parsed, never evaluated; may be incomplete):", *parts]) \
+            if parts else ""
     except Exception:  # health: allow BLE001 -- context only: the reviewer then judges the cell alone
         logger.debug("helper provenance context failed", exc_info=True)
         return ""

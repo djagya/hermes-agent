@@ -51,21 +51,15 @@ def _scalar(value: Any) -> Optional[str]:
 
 
 class TelegramApprovalCardsMixin:
-    """Nonce-bound payment cards for :class:`TelegramAdapter` (needs ``_send_prompt``,
-    ``_callback_authorized``, ``_bot`` and ``MAX_MESSAGE_LENGTH``)."""
-
-    def _payment_card_map(self) -> dict:
-        cards = self.__dict__.get("_payment_cards")
-        if cards is None:
-            cards = self._payment_cards = {}
-        return cards
+    """Nonce-bound payment cards for :class:`TelegramAdapter` (needs ``_payment_cards``,
+    ``_send_prompt``, ``_callback_authorized``, ``_bot`` and ``MAX_MESSAGE_LENGTH``)."""
 
     def _arm_payment_card(self, nonce: str, msg: Any, *, chat_id: str, session_key: str, request_id: str,
                           approver: str, text: str, approved: str) -> None:
         """Record the card once it was sent: its identity is the sent message itself."""
         from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id
 
-        cards = self._payment_card_map()
+        cards = self._payment_cards
         while len(cards) >= _MAX_CARDS:  # oldest first; an evicted card's tap resolves nothing
             cards.pop(next(iter(cards)))
         cards[nonce] = {
@@ -95,7 +89,7 @@ class TelegramApprovalCardsMixin:
         if not await self._callback_authorized(query, cb, _OWNER_ONLY):
             refused("unauthorized")
             return None
-        cards = self._payment_card_map()
+        cards = self._payment_cards
         record = cards.get(nonce)
         if record is None:
             refused("no armed card on this adapter")
@@ -162,7 +156,7 @@ class TelegramApprovalCardsMixin:
     async def remind_payment_card(self, request_id: str, text: str) -> bool:
         """One plain *text* replying to the armed payment card of *request_id*, in its chat and thread. False (nothing
         sent) once the card is gone: tapped, retired or evicted."""
-        record = next((r for r in self._payment_card_map().values() if r["request_id"] == request_id), None)
+        record = next((r for r in self._payment_cards.values() if r["request_id"] == request_id), None)
         if record is None or record["message_id"] is None or self._bot is None:
             return False
         from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id
@@ -211,7 +205,7 @@ class TelegramApprovalCardsMixin:
 
     async def retire_payment_card(self, request_id: str, reason: str) -> None:
         """The prompt settled without a tap on this card: drop its buttons and say so."""
-        cards = self._payment_card_map()
+        cards = self._payment_cards
         for nonce, record in list(cards.items()):
             if record["request_id"] != request_id:
                 continue

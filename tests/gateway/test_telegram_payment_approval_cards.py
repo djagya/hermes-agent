@@ -1,4 +1,4 @@
-"""Telegram approval-card identity and the owner-only payment card (payment design v2 A1/A4, Codex #1/#4).
+"""The owner-only payment card on Telegram and its identity.
 
 Buttons carry a random single-use nonce bound to the card's request, chat, thread and message, so a
 button from before an adapter restart, a replay, or another card's data resolves nothing. The
@@ -15,8 +15,8 @@ import pytest
 
 from gateway.config import PlatformConfig
 from gateway.platforms.base import utf16_len
-from tools import approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval
+from approval.gateway_wait import _ApprovalEntry
 from tools.payment_consent_prompt import (
     APPROVE_LABEL, DENY_LABEL, GROUP_NOTICE, MAX_ITEM_TEXT, PAGE_MATCH_LINES, CartItem, PageMatch, PaymentPromptFacts, PromptIncomplete,
     ReceivingOrigin, StatedCart, render_html)
@@ -66,27 +66,26 @@ def _tap(adapter, data, *, chat_id, message_id, user_id=OWNER_ID, thread_id=None
     return adapter._handle_callback_query(SimpleNamespace(callback_query=query), MagicMock()), query
 
 
-async def _send_exec_card(adapter, entry):
-    await adapter.send_exec_approval(chat_id=str(GROUP), command="rm -rf build", session_key=SESSION,
-                                     request_id=entry.data["request_id"])
+async def _send_group_card(adapter, entry):
+    result = await adapter.send_payment_approval(chat_id=str(GROUP), facts=_facts(), request_id=entry.data["request_id"],
+                                                 session_key=SESSION, approver=OWNER, requester=str(OWNER_ID))
     kwargs = adapter._bot.send_message.call_args.kwargs
-    data = kwargs["reply_markup"].inline_keyboard[0][0].callback_data
-    return data, adapter._bot.send_message.call_count + 39  # message_id of that send
+    return kwargs["reply_markup"].inline_keyboard[0][0].callback_data, int(result.message_id)
 
 
 @pytest.mark.asyncio
 async def test_a_button_from_before_an_adapter_restart_resolves_nothing():
     """Codex #1: a restarted counter gave the first new card the old card's id, so the old button
     resolved a request its presser never saw."""
-    old_request = _pending()
+    old_request = _pending(exact_request=True, approver=OWNER)
     old = _adapter()
-    old_data, old_message = await _send_exec_card(old, old_request)
+    old_data, old_message = await _send_group_card(old, old_request)
     assert len(old_data.encode()) <= 64
     with approval._lock:
         approval._gateway_queues[SESSION].remove(old_request)  # it settled before the restart
-    new_request = _pending()
+    new_request = _pending(exact_request=True, approver=OWNER)
     restarted = _adapter()  # empty card map, as after a restart
-    new_data, _ = await _send_exec_card(restarted, new_request)
+    new_data, _ = await _send_group_card(restarted, new_request)
     assert new_data != old_data
     coro, _ = _tap(restarted, old_data, chat_id=GROUP, message_id=old_message)
     await coro
@@ -96,9 +95,9 @@ async def test_a_button_from_before_an_adapter_restart_resolves_nothing():
 @pytest.mark.asyncio
 async def test_card_binding_refuses_other_message_chat_thread_and_replay():
     adapter = _adapter()
-    first, second = _pending(), _pending()
-    data1, mid1 = await _send_exec_card(adapter, first)
-    data2, mid2 = await _send_exec_card(adapter, second)
+    first, second = (_pending(exact_request=True, approver=OWNER) for _ in range(2))
+    data1, mid1 = await _send_group_card(adapter, first)
+    data2, mid2 = await _send_group_card(adapter, second)
     assert data1 != data2
     for kwargs in ({"chat_id": GROUP, "message_id": mid2},          # card 1's data on card 2's message
                    {"chat_id": -2002, "message_id": mid1},          # another chat
@@ -234,7 +233,7 @@ def _turn_runner(adapter, chat_id, sender=OWNER_ID, chat_type=""):
 def test_card_route_and_never_the_text_fallback(monkeypatch, session_chat):
     """A group session's card goes into its own chat and thread with no notice; the owner's private chat gets it
     there; someone else's private chat gets only the neutral notice while the card goes to the owner's chat."""
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: OWNER)
     adapter = MagicMock(spec=["send_payment_approval", "retire_payment_card", "send", "send_exec_approval"])
     type(adapter).send_payment_approval = MagicMock()  # class-level, as the delivery check requires
@@ -259,7 +258,7 @@ def test_card_route_and_never_the_text_fallback(monkeypatch, session_chat):
 def test_a_group_card_needs_the_owner_to_have_asked(monkeypatch, sender):
     """Another member, a channel post or an anonymous admin (no user id) never puts the card in the group: it goes to
     the owner's private chat and the group gets only the neutral notice."""
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: OWNER)
     adapter = MagicMock(spec=["send_payment_approval", "retire_payment_card", "send", "send_exec_approval"])
     type(adapter).send_payment_approval = MagicMock()
@@ -277,7 +276,7 @@ def test_a_group_card_needs_the_owner_to_have_asked(monkeypatch, sender):
 def test_a_negative_chat_that_is_not_a_group_never_gets_the_card(monkeypatch, chat_type):
     """Peer r2 P3: a channel's direct-messages chat (or any non-group source) has a negative id too; even when the
     owner sent the turn, the card goes to his private chat and the session's chat gets only the neutral notice."""
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: OWNER)
     adapter = MagicMock(spec=["send_payment_approval", "retire_payment_card", "send", "send_exec_approval"])
     type(adapter).send_payment_approval = MagicMock()
@@ -372,7 +371,7 @@ async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state,
     buttons = [b for row in adapter._bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
     assert buttons[0].text == (APPROVE_LABEL if pays else APPROVE_LABEL_FILL_ONLY)
     assert TERMS_LINE in adapter._bot.send_message.call_args.kwargs["text"]
-    assert ("Pay needs your go in chat" in next(iter(adapter._approval_cards.values()))["approved"]) is not pays
+    assert ("Pay needs your go in chat" in next(iter(adapter._payment_cards.values()))["approved"]) is not pays
     coro, query = _tap(adapter, buttons[0].callback_data, chat_id=OWNER_ID, message_id=int(result.message_id))
     await coro
     assert ("Pay needs your go in chat" in query.answer.call_args.kwargs["text"]) is not pays
@@ -424,7 +423,7 @@ async def test_with_the_pay_once_switch_off_every_card_is_fill_only(made, now, m
                                                  approver=OWNER)
     buttons = [b for row in adapter._bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
     assert buttons[0].text == APPROVE_LABEL_FILL_ONLY
-    assert "Pay needs your go in chat" in next(iter(adapter._approval_cards.values()))["approved"]
+    assert "Pay needs your go in chat" in next(iter(adapter._payment_cards.values()))["approved"]
     coro, query = _tap(adapter, buttons[0].callback_data, chat_id=OWNER_ID, message_id=int(result.message_id))
     await coro
     assert "Pay needs your go in chat" in query.answer.call_args.kwargs["text"]
@@ -443,11 +442,11 @@ async def test_a_card_never_retries_at_the_groups_root_when_its_topic_is_gone():
     assert not result.success and result.error == CARD_TOPIC_UNAVAILABLE
     assert adapter._bot.send_message.call_count == 1  # no retry without the thread
     assert adapter._bot.send_message.call_args.kwargs["message_thread_id"] == 5
-    assert not adapter._approval_cards
+    assert not adapter._payment_cards
 
 
 def test_a_gone_topic_sends_the_card_to_the_owners_chat_and_a_notice_to_the_session(monkeypatch):
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: OWNER)
     adapter = _adapter()
     _topic_gone_bot(adapter)
@@ -456,7 +455,7 @@ def test_a_gone_topic_sends_the_card_to_the_owners_chat_and_a_notice_to_the_sess
     _turn_runner(adapter, GROUP)._approval_notify_sync(dict(entry.data))
     calls = adapter._bot.send_message.call_args_list
     assert [(c.kwargs["chat_id"], c.kwargs.get("message_thread_id")) for c in calls] == [(GROUP, 5), (OWNER_ID, None)]
-    assert len(adapter._approval_cards) == 1 and next(iter(adapter._approval_cards.values()))["chat_id"] == str(OWNER_ID)
+    assert len(adapter._payment_cards) == 1 and next(iter(adapter._payment_cards.values()))["chat_id"] == str(OWNER_ID)
     (notice,) = adapter.send.call_args_list
     assert notice.args[:2] == (str(GROUP), GROUP_NOTICE)
 
@@ -464,7 +463,7 @@ def test_a_gone_topic_sends_the_card_to_the_owners_chat_and_a_notice_to_the_sess
 @pytest.mark.parametrize("case", ["no_card_adapter", "bad_request_id", "send_failed", "approver_changed"])
 def test_undeliverable_payment_card_raises_so_the_prompt_is_unavailable(monkeypatch, case):
     from gateway.payment_approval import PaymentCardUndeliverable
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: "telegram:999" if case == "approver_changed" else OWNER)
 
     class Plain:  # e.g. a Discord session adapter: no payment card
@@ -490,7 +489,7 @@ def test_a_card_that_posts_after_the_delivery_timeout_is_retired(monkeypatch):
     card later. That late card must lose its buttons, not look live for a withdrawn request."""
     import concurrent.futures
     from gateway import payment_approval
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: OWNER)
     monkeypatch.setattr(payment_approval, "SEND_TIMEOUT_S", 0.01)
 
