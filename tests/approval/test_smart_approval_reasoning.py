@@ -43,3 +43,12 @@ def test_verdict_goes_out_with_thinking_off():
 ])
 def test_operator_reasoning_setting_wins(task_config):
     assert _verdict_wire(task_config)["reasoning_effort"] == "high"
+
+
+@pytest.mark.parametrize("answer, verdict", [
+    ("APPROVE.", "approve"), ("Deny!", "deny"), ("ESCALATE", "escalate"),
+    ("APPROVE, but only once", "escalate"), ("NOT APPROVE", "escalate"),
+])
+def test_only_punctuation_around_the_one_word_is_ignored(answer, verdict):
+    with patch("agent.auxiliary_client.call_llm", return_value=_reply(answer)):
+        assert _smart_approve("ls", "a listing") == verdict

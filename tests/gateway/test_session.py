@@ -2,7 +2,6 @@
 import json
 import logging
 import threading
-import time
 import pytest
 from dataclasses import replace
 from datetime import datetime, timedelta

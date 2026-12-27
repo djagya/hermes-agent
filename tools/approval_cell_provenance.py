@@ -120,9 +120,13 @@ def record_cell(session_key: str, code: str) -> None:
     if not session_key or not code or not code.strip():
         return
     try:
-        tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return  # unparsable fragment: record nothing, stay conservative
+        _record_cell(session_key, code)
+    except Exception:  # health: allow BLE001 -- unparsable or too deep: the cell already ran, its result must survive
+        logger.debug("cell provenance not recorded", exc_info=True)
+
+
+def _record_cell(session_key: str, code: str) -> None:
+    tree = ast.parse(code)
     with _lock:
         state = _get_session(session_key)
         state.cell_count += 1
@@ -160,7 +164,6 @@ def record_cell(session_key: str, code: str) -> None:
                     if len(state.order) > _MAX_DEFS_PER_SESSION:
                         forgotten = state.order.pop(0)
                         state.defs.pop(forgotten, None)
-    return
 
 
 def _format_args(node) -> str:

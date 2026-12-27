@@ -62,6 +62,11 @@ class TestRecordingAndClassification:
         prov.record_cell(key, "def broken(:\n    pass")
         assert prov.classify_name(key, "broken") == "unknown"
 
+    def test_a_cell_too_deep_to_walk_records_nothing_and_does_not_raise(self):
+        key = _fresh("t-deep")
+        prov.record_cell(key, "def deep():\n    return " + " + ".join(["1"] * 5000) + "\n")
+        assert prov.classify_name(key, "deep") == "unknown"
+
     def test_registry_is_bounded(self):
         key = _fresh("t-bounded")
         for i in range(200):

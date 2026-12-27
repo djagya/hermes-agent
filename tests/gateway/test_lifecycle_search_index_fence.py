@@ -16,7 +16,7 @@ from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import search_messages
 from storage_errors import fts_index_in_finding
 from tests.gateway.test_lifecycle_state_db_check import _DEAD_PID
-from tests.persistence_sqlite.admin.test_fts_index_rebuild import _store, connect, damage_index_blob
+from tests.persistence_sqlite.admin.test_fts_optimize_storage import _store, connect, damage_index_blob
 
 _LOGGER = "gateway.lifecycle_ledger"
 

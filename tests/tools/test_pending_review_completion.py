@@ -25,6 +25,7 @@ def hermes_home(monkeypatch):
     home = os.path.join(d, ".hermes")
     os.makedirs(home)
     monkeypatch.setenv("HERMES_HOME", home)
+    monkeypatch.setattr(tempfile, "tempdir", d)  # batch snapshots of a test running beside this one stay out
     yield home
     shutil.rmtree(d, ignore_errors=True)
 

@@ -12,7 +12,7 @@ import pytest
 from approval import gate as approval, prompt as approval_prompt
 from approval.gateway_wait import _ApprovalEntry, _await_gateway_decision
 from tools.payment_consent_prompt import PaymentPromptFacts, ReceivingOrigin, UNAVAILABLE_APPROVER, \
-    UNAVAILABLE_SURFACE, request_payment_approval
+    UNAVAILABLE_SURFACE, UNAVAILABLE_UNDELIVERED, request_payment_approval
 
 SESSION = "agent:main:telegram:group:-100:1"
 OWNER = "telegram:111"
@@ -152,6 +152,19 @@ def test_payment_prompt_is_unavailable_before_anything_is_queued(monkeypatch, se
     assert consent.detail == (UNAVAILABLE_APPROVER if setup == "no_approver" else UNAVAILABLE_SURFACE)
     assert not approval.has_blocking_approval(SESSION)
     assert not getattr(notifier, "sent", [])
+
+
+def test_a_card_that_was_not_sent_is_unavailable_at_once(monkeypatch):
+    _gateway_session(monkeypatch)
+
+    class _Unsent(_CardNotifier):
+        def __call__(self, data):
+            raise ConnectionError("the chat could not be reached")
+
+    approval.register_gateway_notify(SESSION, _Unsent())
+    consent = request_payment_approval(_facts(), timeout_seconds=5)
+    assert (consent.outcome, consent.reason, consent.detail) == ("unavailable", "unavailable", UNAVAILABLE_UNDELIVERED)
+    assert not approval.has_blocking_approval(SESSION)
 
 
 @pytest.mark.parametrize("answer, outcome", [
