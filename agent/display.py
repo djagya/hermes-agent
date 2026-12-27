@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from utils import safe_json_loads
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
+from agent.redact_vault import mask_supplied_otps
 from agent.tool_result_classification import (
     shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
 
@@ -325,15 +326,13 @@ def _read_file_line_label(args: dict) -> str:
 
 
 def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | None:
-    """Return a copy of tool args safe for logs/progress UI (masks ``browser_type`` secrets and the
-    one-time code supplied to ``browser_vault`` enter_code, which the preview would otherwise show)."""
+    """Return a copy of tool args safe for logs/progress UI (masks ``browser_type`` secrets and a one-time code
+    supplied to ``browser_vault``)."""
     if not isinstance(args, dict):
         return args
     if tool_name == "browser_type" and isinstance(args.get("text"), str):
         return {**args, "text": redact_sensitive_text(args["text"], force=True)}
-    if tool_name in ("browser_vault", "browser_vault_enter_code") and args.get("code"):
-        return {**args, "code": "«redacted-vault-secret»"}
-    return args
+    return mask_supplied_otps(tool_name, args)
 
 
 def _delegate_task_goals(tasks: Any, *, per_goal_len: int) -> list[str]:

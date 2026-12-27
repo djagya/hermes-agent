@@ -72,8 +72,9 @@ def run_tool_round(
         agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
 
     if agent.verbose_logging:
+        from agent.redact_vault import mask_supplied_otps
         for tc in assistant_message.tool_calls:
-            raw_args = tc.function.arguments
+            raw_args = mask_supplied_otps(tc.function.name, tc.function.arguments)
             args_preview = raw_args[:200] if isinstance(raw_args, str) else repr(raw_args)[:200]
             logging.debug("Tool call: %s with args: %s...", tc.function.name, args_preview)
 
@@ -106,11 +107,6 @@ def run_tool_round(
     _invalid_batch_calls = [
         tc for tc in assistant_message.tool_calls if tc.function.name not in agent.valid_tool_names
     ] if _tvv.mixed_invalid_batch else []
-
-    # A supplied one-time code must be registered for redaction before the flush below
-    # writes this tool-call row; dispatch-time registration would come too late.
-    from agent.tool_executor import register_supplied_otps
-    register_supplied_otps(assistant_message.tool_calls)
 
     assistant_msg, duplicate_previous_interim = stage_tool_call_message(
         agent, assistant_message=assistant_message, finish_reason=finish_reason, messages=messages

@@ -33,7 +33,7 @@ class TestSanitizeReplayBlock:
                     "input": {"path": "a"}, "caller": {"type": "agent"}}
         out = _sanitize_replay_block(poisoned)
         _assert_clean(out)
-        assert out["name"] == "read_file" and out["input"] == {"path": "a"}
+        assert out == {"type": "tool_use", "id": "toolu_1", "name": "read_file"}  # its input stays in tool_calls
 
 
 
@@ -57,8 +57,10 @@ class TestAssistantReplay:
                 {"type": "thinking", "thinking": "plan", "signature": "s1"},
                 {"type": "text", "text": "doing it", "parsed_output": None, "citations": None},
                 {"type": "tool_use", "id": "toolu_1", "name": "read_file",
-                 "input": {"path": "a"}, "caller": {"type": "agent"}},
+                 "caller": {"type": "agent"}},
             ],
+            "tool_calls": [{"id": "toolu_1", "type": "function",
+                            "function": {"name": "read_file", "arguments": '{"path": "a"}'}}],
         }
         out = _convert_assistant_message(m)
         blocks = out["content"]
@@ -69,7 +71,7 @@ class TestAssistantReplay:
             _assert_clean(b)
         # signature + tool fields intact
         assert blocks[0]["signature"] == "s1"
-        assert blocks[2]["name"] == "read_file"
+        assert (blocks[2]["name"], blocks[2]["input"]) == ("read_file", {"path": "a"})
 
 
 if __name__ == "__main__":

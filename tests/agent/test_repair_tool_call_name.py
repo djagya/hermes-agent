@@ -125,3 +125,13 @@ class TestVolcEngineXmlPollution:
         # rest of the pipeline (fuzzy match at 0.7 cutoff) can still
         # recover the obvious target.
         assert repair('"terminal"') == "terminal"
+
+
+@pytest.mark.parametrize("name", ["browser_vault", "BrowserVault", "browser-vault", "browser_vault ", "browser_valut"])
+def test_the_vault_tool_is_not_turned_into_a_lookalike(name):
+    """A deferred tool called directly is a real name in the wrong place. Fuzzy matching ran ``browser_dialog``
+    with the vault tool's arguments and stored a one-time code under a name nothing masks."""
+    from run_agent import AIAgent
+
+    stub = SimpleNamespace(valid_tool_names={"browser_dialog", "tool_call"})
+    assert AIAgent._repair_tool_call.__get__(stub, AIAgent)(name) is None

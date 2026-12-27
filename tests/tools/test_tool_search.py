@@ -832,6 +832,18 @@ class TestDeferredCallSchemaProbe:
         assert result["path"] == expected_path
         assert result["constraint"] == expected_constraint
 
+    @pytest.mark.parametrize(("code", "expected"), [(42172, "string"), ("A7K2Q9A7K2Q9A7K2Q9", "16")])
+    def test_a_refused_one_time_code_is_not_repeated(self, code, expected):
+        # The refusal is a stored tool result: it says what is allowed, not what was sent.
+        pytest.importorskip("jsonschema")
+        import tools.browser_vault_tool  # registers browser_vault
+        from tools.tool_search import validate_deferred_call_args
+
+        refusal = json.loads(validate_deferred_call_args("browser_vault", {"action": "enter_code", "code": code}))
+        assert refusal["path"] == "arguments.code"
+        assert str(code) not in json.dumps(refusal)
+        assert expected in refusal["error"]
+
     def test_coercible_arguments_validate_then_dispatch_repaired(self):
         import model_tools
 

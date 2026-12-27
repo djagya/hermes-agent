@@ -34,6 +34,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
 from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
 from agent.message_sanitization import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
+from agent.redact_vault import SUPPLIED_OTP_ARGS, names_vault_tool
 from agent import plugin_live_notes
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
@@ -676,58 +677,24 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         return None, ref.args
 
 
-# Folded ``browser_vault`` (any action) plus the old ``browser_vault_enter_code`` name for older transcripts.
-_SUPPLIED_OTP_TOOLS = frozenset({"browser_vault", "browser_vault_enter_code"})
-_OTP_TOOL_ARG_NAMES = ("code", "otp", "one_time_code", "one_time_password")
-
-
 def _register_supplied_otp_for_redaction(function_name: str, function_args: dict) -> None:
     """Register an explicitly supplied one-time code with the redaction boundary.
 
-    ``browser_vault(action=enter_code, code=...)`` carries a live OTP in its tool arguments; the handler
-    registers the value only once it starts, but by then the arguments were already captured by the
-    assistant's tool_calls row, request dumps and plugin-hook copies. Registering earlier means every
-    surface that scrubs registered vault values (session DB tool_calls projection, request dumps, log
-    formatter) replaces the exact bytes. Runs at the dispatch chokepoint (before pre_tool_call hooks) and,
-    earlier, from :func:`register_supplied_otps` before the turn's tool-call row is persisted.
-    Any action counts: a code on another action is still live bytes. The model itself saw the code; this
-    closes the persistence surfaces, not the model context, as the tool description says.
+    Runs at the dispatch chokepoint, before pre_tool_call hooks, so a page or a hook that echoes the code is
+    scrubbed; the call's own arguments are masked earlier, by ``mask_supplied_otps``. Any action counts:
+    a code on another action is still live bytes.
     """
-    if function_name not in _SUPPLIED_OTP_TOOLS or not isinstance(function_args, dict):
+    if not names_vault_tool(function_name) or not isinstance(function_args, dict):
         return
     from agent.redact import register_vault_redaction_value
     from tools.browser_vault_tool import _validate_supplied_otp
 
-    for name in _OTP_TOOL_ARG_NAMES:
+    for name in SUPPLIED_OTP_ARGS:
         # Only a value the handler would accept: a malformed or 1-3 character one is refused
         # before any fill, and registering it would scrub that text from every later output.
         code, _error = _validate_supplied_otp(function_args.get(name))
         if code:  # the model typed it: non-digit ones scrubbed exactly, pure-digit never registered (redact_vault)
             register_vault_redaction_value(code, known_to_model=True)
-
-
-def register_supplied_otps(tool_calls) -> None:
-    """Register the supplied one-time codes of a new assistant turn BEFORE its tool-call row is persisted.
-
-    ``run_tool_round`` writes that row before any tool runs (persist-before-execute), so registering only
-    at dispatch would let that first flush store the live code. Structural only, no scope or schema probe:
-    a call that never dispatches is persisted all the same. ``tool_call`` bridge entries are unwrapped too."""
-    from tools.tool_search_catalog import TOOL_CALL_NAME
-    from tools.tool_search_validation import normalize_tool_call_entries
-
-    for tool_call in tool_calls or ():
-        function = getattr(tool_call, "function", None)
-        name = _canonical_tool_name(str(getattr(function, "name", "") or ""))
-        raw_arguments = getattr(function, "arguments", None)
-        bridged = name == TOOL_CALL_NAME and isinstance(raw_arguments, str) and any(t in raw_arguments for t in _SUPPLIED_OTP_TOOLS)
-        if name not in _SUPPLIED_OTP_TOOLS and not bridged:
-            continue
-        args, parse_error = _parse_tool_arguments(raw_arguments)
-        if parse_error is not None:
-            continue
-        entries = normalize_tool_call_entries(args)[0] if bridged else [{"name": name, "arguments": args}]
-        for entry in entries:
-            _register_supplied_otp_for_redaction(entry["name"], entry["arguments"])
 
 
 def _dispatch_authorized_once(

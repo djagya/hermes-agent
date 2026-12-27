@@ -2560,14 +2560,8 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     if not tool_name:
         return None
     # VolcEngine api/plan leaks XML attribute fragments into tool_use.name (`terminal"
-    # parameter="command" ...`); trim at the first quote/angle bracket. Do NOT split on whitespace:
-    # "write file" must reach ``_norm`` -> ``write_file``.
-    # `terminal" parameter="command" string="true` `execute_code" parameter="code" string="true`
-    # `session_search" parameter="session_id" string="true` We trim at the first unambiguous XML/quote
-    # character so the rest of the repair pipeline (lowercase / snake_case / fuzzy match) can resolve the
-    # cleaned name to a real tool. Crucially we DO NOT split on whitespace: legitimate inputs like "write
-    # file" must keep flowing through ``_norm`` -> ``write_file`` (covered by test_space_to_underscore in
-    # tests/agent/test_repair_tool_call_name.py). See #33007.
+    # parameter="command" string="true`); trim at the first quote/angle bracket so the rest of the repair can
+    # resolve the name. Do NOT split on whitespace: "write file" must reach ``_norm`` -> ``write_file``. See #33007.
     for _xml_sep in ('"', "'", "<", ">"):
         _idx = tool_name.find(_xml_sep)
         if _idx > 0:
@@ -2598,8 +2592,10 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     for c in cands:
         if c and c in agent.valid_tool_names:
             return c
-    matches = get_close_matches(lowered, agent.valid_tool_names, n=1, cutoff=0.7)
-    return matches[0] if matches else None
+    # ``browser_vault`` competes even where it is deferred: run as a lookalike, the call would be stored under a
+    # name that says nothing of the one-time code in it.
+    matches = get_close_matches(lowered, {*agent.valid_tool_names, "browser_vault"}, n=1, cutoff=0.7)
+    return matches[0] if matches and matches[0] in agent.valid_tool_names else None
 
 
 # Escalate repeated heals once per session window, then stay quiet: repeated heals of the same poisoned
