@@ -899,7 +899,7 @@ class TestNativeScreenshots:
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [_fake_cli(tmp_path, f'cat > /dev/null\necho "saved {shot}"\n')])
         monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
         self._fill_pin(monkeypatch)
-        monkeypatch.setattr(redact_vault, "_vault_scope", lambda: "/profiles/other")
+        monkeypatch.setattr(redact_vault, "vault_scope", lambda: "/profiles/other")
         try:
             other = json.loads(bu_cli.browser_exec("print(capture_screenshot())", task_id="pin-task"))
             assert os.path.exists(shot) and other["screenshot_path"] == shot and shot in other["output"]
