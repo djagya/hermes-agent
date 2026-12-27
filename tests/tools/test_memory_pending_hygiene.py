@@ -11,7 +11,7 @@ import pytest
 
 from agent import background_review as bg
 from hermes_cli.write_approval_commands import handle_pending_subcommand
-from tools import write_approval as wa
+from approval import write_approval as wa
 from tools.memory_tool import load_on_disk_store, memory_tool
 from tools.memory_tool_pending import review_pending_digest
 from tools.skill_provenance import (reset_current_write_origin, reset_review_attended,

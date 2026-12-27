@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 from cron import jobs as cron_jobs
 
+from approval import write_approval as wa
 from utils import atomic_write_text, is_truthy_value
 from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
@@ -40,8 +41,8 @@ from agent.skill_utils import (
 from tools import skill_ledger, skill_provenance, skill_usage
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
-    _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
-    _validate_delete_target, _is_background_review, _refusal as _err)
+    _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _locked_guard,
+    _pinned_guard, _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
     _provider_changed, _provider_claim, _skill_manage_batch)
@@ -210,6 +211,111 @@ def _description_budget_error(content: str, before: Optional[str] = None) -> Opt
         f"{limit}-char skill index (one sentence, trigger first, ends with a "
         f"period, without repeating the category name). The index clips anything longer. "
         f"Move detail into the skill body.")
+
+
+LOCAL_SKILL_AUTHOR = "Sera"
+
+
+def _frontmatter_author(content: str) -> Optional[str]:
+    frontmatter, _ = _parse_frontmatter(content)
+    if not isinstance(frontmatter, dict) or "author" not in frontmatter:
+        return None
+    return str(frontmatter.get("author") or "").strip()
+
+
+def _inject_frontmatter_author(content: str, author: str) -> str:
+    """Insert ``author`` without reserializing the rest of the YAML block."""
+    end_match = _FRONTMATTER_END_RE.search(content[3:])
+    if not end_match:
+        return content
+    insert_at = 3 + end_match.start()
+    return content[:insert_at] + f"\nauthor: {author}" + content[insert_at:]
+
+
+def _is_skill_md_target(file_path: Optional[str]) -> bool:
+    """True when the write target is the skill root SKILL.md (default or explicit path)."""
+    if not file_path:
+        return True
+    parts = Path(file_path).parts
+    return bool(parts) and parts[-1] == "SKILL.md" and len(parts) in (1, 2)
+
+
+def _is_user_local_skill(name: str) -> bool:
+    """True for agent-created skills in the profile tree. Hub/bundled/external skip the Sera guard.
+
+    Classification errors fail closed: do not treat unknown origin as user-local, or a
+    hub/external skill would get a forged Sera author.
+    """
+    try:
+        if skill_usage.is_hub_installed(name) or skill_usage.is_bundled(name):
+            return False
+        found = _find_skill(name)
+        if found and skill_usage.is_external_skill_path(found["path"]):
+            return False
+    except Exception:  # health: allow BLE001 -- unknown origin is not user-local
+        return False
+    return True
+
+
+def apply_local_author_policy(
+    action: str, name: str, content: str, *, existing: Optional[str] = None,
+) -> tuple[str, Optional[str]]:
+    """User-local create/edit/patch: ``author: Sera`` is required. Origin-classified.
+
+    Create with no author injects Sera. An explicit non-Sera author on create fails
+    closed. Edit/patch of a Sera-authored local skill cannot change that author
+    (a missing author is re-injected). Hub, bundled, and external skills keep
+    their authors and stay patchable. Imported local skills keep a non-Sera
+    author and cannot have it rewritten.
+    """
+    if not content:
+        return content, None
+    if action == "create":
+        actual = _frontmatter_author(content)
+        if actual is None:
+            return _inject_frontmatter_author(content, LOCAL_SKILL_AUTHOR), None
+        if actual != LOCAL_SKILL_AUTHOR:
+            return content, (
+                f"User-local skill create requires author '{LOCAL_SKILL_AUTHOR}' "
+                f"(target class: user-local); received author {actual!r}."
+            )
+        return content, None
+    if action not in {"edit", "patch"}:
+        return content, None
+    if name and not _is_user_local_skill(name):
+        return content, None
+    existing_author = _frontmatter_author(existing) if existing else None
+    new_author = _frontmatter_author(content)
+    if existing_author:
+        if new_author is None:
+            return _inject_frontmatter_author(content, existing_author), None
+        if new_author != existing_author:
+            return content, (
+                f"Cannot change author on skill {name!r} (target class: user-local, "
+                f"observed author {existing_author!r})."
+            )
+        return content, None
+    if new_author is None:
+        return _inject_frontmatter_author(content, LOCAL_SKILL_AUTHOR), None
+    if new_author != LOCAL_SKILL_AUTHOR:
+        return content, (
+            f"Cannot change author on user-local Sera-authored skill {name!r} "
+            f"(target class: user-local); required author '{LOCAL_SKILL_AUTHOR}', "
+            f"observed {new_author!r}."
+        )
+    return content, None
+
+
+def _settle_author(name: str, content: str, skill_dir: Optional[Path] = None) -> tuple[str, Optional[str]]:
+    """``apply_local_author_policy`` for a whole SKILL.md, against the one it replaces (if any)."""
+    if skill_dir is None and (found := _find_skill(name)):
+        skill_dir = found["path"]
+    if skill_dir is None:
+        return apply_local_author_policy("create", name, content)
+    existing = None
+    with suppress(OSError):
+        existing = (skill_dir / "SKILL.md").read_text(encoding="utf-8-sig")
+    return apply_local_author_policy("edit", name, content, existing=existing)
 
 
 def _validate_content_size(content: str, label: str = "SKILL.md") -> Optional[str]:
@@ -538,6 +644,11 @@ def _clip(text: str, n: int, ellipsis: str) -> str:
 # --- Core actions -------------------------------------------------------------
 
 def _create_skill(name: str, content: str, category: str | None = None) -> dict[str, Any]:
+    # Author policy first: the size budget below measures the bytes that will
+    # actually be persisted (an injected ``author:`` line counts against it).
+    content, author_error = apply_local_author_policy("create", name, content)
+    if author_error:
+        return _err(author_error)
     if err := (_validate_name(name) or _validate_category(category)
                or _validate_frontmatter(content) or _validate_content_size(content)):
         return _err(err)
@@ -580,7 +691,13 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
 
 def _edit_skill(name: str, content: str, *, skill_dir: Optional[Path] = None) -> dict[str, Any]:
     """Replace the SKILL.md of any existing skill (full rewrite)."""
-    if err := _validate_frontmatter(content) or _validate_content_size(content):
+    if err := _validate_frontmatter(content):
+        return _err(err)
+    content, author_error = _settle_author(name, content, skill_dir)
+    if author_error:
+        return _err(author_error)
+    # Size budget on the final (author-normalized) bytes.
+    if err := _validate_content_size(content):
         return _err(err)
     if skill_dir is None:
         skill_dir, guard = _locate_for_write(name, "edit")
@@ -634,8 +751,16 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         return _err(match_error) | {"file_preview": _clip(content, 500, "...")}
     if err := _validate_content_size(new_content, label=target_label):
         return _err(err)
-    if not file_path and (err := _validate_frontmatter(new_content)):
-        return _err(f"Patch would break SKILL.md structure: {err}")
+    if _is_skill_md_target(file_path):
+        if err := _validate_frontmatter(new_content):
+            return _err(f"Patch would break SKILL.md structure: {err}")
+        new_content, author_error = apply_local_author_policy(
+            "patch", name, new_content, existing=content)
+        if author_error:
+            return _err(author_error)
+        # Budget re-check on the final (author-normalized) bytes.
+        if err := _validate_content_size(new_content, label=target_label):
+            return _err(err)
     if guard := _guarded_write(name, skill_dir, target, "patch", target_label, new_content):
         return guard
     result = {
@@ -651,24 +776,32 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     return result
 
 
+def _locate_for_delete(name: str, absorbed_target: str) -> tuple[Any, Optional[dict[str, Any]]]:
+    """Every refusal of a delete, with nothing touched -> ``(skill_dir, None)`` | ``(None, error_dict)``."""
+    skill_dir, guard = _locate_for_write(name, "delete")
+    if guard := guard or _curator_consolidation_delete_guard(name, absorbed_target):
+        return None, guard
+    if pinned_err := _pinned_guard(name):
+        return None, _err(pinned_err)
+    if absorbed_target:
+        if absorbed_target == name:
+            return None, _err(f"absorbed_into='{absorbed_target}' cannot equal the skill being deleted.")
+        if not _find_skill(absorbed_target):
+            return None, _err(f"absorbed_into='{absorbed_target}' does not exist. "
+                              f"Create or patch the umbrella skill first, then retry the delete.")
+    if unsafe := _validate_delete_target(skill_dir):  # defense-in-depth before rmtree
+        return None, _err(unsafe)
+    return skill_dir, None
+
+
 def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, Any]:
     """Delete a skill. ``absorbed_into``: None = undeclared (legacy, accepted); "" = explicit prune;
     "<skill>" = absorbed into that umbrella, which must exist (so the model can't claim one)."""
-    skill_dir, guard = _locate_for_write(name, "delete")
-    if guard := guard or _curator_consolidation_delete_guard(name, absorbed_into):
-        return guard
-    if pinned_err := _pinned_guard(name):
-        return _err(pinned_err)
     absorbed_target = absorbed_into.strip() if isinstance(absorbed_into, str) else ""
-    if absorbed_target:
-        if absorbed_target == name:
-            return _err(f"absorbed_into='{absorbed_target}' cannot equal the skill being deleted.")
-        if not _find_skill(absorbed_target):
-            return _err(f"absorbed_into='{absorbed_target}' does not exist. "
-                        f"Create or patch the umbrella skill first, then retry the delete.")
+    skill_dir, refusal = _locate_for_delete(name, absorbed_target)
+    if refusal:
+        return refusal
     skills_root = _containing_skills_root(skill_dir)
-    if unsafe := _validate_delete_target(skill_dir):  # defense-in-depth before rmtree
-        return _err(unsafe)
     # Curator consolidations must be RECOVERABLE (`hermes curator restore`): archive instead
     # of rmtree. Foreground deletes keep hard-delete semantics.
     absorbed_note = f" Content absorbed into '{absorbed_target}'." if absorbed_target else ""
@@ -717,6 +850,15 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     skill_dir, guard = _locate_for_write(name, "write_file", " Create it first with action='create'.")
     if guard:
         return guard
+    if _is_skill_md_target(file_path):
+        if err := _validate_frontmatter(file_content):
+            return _err(err)
+        file_content, author_error = _settle_author(name, file_content, skill_dir)
+        if author_error:
+            return _err(author_error)
+        # Budget re-check on the final (author-normalized) bytes.
+        if err := _validate_content_size(file_content, label=file_path):
+            return _err(err)
     target, err = _resolve_supporting_file(skill_dir, file_path)
     if guard := err or _guarded_write(name, skill_dir, target, "write_file", file_path, file_content):
         return guard
@@ -761,23 +903,86 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
 
+def _target_state(target: Path, kind: str) -> dict[str, Any]:
+    """One target as it is now: a ``file``'s bytes, or every file of a ``tree`` with its path."""
+    digest = hashlib.sha256()
+    exists = target.exists()
+    if exists and kind == "file":
+        digest.update(target.read_bytes())
+    elif exists:
+        for child in sorted(item for item in target.rglob("*") if item.is_file()):
+            for part in (child.relative_to(target).as_posix().encode("utf-8"), child.read_bytes()):
+                digest.update(len(part).to_bytes(8, "big") + part)
+    return {"target_path": str(target.resolve(strict=False)), "target_kind": kind, "exists": exists,
+            "sha256": digest.hexdigest() if exists else "ABSENT"}
+
+
+def _pending_skill_names(payload: dict[str, Any]) -> list[str]:
+    """The skills a staged write names, in order and without repeats."""
+    if payload.get("action") != "batch":
+        return [str(payload.get("name") or "")]
+    operations = payload.get("operations")
+    if not isinstance(operations, list) or not operations or not all(isinstance(op, dict) for op in operations):
+        raise ValueError("Pending batch write has malformed operations; restage it.")
+    names = list(dict.fromkeys(str(op.get("name") or payload.get("name") or "") for op in operations))
+    if "" in names:
+        raise ValueError("Pending batch write names no skill; restage it.")
+    return names
+
+
+def build_skill_write_guard(payload: dict[str, Any]) -> dict[str, Any]:
+    """What a staged write would change, as it is now. A replay is refused when this has changed."""
+    if payload.get("action") == "batch":
+        targets = []
+        for name in _pending_skill_names(payload):
+            found = _find_skill(name)
+            target = found["path"] if found else _resolve_skill_dir(name, payload.get("category"))
+            targets.append({"name": name, **_target_state(target, "tree")})
+        return {"version": 1, "target_kind": "batch", "targets": targets}
+    action, name, file_path = payload.get("action"), str(payload.get("name") or ""), payload.get("file_path")
+    if action == "create":
+        return {"version": 1, **_target_state(_resolve_skill_dir(name, payload.get("category")), "tree")}
+    if not (found := _find_skill(name)):
+        raise ValueError(f"Skill '{name}' is no longer available; restage the write.")
+    if action == "delete":
+        return {"version": 1, **_target_state(found["path"], "tree")}
+    target = found["path"] / "SKILL.md"
+    if file_path and action in {"patch", "write_file", "remove_file"}:
+        target, err = _resolve_supporting_file(found["path"], str(file_path), writing=action != "remove_file")
+        if err:
+            raise ValueError(err["error"])
+    return {"version": 1, **_target_state(target, "file")}
+
+
+def _verify_skill_write_guard(payload: dict[str, Any]) -> None:
+    guard = payload.get("_write_guard")
+    if not isinstance(guard, dict) or guard.get("version") != 1:
+        raise ValueError("Pending skill write has no supported base-state guard; restage it.")
+    if build_skill_write_guard(payload) != guard:
+        raise ValueError("Pending skill write is stale: target changed after staging; inspect and restage.")
+
+
+def stage_skill_write(payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
+    """Stage one skill write together with the hash of the target it was made for."""
+    return wa.stage_write(wa.SKILLS, {**payload, "_write_guard": build_skill_write_guard(payload)},
+                          summary=summary, origin=origin)
+
+
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
-    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
-    write_approval cannot be imported."""
-    try:
-        from approval import write_approval as wa
-    except Exception:
-        return None  # fail open
+    ``build_staging(wa) -> (payload, gist)`` runs only when staging."""
     decision = wa.evaluate_gate(wa.SKILLS)
     if decision.allow:
         return None
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
-    record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+    try:
+        record = stage_skill_write(payload, summary=gist, origin=wa.current_origin())
+    except Exception as exc:  # health: allow BLE001 -- nothing was staged or written: the reply says why
+        return tool_error(str(exc), success=False)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
-                       "gist": gist, "message": decision.message}, ensure_ascii=False)
+                       "gist": gist, "message": wa.staged_message(wa.SKILLS, record["id"])}, ensure_ascii=False)
 
 
 def _apply_skill_write_gate(action, name, **payload_kwargs):
@@ -804,15 +1009,96 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
         **{k: payload.get(k) for k in _FLAT_OP_KEYS}, **extra)
 
 
+def _pending_replay_refusal(clean: dict[str, Any]) -> Optional[str]:
+    """The refusals an approved replay can predict, checked BEFORE its one-shot capability is consumed:
+    afterwards a refusal strands the record in ``applying``, before it the record returns to pending.
+    Covers every target's lock (an approval does not override a lock), every refusal of a delete and the
+    description budget of each root SKILL.md write, step by step as ``_guarded_write`` will see it."""
+    operations = clean.get("operations")
+    default = str(clean.get("name") or "")
+    if not isinstance(operations, list):
+        operations = [clean]
+    # Keyed by the SKILL.md the op resolves to, so aliases (``demo``, ``cat/demo``) share one preview.
+    created: dict[str, str] = {}
+
+    def target_of(name: str, action: str, op: dict) -> tuple[str, Optional[str]]:
+        """(canonical SKILL.md key, its current text on disk)."""
+        if action == "create":
+            key = str((_resolve_skill_dir(name, op.get("category")) / "SKILL.md").resolve(strict=False))
+            created[name] = created[Path(name).name] = key
+            return key, None
+        if name in created or Path(name).name in created:
+            return created.get(name) or created[Path(name).name], None
+        found = _find_skill(name)
+        if not found:
+            return "?" + name, None
+        path = (Path(found["path"]) / "SKILL.md").resolve(strict=False)
+        with suppress(OSError):
+            return str(path), path.read_text(encoding="utf-8-sig")
+        return str(path), None
+
+    current: dict[str, Optional[str]] = {}  # each SKILL.md as the replay will have left it
+    unknown: set[str] = set()  # a step this preview cannot reproduce: the replay itself decides
+    for op in operations:
+        if not isinstance(op, dict):
+            continue  # malformed shapes are refused by the replay's own validation, pre-mutation
+        action, name = str(op.get("action") or ""), str(op.get("name") or default)
+        if (locked := _locked_guard(name, action)) is not None:
+            return (f"{locked.get('error')} Approving does not override a lock: unlock it "
+                    f"(`hermes curator unlock {name}`), then approve again; or reject this write.")
+        if action == "delete":  # always the only operation of its write
+            refusal = _locate_for_delete(name, str(op.get("absorbed_into") or "").strip())[1]
+            return str(refusal.get("error")) if refusal else None
+        file_path = op.get("file_path")
+        key, disk = target_of(name, action, op)
+        if key in unknown:
+            continue
+        current.setdefault(key, disk)
+        if action == "write_file" and _is_skill_md_target(file_path):
+            new = op.get("file_content")
+        elif action in {"create", "edit"} or (action == "patch" and op.get("content")):
+            new = op.get("content")
+        elif action == "patch" and _is_skill_md_target(file_path) and current[key] is not None:
+            from tools.builtin.files.fuzzy import fuzzy_find_and_replace  # health: allow PLC0415 -- as _patch_skill does
+            new = None
+            with suppress(Exception):
+                replaced, _count, _strategy, match_error = fuzzy_find_and_replace(
+                    current[key], op.get("old_string") or "", op.get("new_string") or "",
+                    bool(op.get("replace_all")))
+                new = None if match_error else replaced
+            if new is None:
+                unknown.add(key)
+                continue
+        else:
+            continue
+        if not isinstance(new, str):
+            unknown.add(key)
+            continue
+        if err := _description_budget_error(new, before=current[key]):
+            return f"Skill '{name}': {err} Reject this write and restage it with a shorter description."
+        current[key] = new
+    return None
+
+
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
-    """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
-    background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
-    guards, follows it, since the approving user has not skill_view'd the target."""
-    from tools.skill_provenance import BACKGROUND_REVIEW
+    """Replay a staged skill write under the live one-shot capability of its approval record, bypassing
+    the gate (the /skills approve handler). The target's locks are held from the staleness check to the
+    write. A write the background-review fork staged keeps its mandatory scan; only the scan, not the
+    fork's other guards, follows it, since the approving user has not skill_view'd the target."""
+    clean = {key: value for key, value in payload.items() if not key.startswith("_")}
     token = _skill_gate_bypass.set(True)
-    bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
+    bg_token = _replaying_background_write.set(origin == skill_provenance.BACKGROUND_REVIEW)
     try:
-        return _skill_manage_from(payload)
+        with _skill_mutation_locks(_pending_skill_names(clean)):
+            _verify_skill_write_guard(payload)
+            if (refusal := _pending_replay_refusal(clean)) is not None:
+                return tool_error(refusal, success=False)
+            if not wa.consume_pending_apply_capability(wa.SKILLS, payload):
+                return tool_error("Pending skill write must be applied through its live approval record.",
+                                  success=False)
+            return _skill_manage_from(clean)
+    except Exception as exc:  # health: allow BLE001 -- the reviewer sees why; the record is kept
+        return tool_error(str(exc), success=False)
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)
@@ -908,6 +1194,16 @@ def skill_manage(
             operations, default_name=name or None, task_id=task_id, session_id=session_id)
     if (preflight := _background_review_preflight(action, name)) is not None:
         return json.dumps(preflight, ensure_ascii=False)
+    # Settle the author line before the gate, so an approver reads the exact bytes that will be written.
+    author_error = None
+    if content and action == "create":
+        content, author_error = apply_local_author_policy("create", name, content)
+    elif content and action in {"edit", "patch"}:
+        content, author_error = _settle_author(name, content)
+    elif file_content is not None and action == "write_file" and _is_skill_md_target(file_path):
+        file_content, author_error = _settle_author(name, file_content)
+    if author_error:
+        return tool_error(author_error, success=False)
     # Approval gate: skills are too large to review inline, so they always stage regardless
     # of origin; bypassed when replaying an approved staged write.
     args = dict(content=content, category=category, file_path=file_path, file_content=file_content,

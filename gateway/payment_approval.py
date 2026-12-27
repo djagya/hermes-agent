@@ -1,7 +1,7 @@
 """dlz: deliver a card-fill approval as the payment card where the owner talks to Sera.
 
 Called by ``TurnRunner._render_approval_sync`` for approval data carrying ``"payment"`` (built by
-``tools.approval_prompt._elicit_payment``). Every failure raises, which the gateway wait turns into
+``approval.prompt._elicit_payment``). Every failure raises, which the gateway wait turns into
 ``notify_failed`` and so an ``unavailable`` consent: there is no plain-text ``/approve`` fallback and
 nothing is ever shown shortened.
 
@@ -146,8 +146,8 @@ def _card_route(ctx, user_id: str) -> tuple[str, object, bool]:
 def deliver(turn_runner, approval_data: dict) -> None:
     """Send the card through the session's own Telegram adapter (see ``_card_route``), arm the card's
     retirement for when the prompt settles, and arm the one reminder."""
-    from tools.approval import attach_delivery_probe, observe_gateway_settle, valid_request_id
-    from tools.approval_context import payment_approver
+    from approval.context import payment_approver
+    from approval.gate import attach_delivery_probe, observe_gateway_settle, valid_request_id
     from tools.payment_consent_prompt import CARD_TOPIC_UNAVAILABLE, GROUP_NOTICE, PaymentPromptFacts
 
     ctx = turn_runner._ctx

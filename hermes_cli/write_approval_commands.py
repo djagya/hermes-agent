@@ -15,6 +15,9 @@ def _fmt_state(subsystem: str) -> str:
 
 
 def _fmt_pending_list(subsystem: str) -> str:
+    if subsystem == wa.MEMORY:
+        from tools.memory_tool_pending import expire_review_proposals
+        expire_review_proposals()
     records = wa.list_pending(subsystem)
     if not records:
         return f"No pending {subsystem} writes."
@@ -22,6 +25,10 @@ def _fmt_pending_list(subsystem: str) -> str:
     for r in records:
         origin = r.get("origin", "foreground")
         tag = " [auto]" if origin == "background_review" else ""
+        if r["state"] == "applying":
+            tag += " [applying — recovery required]"
+        if r.get("schema_version") != wa.PENDING_SCHEMA_VERSION:
+            tag += " [legacy — restage required]"
         lines.append(f"  {r['id']}{tag}  {r.get('summary', '')}")
         if subsystem == wa.MEMORY:
             lines.extend(f"      {line}" for line in _matched_entries(r["payload"]))
@@ -33,11 +40,13 @@ def _fmt_pending_list(subsystem: str) -> str:
 
 
 def handle_pending_subcommand(
-    subsystem: str, args: list[str], *, memory_store=None, set_mode_fn=None) -> Optional[str]:
+    subsystem: str, args: list[str], *, memory_store=None, set_mode_fn=None,
+    expected_payload_sha256: Optional[str] = None) -> Optional[str]:
     """Dispatch a /memory or /skills write-approval subcommand.
 
     ``memory_store`` applies approved memory writes (CLI passes its live store; gateway a freshly
-    loaded one); ``set_mode_fn`` persists the write_approval boolean. Returns text for the user,
+    loaded one); ``set_mode_fn`` persists the write_approval boolean; ``expected_payload_sha256``
+    binds an approve or reject to the one payload the caller reviewed. Returns text for the user,
     or None when the args are not a write-approval subcommand so the caller falls through to its
     other handling (e.g. /skills search).
     """
@@ -46,10 +55,17 @@ def handle_pending_subcommand(
     sub, rest = args[0].lower(), args[1:]
     if sub == "pending":
         return _fmt_pending_list(subsystem)
-    if sub in {"approve", "apply"}:
-        return _approve(subsystem, rest, memory_store)
-    if sub in {"reject", "deny", "drop"}:
-        return _reject(subsystem, rest)
+    approve, reject = sub in {"approve", "apply"}, sub in {"reject", "deny", "drop"}
+    if (approve or reject) and not rest:
+        return f"Usage: /{subsystem} approve|reject <id>  (or 'all')"
+    if (approve or reject) and rest[0].lower() == "all" and expected_payload_sha256 is not None:
+        return "expected_payload_sha256 cannot be combined with 'all': one digest is one reviewed record."
+    if approve:
+        return _approve(subsystem, rest[0], memory_store, expected_payload_sha256)
+    if reject:
+        return _reject(subsystem, rest[0], expected_payload_sha256)
+    if sub == "resolve":
+        return _resolve(subsystem, rest)
     if sub == "diff" and subsystem == wa.SKILLS:
         return _diff(rest)
     if sub in {"approval", "mode"}:  # 'mode' kept as a back-compat alias
@@ -57,14 +73,12 @@ def handle_pending_subcommand(
     return None  # not ours — caller handles
 
 
-def _usage(subsystem: str) -> str:
-    return f"Usage: /{subsystem} approve|reject <id>  (or 'all')"
+def _reviewed(rec: dict, expected_payload_sha256: Optional[str]) -> Optional[str]:
+    """The digest a decision is bound to: the caller's, else that of the record just read."""
+    return rec.get("payload_sha256") if expected_payload_sha256 is None else expected_payload_sha256
 
 
-def _approve(subsystem: str, rest: list[str], memory_store) -> str:
-    if not rest:
-        return _usage(subsystem)
-    target = rest[0]
+def _approve(subsystem: str, target: str, memory_store, expected_payload_sha256: Optional[str]) -> str:
     records = wa.list_pending(subsystem)
     if not records:
         return f"No pending {subsystem} writes."
@@ -79,9 +93,15 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
     warnings = []
     for rec in targets:
-        ok, msg, result = _apply_one(subsystem, rec, memory_store)
+        result: dict = {}
+
+        def apply(current):
+            nonlocal result
+            ok, error, result = _apply_one(subsystem, current, memory_store)
+            return ok, error
+
+        ok, msg = wa.apply_pending_record(subsystem, rec["id"], apply, _reviewed(rec, expected_payload_sha256))
         if ok:
-            wa.discard_pending(subsystem, rec["id"])
             applied += 1
             if result.get("cron_warning"):
                 warnings.append(f"{rec['id']}: {result['cron_warning']}")
@@ -203,16 +223,29 @@ def _apply_one(subsystem: str, rec, memory_store):
         return False, str(e), {}
 
 
-def _reject(subsystem: str, rest: list[str]) -> str:
-    if not rest:
-        return _usage(subsystem)
-    target = rest[0]
+def _reject(subsystem: str, target: str, expected_payload_sha256: Optional[str]) -> str:
     if target.lower() == "all":
         n = sum(1 for rec in wa.list_pending(subsystem) if wa.discard_pending(subsystem, rec["id"]))
-        return f"Rejected {n} pending {subsystem} write(s)."
-    if wa.discard_pending(subsystem, target):
+        out = f"Rejected {n} pending {subsystem} write(s)."
+        if kept := [rec["id"] for rec in wa.list_pending(subsystem) if rec["state"] == "applying"]:
+            out += f"\nKept (check the target, then /{subsystem} resolve <id> applied|not-applied): {', '.join(kept)}"
+        return out
+    rec = wa.get_pending(subsystem, target)
+    if not rec:
+        return f"No pending {subsystem} write with id '{target}'."
+    if rec["state"] == "applying":
+        return (f"Pending {subsystem} write '{target}' is in applying state; reconcile its target, then use "
+                f"/{subsystem} resolve {target} applied|not-applied.")
+    if wa.discard_pending(subsystem, target, _reviewed(rec, expected_payload_sha256)):
         return f"Rejected pending {subsystem} write '{target}'."
-    return f"No pending {subsystem} write with id '{target}'."
+    return f"Pending {subsystem} write '{target}' is not the one that was reviewed; rejected nothing."
+
+
+def _resolve(subsystem: str, rest: list[str]) -> str:
+    if len(rest) != 2:
+        return f"Usage: /{subsystem} resolve <id> applied|not-applied  (only after inspecting the target)"
+    ok, message = wa.resolve_applying(subsystem, *rest)
+    return f"{'Resolved' if ok else 'Could not resolve'} pending {subsystem} write '{rest[0]}': {message}."
 
 
 def _diff(rest: list[str]) -> str:

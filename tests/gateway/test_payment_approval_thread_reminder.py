@@ -23,8 +23,10 @@ import pytest
 # must happen at collection time, outside the per-test home-I/O guard.
 import gateway.run
 from gateway import payment_approval
-from gateway.config import PlatformConfig
-from tools import approval
+from gateway.config import Platform, PlatformConfig
+from gateway.run_turn_runner_approval_transport import approval_transport
+from gateway.turn_context import TurnContext
+from approval import gate as approval
 from tools.payment_consent_prompt import (
     CartItem, PageMatch, PaymentPromptFacts, ReceivingOrigin, StatedCart, request_payment_approval)
 from tests.waiting import wait_until
@@ -40,7 +42,7 @@ AMOUNT = "4321.98"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
-    from tools import approval_context
+    from approval import context as approval_context
     button = lambda text, callback_data: SimpleNamespace(text=text, callback_data=callback_data)
     markup = lambda rows: SimpleNamespace(inline_keyboard=rows)
     monkeypatch.setattr(approval_context, "payment_approver", lambda: OWNER)
@@ -96,12 +98,13 @@ def _runner(adapter, loop, scheduled):
         return fut
 
     runner = object.__new__(TurnRunner)
-    runner._ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id=str(GROUP), session_key=SESSION,
-                                  _status_thread_metadata={"thread_id": str(THREAD)},
-                                  source=SimpleNamespace(user_id=str(OWNER_ID), chat_type="group"))
+    runner._ctx = TurnContext(_status_adapter_pinned=adapter, _status_chat_id=str(GROUP), session_key=SESSION,
+                              _status_thread_metadata={"thread_id": str(THREAD)},
+                              source=SimpleNamespace(platform=Platform.TELEGRAM, user_id=str(OWNER_ID),
+                                                     chat_type="group"))
     runner._approval_owner = None
     runner._schedule = schedule
-    approval.register_gateway_notify(SESSION, runner._approval_notify_sync)
+    approval.register_gateway_notify(SESSION, approval_transport(runner))  # as a turn registers it
     return runner
 
 
@@ -133,7 +136,7 @@ def test_a_group_card_goes_to_its_thread_and_only_the_owners_tap_acts(loop):
     adapter, scheduled, result = _adapter(), [], {}
     _runner(adapter, loop, scheduled)
     worker = _ask(result, _facts(), 30)
-    assert wait_until(lambda: adapter._bot.send_message.await_count == 1 and adapter._approval_cards,
+    assert wait_until(lambda: adapter._bot.send_message.await_count == 1 and adapter._payment_cards,
                       what="card sent and armed")
     kwargs, (approve, deny) = _card(adapter)
     assert kwargs["chat_id"] == GROUP and kwargs["message_thread_id"] == THREAD
@@ -144,7 +147,7 @@ def test_a_group_card_goes_to_its_thread_and_only_the_owners_tap_acts(loop):
         query = _tap(adapter, loop, data, 40, user)
         assert "Only the owner can approve" in query.answer.await_args.kwargs["text"]
     assert approval.has_blocking_approval(SESSION) and "consent" not in result
-    assert len(adapter._approval_cards) == 1
+    assert len(adapter._payment_cards) == 1
     _tap(adapter, loop, approve, 40, OWNER_ID)
     worker.join(10)
     assert result["consent"].outcome == "accept"
@@ -214,7 +217,7 @@ def test_no_reminder_once_the_card_settled(loop, monkeypatch, settle):
     worker = _ask(result, _facts(300), 300)
     assert wait_until(lambda: [n for n, _ in scheduled].count("_remind_later") == 1, what="reminder armed")
     _, (approve, _deny) = _card(adapter)
-    rid = next(r["request_id"] for r in adapter._approval_cards.values())
+    rid = next(r["request_id"] for r in adapter._payment_cards.values())
     if settle == "owner_approves":
         _tap(adapter, loop, approve, 40, OWNER_ID)
     else:
@@ -224,7 +227,7 @@ def test_no_reminder_once_the_card_settled(loop, monkeypatch, settle):
     gate.set()
     (fut,) = [f for n, f in scheduled if n == "_remind_later"]
     assert wait_until(fut.done, what="reminder task ended")
-    assert wait_until(lambda: not adapter._approval_cards, what="card retired")
+    assert wait_until(lambda: not adapter._payment_cards, what="card retired")
     # Even a reminder that outlived its cancellation finds no armed card and sends nothing.
     assert asyncio.run_coroutine_threadsafe(adapter.remind_payment_card(rid, "x"), loop).result(10) is False
     assert adapter._bot.send_message.await_count == 1  # the card only
@@ -277,7 +280,7 @@ def test_the_card_states_the_effective_window_and_a_short_one_gets_no_reminder(l
                                                                                 stated):
     """peer r1 P3 / GLM P3-2: with approvals.timeout below the inspection window the card, the retire time and the
     reminder all use the smaller one; an effective window of 150 s or less needs no reminder."""
-    from tools import approval_context
+    from approval import context as approval_context
     monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: configured)
     gate = threading.Event()
 
@@ -288,7 +291,7 @@ def test_the_card_states_the_effective_window_and_a_short_one_gets_no_reminder(l
     adapter, scheduled, result = _adapter(), [], {}
     _runner(adapter, loop, scheduled)
     worker = _ask(result, _facts(300), 300)  # the inspection has 300 s left; the config allows less
-    assert wait_until(lambda: adapter._bot.send_message.await_count == 1 and adapter._approval_cards,
+    assert wait_until(lambda: adapter._bot.send_message.await_count == 1 and adapter._payment_cards,
                       what="card sent and armed")
     with approval._lock:
         (entry,) = approval._gateway_queues[SESSION]

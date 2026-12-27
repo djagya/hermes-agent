@@ -6,7 +6,7 @@ import json
 import pytest
 
 from hermes_cli.config import load_config, save_config
-from tools import write_approval as wa
+from approval import write_approval as wa
 from tools.memory_tool import load_on_disk_store, memory_tool
 from tools.skill_provenance import (reset_current_write_origin, reset_review_attended,
                                     set_current_write_origin, set_review_attended)
