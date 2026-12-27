@@ -243,6 +243,11 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
         logger.warning("Sanitized Python-None tool_call arguments for %s", tool_name)
         return "{}"
 
+    from agent.redact_vault import mask_supplied_otps  # the log keeps no one-time code
+
+    def shown(text: str, limit: int = 80) -> str:
+        return mask_supplied_otps(tool_name, text)[:limit]
+
     # Pass 0: strict=False accepts literal control chars inside strings (the most common
     # local-model case) and re-serialises to wire-valid JSON.
     try:
@@ -269,7 +274,7 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
         fixed = fixed[:-1]
 
     if _loads_ok(fixed):
-        logger.warning("Repaired malformed tool_call arguments for %s: %s → %s", tool_name, raw_stripped[:80], fixed[:80])
+        logger.warning("Repaired malformed tool_call arguments for %s: %s → %s", tool_name, shown(raw_stripped), shown(fixed))
         return fixed
 
     # Pass 5: escape control chars inside strings (strict=False alone fails when other
@@ -277,13 +282,13 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     escaped = _escape_invalid_chars_in_json_strings(fixed)
     if escaped != fixed and _loads_ok(escaped):
         logger.warning(
-            "Repaired control-char-laced tool_call arguments for %s: %s → %s", tool_name, raw_stripped[:80], escaped[:80],
+            "Repaired control-char-laced tool_call arguments for %s: %s → %s", tool_name, shown(raw_stripped), shown(escaped),
         )
         return escaped
 
     logger.warning(
         "Unrepairable tool_call arguments for %s — replaced with empty object (was: %s)",
-        tool_name, raw_stripped[:_FULL_ARGS_LOG_BOUND],
+        tool_name, shown(raw_stripped, _FULL_ARGS_LOG_BOUND),
     )
     return "{}"
 

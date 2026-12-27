@@ -613,26 +613,19 @@ def register_call_otps(tool_name: str, arguments) -> None:
             register_vault_redaction_value(code, known_to_model=True)
 
 
-@functools.cache
-def _vault_arguments() -> frozenset:
-    from tools.browser_vault_schema import BROWSER_VAULT_SCHEMA
-
-    return frozenset(BROWSER_VAULT_SCHEMA["parameters"]["properties"])
-
-
-def _mask_otps(node, vault: bool, prose: bool = False):
+def _mask_otps(node, vault: bool):
     """``vault``: a name above says this is a vault call. Without one, a code argument counts as the vault's,
-    except in an entry that names another tool: what that tool gets is never looked into. ``prose``: the value of
-    an argument the tool declares (``secret_field: "Access code: PIN"``), which is no argument text itself."""
+    except in an entry that names another tool: what that tool gets is never looked into. Every value is searched,
+    a declared argument's too: a garbled call puts the next argument's text in there."""
     if isinstance(node, str):
         try:
             inner = json.loads(node, object_pairs_hook=_unique_pairs)
         except ValueError:
-            return REDACTED_VAULT_VALUE if not prose and _SUPPLIED_OTP.search(_plain(node)) else node
-        masked = _mask_otps(inner, vault, prose)
+            return REDACTED_VAULT_VALUE if _SUPPLIED_OTP.search(_plain(node)) else node
+        masked = _mask_otps(inner, vault)
         return node if masked == inner else json.dumps(masked, ensure_ascii=False)
     if isinstance(node, list):
-        return [_mask_otps(item, vault, prose) for item in node]
+        return [_mask_otps(item, vault) for item in node]
     if not isinstance(node, dict):
         return node
     name = _squash(node.get("name") or "")
@@ -641,4 +634,4 @@ def _mask_otps(node, vault: bool, prose: bool = False):
     elif name and not vault and "toolcall" not in name and node.get("calls") is None:
         return {**node, "function": _mask_otps(node["function"], False)} if "function" in node else node
     return {k: REDACTED_VAULT_VALUE if v and _squash(k) in _OTP_KEYS
-            else _mask_otps(v, vault, prose or k in _vault_arguments()) for k, v in node.items()}
+            else _mask_otps(v, vault) for k, v in node.items()}

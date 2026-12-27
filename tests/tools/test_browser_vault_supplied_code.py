@@ -293,6 +293,22 @@ class TestExplicitCodeMode:
          {"calls": [{"name": "browser-vault", "arguments": {"code": "«redacted-vault-secret»"}}]}),
         ("tool_call", '{"calls": [{"name": "\\u0062rowser_vault", "arguments": {"code": "042172"}}, {}]}',
          {"calls": [{"name": "browser_vault", "arguments": {"code": "«redacted-vault-secret»"}}, {}]}),
+        # A garbled call: the code's own markup or JSON ran into the argument before it. Masked in part, never kept.
+        ("browser_vault", json.dumps({"action": "enter_code", "expected_origin":
+                                      'https://x.example</parameter>\n<parameter name="code">042172'}),
+         {"action": "enter_code", "expected_origin": "«redacted-vault-secret»"}),
+        ("browser_vault", json.dumps({"action": 'enter_code</parameter>\n<parameter name="code">042172'}),
+         {"action": "«redacted-vault-secret»"}),
+        ("browser_vault", json.dumps({"expected_origin": 'https://x.example", "code": "042172'}),
+         {"expected_origin": "«redacted-vault-secret»"}),
+        ("browser_vault", '{"handle": "code=042172", "label": "otp: 042172"}',
+         {"handle": "«redacted-vault-secret»", "label": "«redacted-vault-secret»"}),
+        ("tool_call", json.dumps({"calls": [{"name": "browser_vault", "arguments": json.dumps(
+            {"cart": 'x</parameter><parameter name="code">042172'})}]}),
+         {"calls": [{"name": "browser_vault", "arguments": '{"cart": "«redacted-vault-secret»"}'}]}),
+        # The price of that: a field's name that reads like a code argument goes too. The tool gets the real one.
+        ("browser_vault", '{"action":"letter_login","secret_field":"Access code: PIN"}',
+         {"action": "letter_login", "secret_field": "«redacted-vault-secret»"}),
         # Text that does not parse, or names an argument twice, is dropped: only a parsed value can be masked.
         ("browser_vault", '{"action": "enter_code", "code": "042172"', {}),
         ("browser_vault", '{"code": "042172", "code": ""}', {}),
@@ -324,8 +340,6 @@ class TestExplicitCodeMode:
         ("browser_vault", '{"action":"enter_code", "code_source":"otp","handle":"h"}'),
         ("browser_vault", '{"action":"enter_code", "code":"","handle":"h"}'),
         ("browser_vault", '{"action":"letter_login", "handle":"h","secret_field":"Access code:"}'),
-        ("browser_vault", '{"action":"letter_login", "handle":"h","secret_field":"Access code: PIN"}'),
-        ("browser_vault", '{"action":"enter_code", "expected_origin":"https://x.example/cb?code=9"}'),
         ("browser_back", '{"code": "042172"}'),
         ("browser_navigate", '{"url": "https://x.example/cb?code=9"}'),
         ("tool_call", '{"calls":[{"name":"browser_vault","arguments":{"action":"list"}}, {"name":"write_file",'
