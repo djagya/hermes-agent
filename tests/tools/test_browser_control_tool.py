@@ -30,14 +30,56 @@ def test_handoff_uses_the_held_lease_saves_the_target_and_leaks_no_token(monkeyp
     posts = []
     monkeypatch.setattr(route, "post_json", lambda path, payload: (posts.append((path, payload)),
                                                                    {"url": "https://b.example/h#x", "expires_in": 1200})[1])
-    out = _call(action="handoff", target_id="TAB1")
+    out = _call(action="handoff", target_id="TAB1", reason="captcha")
     assert posts == [("/v1/handoff", {"lease_id": "lease-1", "command_token": "tok-1", "target_id": "TAB1"})]
     assert out["url"] == "https://b.example/h#x" and (held / "handoff-target").read_text(encoding="utf-8-sig") == "TAB1"
     assert "tok-1" not in json.dumps(out) and "secret-key" not in json.dumps(out)
 
 
 def test_handoff_without_target_is_refused(held):
-    assert "target_id is required" in _call(action="handoff")["error"]
+    assert "target_id is required" in _call(action="handoff", reason="captcha")["error"]
+
+
+@pytest.fixture
+def handed_off(monkeypatch, held):
+    """The handoffs control was asked for; no sign-in was tried yet in this process."""
+    monkeypatch.setattr(tool, "_sign_in_tries", {})
+    asked = []
+    monkeypatch.setattr(route, "post_json", lambda path, payload: (asked.append(payload["target_id"]),
+                                                                   {"url": "https://b.example/h#x", "expires_in": 1200})[1])
+    return asked
+
+
+@pytest.mark.parametrize("reason", [None, "", "password", "Login "])
+def test_a_handoff_without_a_known_reason_is_refused(handed_off, reason):
+    args = {} if reason is None else {"reason": reason}
+    error = _call(action="handoff", target_id="TAB1", **args)["error"]
+    assert "captcha, login, bank_login, device_approval, other" in error and handed_off == []
+
+
+@pytest.mark.parametrize("reason", ["captcha", "bank_login", "device_approval", "other"])
+def test_a_handoff_for_another_reason_needs_no_sign_in_try(handed_off, reason):
+    assert _call(action="handoff", target_id="TAB1", reason=reason)["success"] is True and handed_off == ["TAB1"]
+
+
+def test_a_login_handoff_needs_a_sign_in_try_in_the_same_task(handed_off):
+    """The agent signs in itself first; a try in another task does not count."""
+    tool.note_sign_in_try("t2")
+    error = _call(action="handoff", target_id="TAB1", reason="login")["error"]
+    assert "browser_vault" in error and "reset_password" in error and handed_off == []
+    tool.note_sign_in_try("t1")
+    assert _call(action="handoff", target_id="TAB1", reason="login")["success"] is True and handed_off == ["TAB1"]
+
+
+@pytest.mark.parametrize("args, counts", [
+    ({"action": "fill", "handle": "login:shop"}, True), ({"action": "reset_password", "handle": "login:shop"}, True),
+    ({"action": "fill", "handle": "card:main"}, False), ({"action": "list"}, False)])
+def test_the_vault_tool_records_a_sign_in_try(handed_off, args, counts):
+    """browser_vault notes a login fill or a password reset, whatever came of it; a card fill is no sign-in."""
+    from tools import browser_vault_tool as vault
+
+    vault._handle_vault(args, task_id="t1")
+    assert ("t1" in tool._sign_in_tries) is counts
 
 
 def test_download_refuses_bytes_that_do_not_match_control_sha(monkeypatch, held):
@@ -178,7 +220,7 @@ def test_deferred_revocable_keeps_the_lease_entry_but_retires_the_daemon(release
     assert "revoke_unused_handoff=true" in out["note"]
     # The daemon goes before the POST in every case; only the lease entry (id/token) comes back.
     assert release_posts.retired == ["bu"] and "t1||research" in route._held_leases
-    assert route.held_leases_for_task("t1")  # Sera can still address the lease
+    assert route.held_leases_for_task("t1")  # the agent can still address the lease
 
 
 def test_revoking_second_release_frees_the_slot_and_drops_the_minted_claim(release_posts):

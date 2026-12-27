@@ -90,7 +90,7 @@ def test_required_missing_among_loaded_refuses_advisory_partial_continues():
 
 @pytest.mark.parametrize("label", ["needed", "Ambiguous skill name needed: two skills match"])
 def test_owner_run_card_missing_required_skill_books_typed_exit(kanban_home, monkeypatch, label):
-    """dlz D03-A: on the owner-run path a mandatory skill that did not load stops the card before
+    """On the owner-run path a mandatory skill that did not load stops the card before
     any model turn and books exit 77 (blocked missing_skill), even when other skills loaded."""
     import json
     import os
@@ -119,7 +119,7 @@ def test_owner_run_card_missing_required_skill_books_typed_exit(kanban_home, mon
 
 
 def test_owner_run_card_renders_each_mandatory_skill_once_into_the_prompt(monkeypatch):
-    """dlz D03-A: the mandatory check reads the very load that renders the prompt. A second load
+    """The mandatory check reads the very load that renders the prompt. A second load
     could miss a skill that vanished meanwhile (the model then ran without it) and ran its inline
     shell snippets twice."""
     from types import SimpleNamespace
@@ -150,7 +150,7 @@ def test_owner_run_card_renders_each_mandatory_skill_once_into_the_prompt(monkey
 
 
 def test_owner_run_card_dedupes_mandatory_and_advisory_skills_by_file_not_name(monkeypatch):
-    """dlz D03-A: ``team-a/check`` (mandatory) and ``team-b/check`` (advisory) are both ``name:
+    """``team-a/check`` (mandatory) and ``team-b/check`` (advisory) are both ``name:
     check`` but different skills: both render. An alias of the mandatory file renders once."""
     from types import SimpleNamespace
     from agent import kanban_turn_recovery, skill_commands

@@ -94,7 +94,7 @@ def test_first_redial_after_live_session_is_debug_not_warning(monkeypatch, unreg
     monkeypatch.setattr(supervisor, "_read_loop", _noop)
     monkeypatch.setattr(bs.asyncio, "sleep", fast_sleep)
 
-    with caplog.at_level("DEBUG", logger="tools.browser_supervisor"):
+    with caplog.at_level("DEBUG", logger="browser.supervisor"):
         asyncio.run(asyncio.wait_for(supervisor._run(), timeout=2.0))
 
     connect_failed = [r for r in caplog.records if "connect failed" in r.getMessage()]

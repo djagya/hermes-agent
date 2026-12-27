@@ -55,3 +55,17 @@ def _normalize_failure_deliver(value: Any) -> Optional[str]:
     if isinstance(value, (list, tuple)):
         return ",".join(str(p).strip() for p in value if str(p).strip()) or None
     return _normalize_job_optional_text(value)
+
+
+def normalize_positive_int(value: Any) -> Optional[int]:
+    """``script_timeout_seconds`` / ``alert_after_consecutive_failures``: a whole number above 0,
+    or None for unset. None, "" and 0 clear the setting; ``True`` is not a number here."""
+    if value is None or value == "" or value == 0:
+        return None
+    try:
+        number = 0 if isinstance(value, bool) else int(value)
+        if number > 0 and number == float(value):
+            return number
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError(f"Expected a whole number above 0 (or 0 to clear), got {value!r}.")

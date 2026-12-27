@@ -7,7 +7,8 @@ every call raises ``CapturedCDPInvalid``: it never retargets a newer connection.
 
 This grants no new capability. In-process plugin code can already reach the supervisor;
 the handle exists so plugins stop writing its private call table and socket (catalog
-review on #132272). It performs no origin, consent or target-ownership checks.
+review on #132272). It performs no origin, consent or target-ownership checks, but it refuses while a card
+payment locks the browser: browser-control does not filter this socket.
 """
 
 from __future__ import annotations
@@ -57,6 +58,9 @@ class CapturedCDP:
     async def _send(self, method: str, params: Optional[dict[str, Any]],
                     session_id: Optional[str], timeout: Optional[float],
                     deadline: Optional[float], before_send: Optional[Callable[[], None]]) -> dict[str, Any]:
+        from tools.browser_payment_surface import LOCKED_TEXT, epoch
+
+        claims = epoch(self._supervisor)
         # ``_cdp`` reaches its send without awaiting, so this check and the send run in one
         # loop step: a reconnect cannot swap the socket in between.
         if not self.is_valid():
@@ -73,14 +77,21 @@ class CapturedCDP:
             raise TimeoutError("Captured CDP dispatch deadline expired")
         if not self.is_valid():
             raise self._invalid()
+        if self._supervisor._payment_locked():
+            raise RuntimeError(LOCKED_TEXT)
         try:
-            return await self._supervisor._cdp(method, params, session_id=session_id, timeout=timeout)
+            reply = await self._supervisor._cdp(method, params, session_id=session_id, timeout=timeout)
         except Exception:
+            if epoch(self._supervisor) != claims:  # the error text may quote the page
+                raise RuntimeError(LOCKED_TEXT) from None
             # A reply lost to a dropped socket (timeout, ConnectionError, ConnectionClosed)
             # surfaces as invalidation; a CDP error on a live connection passes through.
             if not self.is_valid():
                 raise self._invalid() from None
             raise
+        if epoch(self._supervisor) != claims:  # a payment claimed the browser while this call was out
+            raise RuntimeError(LOCKED_TEXT)
+        return reply
 
     def call(self, method: str, params: Optional[dict[str, Any]] = None, *,
              session_id: Optional[str] = None, timeout: Optional[float] = 10.0,

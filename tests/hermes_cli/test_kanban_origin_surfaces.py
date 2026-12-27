@@ -7,7 +7,7 @@ from hermes_cli import kanban_db_notify as notify
 from tests.hermes_cli.test_kanban_native_origin import conn, source
 
 
-def test_tool_binds_source_before_creation_returns(conn, monkeypatch):
+def test_tool_binds_source_before_creation_returns(conn, monkeypatch):  # health: allow F811 -- pytest fixture
     from tools import kanban_tools as kt
     from hermes_cli import config
 
@@ -30,7 +30,7 @@ def test_tool_binds_source_before_creation_returns(conn, monkeypatch):
     assert {s["thread_id"] for s in notify.list_notify_subs(conn, result["task_id"])} == {"201", "101"}
 
 
-def test_no_origin_tool_does_not_bind_body_route(conn, monkeypatch):
+def test_no_origin_tool_does_not_bind_body_route(conn, monkeypatch):  # health: allow F811 -- pytest fixture
     from tools import kanban_tools as kt
     from hermes_cli import config
 

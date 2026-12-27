@@ -147,7 +147,7 @@ def test_a_pre_existing_ledger_is_widened_without_losing_rows(home):
              status TEXT NOT NULL CHECK(status IN
                ('claimed','running','completed','failed','unknown')),
              claimed_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, error TEXT)""")
-    # dlz: a recent row: the fork's 48 h time prune (5925f57d91) would drop a January one.
+    # A recent row: the 48 h time prune would drop a January one.
     conn.execute(
         "INSERT INTO executions (id, job_id, source, process_id, pid, status, claimed_at) "
         "VALUES ('old', 'j1', 'builtin', 'p', 1, 'completed', ?)",

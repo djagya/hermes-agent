@@ -437,7 +437,7 @@ def _opt_int(value: Any, default: Optional[int] = None) -> Optional[int]:
 _TASK_FIELDS = tuple(
     "id title body assignee status tenant priority workspace_kind workspace_path created_by "
     "created_at started_at completed_at result current_run_id model_override "
-    "provider_override completion_contract last_failure_error".split())
+    "provider_override completion_contract last_failure_error block_kind blocker_key block_recurrences".split())
 _TASK_SUMMARY_FIELDS = tuple(
     "id title assignee status priority tenant workspace_kind workspace_path project_id created_by "
     "created_at started_at completed_at current_run_id model_override provider_override".split())
@@ -868,18 +868,14 @@ def _handle_block(args: dict, **kw) -> str:
                f"{sorted(_GOAL_MODE_BLOCK_ALLOWED_KINDS)} (got {kind!r}). If the task is actually "
                f"finished or cannot proceed for another reason, call kanban_complete instead — "
                f"the completion judge will evaluate it.")
-        ok = kb.block_task(conn, tid, reason=reason, kind=kind, expected_run_id=_worker_run_id(tid))
+        ok = kb.block_task(conn, tid, reason=reason, kind=kind, expected_run_id=_worker_run_id(tid),
+                           blocker_key=args.get("blocker_key"))
         _check(ok, f"could not block {tid} (unknown id or not in running/ready)")
-        landed_kind = kb.get_task(conn, tid).block_kind
-        extra: dict = {"block_kind": landed_kind}
-        if kind == "dependency" and landed_kind != kind:
-            # block_task re-kinds a dependency wait that no open parent can satisfy.
-            extra["requested_kind"] = kind
-            extra["note"] = (
-                "kind='dependency' only waits on an incomplete parent; no parent is open, "
-                "so this was recorded as needs_input (sticky until a human unblocks) "
-                "instead of parking in todo where the dispatcher would respawn it."
-            )
+        landed = kb.get_task(conn, tid)
+        extra = {"block_kind": landed.block_kind, "blocker_key": landed.blocker_key}
+        if kind == "dependency" and landed.block_kind == "needs_input":
+            extra.update(requested_kind=kind,
+                         note="no parent is open; dependency re-kinded to needs_input")
         return _ok_landed(kb, conn, tid, "blocked", **extra)
 
 
@@ -1173,6 +1169,17 @@ def _handle_create(args: dict, **kw) -> str:
             if (workspace_kind is None and workspace_path is None) or same_dir_workspace(
                     workspace_kind, workspace_path, self_task.workspace_kind, self_task.workspace_path):
                 project_id, project_source_task_id = self_task.project_id, self_task.id
+        # Resolve trusted channel context BEFORE the task can be dispatched.
+        # Workers inherit their owning task's origin, not their transient runtime.
+        source_target = None
+        if not self_task and cfg_get(load_config(), "kanban", "auto_subscribe_on_create", default=True):
+            source_target = _resolve_notify_target()
+            if source_target:
+                source_target["delivery_metadata"] = {
+                    **(source_target.get("delivery_metadata") or {}),
+                    "kanban_source": True,
+                    "kanban_origin_session_id": session_id or "",
+                }
         new_tid = kb.create_task(
             conn, title=_redact(str(title).strip()), body=_redact_opt(args.get("body")),
             assignee=str(assignee),
@@ -1186,16 +1193,31 @@ def _handle_create(args: dict, **kw) -> str:
             creator_task_id=self_tid,
             idempotency_key=args.get("idempotency_key"),
             max_runtime_seconds=_opt_int(args.get("max_runtime_seconds")), skills=skills,
+            required_skills=_coerce_str_list(args.get("required_skills"), "required_skills", "skill names"),
             model_override=model_override, provider_override=provider_override,
             goal_mode=goal_mode, goal_max_turns=_opt_int(args.get("goal_max_turns")),
             completion_contract=args.get("completion_contract"),
             initial_status=str(args.get("initial_status") or "running"),
-            created_by=_persisted_identity(), session_id=session_id)
+            created_by=_persisted_identity(), session_id=session_id,
+            source_notify_target=source_target)
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
+        from hermes_cli.kanban_db_notify import list_notify_subs  # health: allow PLC0415 -- the board modules load with the first kanban call, as in _board
+
+        subs = list_notify_subs(conn, new_tid)
+        source_subscribed = any(
+            (sub.get("delivery_metadata") or {}).get("kanban_source")
+            and (source_target is None or (
+                sub["platform"] == source_target["platform"]
+                and sub["chat_id"] == source_target["chat_id"]
+                and (sub["thread_id"] or "") == (source_target.get("thread_id") or "")
+            ))
+            for sub in subs
+        )
         return _ok(task_id=new_tid, **landed, **gate,
-                   subscribed=_maybe_auto_subscribe(conn, new_tid))
+                   subscribed=bool(source_subscribed or (self_task and subs)),
+                   source_subscribed=bool(source_subscribed))
 
 
 def _live_tui_session_key(session_key: str, profile: Optional[str]) -> str:
@@ -1270,7 +1292,12 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         delivery_metadata=delivery_metadata or None)
 
 
-def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
+def _maybe_auto_subscribe(
+    conn: Any,
+    task_id: str,
+    *,
+    board: Optional[str] = None,
+) -> bool:
     """Subscribe the calling session to completion/block events; True iff a row was
     written (surfaced as ``subscribed`` so an orchestrator can fall back to explicit
     ``kanban_notify-subscribe``). Gated by ``kanban.auto_subscribe_on_create`` (default
@@ -1292,7 +1319,7 @@ def _maybe_auto_subscribe(conn: Any, task_id: str) -> bool:
                and (sub["thread_id"] or "") == (target["thread_id"] or "")
                for sub in _kbn.list_notify_subs(conn, task_id)):
             return True
-        _kbn.add_notify_sub(conn, task_id=task_id, **target)
+        _kbn.add_notify_sub(conn, task_id=task_id, board=board, **target)
         return True
     except Exception as _exc:
         logger.warning(

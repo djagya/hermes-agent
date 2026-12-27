@@ -272,6 +272,8 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
         ("Jitter", f"up to {job['jitter_seconds']}s" if job.get("jitter_seconds") else ""),
         ("Workdir", job.get("workdir")),
         ("Python", job.get("interpreter")),
+        ("Timeout", f"{job['script_timeout_seconds']}s script timeout"
+         if job.get("script_timeout_seconds") else ""),
         ("Last run", f"{job.get('last_run_at', '?')}  {_last_run_display(job)}"
          if job.get("last_status") else ""),
         ("Dispatch", _dispatch_display(job.get("last_dispatch"))),
@@ -832,7 +834,8 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("jitter_seconds", "jitter_seconds"),
-                   ("catch_up", "catch_up"), ("wrap_response", "wrap_response"))
+                   ("catch_up", "catch_up"), ("wrap_response", "wrap_response"),
+                   ("script_timeout_seconds", "script_timeout_seconds"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
@@ -848,7 +851,8 @@ _JOB_DETAIL_LINES = (
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),
     ("workdir", "  Workdir: {}"),
-    ("interpreter", "  Python: {}"))
+    ("interpreter", "  Python: {}"),
+    ("alert_after_consecutive_failures", "  Alerts: after {} failed runs in a row"))
 
 
 def _print_job_details(job_data: dict[str, Any]) -> None:
@@ -913,7 +917,9 @@ def cron_edit(args):
     result = _cron_api(action="update", job_id=args.job_id,
                        schedule=getattr(args, "schedule", None),
                        prompt=getattr(args, "prompt", None), skills=final_skills,
-                       no_agent=getattr(args, "no_agent", None), **_job_api_kwargs(args))
+                       no_agent=getattr(args, "no_agent", None),
+                       alert_after_consecutive_failures=getattr(args, "alert_after_failures", None),
+                       **_job_api_kwargs(args))
     if not result.get("success"):
         print(color(f"Failed to update job: {result.get('error', 'unknown error')}", Colors.RED))
         return 1

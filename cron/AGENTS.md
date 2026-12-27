@@ -34,15 +34,13 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   and **skips `_repair_timezone_shifted_cron`** for pinned jobs — that repair is for jobs that
   follow the profile zone, and on a pinned job its wall-clock predicate reads a due occurrence as
   future and re-anchors past it (job silently never fires). Knobs live in `cron/jobs_time.py`;
-  `timezone`/`grace_minutes` (and the fork's `script_timeout_seconds` and alert fields) must stay in
+  `timezone`/`grace_minutes` (and `script_timeout_seconds`, `alert_after_consecutive_failures`) must stay in
   `job_definition.JOB_DEFINITION_FIELDS` or a profile distribution strips them.
 - Every recurring occurrence is accounted for: `tick()` advances `next_run_at` BEFORE dispatch
   (at-most-once across a mid-run crash) and stamps `pending_slot` in the same save; a scan that
   finds the stamp with a dead owner restores the instant ONCE (`cron/occurrences.py`), the
   executions ledger's `scheduled_instant` blocks a second fire, `cron.catch_up_missed: false`
-  skips past-grace misses with a logged reason (a job's own boolean `catch_up` wins, so an
-  idempotent refresh can run its one missed slot after a restart; a legacy per-job
-  `catch_up_missed` is still read as the fallback in `missed_runs.job_catches_up`). Never drop a slot silently (#107485).
+  skips past-grace misses with a logged reason. Never drop a slot silently (#107485).
 - Per-home tick lock `<home>/cron/.tick.lock` prevents duplicate ticks across processes for
   that profile's store; never a `~/.hermes/...` literal.
 - **Headless ticks refuse, never spawn.** `hermes cron tick` (system crontab / external scheduler)

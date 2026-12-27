@@ -562,8 +562,14 @@ def cleanup_single_session(cache_key: str) -> None:
 def cleanup_browser(task_id: Optional[str] = None) -> None:
     """Close the sessions serving ``task_id``: its exact key, its hybrid ``::local`` sidecar, and the
     served-profile-tagged keys browser_exec builds for it (``<task>@<home>``). Per-turn cleanup calls this
-    with the bare task id."""
+    with the bare task id; it also stops the task's own CDP supervisor (browser_exec attaches it under the bare
+    task id, outside any session), first, so a failing session close cannot skip it. The task's browser results
+    stop masking a customer PIN's length (agent/redact_vault.py)."""
+    from agent.redact_vault import forget_browser_task
+    from browser.session_cdp import stop_turn_supervisor
     task = task_id or "default"
+    forget_browser_task(task)
+    stop_turn_supervisor(task)
     bs = _bs()
     with bs._cleanup_lock:
         if bs.is_local_sidecar_key(task):
@@ -604,7 +610,8 @@ def _cleanup_in_owner_scope(cache_key: str) -> None:
 
 
 def cleanup_all_browsers() -> None:
-    """Close every session (gateway shutdown), stop every browser this process launched, reset caches. Each
+    """Close every session (gateway shutdown), stop every browser this process launched, hand its
+    browser-control leases back, reset caches. Each
     session is closed under its owning profile, as the janitor does: a cloud session belongs to that profile's
     provider and credentials."""
     bs = _bs()
@@ -632,6 +639,7 @@ def cleanup_all_browsers() -> None:
         from browser.lightpanda import stop_all_lightpanda
         stop_all_lightpanda()
     _best_effort("Lightpanda stop", _stop_lightpanda)
+    _best_effort("Managed lease release", _release_managed_leases)
     from browser.session_cloud import reset_caches
     reset_caches()
 
@@ -657,6 +665,14 @@ def emergency_cleanup_all_sessions() -> None:
         _hermes_created_tabs.clear()
         _browser_prune_locks.clear()
     _best_effort("Orphan reap on exit", reap_orphaned_browser_sessions)
+
+
+def _release_managed_leases() -> None:
+    """dlz: give every monolith browser-control lease this process holds back to control (idempotent; the
+    route module's own atexit does the same). Gateway stop and exit cleanup both run it: a lease left held keeps an
+    orphaned payment lock from control's own clear."""
+    from tools.browser_control_route import release_all_held_leases
+    release_all_held_leases()
 
 
 def reap_orphaned_browser_sessions() -> int:

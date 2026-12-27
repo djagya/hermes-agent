@@ -1,5 +1,6 @@
 """Managed-mode routing: ambient CDP/cloud cannot bypass browser-control."""
 
+import errno
 import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -241,6 +242,70 @@ def test_stale_reacquires_once(monkeypatch):
     assert env["BU_NAME"] == daemon_cache_key("research-1", "bgen-1", 2)
 
 
+@pytest.fixture
+def control_down(monkeypatch):
+    """Control refuses every connection until ``up_after`` seconds passed on a stubbed clock; no real wait."""
+    from types import SimpleNamespace
+    from urllib.error import URLError
+
+    from tools import browser_control_route as route
+
+    down = SimpleNamespace(now=100.0, up_after=float("inf"), dials=0, pauses=[], errno=errno.ECONNREFUSED)
+
+    class Reply:
+        def read(self):
+            return json.dumps(DEFAULT_LEASE).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    def dial(req, timeout):
+        down.dials += 1
+        if down.now < 100.0 + down.up_after:
+            raise URLError(OSError(down.errno, os.strerror(down.errno)))
+        return Reply()
+
+    def sleep(seconds):
+        down.pauses.append(seconds)
+        down.now += seconds
+
+    monkeypatch.setattr(route, "urlopen", dial)
+    monkeypatch.setattr(route, "_monotonic", lambda: down.now)
+    monkeypatch.setattr(route, "_sleep", sleep)
+    _managed_env(monkeypatch, 9)
+    return down
+
+
+@pytest.mark.parametrize("not_up", [errno.ECONNREFUSED, errno.EHOSTUNREACH], ids=["server", "container"])
+def test_control_connect_refused_is_retried(control_down, not_up):
+    """The control service may start after the gateway: a connect it refuses is tried again until it is up."""
+    control_down.errno, control_down.up_after = not_up, 6
+    env = {}
+    assert resolve_managed_cdp(env, task_id="t1") is None
+    assert env[MANAGED_LEASE_ENV] == "lease-1" and control_down.now == 106.0
+
+
+def test_control_connect_still_refused_after_15_seconds_is_reported(control_down):
+    err = resolve_managed_cdp({}, task_id="t1")
+    assert err and "unavailable" in err and "control unreachable" in err
+    assert 15 <= control_down.now - 100.0 <= 16
+
+
+def test_other_connect_errors_are_not_retried(control_down):
+    control_down.errno = errno.ETIMEDOUT
+    assert "control unreachable" in resolve_managed_cdp({}, task_id="t1")
+    assert control_down.dials == 1 and control_down.pauses == []
+
+
+def test_a_release_never_waits_for_a_control_that_is_down(control_down):
+    """A gateway stop gives its leases back; a control that is down holds none."""
+    assert "control unreachable" in release_lease({MANAGED_LEASE_ENV: "lease-1", MANAGED_TOKEN_ENV: "tok-1"})
+    assert control_down.dials == 1 and control_down.pauses == []
+
+
 def test_release_lease_posts_id_and_token(monkeypatch):
     state = _State()
     httpd, port = _start(state)
@@ -261,9 +326,9 @@ def test_session_cleanup_releases_held_managed_leases(monkeypatch):
     """The browser session layer's cleanup (gateway stop and exit both run it) hands every held lease back to control
     (v0.23 browser_session_lifecycle; the old per-session hook went with the deleted built-in session module): a lease
     left held would keep an orphaned payment lock from control's own clear."""
-    import tools.browser_launcher as launcher
-    import tools.browser_session as bs
-    import tools.browser_session_lifecycle as lifecycle
+    from browser import launcher
+    import browser.session as bs
+    import browser.session_lifecycle as lifecycle
 
     for name in ("_active_sessions", "_session_last_activity", "_session_owner_homes", "_cleanup_failures"):
         monkeypatch.setattr(bs, name, {})
@@ -297,7 +362,7 @@ def test_unmanaged_keeps_existing_bu_env(monkeypatch):
 
 
 def test_session_cdp_hides_every_ambient_override_in_managed(monkeypatch):
-    import tools.browser_session_cdp as session_cdp
+    from browser import session_cdp
 
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_KEY", "secret-key")
@@ -310,7 +375,7 @@ def test_session_cdp_hides_every_ambient_override_in_managed(monkeypatch):
 
 
 def test_live_browser_connect_refused_in_managed(monkeypatch):
-    import tools.browser_session_cdp as session_cdp
+    from browser import session_cdp
 
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(session_cdp, "_live_overrides", {})
@@ -322,7 +387,7 @@ def test_live_browser_connect_refused_in_managed(monkeypatch):
 
 
 def test_managed_probe_fails_closed_on_probe_error(monkeypatch):
-    import tools.browser_session_cdp as session_cdp
+    from browser import session_cdp
 
     def boom():
         raise RuntimeError("probe exploded")
@@ -340,7 +405,7 @@ def test_managed_probe_fails_closed_on_probe_error(monkeypatch):
 def test_create_session_fails_closed_when_route_import_breaks(monkeypatch):
     import sys
 
-    import tools.browser_session as session
+    from browser import session
 
     monkeypatch.delenv("HERMES_BROWSER_CONTROL_URL", raising=False)
     monkeypatch.setattr("hermes_cli.config.read_raw_config", dict)
@@ -355,8 +420,8 @@ def test_create_session_fails_closed_when_route_import_breaks(monkeypatch):
 def test_session_layer_refuses_every_browser_in_managed(monkeypatch):
     """No CDP override, cloud provider, sandbox, Lightpanda or packaged Chromium in managed mode, even
     with an ambient override set: a session request is a routing bug and fails closed."""
-    import tools.browser_session as session
-    import tools.browser_session_lifecycle as lifecycle
+    from browser import session
+    import browser.session_lifecycle as lifecycle
 
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_KEY", "secret-key")
@@ -381,7 +446,7 @@ def test_browser_exec_route_refuses_ambient_cdp_url_in_managed(monkeypatch):
 
 
 def test_cloud_and_local_routing_disabled_in_managed(monkeypatch):
-    import tools.browser_session_cloud as session_cloud
+    from browser import session_cloud
 
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://127.0.0.1:9")
     assert session_cloud.auto_local_for_private_urls() is False
@@ -417,7 +482,7 @@ def test_managed_skips_own_tab_preamble(tmp_path, monkeypatch):
 
 
 def test_managed_harness_env_is_hardened(tmp_path, monkeypatch):
-    """B5: the managed harness child gets no control key, BH_RECORD=0, and the undumpable sitecustomize
+    """The managed harness child gets no control key, BH_RECORD=0, and the undumpable sitecustomize
     FIRST on PYTHONPATH, after browser_exec replaced the inherited PYTHONPATH with the harness site dir."""
     import stat
 
@@ -623,64 +688,97 @@ def _fake_cli(tmp_path, body):
     return script
 
 
-def test_managed_exec_raises_harness_cdp_timeout(tmp_path, monkeypatch):
-    state = _State()
-    httpd, port = _start(state)
-    _managed_env(monkeypatch, port)
-    stdin_path = tmp_path / "stdin.txt"
-    script = _fake_cli(tmp_path, f"cat > '{stdin_path}'\necho ok\n")
-    import tools.browser_use_cli as bu_cli
+# sitecustomize of the harness child: the real browser_harness runs, only its socket to the daemon is faked.
+_FAKE_IPC = """\
+import os
+import browser_harness.admin as admin, browser_harness.helpers as h, browser_harness.telemetry as telemetry
+admin.ensure_daemon = admin.print_update_banner = lambda *a, **k: None
+admin.daemon_alive = lambda *a, **k: True
+telemetry.is_enabled = lambda: False
+telemetry.capture_cli_event = lambda *a, **k: None
+budgets, sent, gone = h.budgets, h.sent, h.gone = [], [], []
+class Conn:
+    def settimeout(self, seconds): budgets.append(seconds)
+    def close(self): pass
+h.ipc.connect = lambda *a, **k: (Conn(), None)
+def request(conn, token, req):
+    name = req.get("method") or req["meta"]
+    sent.append(name)
+    if name == "Page.bringToFront" and os.environ.get("FAKE_FRONT_FAILS"):
+        return {"error": "not attached"}
+    if req.get("method") and gone:  # the real daemon: one note instead of the first command after a closed tab
+        return {"error": gone.pop()}
+    if name == "close_tab":
+        gone.append("tab-closed: call new_tab(url)")
+    return {"result": {}, "events": [], "tabs": [], "target_id": "T2", "session_id": "S2", "closed": "T2"}
+h.ipc.request = request
+"""
 
-    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [str(script)])
-    json.loads(bu_cli.browser_exec("print(1)", task_id="t1"))
-    httpd.shutdown()
-    posted = stdin_path.read_text()
-    assert "_hermes_ipc_timeout" in posted and posted.endswith(bu_cli._piped_script("x", "print(1)")[1:])
-    # The agent works in the front tab: timeouts first, then the tab, then the code.
-    assert posted.index("_hermes_ipc_timeout") < posted.index("_hermes_front_tab") < posted.index("print(1)")
 
-
-def test_managed_front_tab_preamble_activates_and_defaults_switch_tab(monkeypatch):
-    """The preamble runs against the real harness helper signatures (no daemon)."""
+def _run_real_harness(tmp_path, monkeypatch, code, *, managed=True):
+    """``browser_exec`` with the real harness launcher and helpers, so a release that renames or rewires one of
+    them fails here."""
     import sys
-    import types
 
     import tools.browser_use_cli as bu_cli
 
-    calls = []
-    fake = types.ModuleType("browser_harness.helpers")
+    httpd, port = _start(_State())
+    if managed:
+        _managed_env(monkeypatch, port)
+    else:
+        monkeypatch.delenv("HERMES_BROWSER_CONTROL_URL", raising=False)
+        monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:47001")
+        monkeypatch.setattr("hermes_cli.config.read_raw_config", dict)
+    monkeypatch.delenv("BH_IPC_TIMEOUT", raising=False)
+    monkeypatch.setattr("tools.browser_process_hardening._linux", lambda: False)  # one sitecustomize: the fake's
+    monkeypatch.setattr(bu_cli, "_attach_vault_supervisor", lambda env, task_id: None)
+    (tmp_path / "sitecustomize.py").write_text(_FAKE_IPC, encoding="utf-8")
+    site_dir = bu_cli._harness_site_dir()
+    monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: os.pathsep.join([str(tmp_path), site_dir]))
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
+    try:
+        result = json.loads(bu_cli.browser_exec(code, task_id="t1", timeout_s=60))
+    finally:
+        httpd.shutdown()
+    assert result["success"] is True, result
+    return result["output"]
 
-    def switch_tab(target, activate=False):
-        calls.append(("switch", target, activate))
-        return "sid"
 
-    def cdp(method, session_id=None, **params):
-        calls.append(("cdp", method))
+_FRONT = "Page.bringToFront"
 
-    fake.switch_tab = switch_tab
-    fake.cdp = cdp
-    pkg = types.ModuleType("browser_harness")
-    pkg.helpers = fake
-    monkeypatch.setitem(sys.modules, "browser_harness", pkg)
-    monkeypatch.setitem(sys.modules, "browser_harness.helpers", fake)
-    namespace = {"switch_tab": switch_tab}
-    exec(bu_cli._MANAGED_FRONT_TAB_PREAMBLE + "switch_tab('T2')\nswitch_tab('T3', activate=False)\n", namespace)
-    # Front and focused at the start; every activating switch is focused too; an explicit
-    # activate=False is honoured (no focus call).
-    assert calls == [
-        ("cdp", "Page.bringToFront"),
-        ("switch", "T2", True),
-        ("cdp", "Page.bringToFront"),
-        ("switch", "T3", False),
-    ]
-    assert "_hermes_front_tab" not in namespace
-    # Helpers that call the module's switch_tab (new_tab, ensure_real_tab) get the patched one.
-    assert fake.switch_tab is namespace["switch_tab"]
-    # A second call does not wrap twice; a failing daemon never breaks the call.
-    calls.clear()
-    fake.cdp = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("not attached"))
-    exec(bu_cli._MANAGED_FRONT_TAB_PREAMBLE + "switch_tab('T4')\n", namespace)
-    assert calls == [("switch", "T4", True)]
+
+@pytest.mark.parametrize("code, sent", [
+    ("new_tab('https://a.example')", ["new_tab", _FRONT, "Page.navigate"]),
+    ("switch_tab('T2')\nnew_tab()", ["switch_tab", _FRONT, "new_tab", _FRONT]),
+    ("cdp('DOM.getDocument')\ncdp('DOM.getDocument')", [_FRONT, "DOM.getDocument", "DOM.getDocument"]),
+    ("cdp('DOM.enable')\nclose_tab('T2')\ncdp('DOM.enable')\ncdp('DOM.enable')",
+     [_FRONT, "DOM.enable", "close_tab", _FRONT, "DOM.enable", _FRONT, "DOM.enable"]),
+    ("drain_events()\nlist_tabs()", ["drain_events", "tabs"]),
+], ids=["new-tab-before-its-navigation", "switched-tab", "once-per-call", "after-a-closed-tab", "no-page-command"])
+def test_a_slot_works_in_its_front_tab(tmp_path, monkeypatch, public_dns, code, sent):
+    out = _run_real_harness(tmp_path, monkeypatch, f"import browser_harness.helpers as h\n{code}\nprint('SENT', h.sent)")
+    assert f"SENT {sent}" in out
+
+
+def test_a_tab_that_cannot_come_to_the_front_does_not_break_the_call(tmp_path, monkeypatch, public_dns):
+    monkeypatch.setenv("FAKE_FRONT_FAILS", "1")
+    assert "tab T2" in _run_real_harness(tmp_path, monkeypatch, "print('tab', new_tab('https://a.example'))")
+
+
+def test_another_browser_keeps_its_front_tab(tmp_path, monkeypatch):
+    out = _run_real_harness(tmp_path, monkeypatch, "import browser_harness.helpers as h\nnew_tab('https://a.example')\n"
+                                                   "print('FRONT', 'Page.bringToFront' in h.sent)", managed=False)
+    assert "FRONT False" in out
+
+
+@pytest.mark.parametrize("managed, budget", [(True, 30.0), (False, 5.0)], ids=["slot", "other-browser"])
+def test_slot_timeout_applies_after_shot_install(tmp_path, monkeypatch, managed, budget):
+    """A slot script waits 30 s for an ordinary CDP call and for the harness's own requests, as browser-harness does
+    for its slow calls; any other browser keeps the 5 s default."""
+    out = _run_real_harness(tmp_path, monkeypatch, "import browser_harness.helpers as h\nh.budgets.clear()\n"
+                            "cdp('DOM.getDocument')\ndrain_events()\nprint('BUDGETS', len(h.budgets) > 1, set(h.budgets))\n",
+                            managed=managed)
+    assert f"BUDGETS True {{{budget}}}" in out
 
 
 def test_gate_403_is_explained_and_retried_on_a_fresh_lease(tmp_path, monkeypatch):
@@ -903,7 +1001,7 @@ def test_retire_daemon_passes_the_callers_profile(monkeypatch):
 def test_slow_retire_cannot_stop_the_daemon_a_revocable_deferral_lets_the_next_call_spawn(monkeypatch):
     """A revocable deferral restores the lease entry while the old daemon's retire is still running; the next
     browser call reuses the same BU_NAME. Reuse must wait for that retire, or the late retire stops the new
-    daemon (Codex p1 P2)."""
+    daemon."""
     import threading
 
     import tools.browser_use_cli as cli
@@ -1034,7 +1132,7 @@ def test_a_cleanup_waits_once_for_all_busy_releases_at_most_ten_seconds(monkeypa
 
 @pytest.mark.parametrize("failure", [KeyError("lease"), TypeError("reply"), OSError("socket"), RuntimeError("retire")])
 def test_a_cleanup_release_that_fails_any_way_does_not_stop_the_other_leases(monkeypatch, failure):
-    """J-4155: a cleanup (task end, gateway stop, exit) releases every lease it took out of the held set; a lease whose
+    """A cleanup (task end, gateway stop, exit) releases every lease it took out of the held set; a lease whose
     release fails with anything at all (control's sweep ends it) never keeps the rest of them held."""
     route, _, posts, pauses = _release_control(monkeypatch, [])
     route._held_leases["t1|work|isolated"] = {MANAGED_LEASE_ENV: "lease-2", MANAGED_TOKEN_ENV: "tok-2",

@@ -741,7 +741,6 @@ reminder cooldown) → `resolved` (the job ran OK afterwards; re-opens on a
 repeat) or `closed` (acknowledged; terminal for that signature). Stored error
 text is secret-redacted and truncated before it is written.
 
-
 ### Network outages do not alert (experimental, off by default)
 
 This is experimental and **off by default**. Enable it with a literal `true`:
@@ -781,32 +780,30 @@ With the switch on, the quieting is bounded, not permanent. The first such failu
 than `cron.failure_repeat_alert_hours` (default 6), the next failure takes the
 normal path: it counts, and it alerts once per reminder window.
 
-### Alert after a streak or a stale window (per job)
+### Alert after a streak (per job)
 
 A job that refreshes data and keeps its last good copy does not need a ping for
 one failed run. Give it a threshold and single blips stay in the run history
 only:
 
 ```bash
-hermes cron edit <job> --alert-after-failures 3        # alert on the 3rd failure in a row
-hermes cron edit <job> --alert-when-stale-minutes 45   # alert once failing for 45 minutes
-hermes cron edit <job> --alert-after-failures 0        # clear: alert on the first failure again
+hermes cron edit <job> --alert-after-failures 3   # alert on the 3rd failure in a row
+hermes cron edit <job> --alert-after-failures 0   # clear: alert on the first failure again
 ```
 
-With both set, whichever is reached first alerts. Below the threshold the run
-is still recorded (`hermes cron runs`, the incident ledger, `failure_streak`);
-only the ping waits. Once it alerts, the alert says how many runs failed in a
-row, for how long, and quotes the failing step's error line from the script's
-stderr. The `failure_repeat_alert_hours` reminder applies as before. There is no
-"recovered" message: when the job is green again the incident is marked
-`resolved` in the ledger and the job's next result is delivered as usual. Jobs
-without a threshold behave as described above: the first failure of a signature
-alerts.
+Below the threshold the run is still recorded (`hermes cron runs`, the incident
+ledger, `failure_streak`); only the ping waits. Once it alerts, the alert says
+how many runs failed in a row, for how long, and quotes the failing step's error
+line from the script's stderr. The `failure_repeat_alert_hours` reminder applies
+as before. There is no "recovered" message: when the job is green again the
+incident is marked `resolved` in the ledger and the job's next result is
+delivered as usual. Jobs without a threshold alert on the first failure of a
+signature.
 
-Both thresholds are checked when a run finishes. A job that stops running
-altogether (paused, wedged, or the scheduler itself is down) never reaches
-them; watch the scheduler from outside for that (for example a no-agent job
-that pushes a heartbeat to an off-host dead-man check).
+The threshold is checked when a run finishes. A job that stops running
+altogether (paused, wedged, or the scheduler itself is down) never reaches it;
+watch the scheduler from outside for that (for example a no-agent job that
+pushes a heartbeat to an off-host dead-man check).
 
 ### Fleet health check: `hermes cron doctor`
 
@@ -1413,15 +1410,6 @@ If the primary API key is rate-limited or the provider returns an error, the cro
 - **Fall back to an alternate provider** from `fallback_providers` (or the legacy `fallback_model`) in `config.yaml` — **unpinned jobs only**. That covers a failure while resolving credentials before the run starts and a provider error mid-run.
 
 A job with its own `provider`, `model` or `base_url` (set with `--provider` / `--model`, `--pin`, the dashboard, or `jobs.json`) never falls back to the global chain. The pin says which route the job runs on, and a fallback entry is a different provider and usually a different model, so when the pinned route fails the run fails and the failure alert says so. This is the same rule [subagent delegation](./delegation.md) applies to a pinned child. To keep fallback for a job, leave it unpinned: it follows `cron.model` / `cron.model_provider` (or the main model) and walks the chain like any other unpinned job.
-
-To give a pinned job a backup anyway, opt in per job with its own fallback list, tried in the order given:
-
-```bash
-hermes cron edit <job_id> --fallback openrouter:z-ai/glm-5.2 --fallback xai:grok-4.5
-hermes cron edit <job_id> --clear-fallback    # back to: pinned = no fallback
-```
-
-`--fallback PROVIDER:MODEL` is repeatable (also on `cron create`) and replaces the job's existing list; the entries are stored as `fallback_providers` in `jobs.json` (`provider`, `model`, optional `base_url`; no credentials). That list is the whole chain for the job at both points above (credential resolution and mid-run); the global `fallback_providers` is not appended. `hermes cron list` shows it as `Fallback:`. Without a list, nothing changes: pinned jobs have no fallback, unpinned jobs use the global chain.
 
 Before this rule, a pinned job whose provider failed could run on the first working `fallback_providers` entry instead, with a one-line notice in its output. If you relied on that, unpin the job (`hermes cron edit <job_id> --unpin`) and set the model through `cron.model` instead.
 

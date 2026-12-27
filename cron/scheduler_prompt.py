@@ -96,8 +96,8 @@ def _job_doc_header(job_name: str, job_id: str, now_iso: str, mode: str) -> str:
     )
 
 
-def _archive_answer(archive: str) -> str | None:
-    """The reusable answer of a stored run, using its length frame when available.
+def _archive_response(archive: str) -> str | None:
+    """The response of a stored run, using its length frame when available (silence not judged).
 
     Framed runs (``_PROMPT_FRAME``/``_RESPONSE_FRAME`` stamps) validate the
     response length before whitespace normalization, so quoted frames inside the
@@ -108,9 +108,7 @@ def _archive_answer(archive: str) -> str | None:
     heading (a skill documenting its response format, an injected previous answer
     quoting it), so an early split would re-inject the prompt noise this
     extraction exists to drop.
-    ``None`` marks "no usable answer" — a blank or silent response (any form the
-    delivery lane itself suppresses) — so the caller falls through to an older
-    archive instead of injecting prompt noise the job already has.
+    ``None`` marks a missing, truncated or blank response.
     """
     # New writers stamp the prompt length outside user-owned text. Jump past
     # that prompt instead of searching its quoted markers for a response frame.
@@ -129,9 +127,28 @@ def _archive_answer(archive: str) -> str | None:
         return archive.strip()
     else:
         answer = archive.rpartition("## Response")[2].strip()
-    if not answer or _sched._is_cron_silence_response(answer):
+    return answer or None
+
+
+def _archive_answer(archive: str) -> str | None:
+    """The reusable answer of a stored run: its response unless blank or silent (any form the
+    delivery lane itself suppresses). ``None`` makes the caller fall through to an older archive
+    instead of injecting prompt noise the job already has."""
+    answer = _archive_response(archive)
+    if answer and _sched._is_cron_silence_response(answer):
         return None
     return answer
+
+
+def _is_silent_audit(doc: str) -> bool:
+    """True for a run document whose header says nothing was produced (silent / no_change /
+    ``wakeAgent=false``). Only the header counts: payloads can quote these markers."""
+    header = doc.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
+    return doc.startswith("# Cron Job:") and any(
+        line.startswith(("**Status:** no_change", "**Status:** silent",
+                         "Script gate returned `wakeAgent=false`"))
+        for line in header.splitlines()
+    )
 
 
 def _clip_to_context_budget(text: str, output_file: Path, limit: int) -> str:
@@ -201,15 +218,8 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
             latest_output = ""
             for output_file in output_files:
                 candidate = output_file.read_text(encoding="utf-8-sig")
-                # Only the run header describes suppression; script/agent payloads can
-                # quote these markers. Keep error documents useful for recovery context.
-                header = candidate.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
-                silent_audit = candidate.startswith("# Cron Job:") and any(
-                    line.startswith(("**Status:** no_change", "**Status:** silent",
-                                     "Script gate returned `wakeAgent=false`"))
-                    for line in header.splitlines()
-                )
-                if not candidate.strip() or silent_audit:
+                # Keep error documents useful for recovery context.
+                if not candidate.strip() or _is_silent_audit(candidate):
                     continue
                 answer = _archive_answer(candidate)
                 if answer is None:
@@ -374,7 +384,7 @@ def _build_job_prompt(
             prerun_script if prerun_script is not None
             else _script._run_job_script(
                 script_path, workdir=_sched._resolve_job_workdir(job, str(job.get("id") or "")),
-                interpreter=job.get("interpreter")))
+                interpreter=job.get("interpreter"), **_script.job_timeout_kwargs(job)))
         if success and not script_output:
             return None  # no output → nothing to report, skip the AI call
         if success:

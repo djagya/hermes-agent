@@ -420,7 +420,8 @@ def test_a_routed_profile_script_keeps_administrator_managed_values_over_its_own
 
 
 def test_run_job_no_agent_honours_per_job_script_timeout(hermes_env):
-    """A job's own ``script_timeout_seconds`` beats the global 4 h default; 0 clears it."""
+    """A job's own ``script_timeout_seconds`` beats the global default; 0 clears it. The limit is
+    a real one second: a real child process has to be killed by it."""
     from cron.jobs import create_job, load_jobs, update_job
     from cron.scheduler import run_job
 

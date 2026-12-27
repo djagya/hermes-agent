@@ -656,7 +656,7 @@ class TestSharedBrowserTabCleanup:
             isolated_sessions["task-A"] = {**create_sandbox_session("task-A"), "cdp_url": cdp.cdp_url}
             isolated_sessions["task-B"] = {**create_sandbox_session("task-B"), "cdp_url": cdp.cdp_url}
             monkeypatch.setattr(bu_cli, "_route_exec_current",
-                                lambda env, *a: ({**env, "BU_CDP_WS": cdp.cdp_url}, None, False, 0))
+                                lambda env, *a, **_kw: ({**env, "BU_CDP_WS": cdp.cdp_url}, None, False, 0))
             res = json.loads(bu_cli.browser_exec(
                 "new_tab(); goto_url('data:text/html,1'); new_tab(); goto_url('data:text/html,2')",
                 task_id="task-A", timeout_s=30,

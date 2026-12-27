@@ -1,7 +1,4 @@
-"""Browser fault hunt 2026-11-07, G4 (fork tools): release, download, capture-guard clear, handoff end.
-
-One compact regression per defect: B22, G2-R7 (handoff_pending), B21, D10-B, B2/D2-A, B10.
-"""
+"""browser_control regressions, one per defect: release, download, capture-guard clear, handoff end."""
 
 import asyncio
 import json
@@ -71,9 +68,6 @@ def test_d10b_session_close_keeps_a_lease_with_an_open_handoff_link(monkeypatch,
     assert route.held_leases_for_task("t1")  # the handback claim can still find it
 
 
-# ---------------------------------------------------------------- B2 / D2-A
-
-
 @pytest.fixture
 def marked(monkeypatch, tmp_path):
     monkeypatch.setattr(privacy, "get_hermes_home", lambda: str(tmp_path))
@@ -90,10 +84,10 @@ def _guard(monkeypatch, view):
 
 def test_b2_a_human_board_clear_after_the_mark_lifts_the_fork_mark(monkeypatch, marked):
     _guard(monkeypatch, {"slot_id": "shopping", "capture_blocked": False,
-                         "human_clear": {"at": marked + 60, "principal": "danil@example.com"}})
+                         "human_clear": {"at": marked + 60, "principal": "owner@example.com"}})
     assert privacy.capture_blocked_for_surface("shopping", "g1") is False
     log = (privacy._state_path().with_suffix(".log")).read_text(encoding="utf-8").strip().splitlines()
-    assert json.loads(log[-1])["confirmed_by"] == "human:danil@example.com"
+    assert json.loads(log[-1])["confirmed_by"] == "human:owner@example.com"
 
 
 @pytest.mark.parametrize("view", [
@@ -106,9 +100,6 @@ def test_b2_a_human_board_clear_after_the_mark_lifts_the_fork_mark(monkeypatch, 
 def test_b2_anything_short_of_a_later_human_clear_keeps_the_mark(monkeypatch, marked, view):
     _guard(monkeypatch, view)
     assert privacy.capture_blocked_for_surface("shopping", "g1") is True
-
-
-# ---------------------------------------------------------------- B10 / D10-B
 
 
 def _runner(calls):
@@ -163,7 +154,7 @@ def test_b10_handoff_ended_without_return_wakes_the_minting_session_with_fixed_t
 
 
 def test_d10b_a_live_lease_or_minted_claim_alone_never_wakes_and_a_confirmed_event_wakes_once(monkeypatch, held):
-    """Review P1/P2 + Codex recheck P1: a live agent lease and a minted handoff are not enough; only
+    """A live agent lease and a minted handoff are not enough; only
     control's confirmation of the exact event wakes, once (its retry is a replay)."""
     calls, asked = [], []
     adapter = SimpleNamespace(gateway_runner=_runner(calls))
@@ -192,7 +183,7 @@ def test_d10b_a_live_lease_or_minted_claim_alone_never_wakes_and_a_confirmed_eve
 
 def test_board_take_then_return_still_wakes_after_an_agent_call_found_the_lease_dead(monkeypatch, held):
     """Recheck P2: a board Take mints no link; the next agent call forgets the dead lease, and the
-    genuine (control-confirmed) Return for it must still wake Sera once."""
+    genuine (control-confirmed) Return for it must still wake the agent once."""
     calls = []
     route._held_leases["s-1||research"] = {route.MANAGED_LEASE_ENV: "lease-taken", route.MANAGED_TOKEN_ENV: "tok",
                                           route.MANAGED_SLOT_ENV: "research-1", "BU_NAME": "bu-x"}

@@ -11,7 +11,7 @@ Managed mode arms a decider on the task's CDP supervisor for each exec:
 - ``alert`` is closed (it has one button; closing it decides nothing);
 - ``beforeunload`` is accepted (it only leaves the page) unless the call says
   ``on_dialog=dismiss``, and held on the first exec after a human handoff,
-  where it would throw away what Danil typed;
+  where it would throw away what the owner typed;
 - ``confirm``/``prompt`` are never accepted automatically. On an ordinary page
   they are dismissed (``auto``/``dismiss``) or held for an explicit answer
   (``on_dialog=accept``). On a consequential page they are always held: the
@@ -105,7 +105,7 @@ def make_decider(*, on_dialog: str, slot_marked: bool, identity: str,
         if kind == "beforeunload":
             if choice == "dismiss":
                 return "dismiss"
-            # Leaving only drops unsaved input; right after a handoff that input is Danil's.
+            # Leaving only drops unsaved input; right after a handoff that input is the owner's.
             return "hold" if after_handoff else "accept"
         if consequential(dialog, slot_marked=slot_marked, identity=identity):
             return "hold"
@@ -143,7 +143,7 @@ def _slot_marked(env: dict) -> bool:
 
 def _supervisor(task_id: Optional[str]):
     try:
-        from tools.browser_supervisor import SUPERVISOR_REGISTRY
+        from browser.supervisor import SUPERVISOR_REGISTRY
 
         return SUPERVISOR_REGISTRY.get(task_id or "default")
     except Exception:  # health: allow BLE001 -- no supervisor module: nothing to arm

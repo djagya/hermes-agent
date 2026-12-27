@@ -25,6 +25,8 @@ from browser.supervisor_dialogs import (
     DialogSupervisionMixin, PendingDialog,
 )
 from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
+from hermes_constants import hermes_home_key
+from tools.browser_supervisor_payment import PaymentSupervisionMixin
 
 # ``websockets`` costs ~22 ms at import and is only needed once a supervisor connects.
 if TYPE_CHECKING:
@@ -33,12 +35,34 @@ if TYPE_CHECKING:
     from browser.supervisor_capture import CapturedCDP
 
 logger = logging.getLogger(__name__)
+_transport_logger = logging.getLogger("hermes.cdp.transport")
+# WebSocket DEBUG frame logs include secret-bearing CDP payloads before the
+# general log redactor can see complete values. Never emit wire payloads.
+_transport_logger.setLevel(logging.WARNING)
 
 # Browserbase can transiently drop a CDP socket while a short-lived client
 # reconnects.  A locally owned browser endpoint, however, is gone for good
 # once its process exits; leave enough room for the former without leaking a
 # supervisor thread and warnings forever for the latter.
 MAX_POST_ATTACH_RECONNECT_FAILURES = 5
+# dlz (r2 P5): a socket serving a payment lock status-only polls control this often, and redials no faster
+PAYMENT_RECOVERY_POLL_S = 3.0
+# A persistent browser accumulates tabs whose renderer crashed: they stay in Target.getTargets, but
+# Page.enable / Runtime.evaluate never answer. Bound each page attach so one such tab is skipped,
+# and keep the initial-attach tries inside start()'s 15 s budget.
+PAGE_ATTACH_TIMEOUT_S = 4.0
+INITIAL_ATTACH_TRIES = 2
+# dlz: one timeout table with browser-control (monolith services/browser/contract/control-v1.json
+# ``timeouts``): server discovery budget (7 s) < client read timeout (10 s) < supervisor start (15 s).
+SUPERVISOR_START_TIMEOUT_S = 15.0
+CDP_CLIENT_TIMEOUT_S = 10.0
+# dlz: Each page attach is attach + 3 enables (4 s each, up to 16 s), so two hung tabs
+# used the whole start budget before the createTarget fallback ran. The initial attach now runs against
+# one deadline and keeps this much of it for the fresh blank tab.
+CREATE_TARGET_RESERVE_S = 4.0
+# dlz (J-0001): a WebSocket close waits this long for the closing handshake, then the transport is aborted
+# (inside stop()'s 2 s budget for the close).
+WS_CLOSE_TIMEOUT_S = 1.5
 
 
 def _redact_cdp_error_text(exc: object) -> str:
@@ -54,18 +78,83 @@ def _redact_cdp_error_text(exc: object) -> str:
         return "<error redacted>"
 
 
+def _redial_refused(exc: BaseException) -> bool:
+    """dlz: A 403 on the WebSocket upgrade is control refusing a lease that ended
+    (released, recycled, taken by a human): final, never a reason to redial the dead lease."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)  # legacy websockets InvalidStatusCode
+    return status == 403
+
+
+def _shutdown_socket(ws: Any) -> None:
+    """dlz (J-0001): last resort from a thread that is not the loop's: shut the TCP socket under ``ws`` down
+    (thread-safe at the OS level, unlike the transport's own close) so the peer sees the end of the stream."""
+    import socket
+
+    transport = getattr(ws, "transport", None)
+    with contextlib.suppress(Exception):
+        sock = transport.get_extra_info("socket") if transport is not None else None
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+
+
+def _cdp_reconnect_is_handshake_race(redial_failures: int) -> bool:
+    """The first failed dial after a live session is Chrome's known reconnect handshake race
+    (``InvalidMessage`` while the endpoint re-arms); log it at debug and warn from the second."""
+    return redial_failures == 1
+
+
 class _LoopUnavailable(RuntimeError):
     """The supervisor loop refused new work (closed / shutting down)."""
 
 
-def _schedule(coro, loop, *, timeout: float):
-    """Run ``coro`` on the supervisor loop from a sync caller and wait for its result."""
+# dlz (payment lockdown): how long a timed-out call waits for its cancelled coroutine to stop.
+_DRAIN_S = 5.0
+
+
+def run_bounded(coro, loop, *, timeout: float, unavailable=None):
+    """Run ``coro`` on ``loop`` from a sync caller and wait at most ``timeout`` for its result. dlz: on a
+    timeout (or any failure to wait) the coroutine is cancelled AND drained (bounded) before this returns,
+    so no abandoned work keeps sending CDP after the caller (and any fence it holds) moved on."""
     from agent.async_utils import safe_schedule_threadsafe
 
-    fut = safe_schedule_threadsafe(coro, loop)
+    gate, done = threading.Lock(), threading.Event()
+    state = {"started": False, "abandoned": False}
+
+    async def bounded():
+        with gate:  # a caller that already gave up never lets the work start
+            if state["abandoned"]:
+                raise asyncio.CancelledError
+            state["started"] = True
+        try:
+            return await coro
+        finally:
+            done.set()
+
+    fut = safe_schedule_threadsafe(bounded(), loop)
     if fut is None:
-        raise _LoopUnavailable("Browser supervisor loop unavailable")
-    return fut.result(timeout=timeout)
+        coro.close()
+        raise (unavailable or _LoopUnavailable("Browser supervisor loop unavailable"))
+    try:
+        return fut.result(timeout=timeout)
+    except BaseException:
+        with gate:
+            state["abandoned"] = True
+            started = state["started"]
+        fut.cancel()
+        if started:
+            done.wait(_DRAIN_S)
+        else:
+            coro.close()
+        raise
+
+
+def _schedule(coro, loop, *, timeout: float):
+    """Run ``coro`` on the supervisor loop from a sync caller and wait for its result (cancelled and drained
+    on a timeout: :func:`run_bounded`)."""
+    return run_bounded(coro, loop, timeout=timeout)
 
 
 def _fail(error: str, *, code: str = "") -> dict[str, Any]:
@@ -98,7 +187,7 @@ class SupervisorSnapshot:
         return out
 
 
-class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
+class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, PaymentSupervisionMixin):
     """One supervisor per (task_id, cdp_url) pair. ``start()`` spawns a daemon thread
     running its own asyncio loop, connects, attaches to the first page target, enables
     domains and auto-attach. ``snapshot()`` / ``respond_to_dialog()`` / ``evaluate_runtime()``
@@ -123,6 +212,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._ready_event = threading.Event()
+        self._attach_deadline: Optional[float] = None  # monotonic; set by start() for the first attach
         self._start_error: Optional[BaseException] = None
         self._stop_requested = False
         # CDP call tracking (runs on supervisor loop only).
@@ -142,12 +232,14 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
 
     # ── Public sync API ──────────────────────────────────────────────────────
 
-    def start(self, timeout: float = 15.0) -> None:
+    def start(self, timeout: float = SUPERVISOR_START_TIMEOUT_S) -> None:
         """Launch the background loop and block until attachment completes; raises what attach failed with (redacted)."""
         if self._thread and self._thread.is_alive():
             return
         self._ready_event.clear()
         self._start_error, self._stop_requested = None, False
+        # dlz: the first attach finishes (or fails with its real cause) inside start()'s wait.
+        self._attach_deadline = time.monotonic() + max(timeout - 0.5, 0.5)
         self._thread = threading.Thread(target=self._thread_main, name=f"cdp-supervisor-{self.task_id}", daemon=True)
         self._thread.start()
         if not self._ready_event.wait(timeout=timeout):
@@ -161,9 +253,12 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             raise RuntimeError(f"CDP supervisor failed to start: {_redact_cdp_error_text(err)}") from None
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Cancel the supervisor task and join the thread."""
+        """Cancel the supervisor task and join the thread. dlz (J-0001): the socket is closed whatever the
+        close does: a failed or slow close aborts the transport on the loop (:meth:`_close_ws`), and a loop
+        that never ran the close in time (blocked, or the thread outlived the join) has the socket shut
+        down from this thread, so browser-control sees the transport end and the lease can go idle."""
         self._stop_requested = True
-        loop = self._loop
+        ws, loop = self._ws, self._loop
         if loop is not None and loop.is_running():
             # Close the WebSocket from inside the loop so ``async for raw in self._ws``
             # returns cleanly, ``_run`` hits its ``finally``, THEN the thread exits.
@@ -171,7 +266,18 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 _schedule(self._close_ws(), loop, timeout=2.0)
         if self._thread is not None:
             self._thread.join(timeout=timeout)
+            if self._thread.is_alive():
+                _shutdown_socket(self._ws or ws)
         self._set_active(False)
+        self._park_payment()  # the socket is closed by now, even when the thread outlived the join
+
+    def _park_payment(self) -> None:
+        """dlz: this supervisor's payment lock record waits for the task's next one. Called once it can
+        send nothing more and before it leaves the registry, so a replacement always finds the record."""
+        with contextlib.suppress(Exception):
+            from tools.browser_payment_return import park
+
+            park(self)
 
     def _set_active(self, value: bool) -> None:
         with self._state_lock:
@@ -364,28 +470,40 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         """Re-attach the supervisor's page session to an open page target on ``origin``
         (``scheme://host[:port]``, or a tuple of them for an item saved for several sites). The
         initial attach picks the FIRST page target, but tools that open their own tabs (browser_exec)
-        put the login form somewhere else. With ``accept`` (a JS expression) the first matching tab
-        where it evaluates truthy wins, so a login and a checkout tab on one site resolve to the right
-        one. When the tab browser_exec drives (``set_driven_target``) is on one of the origins it is the
-        only candidate, probe or not: on a shared CDP browser another matching tab can be another
-        session's or a stale one, and that holds across all the origins at once (a tab on the first
-        saved site never outranks the driven tab on the second). Returns
-        ``{"ok": True, "url", "session_id"}`` (the session it attached, for the caller to pin) or
-        ``{"ok": False, "error"}``; on failure the previous session stays."""
+        put the login form somewhere else. With ``accept`` (a JS expression) only matching tabs where it
+        evaluates truthy qualify, so a login and a checkout tab on one site resolve to the right one. dlz:
+        among those the visible one wins (a persistent browser keeps stale tabs of the same site in the
+        background), and a tab that does not answer (crashed renderer) is skipped. When the tab browser_exec
+        drives (``set_driven_target``) is on one of the origins it is the only candidate, probe or not: on a
+        shared CDP browser another matching tab can be another session's or a stale one, and that holds
+        across all the origins at once (a tab on the first saved site never outranks the driven tab on the
+        second). Returns ``{"ok": True, "url", "session_id"}`` (the session it attached, for the caller to
+        pin) or ``{"ok": False, "error"}``; on failure the previous session stays."""
         wanted = (origin,) if isinstance(origin, str) else tuple(origin)
         loop = self._loop
         if loop is None or not loop.is_running():
             return _fail("supervisor loop is not running")
+        async def _detach(sid: str) -> None:
+            with contextlib.suppress(Exception):
+                await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=2.0)
 
-        async def _attach(target_id: str) -> str:
-            attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=timeout)
-            sid = attach["result"]["sessionId"]
-            await self._enable_page_domains(sid, timeout=timeout)
-            await self._install_dialog_bridge(sid)
-            return sid
+        async def _probe(target_id: str, expect: Optional[str]) -> tuple[str, bool, bool]:
+            probe_js = f"[!!({expect or 'true'}), document.visibilityState === 'visible']"
+            sid = await self._attach_page(target_id, timeout=PAGE_ATTACH_TIMEOUT_S, refuse_locked=True)
+            try:
+                if self._payment_locked():  # dlz: locked during the attach: no page is read
+                    raise RuntimeError("payment_surface_locked: a card payment locks this browser")
+                probe = await self._cdp("Runtime.evaluate", {"expression": probe_js, "returnByValue": True},
+                                        session_id=sid, timeout=PAGE_ATTACH_TIMEOUT_S)
+            except Exception:
+                await _detach(sid)
+                raise
+            value = probe.get("result", {}).get("result", {}).get("value") or [False, False]
+            return sid, bool(value[0]), bool(value[1])
 
         async def _focus() -> dict[str, Any]:
             from agent.vault_store import normalize_origin
+            deadline = loop.time() + timeout
             targets = (await self._cdp("Target.getTargets", timeout=timeout)).get("result", {}).get("targetInfos", [])
             candidates = []
             for t in targets:
@@ -399,23 +517,42 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     continue
             with self._state_lock:
                 driven = self._driven_target_id
-            probe = accept
+            expect = accept
             if own := [c for c in candidates if c[0] == driven]:
                 # Focus our own tab even before its form renders (the fill then finds no field) rather
                 # than let the probe fall through to another session's tab on the same origin.
-                candidates, probe = own, None
+                candidates, expect = own, None
+            chosen: Optional[tuple[str, str]] = None
             for target_id, url in candidates:
-                sid = await _attach(target_id)
-                if probe:
-                    probed = await self._cdp("Runtime.evaluate", {"expression": probe, "returnByValue": True},
-                                             session_id=sid, timeout=timeout)
-                    if not probed.get("result", {}).get("result", {}).get("value"):
-                        await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
-                        continue
-                with self._state_lock:
-                    self._page_session_id = sid
-                return {"ok": True, "url": url, "session_id": sid}
-            return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
+                if deadline - loop.time() < PAGE_ATTACH_TIMEOUT_S:
+                    break
+                if self._payment_locked():  # dlz: a card payment locked the slot meanwhile: nothing more is sent
+                    if chosen:
+                        await _detach(chosen[0])
+                    return _fail("payment_surface_locked: a card payment locks this browser")
+                try:
+                    sid, passed, visible = await _probe(target_id, expect)
+                except Exception as e:  # health: allow BLE001 -- a dead tab is skipped; a traceback would leak the CDP endpoint
+                    logger.debug("CDP supervisor %s: tab did not answer, skipping: %s",
+                                 self.task_id, _redact_cdp_error_text(e))
+                    continue
+                if not passed or (chosen and not visible):
+                    await _detach(sid)
+                    continue
+                if chosen:
+                    await _detach(chosen[0])
+                chosen = (sid, url)
+                if visible:
+                    break
+            if chosen is None:
+                return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}"
+                             + (" with the expected form" if accept and candidates else ""))
+            if self._payment_locked():  # dlz: never swap the page session on a locked slot
+                await _detach(chosen[0])
+                return _fail("payment_surface_locked: a card payment locks this browser")
+            with self._state_lock:
+                self._page_session_id = chosen[0]
+            return {"ok": True, "url": chosen[1], "session_id": chosen[0]}
 
         try:
             return _schedule(_focus(), loop, timeout=timeout + 1)
@@ -433,7 +570,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             loop.run_until_complete(self._run())
         except BaseException as e:
             if not self._fail_start(e):
-                logger.warning("CDP supervisor %s crashed: %s", self.task_id, e)
+                # dlz: repr, redacted; str() of a bare TimeoutError/CancelledError logged an empty cause.
+                logger.warning("CDP supervisor %s crashed: %s", self.task_id, _redact_cdp_error_text(repr(e)))
         finally:
             # Cancel + flush remaining tasks before closing the loop to avoid
             # "Task was destroyed but it is pending" warnings.
@@ -456,11 +594,18 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         return True
 
     async def _close_ws(self) -> None:
-        """Detach and close the current WebSocket, swallowing close errors."""
+        """Detach and close the current WebSocket, swallowing close errors. dlz (J-0001): a close that
+        raises, hangs past WS_CLOSE_TIMEOUT_S or is cancelled still aborts the transport."""
         ws, self._ws = self._ws, None
         if ws is not None:
-            with contextlib.suppress(Exception):
-                await ws.close()
+            try:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(ws.close(), timeout=WS_CLOSE_TIMEOUT_S)
+            finally:
+                transport = getattr(ws, "transport", None)
+                if transport is not None:
+                    with contextlib.suppress(Exception):
+                        transport.abort()
 
     def _reconnect_budget_spent(self, failures: int, e: BaseException) -> bool:
         """True once ``failures`` consecutive post-attach reconnects failed: log ONE final line
@@ -471,6 +616,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             return False
         logger.warning("CDP supervisor %s: stopped after %s failed reconnect attempts: %s",
                        self.task_id, failures, _redact_cdp_error_text(e))
+        self._park_payment()
         if SUPERVISOR_REGISTRY.get(self.task_id) is self:
             SUPERVISOR_REGISTRY._pop(self.task_id)
         return True
@@ -481,21 +627,37 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         disconnects, so on drop we reset per-session ids, re-attach, and keep going.
         A failure before the first successful attach is fatal for ``start()``."""
         reconnect_failures, last_success_at, backoff = 0, 0.0, 0.5
+        redial_failures = 0  # failed dials since the last live attach (budget counter also counts drops)
         import websockets  # deferred: only supervisors that connect pay the import
         from agent.proxy_bypass import loopback_connect_kwargs
-        connect_kwargs = {"max_size": 50 * 1024 * 1024, **loopback_connect_kwargs(self.cdp_url)}
+        connect_kwargs = {"max_size": 50 * 1024 * 1024, "logger": _transport_logger,
+                          **loopback_connect_kwargs(self.cdp_url)}
         while not self._stop_requested:
             try:
-                self._ws = await asyncio.wait_for(websockets.connect(self.cdp_url, **connect_kwargs), timeout=10.0)
+                self._ws = await asyncio.wait_for(websockets.connect(self.cdp_url, **connect_kwargs),
+                                                  timeout=CDP_CLIENT_TIMEOUT_S)
+                if self._stop_requested:  # dlz (J-0001): stop() ran during the dial; its close saw no socket
+                    await self._close_ws()
+                    return
             except Exception as e:
                 if self._fail_start(e):
                     return
+                if _redial_refused(e):
+                    # dlz: the lease ended; one line, leave the registry, no 5-try redial loop.
+                    logger.info("CDP supervisor %s: lease ended (gate refused the redial with 403); stopping",
+                                self.task_id)
+                    self._park_payment()
+                    if SUPERVISOR_REGISTRY.get(self.task_id) is self:
+                        SUPERVISOR_REGISTRY._pop(self.task_id)
+                    return
                 reconnect_failures += 1
+                redial_failures += 1
                 if self._reconnect_budget_spent(reconnect_failures, e):
                     return
-                logger.warning("CDP supervisor %s: connect failed (attempt %s/%s): %s",
-                               self.task_id, reconnect_failures, MAX_POST_ATTACH_RECONNECT_FAILURES,
-                               _redact_cdp_error_text(e))
+                log = logger.debug if _cdp_reconnect_is_handshake_race(redial_failures) else logger.warning
+                log("CDP supervisor %s: connect failed (attempt %s/%s): %s",
+                    self.task_id, reconnect_failures, MAX_POST_ATTACH_RECONNECT_FAILURES,
+                    _redact_cdp_error_text(e))
                 await asyncio.sleep(min(backoff, 10.0))
                 backoff = min(backoff * 2, 10.0)
                 continue
@@ -506,13 +668,35 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 # are deliberately kept — they reconcile as fresh events arrive (worst case a
                 # stale dialog entry is rejected with "no dialog is showing", logged only).
                 self._page_session_id = None
-                await self._attach_initial_page()
-                self._set_active(True)
-                last_success_at = time.time()
-                reconnect_failures = 0
-                backoff = 0.5  # reset after a successful attach
-                self._ready_event.set()
-                await reader_task
+                self._reset_dialog_tabs()
+                recovery = await self._payment_recovery()
+                if recovery:
+                    # dlz (build C4, r2 P5): control refuses every session command on this socket while the lock
+                    # holds, so nothing is attached: the socket serves status, the tab list and payment_close, and
+                    # payment actions answer payment_native_lost / payment_lock_foreign. Status is polled until it
+                    # proves the slot unlocked; then this socket is closed and the next dial attaches as usual. An
+                    # unanswered or malformed status never falls back to attaching.
+                    self._ready_event.set()  # start() returns (a foreign lock at startup): not active
+                    answered, unlocked = await self._payment_status_only(reader_task)
+                    if answered:  # the endpoint lives: the budget counts dead endpoints, not a long lock
+                        reconnect_failures = redial_failures = 0
+                    if unlocked:
+                        backoff = 0.5
+                    else:  # no fast redial loop while the lock holds (control may close this socket at once)
+                        reconnect_failures += 0 if answered else 1
+                        backoff = max(backoff, PAYMENT_RECOVERY_POLL_S)
+                        if self._reconnect_budget_spent(reconnect_failures, RuntimeError("payment lock status "
+                                                                                         "unanswered")):
+                            return
+                else:
+                    await self._attach_initial_page()
+                    await self._rewatch_dialog_tabs()
+                    self._set_active(True)
+                    last_success_at = time.time()
+                    reconnect_failures = redial_failures = 0
+                    backoff = 0.5  # reset after a successful attach
+                    self._ready_event.set()
+                    await reader_task
             except BaseException as e:
                 if self._fail_start(e):
                     raise
@@ -545,16 +729,140 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 10.0)
 
-    async def _attach_initial_page(self) -> None:
-        """Find (or create) a page target, attach flattened, enable domains, install dialog bridge."""
-        targets = (await self._cdp("Target.getTargets")).get("result", {}).get("targetInfos", [])
-        page_target = next((t for t in targets if t.get("type") == "page"), None)
-        if page_target is None:
-            page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
-        attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
-        self._page_session_id = sid = attach["result"]["sessionId"]
-        await self._enable_page_domains(sid, timeout=10.0)
+    async def _payment_recovery(self) -> Optional[str]:
+        """dlz (build C4, r2 P5/P6): on a (re)dialled socket, whether it must serve a payment lock status-only (no
+        attach): ``"lost"`` when this supervisor's lock record names another claim socket (known locally, no status
+        needed: an unanswered status never falls back to attaching), ``"foreign"`` when it holds no record and no
+        payment, the browser is managed and control's status on this socket says locked and not native. None: the
+        usual attach (a foreign-lock check that cannot be read attaches as before; control refuses it if locked)."""
+        from tools import browser_payment_surface as pay
+
+        if pay.claim_socket_changed(self):
+            pay.mark_native_lost(self)
+            logger.warning("CDP supervisor %s: native payment connection lost during a payment lock; status only "
+                           "until the lock ends (payment actions answer payment_native_lost)", self.task_id)
+            return "lost"
+        from tools.browser_payment_return import take_back
+
+        if not await take_back(self):  # dlz: a record the task's last supervisor left, not adopted
+            logger.warning("CDP supervisor %s: the payment lock of this task could not be taken back; status only "
+                           "until the lock ends (payment actions answer payment_native_lost)", self.task_id)
+            return "lost"
+        try:
+            from tools.browser_payment_done import has_payment
+
+            if has_payment(self) or not pay._managed():
+                return None
+            reply = await self._cdp(pay.STATUS_METHOD, {}, timeout=5)
+            state, _tabs, native = pay.parse_lock_status_native(reply.get("result") if isinstance(reply, dict) else None)
+        except Exception as e:  # health: allow BLE001 -- unknown: today's attach (control refuses it if locked)
+            logger.debug("CDP supervisor %s: payment lock status on dial unknown: %s", self.task_id,
+                         _redact_cdp_error_text(e))
+            return None
+        if state != "locked" or native is not False:
+            return None
+        pay.lock_status_seen(self, native=False)
+        logger.warning("CDP supervisor %s: another connection holds a payment lock on this browser; status only "
+                       "until it ends (payment actions answer payment_lock_foreign)", self.task_id)
+        return "foreign"
+
+    async def _payment_status_only(self, reader_task: asyncio.Task) -> tuple[bool, bool]:
+        """dlz (r2 P5): poll control's lock status every ``PAYMENT_RECOVERY_POLL_S`` on this socket (through the
+        surface's own reader, which books an unlock) until it proves the slot unlocked, the socket ends or the
+        supervisor stops. ``(answered, unlocked)``: whether any status was answered (locked or unlocked) on it."""
+        from tools import browser_payment_surface as pay
+
+        loop = asyncio.get_running_loop()
+        answered = False
+        while not self._stop_requested and not reader_task.done():
+            read = loop.run_in_executor(None, pay.lock_status, self)
+            await asyncio.wait({read, reader_task}, return_when=asyncio.FIRST_COMPLETED)
+            if not read.done():  # the socket ended first: _run's cleanup fails the status call; nothing was read
+                read.add_done_callback(lambda f: f.cancelled() or f.exception())
+                break
+            try:
+                state = read.result()
+            except Exception:  # health: allow BLE001 -- unanswered: keep polling, never attach
+                state = "unknown"
+            answered = answered or state in {"locked", "unlocked"}
+            if state == "unlocked":
+                logger.info("CDP supervisor %s: payment lock ended; reconnecting to attach", self.task_id)
+                return answered, True
+            await asyncio.wait({reader_task}, timeout=PAYMENT_RECOVERY_POLL_S)
+        if reader_task.done() and not reader_task.cancelled():
+            reader_task.exception()  # retrieved: the read loop logs its own end
+        return answered, False
+
+    async def _attach_page(self, target_id: str, *, timeout: float, deadline: Optional[float] = None,
+                           refuse_locked: bool = False) -> str:
+        """Attach flattened, enable domains, install the dialog bridge; returns the session id. A target
+        that does not answer (crashed renderer, hung tab) is detached again and the error re-raised.
+        dlz: with ``deadline`` (monotonic) the attach and all enables together finish by then. With
+        ``refuse_locked`` (an agent-initiated attach: focus_page) nothing is attached on a locked slot; the
+        supervisor's own reattach after a reconnect still attaches, its page session is what payment_done
+        reads the confirmation over."""
+        def left() -> float:
+            return timeout if deadline is None else max(0.05, min(timeout, deadline - time.monotonic()))
+
+        if refuse_locked and self._payment_locked():  # dlz: no agent-initiated attach on a locked slot
+            raise RuntimeError("payment_surface_locked: a card payment locks this browser")
+        attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=left())
+        sid = attach["result"]["sessionId"]
+        try:
+            if refuse_locked and self._payment_locked():  # locked while the attach was on the wire: let it go
+                raise RuntimeError("payment_surface_locked: a card payment locks this browser")
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=min(2.0, left()))
+            raise
+        self._main_page_target = target_id
+        try:
+            enable = self._enable_page_domains(sid, timeout=timeout)
+            if deadline is None:
+                await enable
+            else:
+                await asyncio.wait_for(enable, timeout=left())
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=min(2.0, left()))
+            raise
+        # dlz: the bridge install stays outside that deadline: cancelling it mid-way could
+        # leave the page's dialogs replaced without the Fetch interception that answers them.
         await self._install_dialog_bridge(sid)
+        return sid
+
+    async def _attach_initial_page(self) -> None:
+        """Attach the first page target that answers, else a new blank one. One crashed tab first in
+        the list used to fail the whole supervisor, and with it every vault fill."""
+        if self._page_session_id:  # dlz: take_back attached the payment tab it adopted
+            return
+        # dlz: one deadline for the whole initial attach (start()'s, or a fresh start budget on a
+        # reconnect); existing tabs get what is left after the createTarget reserve.
+        deadline = self._attach_deadline if not self._ready_event.is_set() and self._attach_deadline \
+            else time.monotonic() + SUPERVISOR_START_TIMEOUT_S
+
+        def left() -> float:
+            return deadline - time.monotonic()
+
+        # A short start budget (tests, callers passing start_timeout) keeps most of it for the existing tabs.
+        reserve = min(CREATE_TARGET_RESERVE_S, max(left(), 0.0) * 0.3)
+        targets = (await self._cdp("Target.getTargets", timeout=max(0.05, min(CDP_CLIENT_TIMEOUT_S, left()))))
+        pages = [t for t in targets.get("result", {}).get("targetInfos", []) if t.get("type") == "page"]
+        for page_target in pages[:INITIAL_ATTACH_TRIES]:
+            if left() - reserve < 0.5:
+                break
+            try:
+                self._page_session_id = await self._attach_page(page_target["targetId"],
+                                                                timeout=PAGE_ATTACH_TIMEOUT_S,
+                                                                deadline=deadline - reserve)
+                return
+            except Exception as e:  # health: allow BLE001 -- one crashed tab must not fail the supervisor; logged redacted
+                logger.debug("CDP supervisor %s: page target did not answer, skipping: %s",
+                             self.task_id, _redact_cdp_error_text(e))
+        page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"},
+                                       timeout=max(0.5, min(CDP_CLIENT_TIMEOUT_S, left()))))["result"]
+        self._page_session_id = await self._attach_page(page_target["targetId"], timeout=CDP_CLIENT_TIMEOUT_S,
+                                                        deadline=max(deadline, time.monotonic() + 0.5))
 
     async def _cdp(self, method: str, params: Optional[dict[str, Any]] = None, *,
                    session_id: Optional[str] = None, timeout: Optional[float] = 10.0) -> dict[str, Any]:
@@ -593,6 +901,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     else:
                         fut.set_result(msg)
                 elif handler := self._EVENT_HANDLERS.get(msg.get("method")):
+                    if self._dialog_tab_event_ignored(msg.get("method"), msg.get("params", {}), msg.get("sessionId")):
+                        continue
                     result = handler(self, msg.get("params", {}), msg.get("sessionId"))
                     if result is not None:
                         await result
@@ -631,17 +941,20 @@ class _SupervisorRegistry:
         return capture(self, task_id, timeout=timeout)
 
     def get_or_start(self, task_id: str, cdp_url: str, *, dialog_policy: str = DEFAULT_DIALOG_POLICY,
-                     dialog_timeout_s: float = DEFAULT_DIALOG_TIMEOUT_S, start_timeout: float = 15.0) -> CDPSupervisor:
+                     dialog_timeout_s: float = DEFAULT_DIALOG_TIMEOUT_S,
+                     start_timeout: float = SUPERVISOR_START_TIMEOUT_S) -> CDPSupervisor:
         """Idempotently ensure a supervisor runs for ``(task_id, cdp_url)``; one bound to a
-        different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced."""
-        from hermes_constants import hermes_home_key
+        different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced. dlz: so
+        is one that dialled before its task's payment lock record was parked (``browser_payment_return.stranded``):
+        the replacement takes the record back on its first dial, so every later call (a payment action) adopts it."""
+        from tools.browser_payment_return import stranded
         home = hermes_home_key()
         with self._lock:
             existing = self._by_task.get(task_id)
             if existing is not None:
                 thread, loop = existing._thread, existing._loop
                 healthy = thread is not None and thread.is_alive() and loop is not None and loop.is_running()
-                if existing.cdp_url == cdp_url and healthy:
+                if existing.cdp_url == cdp_url and healthy and not stranded(existing):
                     return existing
                 self._by_task.pop(task_id, None)
         if existing is not None:
@@ -664,6 +977,15 @@ class _SupervisorRegistry:
         supervisor = self._pop(task_id)
         if supervisor is not None:
             supervisor.stop()
+
+    def stop_exact(self, task_id: str, supervisor: CDPSupervisor) -> None:
+        """dlz (J-0001): stop ``supervisor``; unregister it only while ``task_id`` still maps to it, so a
+        replacement registered meanwhile is neither removed nor stopped."""
+        with self._lock:
+            if self._by_task.get(task_id) is supervisor:
+                self._home_by_task.pop(task_id, None)
+                self._by_task.pop(task_id, None)
+        supervisor.stop()
 
     def stop_home(self, home_key: str) -> None:
         """Stop the supervisors one profile home started (``/browser connect`` on a multiplexed gateway)."""
