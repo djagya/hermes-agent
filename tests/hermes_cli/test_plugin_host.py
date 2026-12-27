@@ -152,14 +152,13 @@ def test_an_empty_pythonpath_entry_does_not_put_the_profile_home_back_on_the_hos
         manager._plugin_host().shutdown()
 
 
-@pytest.mark.skip(reason="fork managed-config deviation: /etc/hermes is a seed, the profile's own config wins (contract owned by tests/hermes_cli/test_managed_scope_writeguard.py)")
-def test_managed_scope_pins_host_isolation_over_the_profiles_own_config(tmp_path, monkeypatch):
-    """The isolated party must not be able to opt out: an operator pin in the managed scope
-    (/etc/hermes/config.yaml) wins over a profile config that says in_process."""
+def test_managed_scope_seeds_host_isolation_for_a_profile_that_names_none(tmp_path, monkeypatch):
+    """The managed scope's ``plugins.isolation`` reaches the plugin loader: a profile whose config
+    does not name a mode runs its plugins in the host."""
     from hermes_cli import managed_scope
     from tools.registry import registry
 
-    _home_with_plugins(tmp_path, monkeypatch, {"hostprobe": PROBE_PLUGIN}, isolation="in_process")
+    _home_with_plugins(tmp_path, monkeypatch, {"hostprobe": PROBE_PLUGIN}, isolation=None)
     managed = tmp_path / "managed"
     managed.mkdir()
     (managed / "config.yaml").write_text(yaml.safe_dump({"plugins": {"isolation": "host"}}), encoding="utf-8")

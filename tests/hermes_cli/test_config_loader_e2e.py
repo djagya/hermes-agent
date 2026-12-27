@@ -71,11 +71,9 @@ def test_behavioral_read_gets_expansion_and_overlay_while_writeback_stays_raw(
 
     managed_dir = tmp_path / "managed"
     managed_dir.mkdir()
-    # Managed seed: fills leaves the user omitted, never overrides a present
-    # user leaf (fork f5405d53f4). The seed below exercises the "user omitted
-    # the leaf on the RAW document the TUI backend reads" path.
+    # A managed value is a seed: it fills log_level, which the user omitted; the user's "low" stays.
     (managed_dir / "config.yaml").write_text(
-        "gateway:\n  log_level: debug\n", encoding="utf-8"
+        "agent:\n  reasoning_effort: high\ngateway:\n  log_level: debug\n", encoding="utf-8"
     )
 
     code = textwrap.dedent(
@@ -114,8 +112,7 @@ def test_behavioral_read_gets_expansion_and_overlay_while_writeback_stays_raw(
         tmp_path,
     )
 
-    # 1. Behavioral read: ${VAR} expanded + managed seed fills omitted leaves;
-    #    the user's present leaf stays theirs (fork seed semantics, f5405d53f4).
+    # 1. Behavioral read: ${VAR} expanded, the managed seed fills the omitted leaf only.
     assert out["behavioral_prompt"] == "hello world"
     assert out["behavioral_effort"] == "low"
     assert out["behavioral_seed"] == "debug"
@@ -129,6 +126,6 @@ def test_behavioral_read_gets_expansion_and_overlay_while_writeback_stays_raw(
     assert "hello ${E2E_PROMPT_SUFFIX}" in saved     # template preserved
     assert "hello world" not in saved                # no expansion persisted
     assert "reasoning_effort: low" in saved          # user value preserved
-    assert "high" not in saved                       # managed value NOT persisted
+    assert "high" not in saved and "debug" not in saved  # managed values NOT persisted
     assert "battery: true" in saved                  # the actual edit landed
     assert "max_turns" not in saved                  # no DEFAULT_CONFIG pollution
