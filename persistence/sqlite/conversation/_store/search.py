@@ -67,9 +67,6 @@ _FTS_OPERATORS = frozenset({"AND", "OR", "NOT"})
 _LIKE_TOKEN_RE = re.compile(r'"[^"]+"|\S+')
 
 
-_WHOLE_TOKEN_BATCH = 256  # LIKE candidates read per word-boundary check
-
-
 _QUOTED_PHRASE_RE = re.compile(r'"[^"]*"')
 
 
@@ -603,13 +600,14 @@ def _match_rows(holder: StoreHolder, table: str, match_query: str, order_by_sql:
         return None
 
 
-def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by: str, limit_sql: str,
-               columns: str = "") -> list[dict[str, Any]]:
+def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by: str,
+               limit_sql: str) -> list[dict[str, Any]]:
     """Canonical-table LIKE scan; ``params[0]`` is the snippet anchor term."""
 
     def read(conn):
+        conn.create_function("whole_token_match", 4, _whole_token_match, deterministic=True)
         terms = [*where, search_representative_sql(conn)] if _displayed(where) else where
-        sql = _search_select_sql(_LIKE_SNIPPET_SQL + columns, "messages m", terms, order_by, limit_sql, conn)
+        sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", terms, order_by, limit_sql, conn)
         return conn.execute(sql, params).fetchall()
 
     return [dict(row) for row in holder._read_retrying_ioerr(read)]
@@ -660,12 +658,12 @@ def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[st
     return " OR ".join(compiled_groups), params, snippet_term
 
 
-def _whole_token_match(query: str, columns: tuple[str, ...]) -> bool:
+def _whole_token_match(query: str, *columns: Optional[str]) -> bool:
     """FTS-like word boundaries on the stored text: ``x12`` must not match ``x128``. A trailing star still
     permits a prefix."""
     def found(raw_token: str) -> bool:
         pattern = r"(?<![^\W_])" + re.escape(_like_term(raw_token)) + ("" if raw_token.endswith("*") else r"(?![^\W_])")
-        return any(re.search(pattern, column, re.IGNORECASE) for column in columns)
+        return any(re.search(pattern, column or "", re.IGNORECASE) for column in columns)
 
     return any(all(found(raw) != negated for raw, negated in group) for group in _like_boolean_groups(query))
 
@@ -674,8 +672,8 @@ def _search_messages_like_fallback(
     holder: StoreHolder, query: str, *, limit: int, offset: int, sort: Optional[str], whole_tokens: bool = False,
     **filters) -> list[dict[str, Any]]:
     """Search canonical messages while derived FTS state is stale or rebuilding. ``whole_tokens`` keeps the
-    index's word boundaries: LIKE only picks candidates, and the page is cut after the boundary check, or
-    a longer word would use up the page and hide the real hit."""
+    index's word boundaries: LIKE only picks candidates, and the check runs inside the same scan, before the
+    page is cut, or a longer word would use up the page and hide the real hit."""
     candidates = query
     if whole_tokens:
         # A negated term is decided by the boundary check: LIKE would drop rows holding only a longer word.
@@ -685,26 +683,13 @@ def _search_messages_like_fallback(
     if not predicate or snippet_term is None:
         return []
     where = [f"({predicate})"]
+    if whole_tokens:
+        where.append("whole_token_match(?, m.content, m.tool_name, m.tool_calls)")
+        params.append(query)
     _search_filter_clauses(where, params, **filters)
     order = "ASC" if isinstance(sort, str) and sort.strip().lower() == "oldest" else "DESC"
-
-    def page(size: int, skip: int, columns: str = "") -> list[dict[str, Any]]:
-        return _like_rows(holder, where, [snippet_term, *params, size, skip], columns=columns,
-                          order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
-
-    if not whole_tokens:
-        return page(limit, offset)
-    found: list[dict[str, Any]] = []
-    skip = 0
-    while len(found) < offset + limit:
-        batch = page(_WHOLE_TOKEN_BATCH, skip, ", m.content AS _content, m.tool_calls AS _calls")
-        skip += len(batch)
-        for row in batch:
-            if _whole_token_match(query, (row.pop("_content") or "", row["tool_name"] or "", row.pop("_calls") or "")):
-                found.append(row)
-        if len(batch) < _WHOLE_TOKEN_BATCH:
-            break
-    return found[offset:offset + limit]
+    return _like_rows(holder, where, [snippet_term, *params, limit, offset],
+                      order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
 
 
 def _refresh_fts_stale_state(holder: StoreHolder) -> None:

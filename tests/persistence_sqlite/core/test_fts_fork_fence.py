@@ -16,6 +16,7 @@ from persistence.sqlite._state.repair import repair_state_db_schema
 from persistence.sqlite.admin import SQLiteStoreAdmin
 from persistence.sqlite.admin import _maintenance
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
+from persistence.sqlite.conversation._store import search
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import rebuild_fts, search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
@@ -180,7 +181,7 @@ def test_display_indexes_exist(path):
     assert {"idx_messages_display_page", "idx_messages_display_backfill", "idx_messages_display_identity"} <= names
 
 
-def test_detached_search_matches_whole_words_before_it_pages(path):
+def test_detached_search_matches_whole_words_before_it_pages(path, monkeypatch):
     _detach(path)
     with closing(StoreHolder(path)) as holder:
         assert _found(holder, "TKtx12", limit=1) == ["TKtx12 turn"]
@@ -188,10 +189,13 @@ def test_detached_search_matches_whole_words_before_it_pages(path):
         assert len(_found(holder, "TKtx12*")) == 3
         assert _found(holder, "turn NOT TKtx12", sort="oldest") == ["TKtx128 turn", "TKtx129 turn"]
         assert _found(holder, '"TKtx128 turn"') == ["TKtx128 turn"]
-        # More near misses than one batch reads, newer than the only real match.
+        # Many near misses, newer than the only real match: one scan of the table finds it.
         for i in range(300):
             append_message(holder, "s1", "user", f"TKtx12{i:04d} later")
+        scans, scan = [], search._like_rows
+        monkeypatch.setattr(search, "_like_rows", lambda *args, **kwargs: scans.append(1) or scan(*args, **kwargs))
         assert _found(holder, "TKtx12", limit=1, sort="newest") == ["TKtx12 turn"]
+        assert len(scans) == 1
 
 
 def test_optimize_storage_rebuilds_a_detached_index(path):
