@@ -26,6 +26,7 @@ from urllib.request import Request, urlopen
 from tools.registry import registry, tool_error, tool_result
 
 ACTIONS = ("status", "release", "cancel", "handoff", "native_cancel", "upload", "download", "dialog")
+HANDOFF_REASONS = ("captcha", "login", "bank_login", "device_approval", "other")
 _NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _FILE_TIMEOUT_S = 60.0
 _DEFAULT_FILE_MAX_MB = 32
@@ -136,12 +137,12 @@ def _release(task_id: Optional[str], identity: str, mode: str, revoke_unused_han
         # Nobody opened the link: the lease entry (no daemon) stays so this call can be repeated with the flag.
         return tool_result({"success": True, "released": slot_id, "deferred": True, "revocable": True,
                             "note": "Control keeps the slot while the handoff link is live. Nobody has opened it: "
-                                    "if Danil is no longer needed on that tab, call release again with "
+                                    "if the owner is no longer needed on that tab, call release again with "
                                     "revoke_unused_handoff=true to withdraw the link and free the slot now, and "
-                                    "tell Danil the link is withdrawn. Otherwise leave it; control releases "
+                                    "tell the owner the link is withdrawn. Otherwise leave it; control releases "
                                     "when the link is used or expires."})
     if outcome == route.RELEASE_DEFERRED:
-        # dlz: G2-R7 — control keeps a lease whose handoff link is still open; not an error, never retry.
+        # dlz: control keeps a lease whose handoff link is still open; not an error, never retry.
         return tool_result({"success": True, "released": slot_id, "deferred": True,
                             "note": "Released from your side. Control keeps the slot while the handoff link is "
                                     "still live and frees it when the link is used or expires; do not call "
@@ -164,10 +165,35 @@ def _cancel(task_id: Optional[str], request_id: str) -> str:
     return tool_error(err) if err else tool_result({"success": True, "cancelled": request_id})
 
 
-def _handoff(task_id: Optional[str], identity: str, mode: str, target_id: str) -> str:
+# Tasks that tried to sign in by themselves, the latest last (the gateway is long-lived, so only so many are kept).
+_sign_in_tries: dict[str, None] = {}
+_SIGN_IN_TRIES_MAX = 256
+
+
+def note_sign_in_try(task_id: Optional[str]) -> None:
+    """``browser_vault`` tried a login fill or a password reset for this task, whatever came of it."""
+    task = str(task_id or "default")
+    _sign_in_tries.pop(task, None)
+    _sign_in_tries[task] = None
+    if len(_sign_in_tries) > _SIGN_IN_TRIES_MAX:
+        _sign_in_tries.pop(next(iter(_sign_in_tries)), None)
+
+
+def _handoff_reason_refusal(task_id: Optional[str], reason: str) -> Optional[str]:
+    if reason not in HANDOFF_REASONS:
+        return f"reason is required: one of {', '.join(HANDOFF_REASONS)}."
+    if reason == "login" and str(task_id or "default") not in _sign_in_tries:
+        return ("Not handed off: sign in yourself first with browser_vault action=fill, and when no saved login works "
+                "reset the password with action=reset_password; hand off a login only after one of them was tried.")
+    return None
+
+
+def _handoff(task_id: Optional[str], identity: str, mode: str, target_id: str, reason: str) -> str:
+    if refusal := _handoff_reason_refusal(task_id, reason):
+        return tool_error(refusal)
     if not target_id:
         return tool_error("target_id is required: print(current_tab()['targetId']) in browser_exec on the tab "
-                          "Danil must see, and pass it unchanged.")
+                          "the owner must see, and pass it unchanged.")
     lease, err = _lease(task_id, identity, mode)
     if err:
         return tool_error(err)
@@ -180,7 +206,7 @@ def _handoff(task_id: Optional[str], identity: str, mode: str, target_id: str) -
                        reply.get("expires_in"))
     from tools import browser_exec_dialogs
 
-    browser_exec_dialogs.note_handoff(task_id)  # the next exec holds beforeunload (Danil's input)
+    browser_exec_dialogs.note_handoff(task_id)  # the next exec holds beforeunload (the owner's input)
     workspace = _workspace(task_id)
     if workspace:
         try:
@@ -188,7 +214,7 @@ def _handoff(task_id: Optional[str], identity: str, mode: str, target_id: str) -
         except OSError:
             workspace = None
     out = {"success": True, "url": reply.get("url"), "expires_in": reply.get("expires_in"), "target_id": target_id,
-           "note": ("Send exactly this URL to Danil with the action needed, the lifetime and the Return to Sera "
+           "note": ("Send exactly this URL to the owner with the action needed, the lifetime and the Return to Sera "
                     "instruction. After he returns the browser, switch_tab(target_id) before anything else.")}
     if workspace:
         out["saved_target"] = str(Path(workspace, "handoff-target"))
@@ -283,7 +309,7 @@ def _download(task_id: Optional[str], identity: str, mode: str, name: str) -> st
                                 "detail": failure["detail"] or "not there yet",
                                 "note": "The download has not finished. Wait, then call download again."})
         if failure["status"] == 404:
-            # dlz: B21 — 404 is "not in the browser's downloads", not "still downloading"; files the
+            # dlz: 404 is "not in the browser's downloads", not "still downloading"; files the
             # exec code wrote are already in the workspace and never land here.
             return tool_result({"success": False, "pending": "maybe", "status": 404, "error_type": "not_downloaded",
                                 "error": f"{name} is not in the browser's downloads folder.",
@@ -331,7 +357,8 @@ def browser_control(args: dict, task_id: Optional[str] = None) -> str:
     if action == "cancel":
         return _cancel(task_id, str(args.get("request_id") or "").strip())
     if action == "handoff":
-        return _handoff(task_id, identity, mode, str(args.get("target_id") or "").strip())
+        return _handoff(task_id, identity, mode, str(args.get("target_id") or "").strip(),
+                        str(args.get("reason") or "").strip())
     if action == "native_cancel":
         return _native_cancel(task_id, identity, mode, str(args.get("target_id") or "").strip())
     if action == "upload":
@@ -349,8 +376,8 @@ BROWSER_CONTROL_SCHEMA = {
         "Managed browser slot operations for the lease this task's browser_exec holds. The controller key and "
         "lease tokens stay inside Hermes. Actions: status (slots, which are yours, handoff availability); "
         "release (free your slot now; a handoff link nobody opened keeps it, then revoke_unused_handoff=true frees it); cancel (drop a queued acquire: request_id = queued_id from a busy "
-        "result); handoff (single-use link for Danil to finish a CAPTCHA/login on exactly target_id, the "
-        "targetId printed from current_tab() in browser_exec; returns url + expires_in); native_cancel (one "
+        "result); handoff (single-use link for the owner to finish a step only a person can do on exactly target_id, "
+        "the targetId printed from current_tab() in browser_exec; needs reason; returns url + expires_in); native_cancel (one "
         "Escape for Chrome's native passkey prompt on target_id); upload (local path -> /staging/<name> in "
         "the browser); download (finished file <name> from the browser's downloads -> your workspace, "
         "sha256-checked); dialog (answer a pending page dialog from a browser_exec result: dialog_action "
@@ -364,12 +391,16 @@ BROWSER_CONTROL_SCHEMA = {
             "mode": {"type": "string", "enum": ["research", "qa"]},
             "request_id": {"type": "string", "description": "cancel: the queued_id from a busy result."},
             "target_id": {"type": "string", "description": "handoff / native_cancel: CDP targetId of the exact tab."},
+            "reason": {"type": "string", "enum": list(HANDOFF_REASONS),
+                       "description": "handoff: what the owner must do. login is refused until browser_vault fill or "
+                                      "reset_password was tried in this task; a bank's own sign-in is bank_login; never send a "
+                                      "sign-in as other."},
             "path": {"type": "string", "description": "upload: local file to stage."},
             "name": {"type": "string", "description": "upload: staging name (default the file name); download: file name."},
             "dialog_action": {"type": "string", "enum": ["accept", "dismiss"]},
             "dialog_id": {"type": "string", "description": "dialog: id from the result's dialogs.pending."},
             "prompt_text": {"type": "string", "description": "dialog: text for a prompt() dialog."},
-            "revoke_unused_handoff": {"type": "boolean", "description": "release: withdraw a handoff link Danil has not opened, so the lease can be released."},
+            "revoke_unused_handoff": {"type": "boolean", "description": "release: withdraw a handoff link the owner has not opened, so the lease can be released."},
         },
         "required": ["action"],
     },

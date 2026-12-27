@@ -80,7 +80,7 @@ def test_browser_cdp_logs_do_not_echo_the_token(monkeypatch, caplog):
 
     with caplog.at_level(logging.DEBUG, logger="tools.browser_cdp_tool"):
         monkeypatch.setattr(browser_cdp_tool, "_run_async", raiser(RuntimeError))
-        assert browser_cdp_tool._current_page_private_url(endpoint, None) is not None
+        assert browser_cdp_tool._current_page_private_url(endpoint, None, lambda url: False) is not None
         monkeypatch.setattr(browser_cdp_tool, "_run_async", raiser(LookupError))
         result = browser_cdp_tool.browser_cdp(method="Browser.getVersion", timeout=5)
     assert "Unexpected error" in result and TOKEN not in result

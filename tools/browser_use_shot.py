@@ -11,6 +11,7 @@ from Hermes at import time and touches the harness only through the helpers modu
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import io
 import json
@@ -136,6 +137,54 @@ def _activation_check(mode: str) -> Callable[[], bool]:
 
 
 CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
+SLOT_LEASE_ENV = "HERMES_BROWSER_LEASE_ID"  # browser_control_route.MANAGED_LEASE_ENV: this call drives a leased slot
+
+
+def _use_slow_timeout(helpers: Any) -> None:
+    """dlz: every harness request to a slot gets the harness's own budget for slow calls (30 s, ``BH_IPC_TIMEOUT``)
+    instead of its 5 s default, which heavy pages behind the control service exceed. Runs before any helper is
+    wrapped. A harness that renames these fails the call here, never quietly goes back to 5 s."""
+    slow = helpers.SLOW_IPC_RESPONSE_TIMEOUT_SECONDS
+    helpers.DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS = slow  # what cdp() reads at call time
+    helpers._send = functools.partial(helpers._send, response_timeout=slow)  # its own default was bound at import
+
+
+def _work_in_front(helpers: Any) -> None:
+    """dlz: on a managed slot the tab the agent drives is the visible, focused one. The harness opens and takes tabs
+    in the background, where a site sees a page nobody looks at, Chrome slows its timers, and a person handed the
+    slot finds another tab. A slot belongs to one lease, so this displaces nobody. The daemon makes and switches tabs
+    itself, so it hangs on the requests: before the first page command of a call (or after a closed tab, when the
+    daemon opens a new one), and right after each new or switched tab, before its navigation.
+    ``Page.bringToFront``, not ``Target.activateTarget``: that leaves the window without keyboard focus."""
+    send, in_front = helpers._send, False
+
+    def bring_to_front() -> None:
+        try:
+            helpers.cdp("Page.bringToFront")
+        except (OSError, RuntimeError, ValueError) as e:  # the agent's own command reports what is wrong
+            _log.debug("Page.bringToFront failed: %s", e)
+
+    def send_in_front(req, *args, **kwargs):
+        nonlocal in_front
+        if not in_front and _drives_own_tab(req):
+            in_front = True
+            bring_to_front()
+        result = send(req, *args, **kwargs)
+        if req.get("meta") in ("new_tab", "switch_tab"):
+            in_front = True
+            bring_to_front()
+        elif req.get("meta") == "close_tab":
+            in_front = False
+        return result
+
+    helpers._send = send_in_front
+
+
+def _drives_own_tab(req: dict) -> bool:
+    """A request for which the daemon opens the owner's own tab when there is none."""
+    method = req.get("method")
+    return req.get("meta") in ("current_tab", "session") or (
+        isinstance(method, str) and not method.startswith("Target.") and not req.get("session_id"))
 
 
 def _record_target(log_path: str, tid: Any) -> None:
@@ -196,10 +245,7 @@ def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
 
     def tracked_send(req, *args, **kwargs):
         meta = req.get("meta")
-        method = req.get("method")
-        implicit = meta in ("current_tab", "session") or (
-            isinstance(method, str) and not method.startswith("Target.") and not req.get("session_id"))
-        if meta != "new_tab" and not implicit:
+        if meta != "new_tab" and not _drives_own_tab(req):
             return send(req, *args, **kwargs)
 
         # Two tasks may share a daemon AND owner. Serialize cold allocation against new_tab
@@ -243,6 +289,9 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     browsers no human is watching (cloud): there a background tab only costs throttling and blank
     screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
+    if os.environ.get(SLOT_LEASE_ENV):
+        _use_slow_timeout(helpers)
+        _work_in_front(helpers)
     log_path = os.environ.get(CREATED_TARGETS_ENV, "")
     if log_path and callable(getattr(helpers, "cdp", None)):
         helpers.cdp = make_cdp(helpers.cdp, log_path)

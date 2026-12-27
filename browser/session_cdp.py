@@ -6,11 +6,15 @@ from __future__ import annotations
 import logging
 import threading
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from agent.proxy_bypass import loopback_request_kwargs
 from agent.redaction.cdp_path import redact_cdp_url
 
 logger = logging.getLogger(__name__)
+# dlz: client read timeout of the /json/version discovery; stays above browser-control's discovery
+# budget (monolith services/browser/contract/control-v1.json ``timeouts``).
+CDP_CLIENT_READ_TIMEOUT_S = 10.0
 
 # Live ``/browser connect`` endpoints, one per profile home (``hermes_home_key()``): a multiplexed
 # gateway serves every profile from this process, so a process-wide value would reach them all.
@@ -19,6 +23,30 @@ _live_overrides_lock = threading.Lock()
 # Per-profile count of live-endpoint publishes. A session records the value it saw before resolving its
 # endpoint; ``get_session_info`` closes one whose profile published in between.
 _live_generations: dict[str, int] = {}
+
+
+def managed_browser() -> bool:
+    """dlz: True when monolith browser-control owns the browser (``tools/browser_control_route.py``). Then no
+    user-supplied endpoint (live ``/browser connect``, ``BROWSER_CDP_URL``, ``browser.cdp_url``) is ever
+    reported or resolved: every browser comes from a control lease through ``browser_exec``. An
+    unimportable route module fails closed (managed)."""
+    try:
+        from tools.browser_control_route import is_managed
+        return is_managed()
+    except Exception:  # health: allow BLE001 -- a broken import or probe must not look unmanaged
+        logger.exception("managed-browser probe failed; treating the browser as managed")
+        return True
+
+
+def _cdp_version_url(discovery_url: str) -> str:
+    """dlz: the ``/json/version`` URL for a discovery root, preserving its query: browser-control's slot
+    endpoint carries the lease token as ``?tok=``, and an ``endswith`` test on the whole URL appended the
+    path after the query (every managed vault, payment and dialog attach then failed)."""
+    parts = urlsplit(discovery_url)
+    path = parts.path or "/"
+    if not path.endswith("/json/version"):
+        path = path.rstrip("/") + "/json/version"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
 
 def resolve_cdp_override(cdp_url: str) -> str:
@@ -38,10 +66,10 @@ def resolve_cdp_override(cdp_url: str) -> str:
         if not (raw.count(":") == 2 and raw.rstrip("/").rsplit(":", 1)[-1].isdigit() and "/" not in raw.split(":", 2)[-1]):
             return raw
         discovery_url = ("http://" if lowered.startswith("ws://") else "https://") + raw.split("://", 1)[1]
-    version_url = discovery_url if discovery_url.lower().endswith("/json/version") else discovery_url.rstrip("/") + "/json/version"
+    version_url = _cdp_version_url(discovery_url)
     try:
         import requests  # lazy: shared module object, so test patches still apply
-        response = requests.get(version_url, timeout=10, **loopback_request_kwargs(version_url))
+        response = requests.get(version_url, timeout=CDP_CLIENT_READ_TIMEOUT_S, **loopback_request_kwargs(version_url))
         response.raise_for_status()
         payload = response.json()
     except Exception as exc:  # health: allow BLE001 -- any discovery failure falls back to the raw endpoint
@@ -66,12 +94,20 @@ def live_cdp_override() -> str:
     from hermes_constants import get_hermes_home_override, hermes_home_key
     if get_hermes_home_override() is None and is_multiplex_active():
         return ""
+    if managed_browser():  # dlz: never reported in managed mode
+        return ""
     with _live_overrides_lock:
         return _live_overrides.get(hermes_home_key(), "")
 
 
 def set_live_cdp_override(url: Optional[str]) -> None:
-    """Set (or with a falsy ``url`` clear) the current profile's live endpoint and bump its generation."""
+    """Set (or with a falsy ``url`` clear) the current profile's live endpoint and bump its generation.
+
+    dlz: managed mode refuses a set (``/browser connect`` from any surface); a clear stays allowed."""
+    if url and managed_browser():
+        from tools.browser_control_route import ManagedBrowserError
+        raise ManagedBrowserError("scope_denied: managed browser mode: /browser connect is disabled; "
+                                  "slots are owned by browser-control")
     from hermes_constants import hermes_home_key
     key = hermes_home_key()
     with _live_overrides_lock:
@@ -105,6 +141,8 @@ def get_cdp_override_raw() -> str:
     ``browser.cdp_url``. Is-it-configured gates (check_fns, local-mode checks, doctor) MUST use this:
     a 10 s discovery probe against a stale URL would stall every schema build."""
     from browser.session_cloud import browser_cfg
+    if managed_browser():  # dlz: managed mode never reports an ambient override (no I/O)
+        return ""
     return live_cdp_override() or env_cdp_url() or browser_cfg("cdp_url", "", lambda v: str(v or "").strip())
 
 
@@ -148,6 +186,26 @@ def ensure_cdp_supervisor(task_id: str) -> None:
                                          dialog_timeout_s=timeout_s)
     except Exception as exc:  # health: allow BLE001 -- a failed supervisor attach must not break the session
         logger.debug("CDP supervisor attach for task=%s failed (non-fatal): %s", task_id, exc)
+
+
+def stop_turn_supervisor(task_id: str) -> None:
+    """dlz (J-0001, option c): the turn's own teardown stops ``task_id``'s CDP supervisor, so its automatic CDP
+    traffic and redials do not keep the browser lease looking used between turns (the lease then goes idle on
+    browser-control's TTL; the next browser call attaches a fresh supervisor). Kept running: a supervisor inside a
+    card payment (the lock's native socket is the only way out of it, payment_done / payment_close; a new one would
+    answer ``payment_native_lost``), and one holding a dialog for the user (browser_dialog answers it next turn; its
+    own watchdog dismisses it after ``dialog_timeout_s``). A kept one ends with its lease (released, recycled or
+    taken) or a later turn end. The payment check and the stop decision are one step under the claim lock
+    (:func:`~tools.browser_payment_surface.stop_for_turn_end`), and only the supervisor that passed it is stopped."""
+    try:
+        from tools.browser_payment_surface import stop_for_turn_end
+        from browser.supervisor import SUPERVISOR_REGISTRY
+        supervisor = SUPERVISOR_REGISTRY.get(task_id)
+        if supervisor is None or supervisor.snapshot().pending_dialogs or not stop_for_turn_end(supervisor):
+            return
+        SUPERVISOR_REGISTRY.stop_exact(task_id, supervisor)
+    except Exception as exc:  # health: allow BLE001 -- unknown payment state: keep it, as for a payment
+        logger.debug("CDP supervisor turn-end stop for task=%s failed (kept): %s", task_id, exc)
 
 
 def stop_cdp_supervisor(task_id: str) -> None:

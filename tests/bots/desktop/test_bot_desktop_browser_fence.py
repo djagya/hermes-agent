@@ -113,7 +113,7 @@ def test_real_profile_local_browser_is_fenced_by_provenance_even_without_a_live_
 
 
 def test_vault_page_operations_respect_the_human_lease(monkeypatch):
-    """The vault tools reach the page over the supervisor socket, outside browser_exec: while a
+    """The vault tools reach the page over the supervisor socket, outside `_run_browser_command`: while a
     human holds the screen they must be refused like every other page access, and never focus, inspect or
     write to the form the human is typing into."""
     from browser import session as browser_session

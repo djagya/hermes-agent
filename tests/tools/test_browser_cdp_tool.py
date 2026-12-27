@@ -22,7 +22,7 @@ import requests
 from browser import session_cdp as browser_session_cdp
 from tools import browser_url_policy
 from tools import browser_use_cli
-from tools import url_safety
+from utils import url_safety
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +283,7 @@ def test_screenshot_base64_passes_through_unredacted(cdp_server):
 
 @pytest.mark.parametrize("method", ["Page.captureScreenshot", "HeadlessExperimental.beginFrame"])
 def test_a_capture_is_withheld_while_a_customer_pin_may_be_on_the_page(cdp_server, monkeypatch, method):
-    """vault-pin r7/r8: the page may show the PIN as pixels, so no image data reaches the model while the task holds its
+    """The page may show the PIN as pixels, so no image data reaches the model while the task holds its
     mask or any task of the profile filled a PIN in the last 15 minutes; the capture is not even sent. Another profile
     is unaffected."""
     from types import SimpleNamespace

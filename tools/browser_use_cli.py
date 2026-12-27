@@ -31,6 +31,7 @@ from hermes_cli.process_identity import (
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
+from tools import browser_slot_failures as slot_failures
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
     namespace_harness_dirs, sidecar_daemon_name)
@@ -70,6 +71,69 @@ _LOCAL_FALLBACK_SENTINEL = "_HERMES_BU_LOCAL_FALLBACK"
 _REAL_PROFILE_KEY_SENTINEL = "_HERMES_BU_REAL_PROFILE_KEY"
 # Where new/hidden tabs may be brought to the front: a browser_use_shot.ACTIVATE_* mode. Popped before launch.
 _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
+
+# dlz: harness 0.1.13 run.py runs ensure_daemon() (the CDP connect) before
+# exec(code): a connect failure exits 1 before any of the code ran. The first line of the piped code
+# writes one byte to an inherited pipe whose read end only this process holds: once written, user code
+# cannot take it back (a marker file could be unlinked). The write is not guarded, so a
+# failure to record raises before any user code runs. "No byte" is therefore the structured proof that
+# execution never started; stderr text alone is not (user code can print the same phrase).
+_EXEC_STARTED_FD_ENV = "HERMES_BU_EXEC_STARTED_FD"
+# The child's write end is closed right after the byte (user code could otherwise reopen
+# /proc/self/fd/<n> read-only and drain it). The preamble is sent only when a pipe was armed.
+_EXEC_STARTED_PREAMBLE = (
+    f'(lambda _o, _f: (_o.write(_f, b"1"), _o.close(_f)))'
+    f'(__import__("os"), int(__import__("os").environ.pop("{_EXEC_STARTED_FD_ENV}")))\n'
+)
+
+
+def _arm_exec_start(env: dict) -> Optional[tuple[int, int]]:
+    """A non-blocking pipe for the start byte; None (no retry ever: fail closed) when one cannot be made."""
+    if os.name == "nt":
+        return None
+    try:
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+    except OSError:
+        return None
+    env[_EXEC_STARTED_FD_ENV] = str(write_fd)
+    return read_fd, write_fd
+
+
+def _exec_start_seen(env: dict, pipe: Optional[tuple[int, int]]) -> bool:
+    """Close the pipe; True when the code's first line ran (or the pipe could not be read: fail closed)."""
+    env.pop(_EXEC_STARTED_FD_ENV, None)
+    if pipe is None:
+        return True
+    read_fd, write_fd = pipe
+    with contextlib.suppress(OSError):
+        os.close(write_fd)
+    try:
+        return bool(os.read(read_fd, 1))
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(read_fd)
+
+
+# Prepended whenever a workspace is set: the description calls the workspace dir `workspace`, and models use
+# it as a bare name.
+_WORKSPACE_PREAMBLE = 'workspace = __import__("os").environ.get("BH_AGENT_WORKSPACE", "")\n'
+
+# A JS SyntaxError from js() is almost always Python escaping: in a plain (even triple-quoted) Python string,
+# \n turns into a real newline inside a JS string literal and \" or \/ lose their backslash. A bad CSS
+# selector also reports a SyntaxError ("Failed to execute 'querySelector…'"); that one is a real selector bug.
+_JS_SYNTAX_RE = re.compile(r"JavaScript evaluation failed[^\n]*SyntaxError")
+_JS_SYNTAX_HINT = (
+    "browser_exec: the JavaScript did not parse, most likely because Python rewrote it first (in a plain "
+    "Python string \\n becomes a real newline and \\\" or \\/ lose their backslash). Pass the JS as a raw "
+    "string r'''…''' or build it with json.dumps, then retry."
+)
+_STDERR_TRUNCATED = "\n… (stderr truncated) …\n"
+_STDERR_HEAD_CHARS = 1000
 
 # Prepended to the model's code for named sessions on SHARED browsers (a /browser connect CDP override): the
 # harness daemon attaches to the first existing page at startup, so two fresh named daemons can land on the
@@ -114,11 +178,13 @@ del _hermes_ensure_own_tab
 _DEFAULT_TIMEOUT_S = 300
 _MIN_TIMEOUT_S = 5
 _MAX_TIMEOUT_S = 1800
-_STDERR_CAP_CHARS = 4000
+_STDERR_CAP_CHARS = 4000  # total, including the truncation marker
 
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
 # Screenshot paths printed by capture_screenshot(): POSIX or Windows drive-letter absolute.
 _IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
+# Any printed image path, relative ones included (the PIN window's backstop; ``/a/b.png``, ``C:\\a.png``, ``p/x.png``).
+_PRINTED_IMAGE_RE = re.compile(r"(?<![\w./\\-])[\w./\\:-]+?\.(?:png|jpe?g|webp)", re.IGNORECASE)
 # http(s) URL literals in exec code, checked against the browser URL policy
 _URL_RE = re.compile(r"https?://[^\s'\"\\)]+", re.IGNORECASE)
 
@@ -234,6 +300,13 @@ def _base_subprocess_env() -> dict:
     namespace_harness_dirs(env, hermes_home_key(), {**env, "XDG_CONFIG_HOME": profile_xdg})
     # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.
     env.update(spawn_env("browser-harness-daemon"))
+    # dlz: harness auto-recording screenshots every action outside the payment capture guard.
+    # BH_RECORD=0 outranks the harness config file and refuses start_recording(); always forced.
+    env["BH_RECORD"] = "0"
+    # dlz: the controller key stays in Hermes (browser_control does control calls for the model); no
+    # harness child, nor the model code it runs, ever inherits it, whatever the backend.
+    env.pop("HERMES_BROWSER_CONTROL_KEY", None)
+    env.pop("HERMES_BROWSER_CONTROL_KEY_FILE", None)
     return env
 
 
@@ -313,6 +386,49 @@ def browser_exec_available() -> bool:
     return _find_cli() is not None
 
 
+# The user's code runs as its own compiled unit after Hermes' preambles, so its tracebacks name this file
+# with the user's own line numbers (the stacked preambles pushed them about 40 lines down).
+_USER_CODE_FILE = "<browser_exec>"
+
+
+def _piped_script(prelude: str, code: str) -> str:
+    """What browser_exec pipes to the harness. Without a prelude the code goes as is: the harness reads
+    its first line (start_remote_daemon / stop_remote_daemon) to tell cloud admin calls apart."""
+    if not prelude:
+        return code
+    return prelude + f"exec(compile({code!r}, {_USER_CODE_FILE!r}, 'exec'), globals())\n"
+
+
+def _syntax_error_text(e: SyntaxError) -> str:
+    """The user's line, a caret under the fault and one sentence; nothing was sent to the browser."""
+    head = f"browser_exec: your Python does not compile ({type(e).__name__}: {e.msg})"
+    if not e.lineno:  # no line to point at (a NUL byte in the code)
+        return f"{head}.\nNothing ran and the browser was not touched; fix the code and retry."
+    line = (e.text or "").rstrip("\n")
+    caret = " " * max((e.offset or 1) - 1, 0) + "^"
+    return (f"{head} at line {e.lineno}:\n"
+            f"{line}\n{caret}\nNothing ran and the browser was not touched; fix that line and retry.")
+
+
+def _cap_stderr(stderr: str) -> str:
+    """Cap stderr at _STDERR_CAP_CHARS keeping head AND tail: a traceback's final exception line is last."""
+    if len(stderr) <= _STDERR_CAP_CHARS:
+        return stderr
+    tail = _STDERR_CAP_CHARS - _STDERR_HEAD_CHARS - len(_STDERR_TRUNCATED)
+    return stderr[:_STDERR_HEAD_CHARS] + _STDERR_TRUNCATED + stderr[-tail:]
+
+
+def _control_is_managed() -> bool:
+    """dlz: monolith browser-control mode (``tools/browser_control_route.py``). An unimportable route module
+    fails closed: browser_exec then refuses instead of launching a local or cloud browser."""
+    try:
+        from tools.browser_control_route import is_managed
+        return is_managed()
+    except Exception:  # health: allow BLE001 -- a broken import or probe must not mean "unmanaged"
+        logger.exception("browser_exec: managed-browser probe failed; refusing unmanaged fallback")
+        return True
+
+
 def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
     """Stable per-task scratch dir that persists across browser_exec calls"""
     if os.environ.get("BH_AGENT_WORKSPACE"):
@@ -327,16 +443,89 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
         return None
 
 
-def _find_screenshot(stdout: str, since: float) -> Optional[str]:
-    """Last screenshot path printed during this exec that exists and was written after
-    the exec started, or None."""
-    for path in reversed(_IMAGE_PATH_RE.findall(stdout or "")):
-        try:
-            if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
-                return path
-        except OSError:
-            continue
+def _is_fresh_file(path: str, since: float) -> bool:
+    try:
+        return os.path.isfile(path) and os.path.getmtime(path) >= since - 1
+    except OSError:
+        return False
+
+
+def _fresh_screenshots(stdout: str, since: float) -> list[str]:
+    """The screenshot paths printed during this exec that exist and were written after the exec started."""
+    return [path for path in dict.fromkeys(_IMAGE_PATH_RE.findall(stdout or "")) if _is_fresh_file(path, since)]
+
+
+# While a customer PIN (browser_vault set_pin) may be on the page, a capture is refused before the code runs (the
+# image would show the PIN as pixels, which no text mask reaches). The backstop below catches an image the code made
+# without naming a capture call: it is deleted and its path replaced in the result, so no file or vision tool opens it.
+_PIN_SCREENSHOT_NOTE = ("[screenshot withheld: a customer PIN was filled in this profile in the last 15 minutes; "
+                        "text snapshots stay available (masked)]")
+# On top of the payment guard's capture words (browser_payment_privacy._wants_capture).
+_PIN_CAPTURE_EXTRA = ("capturesnapshot", "beginframe")
+
+
+def _pin_capture_refusal(code: str, task_id: Optional[str]) -> Optional[str]:
+    """browser_exec, before anything runs: a capture call while a customer PIN is held is refused."""
+    from agent.redact_vault import browser_task_holds_pin
+    from tools.browser_payment_privacy import _wants_capture
+
+    if (_wants_capture(code) or any(t in (code or "").lower() for t in _PIN_CAPTURE_EXTRA)) \
+            and browser_task_holds_pin(task_id or "default"):
+        return json.dumps({"success": False, "error_type": "pin_screenshot_blocked",
+                           "error": f"{_PIN_SCREENSHOT_NOTE} Nothing ran."})
     return None
+
+
+def _written_images(printed: str, since: float) -> dict[str, str]:
+    """``{printed text: file}`` for every image this exec printed (a relative path is the exec's working directory's)
+    and, unprinted, every image file it left in that directory."""
+    here = os.getcwd()
+    found = {t: os.path.join(here, t) for t in dict.fromkeys(_PRINTED_IMAGE_RE.findall(printed))}
+    try:
+        with os.scandir(here) as entries:
+            found.update({e.path: e.path for e in entries if _PRINTED_IMAGE_RE.fullmatch(e.name)})
+    except OSError:
+        pass
+    return {text: path for text, path in found.items() if _is_fresh_file(path, since)}
+
+
+def _withhold_pin_images(stdout: str, stderr: str, started: float, task_id: Optional[str]):
+    """``(stdout, stderr, withheld)``: while a customer PIN is held (browser_vault set_pin: the task's mask, and
+    15 minutes for the profile) every image file this call wrote is deleted and its printed path leaves both
+    texts. Runs on the raw texts, before the vault mask, which can change a path's digits; ``withheld`` is
+    None outside that window."""
+    from agent.redact_vault import browser_task_holds_pin
+
+    if not browser_task_holds_pin(task_id or "default"):
+        return stdout, stderr, None
+    written = _written_images(f"{stdout}\n{stderr}", started)
+    for path in dict.fromkeys(written.values()):
+        try:
+            os.unlink(path)
+        except OSError:
+            logger.warning("browser_exec: could not delete a withheld screenshot")
+    for text in sorted(written, key=len, reverse=True):  # a longer path first
+        stdout, stderr = stdout.replace(text, _PIN_SCREENSHOT_NOTE), stderr.replace(text, _PIN_SCREENSHOT_NOTE)
+    return stdout, stderr, bool(written)
+
+
+def _with_screenshot(result: dict[str, Any], proc: Any, started: float, withheld: Optional[bool]):
+    """The tool result with this call's last stdout screenshot: attached for a native-vision model, else its path.
+    While a customer PIN is held (``withheld`` not None) nothing is attached. Outside that window a stderr path
+    is neither attached nor touched."""
+    from tools.registry import tool_result
+
+    if withheld is not None:
+        if withheld:
+            result["screenshot_withheld"] = _PIN_SCREENSHOT_NOTE
+        return tool_result(result)
+    screenshots = _fresh_screenshots(proc.stdout, started)
+    if screenshots:
+        result["screenshot_path"] = screenshots[-1]
+        native = _native_screenshot_result(result, screenshots[-1])
+        if native is not None:
+            return native
+    return tool_result(result)
 
 
 def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dict[str, Any]]:
@@ -425,8 +614,16 @@ def _resolve_local_cdp(env: dict, task_id: Optional[str], session_name: str = ""
     return err
 
 
-def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = "",
-                         force_local_sidecar: bool = False) -> Optional[str]:
+def _resolve_backend_cdp(
+    env: dict,
+    task_id: Optional[str],
+    session_name: str = "",
+    mode: str = "",
+    identity: str = "",
+    qa_targets: Optional[list[str]] = None,
+    force_local_sidecar: bool = False,
+    wait_s: Optional[float] = None,
+) -> Optional[str]:
     """Point the harness at the configured backend's CDP endpoint; error string on failure.
 
     Precedence: (1) ``BU_CDP_WS``/``BU_CDP_URL`` already in env (operator override); (2) ``BROWSER_CDP_URL``
@@ -440,8 +637,27 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     sessions concurrent-safe.
 
     ``force_local_sidecar`` skips step (3): the call runs on the local engine under the ``::local`` cache
-    key (hybrid routing; see ``browser_url_policy.hybrid_routes_locally``). It sits BELOW the two operator overrides, and the
-    sidecar verdict never fires while a CDP override is set."""
+    key (hybrid routing; see ``browser_url_policy.hybrid_routes_locally``). It sits BELOW the two operator overrides,
+    and the sidecar verdict never fires while a CDP override is set.
+
+    dlz: when ``HERMES_BROWSER_CONTROL_URL`` or ``browser.control_url`` is set (monolith managed mode), this
+    function does not consult ambient CDP overrides or local/cloud fallbacks, and ``force_local_sidecar`` is
+    ignored: the managed slot is the only browser. See ``tools/browser_control_route.py``.
+    """
+    if _control_is_managed():
+        try:
+            from tools.browser_control_route import resolve_managed_cdp
+        except Exception:  # health: allow BLE001 -- fail closed, never fall through to a local browser
+            return "unavailable: managed browser route import failed; refusing local/cloud fallback"
+        return resolve_managed_cdp(
+            env,
+            task_id,
+            session_name,
+            mode=mode,
+            identity=identity,
+            qa_targets=qa_targets,
+            wait_s=wait_s,
+        )
     if _has_cdp_env(env):
         return None
     from browser.session import get_session_info
@@ -539,6 +755,25 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool, cache_key: str = "")
     return err or None
 
 
+# task id -> the browser its last exec drove: {"cdp", "lease", "error"}. The vault tools re-attach to
+# exactly this browser (managed mode never re-routes, a fresh lease is a different browser) and report a
+# failed attach by its cause instead of as a missing page.
+_VAULT_ROUTES: dict[str, dict[str, str]] = {}
+_VAULT_ROUTES_MAX = 256  # the gateway is long-lived; keep the most recently used tasks
+# dlz: A supervisor that failed to attach to this exact endpoint (same lease URL) is not
+# retried for this long: every exec on a slot with hung tabs re-paid the 15 s start budget (48-54 s execs).
+_ATTACH_FAILURE_CACHE_S = 60.0
+_attach_failures: dict[tuple[str, str], tuple[float, str]] = {}
+_SUPERVISOR_UNAVAILABLE_NOTE = (
+    "unavailable: the page supervisor could not attach to this browser (page dialogs are not answered "
+    "and browser_vault cannot fill on this page); the code still ran. Retry later; report it if it persists."
+)
+
+
+def vault_route(task_id: Optional[str]) -> dict[str, str]:
+    return dict(_VAULT_ROUTES.get(task_id or "default") or {})
+
+
 def _attach_vault_supervisor(env: dict, task_id: Optional[str]) -> None:
     """Attach the per-task CDP supervisor to the browser this exec drives so ``browser_vault`` fill has
     a secret-capable WebSocket (never argv) into the SAME browser. Only CDP-routed backends expose an
@@ -546,14 +781,42 @@ def _attach_vault_supervisor(env: dict, task_id: Optional[str]) -> None:
     cdp = env.get("BU_CDP_WS") or env.get("BU_CDP_URL")
     if not cdp:
         return
-    try:
-        from browser.session_cdp import get_dialog_policy_config, resolve_cdp_override
-        from browser.supervisor import SUPERVISOR_REGISTRY
-        policy, timeout_s = get_dialog_policy_config()
-        SUPERVISOR_REGISTRY.get_or_start(task_id=task_id or "default", cdp_url=resolve_cdp_override(cdp),
-                                         dialog_policy=policy, dialog_timeout_s=timeout_s)
-    except Exception as exc:
-        logger.debug("browser_exec: CDP supervisor attach failed (non-fatal): %s", exc)
+    route = {"cdp": cdp, "lease": str(env.get("HERMES_BROWSER_LEASE_ID") or ""), "error": "",
+             "slot_id": str(env.get("HERMES_BROWSER_SLOT_ID") or ""),
+             "browser_generation": str(env.get("HERMES_BROWSER_GENERATION") or ""),
+             "wipe_count": str(env.get("HERMES_BROWSER_WIPE_COUNT") or ""),
+             "profile_kind": str(env.get("HERMES_BROWSER_PROFILE_KIND") or ""),
+             # Gateway memory only (never in a tool result): card fill sets control's capture guard.
+             "token": str(env.get("HERMES_BROWSER_COMMAND_TOKEN") or "")}
+    # dlz: the lease's daemon name, so a released lease stops its supervisor too.
+    route["bu_name"] = str(env.get("BU_NAME") or "")
+    failure_key = (task_id or "default", cdp)
+    cached = _attach_failures.get(failure_key)
+    if cached and cached[0] > time.monotonic():
+        route["error"] = cached[1]
+    else:
+        _attach_failures.pop(failure_key, None)
+        try:
+            from browser.session_cdp import get_dialog_policy_config, resolve_cdp_override
+            from browser.supervisor import SUPERVISOR_REGISTRY
+            policy, timeout_s = get_dialog_policy_config()
+            supervisor = SUPERVISOR_REGISTRY.get_or_start(
+                task_id=task_id or "default", cdp_url=resolve_cdp_override(cdp),
+                dialog_policy=policy, dialog_timeout_s=timeout_s)
+            route["supervisor_url"] = str(getattr(supervisor, "cdp_url", "") or "")
+        except Exception as exc:
+            from browser.supervisor import _redact_cdp_error_text
+            # dlz: the type too; str() of a bare timeout was an empty cause in the log.
+            route["error"] = f"{type(exc).__name__}: {_redact_cdp_error_text(exc)}"[:300]
+            # Non-fatal for the exec, but the vault tools are blind until it succeeds: log the cause.
+            logger.warning("browser_exec: CDP supervisor attach failed: %s", route["error"])
+            for key in [k for k, (until, _) in _attach_failures.items() if until <= time.monotonic()]:
+                _attach_failures.pop(key, None)
+            _attach_failures[failure_key] = (time.monotonic() + _ATTACH_FAILURE_CACHE_S, route["error"])
+    _VAULT_ROUTES.pop(task_id or "default", None)
+    _VAULT_ROUTES[task_id or "default"] = route
+    while len(_VAULT_ROUTES) > _VAULT_ROUTES_MAX:
+        _VAULT_ROUTES.pop(next(iter(_VAULT_ROUTES)))
 
 
 def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
@@ -588,15 +851,33 @@ def _consume_created_targets(log_path: Optional[str]) -> list[str]:
     return list(dict.fromkeys(line.strip() for line in raw.splitlines() if line.strip()))
 
 
-def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
-                   force_local_sidecar: bool = False, real_profile: bool = True) -> Optional[str]:
+def _route_backend(
+    env: dict,
+    session: str,
+    task_id: Optional[str],
+    local: bool,
+    mode: str = "",
+    identity: str = "",
+    qa_targets: Optional[list[str]] = None,
+    force_local_sidecar: bool = False,
+    real_profile: bool = True,
+    wait_s: Optional[float] = None,
+) -> Optional[str]:
     """Resolve where the harness connects; returns an error string or None. Real-profile consent runs
     BEFORE provider resolution so a hit short-circuits the cloud path via the BU_CDP_* env contract. Named
     sessions compose with the backend: BU_NAME namespaces the harness daemon (IPC socket, log, pid) and on
     provider backends additionally keys its own cloud browser.
 
     ``force_local_sidecar`` (a call carrying a private URL) declines the cloud provider for the hybrid local
-    sidecar; unlike ``local`` (the consent-gated real-profile browser) it never touches the user's profile."""
+    sidecar; unlike ``local`` (the consent-gated real-profile browser) it never touches the user's profile.
+    Managed mode ignores it: the leased slot is the only browser."""
+    if _control_is_managed():
+        if local:
+            return "scope_denied: managed browser mode refuses local=true / real-profile"
+        return _resolve_backend_cdp(
+            env, task_id, session_name=session, mode=mode, identity=identity, qa_targets=qa_targets,
+            wait_s=wait_s,
+        )
     # ``real_profile=False``: this route already fell back, so it stays on its fresh browser instead
     # of swapping browsers mid-task once the profile frees up.
     rp_err = (_resolve_real_profile_cdp(env, force_local=local, cache_key=_backend_cache_key(task_id, session))
@@ -618,8 +899,10 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
             env[_REAL_PROFILE_FALLBACK_SENTINEL] = real_profile_fallback_note(rp_err)
         env[_LOCAL_FALLBACK_SENTINEL] = "1"
         force_local_sidecar = True
-    return _resolve_backend_cdp(env, task_id, session_name=session,
-                                force_local_sidecar=force_local_sidecar)
+    return _resolve_backend_cdp(
+        env, task_id, session_name=session, mode=mode, identity=identity, qa_targets=qa_targets,
+        force_local_sidecar=force_local_sidecar,
+    )
 
 
 def _group_popen_kwargs() -> dict:
@@ -672,9 +955,12 @@ def _run_cli_killing_process_group(cmd, code, env, timeout):
     still holding them, and on Windows ``run()``'s unbounded post-kill ``communicate()`` then
     blocks on pipe EOF forever — so the tool call, plus its activity heartbeat, wedges (#106244).
     """
+    start_fd = str((env or {}).get(_EXEC_STARTED_FD_ENV) or "")
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", env=env, **_group_popen_kwargs(),
+        # dlz: only the exec-start pipe's write end is inherited (see _EXEC_STARTED_PREAMBLE).
+        **({"pass_fds": (int(start_fd),)} if start_fd.isdecimal() else {}),
     )
     try:
         stdout, stderr = proc.communicate(input=code, timeout=timeout)
@@ -780,6 +1066,12 @@ def release_driven_daemon(daemon: tuple[str, ...]) -> None:
 _UNEXPIRED_DAEMON_NAMES = frozenset({"default", sidecar_daemon_name("")})
 
 
+def _expires_when_idle(name: str) -> bool:
+    """dlz: a slot's daemon lives as long as its lease (``browser_control_route._retire_daemon`` stops it): a payment
+    card or a person on the slot can wait far longer than the idle limit, and the agent must find its tab again."""
+    return name not in _UNEXPIRED_DAEMON_NAMES and not name.startswith("bu-ctrl-")
+
+
 def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...], str, float]]:
     """``(daemon, home, seconds since this process last used it)`` for named harness daemons this process
     tracks and is not driving now: the candidates for idle expiry (#121095).
@@ -793,7 +1085,7 @@ def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...]
     now = time.monotonic()
     with _driven_daemons_lock:
         return [(d, home, now - _daemon_last_use.get(d, now)) for d, home in _driven_daemons.items()
-                if d and d[-1] not in _UNEXPIRED_DAEMON_NAMES and d[-1] not in wildcard
+                if d and _expires_when_idle(d[-1]) and d[-1] not in wildcard
                 and (home, d[-1]) not in keep and not _daemon_calls_in_flight.get(d)]
 
 
@@ -906,6 +1198,25 @@ _owned_daemon_groups: dict[tuple[str, ...], int] = {}
 _owned_daemon_groups_lock = threading.Lock()
 
 
+# dlz: pids of hardened (undumpable) daemons this process drove but could not hand to the owner-death
+# supervisor: their /proc environ is root-owned, so the spawn tag cannot be read. Per-lease retire
+# (browser_control_route._retire_daemon) still stops them on a normal lease end; after a hard kill they
+# stay until the container restarts, so each one is logged once for the box's daemon leak count.
+_unowned_hardened_pids: set[int] = set()
+
+
+def _hardened_harness(env: dict) -> bool:
+    return any(Path(part).name == "hardening-site" for part in str(env.get("PYTHONPATH") or "").split(os.pathsep))
+
+
+def _note_unowned_hardened(daemon: tuple[str, ...], pid: int) -> None:
+    if pid in _unowned_hardened_pids:
+        return
+    _unowned_hardened_pids.add(pid)
+    logger.info("browser_exec: harness daemon %s (pid %s) is undumpable, so its owner cannot be proven; "
+                "not owner-death supervised (retired with its lease)", daemon[-1], pid)
+
+
 def _own_harness_daemon(env: dict) -> Optional[bool]:
     """Hand the daemon behind ``env``'s BU_NAME to the owner-death supervisor.
 
@@ -942,6 +1253,8 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
                 or argv[argv.index("-m") + 1] != "browser_harness.daemon"):
             return None
         if not spawned_by_this_process(pid):
+            if _hardened_harness(env):
+                _note_unowned_hardened(daemon, pid)
             return False  # another Hermes on the same BU_NAME started it: that Hermes owns it
     except (OSError, ValueError, IndexError, psutil.Error) as exc:
         logger.debug("browser_exec: no harness daemon to supervise for %s: %s", daemon[-1], exc)
@@ -965,7 +1278,7 @@ def _saved_real_profile_choice() -> Optional[tuple]:
 
 
 def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, local_sidecar: bool,
-                route_key: str) -> tuple[Optional[str], bool]:
+                route_key: str, **route_kw) -> tuple[Optional[str], bool]:
     """``_route_backend`` for one browser_exec call; returns ``(error, runs on the local sidecar)``.
     A real-profile fallback is remembered per route: the route keeps its fresh browser and the note
     waits until a result carries it (``_take_real_profile_note``). A new browser or profile choice is tried again."""
@@ -976,7 +1289,7 @@ def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, lo
         _real_profile_note_delivered.discard(route_key)
     try:
         route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
-                                   real_profile=route_key not in _real_profile_fallback)
+                                   real_profile=route_key not in _real_profile_fallback, **route_kw)
     except browser_connect.RealProfileSettingsUnreadable as exc:  # changed while this call was being routed
         route_err = f"The user's browser profile can't be used: {exc} Nothing was run."
     note = env.pop(_REAL_PROFILE_FALLBACK_SENTINEL, None)
@@ -988,14 +1301,17 @@ def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, lo
 
 
 def _route_exec_current(env: dict, session: str, task_id: Optional[str], local: bool,
-                        local_sidecar: bool, route_key: str) -> tuple[dict, Optional[str], bool, int]:
+                        local_sidecar: bool, route_key: str, **route_kw) -> tuple[dict, Optional[str], bool, int]:
     """``_route_exec`` on a copy of ``env`` -> ``(routed env, error, sidecar, generation)``, re-routed (at
     most 3 tries) when /browser connect published meanwhile; ``_reload_if_republished`` covers dispatch."""
+    managed = _control_is_managed()
     for _attempt in range(3):
         routed = dict(env)
         generation = _live_generation()
-        route_err, sidecar = _route_exec(routed, session, task_id, local, local_sidecar, route_key)
-        if route_err or _live_generation() == generation:
+        route_err, sidecar = _route_exec(routed, session, task_id, local, local_sidecar, route_key, **route_kw)
+        # dlz: a managed acquire runs once per call: a live-endpoint publish never moves a lease, and a
+        # re-route would queue for (or hold) a second slot.
+        if route_err or managed or _live_generation() == generation:
             break
     return routed, route_err, sidecar, generation
 
@@ -1029,6 +1345,110 @@ def _take_real_profile_note(route_key: str) -> dict:
         return {}
     _real_profile_note_delivered.add(route_key)
     return {"real_profile_unavailable": _real_profile_fallback[route_key]}
+
+
+def stop_harness_daemon(name: str, home_key: Optional[str] = None) -> None:
+    """dlz: stop what this process drove under ``BU_NAME`` ``name`` (only profile ``home_key``'s when given: served
+    profiles with their own controllers can mint the same lease name). Called when a managed lease ends
+    (``browser_control_route._retire_daemon``)."""
+    _stop_lease_supervisors(name)
+    stop_driven_daemons(named_harness_daemons(name, home_key))
+
+
+def _stop_lease_supervisors(name: str) -> None:
+    """dlz: A released lease's supervisor used to redial the dead lease until its retry
+    budget ran out (658 "invalid HTTP response" warnings); stop the ones attached through this lease."""
+    tasks = [(task, route.get("supervisor_url", "")) for task, route in list(_VAULT_ROUTES.items())
+             if route.get("bu_name") == name and route.get("supervisor_url")]
+    if not tasks:
+        return
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    for task, url in tasks:
+        supervisor = SUPERVISOR_REGISTRY.get(task)
+        if supervisor is not None and supervisor.cdp_url == url:
+            SUPERVISOR_REGISTRY.stop(task)
+
+
+def _managed_busy_wait(timeout_s: Any) -> Optional[float]:
+    """Fair-queue wait budget for a managed acquire: at most half this call's timeout."""
+    try:
+        from tools.browser_control_route import busy_wait_budget
+    except ImportError:
+        return None
+    return busy_wait_budget(_clamp_timeout(timeout_s))
+
+
+def _managed_waited_s(managed: bool) -> float:
+    if not managed:
+        return 0.0
+    from tools.browser_control_route import last_busy_wait_s
+    return last_busy_wait_s()
+
+
+def _arm_dialogs(managed: bool, task_id: Optional[str], env: dict, on_dialog: str, identity: str) -> None:
+    """Managed slots: this call's page-dialog policy on the task's supervisor (``tools.browser_exec_dialogs``)."""
+    if managed:
+        from tools import browser_exec_dialogs
+        browser_exec_dialogs.arm(task_id, env, on_dialog=on_dialog, identity=identity)
+
+
+def _managed_dialogs(managed: bool, task_id: Optional[str], env: dict, started: float,
+                     identity: str) -> Optional[dict]:
+    """Dialogs this call left pending or answered (``tools.browser_exec_dialogs``); never fails the exec."""
+    if not managed:
+        return None
+    try:
+        from tools import browser_exec_dialogs
+        found = browser_exec_dialogs.collect(task_id, started)
+        browser_exec_dialogs.disarm(task_id, env, identity=identity)
+        return found
+    except Exception as e:  # health: allow BLE001 -- dialog reporting is advisory
+        logger.debug("browser_exec dialog report failed: %s", e)
+        return None
+
+
+# CDP error message prefix browser-control uses when its capture guard refuses a method.
+_CONTROL_CAPTURE_REFUSAL = "payment_screenshot_blocked"
+
+
+def _apply_control_capture_refusal(result: dict, managed: bool) -> None:
+    """browser-control answered a capture method with its guard error (card-filled slot)."""
+    if managed and _CONTROL_CAPTURE_REFUSAL in str(result.get("stderr") or ""):
+        from tools.browser_payment_privacy import screenshot_refusal
+
+        result.update(screenshot_refusal())
+
+
+def _with_dialogs(result_json: str, dialogs: Optional[dict]) -> str:
+    if not dialogs:
+        return result_json
+    try:
+        data = json.loads(result_json)
+    except ValueError:
+        return result_json
+    if isinstance(data, dict):
+        data["dialogs"] = dialogs
+        return json.dumps(data, ensure_ascii=False)
+    return result_json
+
+
+def _bridge_or_usage_error(code: str, **bridge_args) -> Optional[str]:
+    """A pinned bridge call's result, the usage error for a call with no code or code that does not
+    compile (nothing ran: no lease, daemon or dialog arming), or None for code."""
+    from agent.redact import redact_sensitive_text
+    from tools.browser_managed_bridge import dispatch_browser_exec
+    from tools.registry import tool_result
+
+    bridge_result = dispatch_browser_exec(code=code, default_timeout_s=_DEFAULT_TIMEOUT_S, **bridge_args)
+    if bridge_result is not None:
+        return redact_sensitive_text(tool_result(bridge_result), force=True, vault="browser")
+    if refusal := _no_code_error(code):
+        return tool_error(refusal)
+    try:
+        compile(code, _USER_CODE_FILE, "exec")
+    except SyntaxError as e:
+        return tool_error(_syntax_error_text(e))
+    return None
 
 
 def _no_code_error(code: str) -> Optional[str]:
@@ -1073,14 +1493,33 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
 
 
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
-                 task_id: Optional[str] = None, local: bool = False):
+                 task_id: Optional[str] = None, local: bool = False,
+                 mode: str = "", identity: str = "", qa_targets: Optional[list[str]] = None,
+                 on_dialog: str = "auto", bridge: str = "", action: str = ""):
     """Run Python code through the browser-use CLI, and return its output"""
     from agent.redact import redact_sensitive_text
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
+    from tools.browser_payment_privacy import exec_capture_refusal, exec_slot_capture_refusal, reconcile_payment_windows
+
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
-    if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
+    if refusal := hosted_tool_refusal("browser_exec"):
         return tool_error(refusal)
+    early = _bridge_or_usage_error(
+        code, binding_id=bridge, action=action, session=session, timeout_s=timeout_s,
+        local=local, mode=mode, identity=identity, qa_targets=qa_targets, on_dialog=on_dialog,
+        task_id=task_id,
+    )
+    if early is not None:
+        return early
+
+    # Unmanaged: a card fill blocks capture for the whole profile. Managed: the slot control
+    # grants this call is checked in dispatch(), so a re-route is checked too.
+    refused = exec_capture_refusal(code, task_id)
+    if refused:
+        return refused
+    if (refused := _pin_capture_refusal(code, task_id)) is not None:
+        return refused
 
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
@@ -1093,6 +1532,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # literal stays on the route the previous call took.
     route_key = _backend_cache_key(task_id, session)
     local_sidecar = verdict.local_sidecar if _URL_RE.search(code) else _exec_route_is_sidecar.get(route_key, False)
+    if local_sidecar:
+        # dlz: a managed slot lease is the only browser; never rename its daemon to the sidecar's.
+        if _control_is_managed():
+            local_sidecar = False
 
     cmd = _find_cli()
     if not cmd:
@@ -1106,9 +1549,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                               "dashes, or underscores (e.g. 'r7k2').")
         env["BU_NAME"] = session
     env, route_err, local_sidecar, generation = _route_exec_current(
-        env, session, task_id, bool(local), local_sidecar, route_key)
+        env, session, task_id, bool(local), local_sidecar, route_key,
+        mode=mode, identity=identity, qa_targets=qa_targets, wait_s=_managed_busy_wait(timeout_s),
+    )
     if route_err:
-        return tool_error(route_err)
+        # A managed ``busy`` carries its queue ticket / position / retry hint.
+        return tool_error(route_err, **getattr(route_err, "fields", {}))
     if local_sidecar:
         env["BU_NAME"] = sidecar_daemon_name(session)
     _exec_route_is_sidecar[route_key] = local_sidecar
@@ -1119,10 +1565,16 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
     # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.
     private_browser = env.pop(_PRIVATE_BROWSER_SENTINEL, None)  # always pop: never exported to the CLI
-    if session and not private_browser:
-        code = _OWN_TAB_PREAMBLE + code
+    prelude = _OWN_TAB_PREAMBLE if session and not private_browser else ""
+    managed = _control_is_managed()
+    if managed:
+        # Harness processes carry the slot's command token: make them undumpable (Linux). Runs after
+        # _base_subprocess_env replaced PYTHONPATH, so the hardening site dir goes first.
+        from tools.browser_process_hardening import harden_harness_env
+        harden_harness_env(env)
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
+    # dlz: on a managed slot the launcher keeps the agent's tab in front (one lease per slot, nobody displaced).
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
                           pins=pins)
     session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)
@@ -1131,19 +1583,34 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     workspace = _workspace_dir(task_id)
     if workspace:
         env["BH_AGENT_WORKSPACE"] = workspace
+        prelude = _WORKSPACE_PREAMBLE + prelude
+    # dlz: ux_capture helpers (tools/browser_capture.py), loaded only when the code names them.
+    from tools.browser_capture import prepare_exec as _ux_capture_prepare
+    script = _piped_script(_ux_capture_prepare(code, env, task_id) + prelude, code)
 
     # BU_AUTOSPAWN makes the CLI start a Browser Use cloud browser when no local
     # Chrome/CDP endpoint is reachable (their API key authenticates it)
-    if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
+    if (
+        not _control_is_managed()
+        and "BU_AUTOSPAWN" not in env
+        and is_legacy_browser_use_cloud_config(_read_browser_cfg())
+    ):
         env["BU_AUTOSPAWN"] = "1"
 
-    timeout = _clamp_timeout(timeout_s)
+    # The time spent waiting in control's queue comes out of this call's budget.
+    timeout = max(_MIN_TIMEOUT_S, _clamp_timeout(timeout_s) - int(_managed_waited_s(managed)))
     started = time.time()
+    exec_start = {"never_started": False}
 
     def dispatch() -> dict[str, Any]:
+        refused = exec_slot_capture_refusal(code, env)
+        if refused:
+            return {"error_result": refused}
         if bot_desktop_browser and _real_profile_consented():
             _replace_superseded_daemon(env)
         _attach_vault_supervisor(env, task_id)
+        reconcile_payment_windows()  # dlz: a payment lock that ended elsewhere stops masking this profile
+        _arm_dialogs(managed, task_id, env, on_dialog, identity)
         daemon = daemon_identity(env)
         try:
             lease = harness_lease.acquire(harness_pid_file(env))  # other processes' expiry sees this call
@@ -1152,20 +1619,29 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
             register_driven_daemon(daemon, harness_owner(env))
-            if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
+            if _expires_when_idle(daemon[-1]):  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
-            targets_log = _create_targets_log()
+            # dlz: only the tabs of a browser Hermes started are closed later; a slot is not one, and the log
+            # costs two more round trips per CDP call.
+            targets_log = None if managed else _create_targets_log()
             if targets_log:
                 env[CREATED_TARGETS_ENV] = targets_log
             # The first call starts the daemon and may run long (navigation, user code): own it as soon as
             # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
             from agent.periodic_scheduler import schedule
             owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
+            # dlz: without a pipe there is no preamble and never a retry (fail closed).
+            start_pipe = _arm_exec_start(env) if managed else None
+            proc = None
             try:
-                return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
+                proc = _run_cli_killing_process_group(
+                    cmd, _EXEC_STARTED_PREAMBLE + script if start_pipe else script, env, timeout)
+                return {"proc": proc}
             except subprocess.TimeoutExpired:
+                oom = slot_failures.slot_oom_hint(env, started) if managed else ""
                 return {"error_result": tool_error(
-                    f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
+                    (oom + " " if oom else "")
+                    + f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
                     "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
                     "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
                     f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
@@ -1174,6 +1650,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             except OSError as e:
                 return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
             finally:
+                seen = _exec_start_seen(env, start_pipe)  # closes the pipe on every way out
+                exec_start["never_started"] = not seen and proc is not None and proc.returncode != 0
                 env.pop(CREATED_TARGETS_ENV, None)
                 owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
                 if created := _consume_created_targets(targets_log):
@@ -1191,38 +1669,77 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         dispatched = run_fenced({"features": {"local": True}}, dispatch)
     else:
         dispatched = dispatch()
+    connect_failure = (
+        slot_failures.connect_failure(dispatched["proc"].stderr or "")
+        if managed and "proc" in dispatched and exec_start["never_started"] else ""
+    )
+    if connect_failure:
+        # The harness fails at daemon connect, before running any of the code, so one retry is
+        # safe. Re-resolving checks the held lease with control and re-acquires if it died.
+        # dlz: a handshake timeout retries once even on the same live lease: the slot was slow, not gone.
+        before = env.get("BU_CDP_URL", "")
+        rerouted = dict(env)
+        rerouted.pop("BU_CDP_URL", None)
+        rerouted.pop("BU_CDP_WS", None)
+        if not _route_backend(
+            rerouted, session, task_id, False, mode=mode, identity=identity, qa_targets=qa_targets, wait_s=0,
+        ) and rerouted.get("BU_CDP_URL") and (
+            connect_failure == "handshake" or rerouted.get("BU_CDP_URL") != before
+        ):
+            rerouted.pop(_PRIVATE_BROWSER_SENTINEL, None)
+            rerouted.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
+            env.clear()
+            env.update(rerouted)
+            dispatched = dispatch()
+    never_started = "proc" in dispatched and exec_start["never_started"]
+    # dlz: undo ux_capture overrides a killed/failed call left on the tab (tools/browser_capture.py).
+    from tools.browser_capture import reset_after_failed_exec as _ux_capture_reset
+    _ux_capture_reset(code, env, dispatched, cmd, _run_cli_killing_process_group, task_id,
+                      fenced=bot_desktop_browser)
+    dialogs = _managed_dialogs(managed, task_id, env, started, identity)
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
     if "proc" not in dispatched:
         if "error_result" in dispatched:
-            return dispatched["error_result"]
+            return _with_dialogs(dispatched["error_result"], dialogs)
         return tool_result(dispatched)
     proc = dispatched["proc"]
 
     # browser_vault fill registers injected values with this forced model-egress
     # boundary. Preserve raw stdout only for screenshot-path detection below.
+    # dlz: the output is the slot's own (the route this call ran on): a payment window released on
+    # another slot does not mask it.
+    from agent.redact_vault import browser_result_slot
+
+    result_slot = str(env.get("HERMES_BROWSER_SLOT_ID") or "")
+    raw_stdout, raw_stderr, withheld = _withhold_pin_images(proc.stdout or "", proc.stderr or "", started, task_id)
+    with browser_result_slot(result_slot):
+        output = redact_sensitive_text(raw_stdout, force=True, vault="browser")
     result = {
         "success": proc.returncode == 0,
         "exit_code": proc.returncode,
-        "output": redact_sensitive_text(proc.stdout, force=True),
+        "output": output,
     }
     if workspace:
         result["workspace"] = workspace
     if session:
         result["session"] = session
     result.update(_take_real_profile_note(route_key))
-    stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
-    if len(stderr) > _STDERR_CAP_CHARS:
-        stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
+    result.update({"dialogs": dialogs} if dialogs else {})
+    with browser_result_slot(result_slot):
+        stderr = redact_sensitive_text(raw_stderr.strip(), force=True, vault="browser")
+    if managed:
+        stderr = slot_failures.explain(stderr, env, started, never_started=never_started,
+                                       failed=proc.returncode != 0)
+    if _JS_SYNTAX_RE.search(stderr) and "Failed to execute 'querySelector" not in stderr:
+        stderr = _JS_SYNTAX_HINT + "\n" + stderr
+    stderr = _cap_stderr(stderr)
     if stderr:
         result["stderr"] = stderr
-    screenshot = _find_screenshot(proc.stdout, started)
-    if screenshot:
-        result["screenshot_path"] = screenshot
-        native = _native_screenshot_result(result, screenshot)
-        if native is not None:
-            return native
-    return tool_result(result)
+    if managed and (_VAULT_ROUTES.get(task_id or "default") or {}).get("error"):
+        result["supervisor"] = _SUPERVISOR_UNAVAILABLE_NOTE
+    _apply_control_capture_refusal(result, managed)
+    return _with_screenshot(result, proc, started, withheld)
 
 
 _HEADER_BASE = (
@@ -1231,7 +1748,8 @@ _HEADER_BASE = (
     "comment describing the step for the user in plain language, max 60 chars "
     "(e.g. `# Searching Amazon for paper towels`) — the UI shows it as the step label.\n\n"
     "STATE: the browser session and workspace persist across calls; Python variables do NOT (fresh "
-    "interpreter each call). The workspace dir is $BH_AGENT_WORKSPACE (also `workspace` in every result); "
+    "interpreter each call). The workspace dir is the pre-bound `workspace` variable (= $BH_AGENT_WORKSPACE, "
+    "also `workspace` in every result); "
     "functions defined in agent_helpers.py there are auto-imported into every call. For multi-item tasks "
     "('all N products / every entry'), append each batch to a JSON/CSV file in the workspace, then read it "
     "back and aggregate in code — dedupe/count/sort with Python, not in your head — and verify the "
@@ -1313,6 +1831,63 @@ def _dynamic_schema_overrides() -> dict:
                             "accounts, their sessions. No-op when the backend is already local."),
         }
         overrides["parameters"] = {**BROWSER_EXEC_SCHEMA["parameters"], "properties": props}
+    if _control_is_managed():
+        props = dict(
+            (overrides.get("parameters") or BROWSER_EXEC_SCHEMA["parameters"])["properties"]
+        )
+        props["mode"] = {
+            "type": "string",
+            "enum": ["research", "qa"],
+            "description": (
+                "Slot mode. research = ephemeral isolated Chrome. qa = "
+                "registered-app grant only. Default research."
+            ),
+            "default": "research",
+        }
+        props["identity"] = {
+            "type": "string",
+            "description": (
+                "Persistent slot identity chosen from the task, not the site: "
+                "work:<org>, shopping:<site> (the shop's domain), accounts, or sensitive. Omit for research slots."
+            ),
+        }
+        props["on_dialog"] = {
+            "type": "string",
+            "enum": ["auto", "accept", "dismiss"],
+            "default": "auto",
+            "description": (
+                "Page dialogs (alert/confirm/prompt/leave-page) that open during this call. auto: alerts "
+                "close, confirm/prompt are dismissed, leave-page is accepted. accept/dismiss: answer them so. "
+                "On payment, order, deletion or sensitive pages dialogs are never auto-answered: they stay "
+                "pending in the result's `dialogs` until answered explicitly."
+            ),
+        }
+        props["qa_targets"] = {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                # dlz: control admits registry names only (grant.py admit), never hostnames.
+                "Registered QA app names from the operator's registry (not hostnames or URLs). "
+                "Shared proxies are refused. Public sites need no QA grant: use mode=research."
+            ),
+        }
+        props["bridge"] = {
+            "type": "string",
+            "description": (
+                "Operator-installed pinned bridge id. Supply bridge and action only: the bridge runs on the held "
+                "lease. `session`, `timeout_s` and the binding's own `identity` are ignored; any other field (code, mode, "
+                "local, qa_targets, on_dialog, a different identity) is refused with "
+                "bridge_usage_error and a `drop` list naming the fields to remove."
+            ),
+        }
+        props["action"] = {
+            "type": "string",
+            "enum": ["verify", "fill", "route", "capture", "archive"],
+            "description": "Action exposed by the pinned bridge binding.",
+        }
+        overrides["parameters"] = {
+            **BROWSER_EXEC_SCHEMA["parameters"], "properties": props, "required": [],
+        }
     return overrides
 
 
@@ -1337,6 +1912,7 @@ BROWSER_EXEC_SCHEMA: dict[str, Any] = {
 # browser_exec is additionally gated at tool-definition time — sessions whose toolsets
 # lack ``terminal`` never see it (tools.schemas._compute_tool_definitions). check_fn only
 # answers "is browser-harness importable"; surface policy lives with the session.
+from agent.redact_vault import for_browser_task
 from tools.registry import registry
 
 
@@ -1357,6 +1933,14 @@ def _handle_browser_exec(args: dict, **kw):
             code=args.get("code", ""), session=args.get("session", "") or "",
             timeout_s=args.get("timeout_s", _DEFAULT_TIMEOUT_S), task_id=kw.get("task_id"),
             local=bool(args.get("local", False)),
+            # dlz: managed-slot routing and the pinned-bridge/dialog surface (schema via _dynamic_schema_overrides);
+            # dropping them would send a work:<org> call to a research slot.
+            mode=args.get("mode", "") or "",
+            identity=args.get("identity", "") or "",
+            qa_targets=args.get("qa_targets"),
+            on_dialog=str(args.get("on_dialog") or "auto"),
+            bridge=str(args.get("bridge", "") or ""),
+            action=str(args.get("action", "") or ""),
         ), lambda: browser_backend_name(local_engine=_exec_local_engine.get()))
     finally:
         _exec_local_engine.reset(token)
@@ -1366,7 +1950,7 @@ registry.register(
     name="browser_exec",
     toolset="browser-use",
     schema=BROWSER_EXEC_SCHEMA,
-    handler=_handle_browser_exec,
+    handler=for_browser_task(_handle_browser_exec),
     check_fn=browser_exec_available,
     dynamic_schema_overrides=_dynamic_schema_overrides,
     emoji="🌐",
