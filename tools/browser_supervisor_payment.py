@@ -472,7 +472,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         """``unreviewed``: the discovery inspection (v1 §3, v2 B1-B5) that also admits unreviewed hosted frames by
         structure. ``cart``: ``(cents, currency)`` of the stated total, for the page check (B5). ``strict_exposure``
         (discovery only; config ``vault.payment_consent_strict_exposure``): the strict exposure rule for its frames."""
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         return _schedule(
             self._inspect_payment(merchant_origin, bound_origins, frame_origins, unreviewed, cart,
@@ -1160,7 +1160,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             return
 
     def payment_is_current(self, inspected: PaymentInspection) -> bool:
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         return _schedule(self._payment_is_current(inspected), self._loop, timeout=15)
 
@@ -1261,7 +1261,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         return True
 
     def payment_cart_current(self, inspected: PaymentInspection) -> bool:
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         return _schedule(self._cart_current(inspected), self._loop, timeout=10)
 
@@ -1292,7 +1292,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         import concurrent.futures
 
         from agent.async_utils import safe_schedule_threadsafe
-        from tools.browser_supervisor import _LoopUnavailable
+        from browser.supervisor import _LoopUnavailable
 
         auto = refill is not None and getattr(inspected, "auto", False) is True
         budget = AUTO_BUDGET_SECONDS if auto else _COMMIT_BUDGET_SECONDS
@@ -1769,7 +1769,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             # to wait for, and a commit's result is never replaced by that cancellation.
 
     def discard_payment(self, i: PaymentInspection) -> None:
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         i.consumed = True
         _schedule(self._release_once(i), self._loop, timeout=12)

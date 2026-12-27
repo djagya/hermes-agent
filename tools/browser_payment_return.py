@@ -239,7 +239,7 @@ async def take_back(sup: Any) -> bool:
     presses stay counted (all of them were booked in it). Raises only when cancelled (the record stays with ``sup``,
     on another socket's claim: lost unless a later supervisor's adoption is confirmed)."""
     from tools import browser_payment_done as done
-    from tools.browser_supervisor import PAGE_ATTACH_TIMEOUT_S
+    from browser.supervisor import PAGE_ATTACH_TIMEOUT_S
 
     with surface._LOCK:
         gen, payments = _PARKED.pop(sup.task_id, (None, None))

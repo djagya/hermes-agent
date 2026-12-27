@@ -178,7 +178,7 @@ def main() -> int:
     assert chrome, "pass --chrome"
     srv, merchant = _serve(Path(args.page).resolve(), tmp)
     proc, ws = _chrome(chrome, tmp / "profile", merchant + "/")
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY, _schedule
+    from browser.supervisor import SUPERVISOR_REGISTRY, _schedule
 
     out: dict = {"merchant": merchant}
     try:
@@ -232,7 +232,7 @@ def _fill(sup, merchant: str, origins: tuple, args) -> dict:
 
     backend = backend_for_handle(meta.id)
     with patch.object(bvt, "_ensure_supervisor", return_value=sup), \
-         patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"), \
+         patch("approval.prompt.request_elicitation_consent", return_value="accept"), \
          patch("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", origins), patch("tools.browser_vault_payment.effective_frame_origins", lambda o=(): origins):
         return json.loads(fill_payment(backend, meta, "psp-probe", merchant))
 

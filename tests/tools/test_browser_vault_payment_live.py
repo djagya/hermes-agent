@@ -77,7 +77,7 @@ def _shopify_page(path, origins):
     return None
 
 
-# Structures observed on real provider sandboxes (website/docs/developer-guide/payment-providers.md),
+# Structures observed on real provider sandboxes (apps/docs/content/en/developer-guide/payment-providers.md),
 # reduced to the behaviour that broke the native fill.
 _RESHAPE_RELAY = "<script>addEventListener('message',e=>{if(e.data==='brand')for(const f of frames)f.postMessage('brand','*')})</script>"
 _PROVIDER_PAGES = {

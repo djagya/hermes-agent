@@ -474,3 +474,16 @@ class TestExplicitCodeMode:
         other = {"calls": [{"code": "print(1)"}]}
         assert redact_tool_args_for_display("tool_call", other) is other
         assert args["code"] == "042172"  # the dispatched args are untouched
+
+
+def test_the_model_reads_that_a_code_may_come_from_chat_and_a_password_never():
+    from tools.browser_vault_schema import BROWSER_VAULT_SCHEMA
+    from tools.schemas import _VAULT_NO_PASSWORD_NOTE
+
+    assert "browser_vault" in _VAULT_NO_PASSWORD_NOTE
+    for text in (_VAULT_NO_PASSWORD_NOTE, BROWSER_VAULT_SCHEMA["description"],
+                 BROWSER_VAULT_SCHEMA["parameters"]["properties"]["code"]["description"]):
+        assert "one-time code the user sent" in text and "in chat" in text
+        assert "Never ask the user for a code in chat" not in text and "or accept one in chat" not in text
+    for text in (_VAULT_NO_PASSWORD_NOTE, BROWSER_VAULT_SCHEMA["description"]):
+        assert "never accept a password, card data, API key or token" in text

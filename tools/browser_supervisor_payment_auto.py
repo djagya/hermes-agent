@@ -108,7 +108,7 @@ class PaymentAutoMixin:
         """dlz (fill-auto): make this inspection the first of an approval that may be continued on re-inspections:
         record what the approval binds and, in each card document, the role of every exposed field. False (and the
         fill stays the stop-on-any-change fill it was) when a document cannot record its roles."""
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         try:
             armed = _schedule(self._arm_payment_auto(inspected), self._loop, timeout=10) is True
@@ -181,7 +181,7 @@ class PaymentAutoMixin:
         """dlz (fill-auto): ``(fresh inspection, "")`` that continues ``prior``'s approval on the page as it is now
         (``prior`` is released), or ``(None, code)`` when no complete card form matching the approval was found
         within ``wait`` seconds (``prior`` is then left as it was, for the caller to discard)."""
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         wait = _REINSPECT_WAIT_SECONDS if wait is None else wait
         stop = min(prior.expires_at, time.monotonic() + wait)

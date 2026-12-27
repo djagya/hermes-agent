@@ -269,7 +269,7 @@ def local(recovery, monkeypatch):
     record = {"secret": {"username": "jane", "password": PW, "otp_secret": SEED, "security_code": OTHER,
                          "code": OTHER, "recovery_codes": STORED}, "revision": 1}
     store = SimpleNamespace(resolve_secret=lambda handle: dict(record["secret"]),
-                            snapshot=lambda: {"vault_1": (SimpleNamespace(revision=record["revision"]),
+                            snapshot=lambda: {cred.HANDLE: (SimpleNamespace(revision=record["revision"]),
                                                           dict(record["secret"]))})
     monkeypatch.setattr(local_mod, "_store", lambda: store)
     backend = local_mod.LocalLoginBackend.__new__(local_mod.LocalLoginBackend)
