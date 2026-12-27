@@ -1,7 +1,7 @@
 """D-0878 a (owner 2026-11-24): Sera takes a card payment back after the owner took the tab and pressed Return to
 Sera. The real CDPSupervisor (its ``_run`` loop, the 403 exit, the registry, the real attach) on a fake
 browser-control socket that also serves the payment tab's page, entered through the vault tool
-(``_payment_surface_action``). The fake control keeps the contract the monolith side builds: a ticket from the lock's
+(``surface_action``). The fake control keeps the contract the monolith side builds: a ticket from the lock's
 native connection, an adoption with that ticket on a later connection, every other connection refused while locked.
 D-0942 a, D-0961 (owner 2026-11-25): after the return only the owner's tap on a fresh approval card lets Sera
 press, and then she presses what the checkout needs; the card says what one read of the page showed (that read never
@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
-import errno
 import itertools
 import json
 import re
@@ -26,7 +24,6 @@ from types import SimpleNamespace
 import pytest
 import websockets
 
-from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
 from tests.tools import test_browser_payment_detect as shop
 from tests.tools.test_browser_payment_done import STRIPE
 from tests.tools.test_browser_payment_native_recovery import FakeWS
@@ -39,9 +36,10 @@ from tools import browser_payment_done as done
 from tools import browser_payment_orphan as record
 from tools import browser_payment_return as ret
 from tools import browser_payment_surface as surface
-from tools import browser_supervisor as bs
+from browser import supervisor as bs
 from tools import browser_supervisor_payment as sp
 from tools import browser_vault_payment as bvp
+from tools import browser_vault_payment_lock as payment_lock
 from tools import browser_vault_tool as vault_tool
 from tools import payment_consent_prompt as prompt
 
@@ -310,7 +308,7 @@ class Flow:
         self.ctl.lease = 2  # Return to Sera: a new agent lease on the same slot, the lock kept
 
     def act(self, ref=None, **kwargs):
-        return json.loads(vault_tool._payment_surface_action(self.task, ref, **kwargs))
+        return json.loads(payment_lock.surface_action(self.task, ref, **kwargs))
 
     def press(self, caption, **kwargs):
         """payment_controls, then payment_click on the top document's control ``caption`` (a refusal of either)."""
@@ -328,7 +326,7 @@ class Flow:
         return [c for c in self.ctl.calls if c[1] == "Input.dispatchMouseEvent" and c[2].get("type") == "mousePressed"]
 
     def close(self):
-        return json.loads(vault_tool._payment_close_action(self.task))
+        return json.loads(payment_lock.close_action(self.task))
 
     def card_fill(self, answer="accept", commit=True, cart=CART, during=None, past=False, shows="matched"):
         """Sera fills the card (again) through the real ``fill_payment``: ``(its result, the approval card as the
@@ -364,7 +362,7 @@ class Flow:
                 during(inspected)
             return answer
 
-        self.monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+        self.monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
         out = json.loads(bvp.fill_payment(BACKEND, META, self.task, cart=cart))
         return out, (cards[0] if cards else None)
 
@@ -391,8 +389,8 @@ def env(monkeypatch):
                         lambda task_id: {"lease": "l", "cdp": LEASE % env.ctl.lease, "token": "t"})
     monkeypatch.setattr("tools.browser_control_route._lease_alive", lambda url, lease: True)
     monkeypatch.setattr("tools.browser_control_route.control_url", lambda: "http://control.invalid")
-    monkeypatch.setattr("tools.browser_session_cdp.resolve_cdp_override", lambda url: url)
-    monkeypatch.setattr("tools.browser_session_cdp.get_dialog_policy_config",
+    monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
+    monkeypatch.setattr("browser.session_cdp.get_dialog_policy_config",
                         lambda: (bs.DEFAULT_DIALOG_POLICY, bs.DEFAULT_DIALOG_TIMEOUT_S))
     # the fill's other steps (test_browser_payment_surface's ``fill`` fixture): the card read and its guards
     monkeypatch.setattr(vault_tool, "_bot_desktop_browser_session", lambda task_id: False)
@@ -590,7 +588,7 @@ def test_a_refused_fill_after_a_fill_only_tap_is_not_repeated(env):
     _page_is(flow, REVIEW)
     env.monkeypatch.setattr(bvp, "destination_policy", lambda: (False, "gen", False))
     out, card = flow.card_fill(past=True)
-    for text in (out["error"], flow.act()["next"], json.loads(vault_tool._payment_done_action(flow.task, ""))["error"]):
+    for text in (out["error"], flow.act()["next"], json.loads(payment_lock.done_action(flow.task, ""))["error"]):
         assert card is None and "when this page already refused that fill" in text and "payment_close" in text, text
 
 
@@ -654,7 +652,7 @@ def test_a_returned_checkout_whose_card_page_shows_no_total_goes_on_through_a_ne
         assert out["error"] == "Nothing was pressed. " + ret.RETURNED_FILL_ONLY and not flow.presses(), out
     out, card = flow.card_fill(past=True)  # the page has no press-only card: a new checkout, not a fill here
     assert card is None and out["error"].endswith(ret.RETURNED_FILL_ONLY) and not flow.presses(), out
-    out = json.loads(vault_tool._payment_done_action(flow.task, ""))  # no confirmation: a new checkout
+    out = json.loads(payment_lock.done_action(flow.task, ""))  # no confirmation: a new checkout
     assert out["error"] == done._NOT_REACHED + ret.RETURNED_FILL_ONLY and ret.RETURNED_REFILL not in out["error"], out
     closed = flow.close()  # and closing the tab points to the new checkout's card
     assert closed["lock_released"] is True and closed["note"] == ret.RETURNED_CLOSED, closed
@@ -724,7 +722,7 @@ def _walk(flow, out, card, past=False, order=False, pressed=False):
         if "Retry this call" in text:
             out = flow.act()
         elif order and "payment_done" in text:
-            out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+            out = json.loads(payment_lock.done_action(flow.task, ""))
         elif "payment_close" in text:
             closed = flow.close()
             assert closed["lock_released"] is True and "fill" in closed["note"] and "tell the" not in closed["note"]
@@ -745,7 +743,7 @@ def _total_gone(flow, monkeypatch):
 
 
 def _done_tried(flow, monkeypatch):
-    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    out = json.loads(payment_lock.done_action(flow.task, ""))
     assert out["error_type"] == "payment_confirmation_not_reached" and "otherwise ask the user" not in out["error"], out
     return out
 
@@ -760,7 +758,7 @@ def _detected_not_reached(flow, monkeypatch):
     assert flow.card_fill()[0]["success"] is True
     flow.ctl.page.after = dict(BUY_AGAIN)
     assert flow.press("JETZT KAUFEN")["payment_detected"] is True
-    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    out = json.loads(payment_lock.done_action(flow.task, ""))
     assert out["error_type"] == "payment_confirmation_not_reached", out
     return out
 
@@ -898,7 +896,7 @@ def test_unconfirmed_press_after_return_asks_the_user_not_refill(env):
     and that she pressed Pay once."""
     flow = _returned(env)
     assert flow.card_fill(past=True)[0]["press_only"] is True and flow.press("JETZT KAUFEN")["pay_pressed"] is True
-    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    out = json.loads(payment_lock.done_action(flow.task, ""))
     assert out["error"] == done._NOT_REACHED + ret.RETURNED_ASKED and ret.RETURNED_REFILL not in out["error"], out
     closed = flow.close()
     assert closed["lock_released"] is True and closed["note"] == ret.RETURNED_CLOSED_ASKED, closed  # r2 fix 1
@@ -986,7 +984,7 @@ def test_close_then_refill_after_return_keeps_warning_lines_until_his_tap(env):
     out, card = flow.card_fill()  # control's record of that ordinary lock asks too: her press, no confirmation
     assert out["success"] is True and EARLIER in card and PRESSED % "1 time" in card, card
     assert flow.press("JETZT KAUFEN")["payment_detected"] is True
-    assert json.loads(vault_tool._payment_done_action(flow.task, ""))["success"] is True
+    assert json.loads(payment_lock.done_action(flow.task, ""))["success"] is True
     assert flow.ctl.ended == [], "his tap answered that lock; the settled one was answered by payment_done"
     other = Flow(env)  # a payment that never came back: payment_close after a press, a re-fill names that press
     other.fill()
@@ -1087,7 +1085,7 @@ def _confirm(flow):
 
 
 def _answer(flow, dialog_id, accept):
-    return json.loads(vault_tool._payment_dialog_action(flow.task, dialog_id, accept))
+    return json.loads(payment_lock.dialog_action(flow.task, dialog_id, accept))
 
 
 def _answered(flow):
@@ -1414,7 +1412,7 @@ def _first_attempt(env, returned=True):
     flow = Flow(env)
     flow.fill()
     assert flow.press("JETZT KAUFEN")["pay_pressed"] is True
-    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    out = json.loads(payment_lock.done_action(flow.task, ""))
     assert out["error"] == done._NOT_REACHED + done._NOT_REACHED_ASK, out
     if returned:
         flow.take()
@@ -1530,7 +1528,7 @@ def test_a_pay_press_before_the_take_back_asks_the_owner_on_every_page_read(env)
         assert out["error"] == "Nothing was pressed. " + ret.RETURNED_ASKED, out
     out, card = flow.card_fill(past=True)
     assert card is None and out["error"].endswith(ret.RETURNED_ASKED) and "by hand" not in out["error"], out
-    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    out = json.loads(payment_lock.done_action(flow.task, ""))
     assert out["error"] == done._NOT_REACHED + ret.RETURNED_ASKED, out
     closed = flow.close()
     assert closed["lock_released"] is True and closed["note"] == ret.RETURNED_CLOSED_ASKED, closed
@@ -1588,7 +1586,7 @@ def _restart(monkeypatch):
 def _pressed_after_the_take_back(env):
     flow = _returned(env)
     assert flow.card_fill()[0]["success"] is True and flow.press("JETZT KAUFEN")["pay_pressed"] is True
-    assert json.loads(vault_tool._payment_done_action(flow.task, ""))["error"].endswith(ret.RETURNED_ASKED)
+    assert json.loads(payment_lock.done_action(flow.task, ""))["error"].endswith(ret.RETURNED_ASKED)
     return flow
 
 

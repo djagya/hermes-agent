@@ -504,7 +504,7 @@ def test_an_expired_saved_card_is_refused_with_its_code(monkeypatch):
     monkeypatch.setattr("tools.browser_vault_tool._ensure_supervisor", lambda task_id: Supervisor())
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda task_id, surface=None: None)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *args, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *args, **k: "accept")
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None,
                            payment_scope="confirmed_page", payment_frame_origins=())
     backend = SimpleNamespace(name="local", resolve_secret=lambda handle: {**CARD, "exp_year": "2001"},

@@ -213,7 +213,7 @@ def test_fill_payment_names_every_target_tags_fills_and_redacts_only_card_secret
         return real_register(key, digits=digits, words=words)
 
     monkeypatch.setattr("agent.redact_vault.register_card_window", spy_register)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent",
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent",
                         lambda *args, **k: consent_text.append(args[1]) or "accept")
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None, payment_scope="confirmed_page",
                            payment_frame_origins=PAYMENT_PSP_ORIGINS)
@@ -258,7 +258,7 @@ def test_early_refusals_carry_a_next_step(monkeypatch, case):
 
     monkeypatch.setattr("tools.browser_vault_tool._ensure_supervisor",
                         lambda task_id: None if case == "supervisor_none" else Supervisor())
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: "accept")
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None, payment_frame_origins=PAYMENT_PSP_ORIGINS,
                            payment_scope="" if case == "no_origin" else "confirmed_page")
     out = json.loads(bvp.fill_payment(SimpleNamespace(name="local", get_meta=lambda handle: meta), meta, "task"))
@@ -635,7 +635,7 @@ def _fill_unzer(monkeypatch, card):
     monkeypatch.setattr("tools.browser_vault_tool._ensure_supervisor", lambda task_id: Supervisor())
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda task_id, surface=None: None)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *args, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *args, **k: "accept")
     from agent import vault_payment_policy as policy
 
     unzer = next(p for p in policy.OPT_IN_PROVIDERS if p.name == "unzer-ui-v1")
@@ -761,7 +761,7 @@ def _fill_with_consent(monkeypatch, verdict, reason, on_consent=None, expires_in
     monkeypatch.setattr("tools.browser_vault_tool._ensure_supervisor", lambda task_id: Supervisor())
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session",
                         lambda task_id, surface=None: calls.append("mark_payment_session"))
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None, payment_scope="confirmed_page",
                            payment_frame_origins=PAYMENT_PSP_ORIGINS)
     raw = bvp.fill_payment(SimpleNamespace(name="local", resolve_secret=resolve, get_meta=lambda handle: meta),
@@ -1565,7 +1565,7 @@ def test_commit_after_the_inspection_window_is_expired_not_a_changed_page():
 
 
 def test_gateway_consent_wait_honours_a_shorter_per_call_deadline(monkeypatch):
-    from tools import approval_gateway_wait as gw
+    from approval import gateway_wait as gw
 
     seen = []
 
@@ -1606,7 +1606,7 @@ def test_not_retained_fill_carries_a_stop_message(monkeypatch):
     monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: False)
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda task_id, surface=None: None)
     monkeypatch.setattr("agent.redact.register_vault_redaction_value", lambda value: None)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: "accept")
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None, payment_scope="confirmed_page",
                            payment_frame_origins=PAYMENT_PSP_ORIGINS)
     backend = SimpleNamespace(name="local", resolve_secret=lambda handle: dict(CARD), get_meta=lambda handle: meta)
@@ -1627,7 +1627,7 @@ def test_not_retained_fill_carries_a_stop_message(monkeypatch):
     ("cli_deny", "decline", "refused"),
 ])
 def test_elicitation_reports_why_consent_ended(monkeypatch, setup, verdict, reason):
-    from tools import approval_prompt as ap
+    from approval import prompt as ap
 
     gateway = setup.startswith("gateway")
     monkeypatch.setattr(ap._ctx, "get_current_session_key", lambda: "s")
@@ -1635,7 +1635,7 @@ def test_elicitation_reports_why_consent_ended(monkeypatch, setup, verdict, reas
     monkeypatch.setattr(ap._ctx, "_is_gateway_approval_context", lambda: gateway)
     monkeypatch.setattr(ap._ctx, "_no_user_can_answer", lambda: setup == "cli_no_user")
     monkeypatch.setattr(ap._ctx, "_fire_approval_hook", lambda *a, **k: None)
-    monkeypatch.setattr("tools.approval._gateway_notify_cb",
+    monkeypatch.setattr("approval.gate._gateway_notify_cb",
                         lambda key: None if setup == "gateway_no_callback" else (lambda *a: None))
     decisions = {"gateway_notify_failed": {"resolved": False, "notify_failed": True},
                  "gateway_unanswered": {"resolved": False}, "gateway_deny": {"resolved": True, "choice": "deny"},
@@ -1751,7 +1751,7 @@ def test_select_expiry_fill_maps_to_the_option_or_refuses_before_any_write(monke
     monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: False)
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda task_id, surface=None: None)
     monkeypatch.setattr("agent.redact.register_vault_redaction_value", lambda value: None)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: "accept")
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None, payment_scope="confirmed_page",
                            payment_frame_origins=PAYMENT_PSP_ORIGINS)
     backend = SimpleNamespace(name="local", resolve_secret=lambda handle: dict(CARD), get_meta=lambda handle: meta)

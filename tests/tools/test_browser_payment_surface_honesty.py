@@ -381,7 +381,7 @@ def test_a_supervisor_without_a_claim_on_a_foreign_lock_is_lock_foreign_not_none
 def test_a_redial_after_a_known_socket_change_is_status_only_whatever_status_says():
     """r2 P5 (Codex P2): a lock record whose claim socket was replaced decides alone: no status answer (timeout,
     malformed, even locked-native) makes the supervisor attach again."""
-    from tools.browser_supervisor import CDPSupervisor
+    from browser.supervisor import CDPSupervisor
 
     sup = _claimed_effect(EffectSup())
     sup.task_id = "t"
@@ -403,7 +403,7 @@ def test_a_redial_after_a_known_socket_change_is_status_only_whatever_status_say
     (False, {"locked": True, "native": False, "tabs": ["PAGE"], "unverified": False}, None),
 ])
 def test_a_fresh_supervisor_on_a_foreign_lock_starts_status_only(monkeypatch, managed, status, expected):
-    from tools.browser_supervisor import CDPSupervisor
+    from browser.supervisor import CDPSupervisor
 
     monkeypatch.setattr(surface, "_managed", lambda: managed)
     fresh = FakeSup()  # no record, no payment of this process

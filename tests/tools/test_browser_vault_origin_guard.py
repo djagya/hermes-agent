@@ -217,7 +217,7 @@ class TestFill:
         page.inspect_payment = inspect_payment
         page.discard_payment = lambda inspected: None
         with _on_page(page), \
-             patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+             patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
             out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
         assert out["success"] is False and out["error_type"] == "payment_merchant_tab_ambiguous", out
         assert out["merchant_tabs"] == 2 and "close the other tabs on https://shop.example" in out["error"]

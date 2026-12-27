@@ -523,7 +523,7 @@ def payment_browser(tmp_path, record_property):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from browser.supervisor import SUPERVISOR_REGISTRY
 
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
@@ -655,7 +655,7 @@ def payment_browser(tmp_path, record_property):
 
 
 def navigate(sup, url):
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     _schedule(
         sup._cdp("Page.navigate", {"url": url}, session_id=sup._page_session_id),
@@ -692,7 +692,7 @@ def test_native_encrypted_vault_fill_and_refusals(
     listed = json.loads(browser_vault_list())
     assert any(i["handle"] == card.id and i["available"] for i in listed["items"])
     with patch(
-        "tools.approval_prompt.request_elicitation_consent", return_value="accept"
+        "approval.prompt.request_elicitation_consent", return_value="accept"
     ):
         raw = registry.dispatch(
             "browser_vault", {"action": "fill", "handle": card.id}, task_id="payment-live"
@@ -792,13 +792,13 @@ def test_native_encrypted_vault_fill_and_refusals(
     for path in ("/ambiguous", "/split-merchant"):
         navigate(sup, origins["merchant"] + path)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent", return_value="accept"
+            "approval.prompt.request_elicitation_consent", return_value="accept"
         ) as consent:
             out = json.loads(browser_vault_fill(card.id, task_id="payment-live"))
         assert not out["success"] and not consent.called
     navigate(sup, origins["merchant"] + "/checkout")
     with patch(
-        "tools.approval_prompt.request_elicitation_consent", return_value="decline"
+        "approval.prompt.request_elicitation_consent", return_value="decline"
     ):
         out = json.loads(browser_vault_fill(card.id, task_id="payment-live"))
     assert out["error_type"] == "payment_declined"
@@ -811,7 +811,7 @@ def test_native_encrypted_vault_fill_and_refusals(
     wrong = store.add_item(
         "payment", "Wrong binding", CARD, origin="https://other.test"
     )
-    with patch("tools.approval_prompt.request_elicitation_consent") as consent:
+    with patch("approval.prompt.request_elicitation_consent") as consent:
         assert not json.loads(browser_vault_fill(wrong.id, task_id="payment-live"))[
             "success"
         ]
@@ -826,7 +826,7 @@ def test_preloaded_second_tab_hosted_native_fill(
 ):
     from agent.vault_store import VaultStore
     from tools.browser_vault_tool import browser_vault_fill
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     sup, origins = payment_browser
     _schedule(
@@ -857,7 +857,7 @@ def test_preloaded_second_tab_hosted_native_fill(
     # The synthetic PSP joins the REVIEWED list; card metadata alone may only narrow it.
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
     with patch(
-        "tools.approval_prompt.request_elicitation_consent", return_value="accept"
+        "approval.prompt.request_elicitation_consent", return_value="accept"
     ):
         out = json.loads(
             browser_vault_fill(
@@ -914,7 +914,7 @@ def test_hosted_oopif_identity_races_and_single_use(payment_browser):
         assert i.frame_origin == origins["psp"] and i.frame_session != i.page_session
         fills = select_checkout_fills(list(i.controls), CARD, PAYMENT_FIELDS)
         if mutation == "replace":
-            from tools.browser_supervisor import _schedule
+            from browser.supervisor import _schedule
 
             _schedule(
                 sup._cdp(
@@ -957,7 +957,7 @@ def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, 
     from dataclasses import replace
 
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -971,12 +971,12 @@ def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, 
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
 
     navigate(sup, origins["merchant"] + "/dt-duplicate")
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
         out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
     assert not out["success"] and not consent.called
 
     navigate(sup, origins["merchant"] + "/dt-merchant")
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
         out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
     assert out["success"] and out["filled_fields"] == 4 and out["submitted"] is False, out
     assert out["target_origins"] == [origins["merchant"], origins["psp"]]
@@ -1024,7 +1024,7 @@ def test_shopify_card_fields_skip_honeypots_and_hidden_issue_frames(payment_brow
     from dataclasses import replace
 
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1040,7 +1040,7 @@ def test_shopify_card_fields_skip_honeypots_and_hidden_issue_frames(payment_brow
 
     for path in ("/shopify-checkout", "/shopify-checkout-maestro"):
         navigate(sup, origins["merchant"] + path)
-        with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
             out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert out["success"] and out["filled_fields"] == 4 and out["target_origins"] == [origins["psp"]], (path, out)
         targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
@@ -1086,13 +1086,13 @@ def test_provider_shapes_fill_once_without_submit(payment_browser, tmp_path, mon
 
     def fill(path):
         navigate(sup, origins["merchant"] + path)
-        with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
             out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert out["success"] and out["submitted"] is False and CARD["card_number"] not in json.dumps(out), (path, out)
         return out
 
     def frame_values(fragment):
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
         return [t for t in targets if t["type"] == "iframe" and fragment in t["url"]]
@@ -1120,7 +1120,7 @@ def test_paypal_shaped_fields_report_settled_retention_truthfully(payment_browse
     from agent import vault_payment_policy as policy
     from agent.vault_store import VaultStore
     from tools.browser_cdp_tool import browser_cdp
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1153,7 +1153,7 @@ def test_paypal_shaped_fields_report_settled_retention_truthfully(payment_browse
     outcomes = {}
     for variant in _PP_VARIANTS:
         navigate(sup, origins["merchant"] + f"/pp-{variant}")
-        with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
             raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
         # No extra wait: the fill itself settles 2.0 s after the last write, past every scripted
         # reset (the latest fires at 1.5 s), so the frames are final when it returns.
@@ -1236,7 +1236,7 @@ def test_payone_shaped_select_expiry_fills_once_or_refuses_without_writes(paymen
 
     from agent import vault_payment_policy as policy
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1269,7 +1269,7 @@ def test_payone_shaped_select_expiry_fills_once_or_refuses_without_writes(paymen
         return sup.evaluate_runtime("[cardtype.value, cardholder.value]")["result"]
 
     navigate(sup, origins["merchant"] + "/payone-ok")
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
         raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
     out = json.loads(raw)
     assert out["success"] and out["retention_verified"] is True and out["filled_fields"] == 5, out
@@ -1285,7 +1285,7 @@ def test_payone_shaped_select_expiry_fills_once_or_refuses_without_writes(paymen
     print("RECEIPT payone_shape select_expiry=PASS retention=PASS no_submit=PASS")
 
     navigate(sup, origins["merchant"] + "/payone-noyear")
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
         raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
     out = json.loads(raw)
     assert out["success"] is False and out["error_type"] == "payment_expiry_option_unmatched", out
@@ -1306,7 +1306,7 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
 
     from agent import vault_payment_policy as policy
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1320,7 +1320,7 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
     def fill(provider):
         monkeypatch.setattr(policy, "PAYMENT_PROVIDERS", policy.DEFAULT_PROVIDERS + (provider,))
         navigate(sup, origins["merchant"] + "/pp-guest")
-        with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
             return json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
 
     def form_values():
@@ -1366,7 +1366,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
     result, second result, consent kwargs, frame state by the last query value of each frame whose URL holds
     ``frames``, the supervisor, control's record). ``approve``: the origins (by role) the owner approves."""
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1386,7 +1386,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
         return "accept"
 
     navigate(sup, origins["merchant"] + page)
-    with patch("tools.approval_prompt.request_elicitation_consent", side_effect=consent):
+    with patch("approval.prompt.request_elicitation_consent", side_effect=consent):
         first = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
         second = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"],
                                     cart={"items": [{"description": "Adult ticket", "quantity": 2}],
@@ -1443,7 +1443,7 @@ def test_kps_like_form_navigated_during_consent_writes_nothing(payment_browser, 
     written anywhere. dlz (11-13): this is the fill with vault.payment_fill_auto off; armed, a frame loaded again on
     the approved origin is inspected again and filled (test_fill_auto_unreviewed_form_re_rendered_during_the_approval,
     variant reload)."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     def swap(sup, origins):
         _schedule(sup._cdp("Runtime.evaluate", {
@@ -1514,7 +1514,7 @@ def _pay_link_probe(payment_browser, monkeypatch, landing):
     from types import SimpleNamespace
 
     from tools import browser_payment_done as done
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     sup, origins = payment_browser
     shop, link = origins["merchant"], origins["psp"]
@@ -1550,7 +1550,7 @@ def test_pay_link_return_to_the_shops_checkout_with_service_text_is_not_done(pay
 
 def _dtx_values(sup):
     """id -> value of every input in the Datatrans-shaped lightbox document and its same-origin field frames."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
     lightbox = [t for t in targets if t["type"] == "iframe" and "/dtx/" in t["url"]]
@@ -1600,7 +1600,7 @@ def test_datatrans_shaped_re_render_is_re_pinned_inside_one_approval(payment_bro
         navigate(sup, origins["merchant"] + prefix + variant)
         caplog.clear()
         with caplog.at_level(logging.INFO), \
-                patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+                patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
             out = json.loads(browser_vault_fill(item.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert consent.call_count == 1 and out["submitted"] is False, (variant, out)
         for secret in (CARD["card_number"], CARD["cvc"], "07/35"):
@@ -1683,7 +1683,7 @@ def test_datatrans_shaped_re_render_stops_the_fill_while_re_pin_is_switched_off(
         navigate(sup, origins["merchant"] + ("/dtx-" if layout == "split" else "/dtx1-") + variant)
         caplog.clear()
         with caplog.at_level(logging.INFO), \
-                patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+                patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
             item = holder if variant == "defer_ahead" else card
             out = json.loads(browser_vault_fill(item.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert consent.call_count == 1 and out["submitted"] is False, (variant, out)
@@ -1746,7 +1746,7 @@ def _fa_fill(sup, origins, card, caplog, on_consent=None, **arguments):
 
     caplog.clear()
     with caplog.at_level(logging.INFO), \
-            patch("tools.approval_prompt.request_elicitation_consent", side_effect=consent) as asked:
+            patch("approval.prompt.request_elicitation_consent", side_effect=consent) as asked:
         raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"], **arguments)
     out = json.loads(raw)
     leaked = [n for n, secret in enumerate((CARD["card_number"], CARD["cvc"], "07/35")) if secret in raw
@@ -1769,7 +1769,7 @@ def _fa_top(sup):
 
 def _fa_frame(sup):
     """The same reading from the one hosted /fa/ frame (None when there is none)."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
     frames = [t for t in targets if t["type"] == "iframe" and "/fa/" in t["url"]]
@@ -1904,7 +1904,7 @@ def test_fill_auto_unreviewed_form_re_rendered_during_the_approval(payment_brows
     open (fresh elements in the same document, at once or 1.5 s later, or the frame's document loaded again). Armed:
     the form is inspected again after the approval, by the discovery inspection, and filled once, strict checks
     included. Switched off: payment_page_changed, nothing written."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     sup, origins, card = _fa_setup(payment_browser, tmp_path, monkeypatch, auto=variant != "off", wait=10.0)
     control = managed_seams(sup, monkeypatch)

@@ -184,7 +184,7 @@ _CART = {"items": [{"description": "Adult ticket", "quantity": 1}], "total": "57
 
 def _frame_values(sup):
     """Per card field: held / empty / other, and the input events each got, read in the one card frame."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
     frames = [t for t in targets if t["type"] == "iframe" and "/secure-frame/" in t["url"]]
@@ -350,7 +350,7 @@ def test_a_sticky_bottom_bar_over_the_card_frame_after_the_focus_scroll(payment_
     strict rule calls it covered: the stop of 11-14 (payment_page_changed, nothing written, the re-inspection sees only
     the observer frame), now with ``exposure: strict`` in its record. r8: the bar is clear at discovery, so the strict
     pass chooses the frame under either setting (``admission: strict``)."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     sup, origins, card = _setup(payment_browser, tmp_path, monkeypatch, wait=3.0)
     monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", strict))

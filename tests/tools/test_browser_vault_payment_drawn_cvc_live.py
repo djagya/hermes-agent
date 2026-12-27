@@ -131,7 +131,7 @@ def _drawn_fill(payment_browser, tmp_path, monkeypatch, variant="drawn", on_cons
         return "accept"
 
     navigate(sup, origins["merchant"] + "/drawn-cvc" + ("" if variant == "drawn" else "?v=" + variant))
-    with patch("tools.approval_prompt.request_elicitation_consent", side_effect=consent):
+    with patch("approval.prompt.request_elicitation_consent", side_effect=consent):
         raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"],
                                  cart={"items": [{"description": "Adult ticket", "quantity": 2}],
                                        "total": "22.66", "currency": "EUR"})

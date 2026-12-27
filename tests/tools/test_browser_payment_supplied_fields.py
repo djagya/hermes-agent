@@ -13,7 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import browser_supervisor_payment as sp
 from tools import browser_supervisor_payment_results as rs
 from tools import browser_vault_payment as bvp
 from tools.browser_supervisor_payment import PaymentDocument, PaymentInspection
@@ -75,7 +74,7 @@ class Flow:
         monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: False)
         monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
         monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda task_id, surface=None: None)
-        monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+        monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
         monkeypatch.setattr(bvp, "_register_card_redaction",
                             lambda secret, supervisor=None: self.windows.append(dict(secret)) or ("k", "id"))
         monkeypatch.setattr("tools.browser_payment_card_values.seal_payment_window", lambda *a: None)

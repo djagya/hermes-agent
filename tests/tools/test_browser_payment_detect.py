@@ -18,7 +18,7 @@ from tools import browser_payment_surface as surface
 from tests.tools import test_browser_payment_done as done_tests
 from tests.tools.test_browser_payment_surface_honesty import _mouse_presses, _row
 from tools import browser_payment_detect as detect
-from tools.browser_supervisor_frames import FrameTrackingMixin
+from browser.supervisor_frames import FrameTrackingMixin
 
 
 @pytest.fixture(autouse=True)

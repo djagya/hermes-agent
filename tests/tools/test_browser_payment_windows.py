@@ -141,7 +141,7 @@ def test_every_browser_cdp_branch_and_number_is_redacted(monkeypatch):
     frames = [{"frame_id": "PAGE"}, {"frame_id": "ADS", "session_id": "S-ads"}]
     sup.snapshot = lambda: SimpleNamespace(frame_tree={"top": frames[0], "children": frames[1:]})
     sup._frames = {}
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
     out = json.loads(cdp_tool._browser_cdp_via_supervisor("t", "ADS", "Runtime.evaluate", {"expression": "x"}, 5))
     assert out["result"]["result"]["value"] == "pin ••••", out
 
@@ -253,7 +253,7 @@ def test_bridge_kinds_echo_fields_and_dotted_card_groups(monkeypatch):
     # approval fields refused every fill on a slot with an open window; dotted card groups were not masked
     import asyncio
 
-    from tools import browser_supervisor_dialogs as bsd
+    from browser import supervisor_dialogs as bsd
     from tools import browser_vault_tool as vault
 
     calls, admitted = [], []

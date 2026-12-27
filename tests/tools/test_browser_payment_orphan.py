@@ -26,7 +26,8 @@ from tools import browser_payment_done as done
 from tools import browser_payment_orphan as orphan
 from tools import browser_payment_return as ret
 from tools import browser_payment_surface as surface
-from tools import browser_supervisor as bs
+from browser import supervisor as bs
+from tools import browser_vault_payment_lock as payment_lock
 from tools import browser_vault_tool as vault_tool
 from tools import payment_consent_prompt as prompt
 
@@ -494,7 +495,7 @@ def _settled(env, monkeypatch):
         raise ConnectionError("the new tab could not be opened")
 
     monkeypatch.setattr(done, "_open_tab", no_tab)
-    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    out = json.loads(payment_lock.done_action(flow.task, ""))
     assert out["success"] is True and out["note"] == done._NO_NEW_TAB and flow.ctl.lock == {"TAB"}, out
     assert flow.ctl.facts["settled"] is True and flow.ctl.facts["ordered"] is True
     _restart(env, flow)

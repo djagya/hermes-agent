@@ -224,7 +224,7 @@ def _fill(monkeypatch, years):
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
     monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: False)
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda task_id, surface=None: None)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: "accept")
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None,
                            payment_scope="confirmed_page", payment_frame_origins=PAYMENT_PSP_ORIGINS)
     backend = SimpleNamespace(name="local", resolve_secret=lambda handle: dict(SPLIT_CARD), get_meta=lambda handle: meta)

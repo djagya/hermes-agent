@@ -768,7 +768,7 @@ def flow(monkeypatch):
     monkeypatch.setattr("tools.browser_control_route.set_capture_guard", lambda l, t: state["guard"])
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda *a, **k: events.append("mark"))
     monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface", lambda s, i: events.append("claim"))
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
     monkeypatch.setattr(bvp, "destination_policy", policy)
     monkeypatch.setattr("tools.browser_payment_surface.record_approved_total", lambda *a: state["bind"])
     monkeypatch.setattr("agent.redact.register_vault_redaction_value", lambda v: None)
@@ -1282,7 +1282,7 @@ def test_a_cancelled_fallback_cleanup_is_bounded_and_finishes_in_the_background(
     past the reserve. Scaled 1:10 (wrapper 2.5 s, reserve 1.2 s, margin 0.5 s; tests/AGENTS.md wants >= 2 s windows): the strict refusal comes back before
     the wrapper, the releases go on in the background (tracked on the supervisor) and all finish; supervisor shutdown
     cancels a cleanup still running."""
-    from tools.browser_supervisor import CDPSupervisor
+    from browser.supervisor import CDPSupervisor
 
     monkeypatch.setattr(sp, "_INSPECT_CLEANUP_RESERVE_S", 1.2)
     monkeypatch.setattr(sp, "_INSPECT_MARGIN_S", 0.5)

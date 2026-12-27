@@ -266,7 +266,7 @@ class _Gate:
 @pytest.fixture
 def managed(tmp_path, monkeypatch):
     from tools import browser_control_route, browser_use_cli
-    from tools.browser_supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
+    from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
 
     chrome = _chrome_binary()
     fixture = _https_fixture(tmp_path)
@@ -449,7 +449,7 @@ def test_vault_refusals_are_typed_and_never_reroute(managed, monkeypatch, caplog
 
     # A gate that refuses the vault's WebSocket: exec still runs, the vault reports why, token redacted.
     from tools.browser_control_route import clear_held_leases
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from browser.supervisor import SUPERVISOR_REGISTRY
 
     SUPERVISOR_REGISTRY.stop_all()
     clear_held_leases()

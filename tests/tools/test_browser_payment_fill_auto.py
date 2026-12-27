@@ -438,7 +438,7 @@ def test_fill_payment_re_inspects_before_the_card_is_read_or_refuses(switch, arm
     monkeypatch.setattr("tools.browser_vault_tool._ensure_supervisor", lambda task_id: Supervisor())
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
     monkeypatch.setattr("tools.browser_vault_payment.payment_fill_auto_enabled", lambda: switch)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: "accept")
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None,
                            payment_scope="confirmed_page", payment_frame_origins=())
     backend = SimpleNamespace(name="local", resolve_secret=lambda handle: pytest.fail("card read"),
@@ -857,7 +857,7 @@ def test_an_arming_that_timed_out_leaves_the_inspection_unarmed(monkeypatch):
         assert i.auto is True
         raise TimeoutError("arming timed out")
 
-    monkeypatch.setattr("tools.browser_supervisor._schedule", schedule)
+    monkeypatch.setattr("browser.supervisor._schedule", schedule)
     assert sup.arm_payment_auto(i) is False
     assert i.auto is False and i.approval is None
 
@@ -901,7 +901,7 @@ def test_an_arming_that_finishes_after_the_caller_gave_up_never_arms(monkeypatch
         pending.append(coro)
         raise TimeoutError("arming timed out")
 
-    monkeypatch.setattr("tools.browser_supervisor._schedule", schedule)
+    monkeypatch.setattr("browser.supervisor._schedule", schedule)
     assert sup.arm_payment_auto(i) is False and i.auto is False
     assert asyncio.run(pending[0]) is False  # the late finish
     assert i.auto is False and i.approval is None

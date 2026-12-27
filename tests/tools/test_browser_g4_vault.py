@@ -55,7 +55,7 @@ def test_b20_managed_chat_save_login_names_1password_and_handoff(monkeypatch, pl
     monkeypatch.setattr(vault, "_focus_bound_origin", lambda *a, **k: None)
     monkeypatch.setattr(vault, "_current_page_origin", lambda task_id: "https://acme.test")
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://control.invalid")
-    monkeypatch.setattr("tools.approval_context._get_session_platform", lambda: platform)
+    monkeypatch.setattr("approval.context._get_session_platform", lambda: platform)
     with patch("agent.vault_backends.unlock.can_prompt_here", return_value=False):
         out = json.loads(vault.browser_vault_save_login(task_id="t1"))
     assert out["error_type"] == "prompt_unavailable"

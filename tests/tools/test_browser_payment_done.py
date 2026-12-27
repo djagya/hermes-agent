@@ -1421,14 +1421,15 @@ def test_payment_close_reports_a_failed_close():
 
 
 def test_payment_close_is_a_browser_vault_action_on_the_managed_browser(monkeypatch):
+    from tools import browser_vault_payment_lock as payment_lock
     from tools import browser_vault_tool as vault
 
     seen = []
     monkeypatch.setattr(vault, "_is_managed", lambda: True)
     monkeypatch.setattr(vault, "_managed_supervisor", lambda task, admit=False: seen.append((task, admit)) or "SUP")
     monkeypatch.setattr(done, "payment_close", lambda sup: {"success": True, "closed_tabs": 1, "lock_released": True})
-    assert json.loads(vault._payment_close_action("t1"))["closed_tabs"] == 1 and seen == [("t1", True)]
+    assert json.loads(payment_lock.close_action("t1"))["closed_tabs"] == 1 and seen == [("t1", True)]
     monkeypatch.setattr(vault, "_is_managed", lambda: False)
-    assert json.loads(vault._payment_close_action("t1"))["error_type"] == "payment_surface_none"
+    assert json.loads(payment_lock.close_action("t1"))["error_type"] == "payment_surface_none"
     assert "payment_close" in vault.BROWSER_VAULT_SCHEMA["parameters"]["properties"]["action"]["enum"]
     assert "payment_close" in surface.LOCKED_TEXT and "browser_cdp" not in surface.LOCKED_TEXT

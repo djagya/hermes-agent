@@ -339,7 +339,7 @@ def fill(monkeypatch):
     monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
     monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: "accept")
     monkeypatch.setattr(browser_use_cli, "vault_route", lambda task_id: {"lease": "l", "token": "t"})
     monkeypatch.setattr(bvp, "validate_card", lambda secret: secret)
     monkeypatch.setattr(bvp, "effective_frame_origins", lambda origins: origins)
@@ -406,7 +406,7 @@ def routed(monkeypatch):
               {"frame_id": "ADS", "session_id": "S-ads"}]
     sup.snapshot = lambda: SimpleNamespace(frame_tree={"top": frames[0], "children": frames[1:]})
     sup._frames = {f["frame_id"]: SimpleNamespace(cdp_session_id=f.get("session_id")) for f in frames}
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
 
     def call(method, frame_id="ADS", params=None):
         before = len(sup.calls)
@@ -492,21 +492,21 @@ def test_a_claim_between_the_lock_check_and_the_send_stops_the_send(routed, monk
 
 def test_dialogs_and_vault_page_ops_refused_while_locked(monkeypatch):
     from tools import browser_dialog_tool, browser_exec_dialogs
-    from tools import browser_vault_tool as vault
+    from tools import browser_vault_payment_lock as payment_lock
 
     sup = _claimed()
     sup.respond_to_dialog = lambda *a, **k: pytest.fail("a dialog answer reached the locked slot")
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
     assert json.loads(browser_dialog_tool.browser_dialog("accept"))["error_type"] == "payment_surface_locked"
     assert browser_exec_dialogs.respond("t", action="accept")["error_type"] == "payment_surface_locked"
-    assert json.loads(vault._payment_lock_refusal("t"))["error_type"] == "payment_surface_locked"
+    assert json.loads(payment_lock.lock_refusal("t"))["error_type"] == "payment_surface_locked"
     dialog = SimpleNamespace(to_dict=lambda: {"id": "d1", "type": "confirm", "message": "Order 4242 total"},
                              url="https://shop.test/x", top_url="https://shop.test/")
     sup.snapshot = lambda: SimpleNamespace(pending_dialogs=[dialog], recent_dialogs=[])
     found = browser_exec_dialogs.collect("t", 0)
     assert found["pending"] == [{"id": "d1", "type": "confirm", "withheld": "payment_surface_locked"}]
     sup.status = dict(UNLOCKED)
-    assert vault._payment_lock_refusal("t") is None
+    assert payment_lock.lock_refusal("t") is None
 
 
 def test_payment_controls_mask_digit_runs_and_each_listing_issues_new_refs():
@@ -581,18 +581,19 @@ def test_payment_done_reports_the_presses_read_before_it_ends_the_lock(monkeypat
     import json
 
     from tools import browser_payment_done, browser_vault_tool
+    from tools import browser_vault_payment_lock as payment_lock
 
     sup = _claimed()
     surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"])
     monkeypatch.setattr(browser_vault_tool, "_is_managed", lambda: True)
-    monkeypatch.setattr(browser_vault_tool, "_managed_supervisor", lambda _task: sup)
+    monkeypatch.setattr(browser_vault_tool, "_managed_supervisor", lambda _task, admit=False: sup)
 
     def done(supervisor, expected_origin=""):  # the real one ends the lock, which forgets the count
         surface._GENS.pop(supervisor, None)
         return {"success": True}
 
     monkeypatch.setattr(browser_payment_done, "payment_done", done)
-    assert json.loads(browser_vault_tool._payment_done_action("t", "")) == {"success": True, "presses_in_lock": 1}
+    assert json.loads(payment_lock.done_action("t", "")) == {"success": True, "presses_in_lock": 1}
 
 
 def test_presses_in_lock_is_null_for_a_lock_this_process_did_not_see():
@@ -736,7 +737,7 @@ def test_payment_click_reports_uncertain_after_dispatch_starts():
 def test_a_late_click_never_presses_after_reporting_nothing_clicked(monkeypatch, timeout, margin, delay):
     # Codex A3 r1 #5: slow (successful) CDP replies push the geometry past the action's budget before the
     # press. The action reports nothing was clicked, so mousePressed must never be sent, now or later.
-    from tools import browser_supervisor
+    from browser import supervisor as browser_supervisor
 
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
@@ -1409,7 +1410,7 @@ def test_dialog_answers_wait_for_claims_and_withhold_across_one(monkeypatch):
     from tools import browser_dialog_tool, browser_exec_dialogs
 
     sup = FakeSup()
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
     order = []
 
     def respond(*a, **k):
@@ -1438,24 +1439,24 @@ def test_dialog_answers_wait_for_claims_and_withhold_across_one(monkeypatch):
 
 
 def test_vault_page_ops_withhold_their_payload_across_a_claim(monkeypatch):
-    from tools import browser_vault_tool as vault
+    from tools import browser_vault_payment_lock as payment_lock
 
     sup = FakeSup()
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
 
     def op():
         _bump(sup)
         return json.dumps({"success": True, "page": "Order 4242"})
 
-    out = json.loads(vault._outside_payment_lock("t", op))
+    out = json.loads(payment_lock.outside_payment_lock("t", op))
     assert out["error_type"] == "payment_surface_locked" and "4242" not in json.dumps(out)
-    assert json.loads(vault._outside_payment_lock("t", lambda: json.dumps({"success": True})))["success"] is True
+    assert json.loads(payment_lock.outside_payment_lock("t", lambda: json.dumps({"success": True})))["success"] is True
 
 
 def test_dialog_automation_stands_down_while_locked(monkeypatch):
     from tools import browser_exec_dialogs
-    from tools import browser_supervisor as bs
-    from tools.browser_supervisor_dialogs import DIALOG_POLICY_AUTO_ACCEPT
+    from browser import supervisor as bs
+    from browser.supervisor_dialogs import DIALOG_POLICY_AUTO_ACCEPT
 
     sup = bs.CDPSupervisor(task_id="locked-dialogs", cdp_url="ws://127.0.0.1:9222", dialog_policy=DIALOG_POLICY_AUTO_ACCEPT)
     sent = []
@@ -1513,7 +1514,7 @@ def test_dialog_automation_stands_down_while_locked(monkeypatch):
     # browser_exec installs no policy and watches no tab while locked
     locked = FakeSup()
     locked.watch_dialog_tabs = lambda: pytest.fail("tabs watched on a locked slot")
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: locked)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: locked)
     assert surface.claim_payment_surface(locked, _inspected()) is None
     browser_exec_dialogs.arm("t", {}, on_dialog="accept", identity="")
     browser_exec_dialogs.disarm("t", {}, identity="")
@@ -1529,7 +1530,7 @@ def test_locked_recovery_lists_sites_and_closes_only_this_slots_tabs(monkeypatch
              {"targetId": "CARD", "type": "iframe", "url": "https://psp.test/f", "title": ""}]
     base = sup.on
     sup.on = lambda m, p, s: {"targetInfos": pages} if m == "Target.getTargets" else base(m, p, s)
-    monkeypatch.setattr("tools.browser_session_cdp.managed_browser", lambda: True)
+    monkeypatch.setattr("browser.session_cdp.managed_browser", lambda: True)
     monkeypatch.setattr(vault, "_managed_supervisor", lambda task_id, admit=False: sup)
     listed = json.loads(cdp_tool.browser_cdp("Target.getTargets"))
     assert listed["result"]["targetInfos"] == [
@@ -1549,7 +1550,7 @@ def test_locked_recovery_lists_sites_and_closes_only_this_slots_tabs(monkeypatch
 
 
 def test_a_beforeunload_is_accepted_only_during_a_handover_close():
-    from tools import browser_supervisor as bs
+    from browser import supervisor as bs
 
     sup = bs.CDPSupervisor(task_id="locked-unload", cdp_url="ws://127.0.0.1:9222")
     sent = []
@@ -1610,21 +1611,21 @@ def test_another_tasks_claim_never_withholds_this_tasks_result(routed):
 
 def test_vault_dispatches_are_fenced_one_by_one_and_human_waits_hold_no_lock(monkeypatch):
     # Codex r2 P1: a claim during a user prompt (enter_code waits for the code) stops the write that follows
-    from tools import browser_vault_tool as vault
+    from tools import browser_vault_payment_lock as payment_lock
 
     sup = FakeSup()
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
     dispatched = []
 
     def op():
-        assert vault._native(sup, lambda: dispatched.append("read") or {"ok": True})["ok"] is True
+        assert payment_lock.native(sup, lambda: dispatched.append("read") or {"ok": True})["ok"] is True
         assert not surface._claim_lock(sup).locked()  # the "user prompt": no claim lock held
         assert surface.claim_payment_surface(sup, _inspected()) is None  # a card fill claims meanwhile
-        out = vault._native(sup, lambda: dispatched.append("write") or {"ok": True})
+        out = payment_lock.native(sup, lambda: dispatched.append("write") or {"ok": True})
         assert out == {"ok": False, "error": "payment_surface_locked"}
         return json.dumps({"success": False, "error": "write failed"})
 
-    out = json.loads(vault._outside_payment_lock("t", op))
+    out = json.loads(payment_lock.outside_payment_lock("t", op))
     assert dispatched == ["read"] and out["error_type"] == "payment_surface_locked"
 
 
@@ -1658,7 +1659,7 @@ def test_a_claim_outwaits_a_fenced_dialog_answer(monkeypatch):
 
 def test_a_claim_during_a_dialog_tab_attach_stops_the_session_work():
     # Codex r2 P2: continuations after an await are gated at dispatch
-    from tools import browser_supervisor as bs
+    from browser import supervisor as bs
 
     sup = bs.CDPSupervisor(task_id="attach-race", cdp_url="ws://127.0.0.1:9222")
     sent = []
@@ -1677,7 +1678,7 @@ def test_a_claim_during_a_dialog_tab_attach_stops_the_session_work():
 
 
 def _dialog_sup(task_id, fail=None):
-    from tools import browser_supervisor as bs
+    from browser import supervisor as bs
 
     sup = bs.CDPSupervisor(task_id=task_id, cdp_url="ws://127.0.0.1:9222")
     sup.sent, sup.gate = [], None
@@ -1894,7 +1895,7 @@ def test_a_supervisor_without_a_slot_is_exposed_only_while_a_payment_mark_exists
 
 
 def test_timed_out_supervisor_work_is_cancelled_and_drained_before_the_caller_moves_on():
-    from tools import browser_supervisor as bs
+    from browser import supervisor as bs
 
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, daemon=True).start()
@@ -1950,7 +1951,7 @@ def test_focus_page_sends_nothing_more_once_the_slot_locks():
 
 
 def test_the_dialog_bridge_intercepts_first_and_falls_back_to_native_dialogs():
-    from tools import browser_supervisor_dialogs as bsd
+    from browser import supervisor_dialogs as bsd
 
     # interception first; without it no override is installed
     for fail in (False, True):
