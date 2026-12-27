@@ -29,6 +29,8 @@ import threading
 import weakref
 from typing import Any
 
+from agent import redact_vault
+
 _LOCK = threading.Lock()
 _BY_SUPERVISOR: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # supervisor → dialog values
 _BY_SLOT: dict = {}  # (profile home, slot id) → dialog values
@@ -140,9 +142,7 @@ def window_key(supervisor: Any, route: dict | None = None) -> str:
 
 def note_claim(supervisor: Any) -> None:
     """A payment claim on ``supervisor``'s slot started: a release that read its status before is stale."""
-    from agent.redact import bump_card_window
-
-    bump_card_window(window_key(supervisor))
+    redact_vault.bump_card_window(window_key(supervisor))
 
 
 def observe_windows(supervisor: Any) -> dict:
@@ -150,8 +150,6 @@ def observe_windows(supervisor: Any) -> dict:
     it opened, and its route's slot only while its socket is the one that route names (:func:`slot_bound`).
     An orphaned supervisor whose route moved to another slot reads its own browser's status, which says
     nothing about the slot the route names now."""
-    from agent.redact import card_window_generations
-
     with _LOCK:
         try:
             keys = set(_WINDOWS.get(supervisor, ()))
@@ -162,7 +160,7 @@ def observe_windows(supervisor: Any) -> dict:
     route = route_of(supervisor)
     if slot_bound(supervisor, route):
         keys.add(window_key(supervisor, route))
-    gens = card_window_generations()
+    gens = redact_vault.card_window_generations()
     return {key: gens.get(key, 0) for key in keys}
 
 
@@ -196,14 +194,13 @@ def open_payment_window(secret: dict, supervisor: Any) -> tuple:
     whether this open added the key to the supervisor's own windows. The bind check and the key come from ONE
     snapshot of the route: a route that moves between two reads cannot key the open on a slot the check never
     saw. The refusal is its own fail-closed guard (nothing is written, no window registered)."""
-    from agent.redact import register_card_window
     from tools.browser_payment_surface import _managed
 
     route = route_of(supervisor)
     if _managed() and not slot_bound(supervisor, route):
         raise PaymentWindowRefused("supervisor is not bound to its route's slot")
     key = window_key(supervisor, route)
-    opened = register_card_window(
+    opened = redact_vault.register_card_window(
         key, digits=(str(secret.get("card_number") or ""), str(secret.get("cvc") or "")),
         words=(str(secret.get("cardholder_name") or ""),))
     recorded = False
@@ -224,9 +221,7 @@ def withdraw_payment_window(key: str, opened: int, supervisor: Any = None, recor
     not, the supervisor stops owning ``key`` unless it owned it before this open (``recorded`` false): an
     unwritten open leaves no association for a later status read to release a slot by, even when another
     fill claimed or opened that slot meanwhile and the window stays for it (its own supervisor owns it)."""
-    from agent.redact import withdraw_card_window
-
-    taken = withdraw_card_window(key, opened)
+    taken = redact_vault.withdraw_card_window(key, opened)
     if recorded and supervisor is not None:
         with _LOCK:
             try:
@@ -240,19 +235,15 @@ def seal_payment_window(key: str, opened: int, *_ignored: Any) -> None:
     """The fill whose open returned ``(key, opened, ...)`` starts its commit: from here a card value may be in
     the page, so no withdraw can take that open back; only control's unlock or a mark clear ends it. Raises
     when that window is gone (the fill must stop before it writes)."""
-    from agent.redact import seal_card_window
-
-    seal_card_window(key, opened)
+    redact_vault.seal_card_window(key, opened)
 
 
 def release_payment_window(supervisor: Any, observed: dict) -> None:
     """Control proved ``supervisor``'s slot unlocked after a lock this process saw: each window it observed
     (``observe_windows``) and no claim touched since keeps masking browser tool results only (the page may
     still show card text) until its slot's mark is cleared; terminal and every other output stop masking."""
-    from agent.redact import release_card_window
-
     for key, generation in observed.items():
-        if release_card_window(key, generation, keep_for_browser=True):
+        if redact_vault.release_card_window(key, generation, keep_for_browser=True):
             with _LOCK:
                 try:
                     _WINDOWS.get(supervisor, set()).discard(key)
@@ -262,9 +253,7 @@ def release_payment_window(supervisor: Any, observed: dict) -> None:
 
 def unreleased_slots() -> list:
     """The slots whose payment window still masks every output of this profile (no confirmed release yet)."""
-    from agent.redact import card_window_keys
-
-    return [k for k in card_window_keys(unreleased=True) if k and not k.startswith(SUPERVISOR_KEY_PREFIX)]
+    return [k for k in redact_vault.card_window_keys(unreleased=True) if k and not k.startswith(SUPERVISOR_KEY_PREFIX)]
 
 
 def release_unlocked_slot(slot_id: str, observed: dict) -> bool:
@@ -272,10 +261,8 @@ def release_unlocked_slot(slot_id: str, observed: dict) -> bool:
     human clear): its window narrows to browser tool results, as after a supervisor's confirmed release,
     unless a claim or a card fill touched it since ``observed`` (the generations read before control was
     asked). Whether it narrowed."""
-    from agent.redact import release_card_window
-
     slot = str(slot_id or "")
-    return bool(slot) and slot in observed and release_card_window(slot, observed[slot], keep_for_browser=True)
+    return bool(slot) and slot in observed and redact_vault.release_card_window(slot, observed[slot], keep_for_browser=True)
 
 
 def release_slot(slot_id: str, observed: dict | None = None) -> None:
@@ -283,11 +270,9 @@ def release_slot(slot_id: str, observed: dict | None = None) -> None:
     every supervisor on it included. ``""`` (a profile-wide mark) is every slot-less supervisor's window.
     ``observed`` (window generations read before the marks were) fences it: a window claimed or opened since
     stays, and so do its dialog values."""
-    from agent.redact import card_window_keys, release_card_window
-
     slot = str(slot_id or "")
-    keys = [slot] if slot else [k for k in card_window_keys() if k.startswith(SUPERVISOR_KEY_PREFIX)]
-    released = {k for k in keys if release_card_window(k, None if observed is None else observed.get(k, 0))}
+    keys = [slot] if slot else [k for k in redact_vault.card_window_keys() if k.startswith(SUPERVISOR_KEY_PREFIX)]
+    released = {k for k in keys if redact_vault.release_card_window(k, None if observed is None else observed.get(k, 0))}
     if slot and slot not in released and observed is not None:
         return
     with _LOCK:

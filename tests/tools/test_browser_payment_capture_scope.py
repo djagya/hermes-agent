@@ -140,7 +140,7 @@ def test_exec_ends_a_window_control_unlocked_and_keeps_masking_that_slots_browse
     # output of the profile (a name, a count, a status id) came back masked for hours. After the unlock the
     # terminal is not masked. dlz (D-0367 b, 11-18): browser_exec output stays masked only on the payment slot
     # itself (and browser results that name no slot); another slot's output no longer is (was: Codex r1 P1-2).
-    from agent import redact
+    from agent import redact, redact_vault
 
     grants, _ = managed
     page = "Ada Testperson posted 731 times: /status/" + "7" * 19 + "\n"
@@ -149,7 +149,7 @@ def test_exec_ends_a_window_control_unlocked_and_keeps_masking_that_slots_browse
     view = {"locked": True, "tabs": ["TAB"], "unverified": False}
     monkeypatch.setattr(browser_control_route, "capture_guard_view",
                         lambda slot_id: {"slot_id": slot_id, "capture_blocked": True, "payment_surface": dict(view)})
-    redact.register_card_window("shopping", digits=("0" * 16, "000"), words=("Ada Testperson",))
+    redact_vault.register_card_window("shopping", digits=("0" * 16, "000"), words=("Ada Testperson",))
     try:
         grants[:] = [_lease("research-1")]
         assert _exec("print(page_info())")["output"] != page  # control still reports the lock: every slot masked
@@ -159,7 +159,7 @@ def test_exec_ends_a_window_control_unlocked_and_keeps_masking_that_slots_browse
         own = _exec("print(page_info())")["output"]
         assert "Ada Testperson" not in own and "731" not in own and "7" * 19 not in own
         assert redact.redact_sensitive_text(page, force=True, vault="browser") != page  # no slot declared
-        assert redact.card_window_keys(unreleased=True) == []
+        assert redact_vault.card_window_keys(unreleased=True) == []
         assert redact.redact_sensitive_text(page, force=True) == page
     finally:
         redact.clear_vault_redaction_values()

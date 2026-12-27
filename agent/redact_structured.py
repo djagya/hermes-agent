@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from agent.redact_secret_sources import redact_secret_source_values
-from agent.redact_vault_values import redact_registered_vault_values
+from agent.redact_vault import redact_registered_vault_values
 
 _MASK = "***"
 _SENTINEL = "[redaction-unverified]"

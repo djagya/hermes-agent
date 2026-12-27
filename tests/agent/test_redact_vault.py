@@ -10,13 +10,13 @@ class TestVaultDigitValuesLeaveNoOracle:
     CANDIDATES = " ".join(str(n) for n in range(730, 745)) + "; pin 4711, code 042172"
 
     def test_same_output_whatever_the_registered_digits_are(self):
-        from agent import redact
+        from agent import redact, redact_vault
 
         outs = []
         try:
             for cvc, pin in (("737", "4711"), ("738", "4712")):
                 redact.clear_vault_redaction_values()
-                redact.register_card_window("shopping", digits=("4000056655665556", cvc), words=("Li",))
+                redact_vault.register_card_window("shopping", digits=("4000056655665556", cvc), words=("Li",))
                 redact.register_vault_redaction_value(pin)
                 redact.register_vault_redaction_value("042172", known_to_model=True)  # the model typed it
                 outs.append((redact.redact_sensitive_text(self.CANDIDATES, force=True),
@@ -26,7 +26,7 @@ class TestVaultDigitValuesLeaveNoOracle:
             assert "4711" not in outs[0][0] and "code 042172" in outs[0][0]  # r9: a model-typed code: not registered
             assert outs[0][1] == "x ••• y •••• •••• •••• •••• z Li"  # owner decision B: holder in browser/log only
             assert redact.redact_sensitive_text("z Li", force=True, vault="browser") == "z «redacted-card»"
-            assert redact.release_card_window("shopping")
+            assert redact_vault.release_card_window("shopping")
             assert redact.redact_sensitive_text("printed 737, Li", force=True) == "printed 737, Li"
         finally:
             redact.clear_vault_redaction_values()
@@ -201,14 +201,14 @@ class TestVaultRedactionByAudience:
         # peer P2-2: length masking turned JSON numbers into dots; the reload then dropped the arguments
         import json
 
-        from agent import redact
+        from agent import redact, redact_vault
         from agent.session_persistence import _durable_tool_calls
 
         args = json.dumps({"timeout": 1200, "x": 737, "ref": "e123", "command": "echo 4711"})
         try:
             redact.clear_vault_redaction_values()
             redact.register_vault_redaction_value("4711")
-            redact.register_card_window("shopping", digits=("4000056655665556", "737"), words=("Li",))
+            redact_vault.register_card_window("shopping", digits=("4000056655665556", "737"), words=("Li",))
             out = _durable_tool_calls([{"id": "c", "type": "function",
                                         "function": {"name": "terminal", "arguments": args}}])
             assert json.loads(out[0]["function"]["arguments"]) == json.loads(args)
@@ -380,10 +380,10 @@ class TestReleasedWindowLogScope:
     LINE = "HTTP Error 503: SHA-256 of 18 files, channel 1180512345678901234"
 
     def _window(self):
-        from agent import redact
+        from agent import redact, redact_vault
 
         redact.clear_vault_redaction_values()
-        redact.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
+        redact_vault.register_card_window("shopping", digits=("4111111111111111", "737"), words=("Ada Lovelace",))
 
     def test_a_held_window_masks_every_log_line(self):
         from agent import redact
@@ -398,11 +398,11 @@ class TestReleasedWindowLogScope:
 
     @pytest.mark.parametrize("logger", ["cron.scheduler", "gateway.run", "agent.tool_executor", "browsers", ""])
     def test_a_released_window_leaves_other_log_lines_readable(self, logger):
-        from agent import redact
+        from agent import redact, redact_vault
 
         try:
             self._window()
-            assert redact.release_card_window("shopping", keep_for_browser=True)
+            assert redact_vault.release_card_window("shopping", keep_for_browser=True)
             with redact.log_source(logger):
                 assert redact.redact_sensitive_text(self.LINE + ", Ada Lovelace", force=True,
                                                     vault="log") == self.LINE + ", Ada Lovelace"
@@ -415,11 +415,11 @@ class TestReleasedWindowLogScope:
                                         "gateway.payment_approval", "plugins.browser.browserbase.provider",
                                         "hermes.cdp.transport", "hermes_agent.tools.browser_vault_tool"])
     def test_a_released_window_keeps_masking_the_payment_stacks_log_lines(self, logger):
-        from agent import redact
+        from agent import redact, redact_vault
 
         try:
             self._window()
-            assert redact.release_card_window("shopping", keep_for_browser=True)
+            assert redact_vault.release_card_window("shopping", keep_for_browser=True)
             with redact.log_source(logger):
                 out = redact.redact_sensitive_text("cvc 737 card 4111 1111 1111 1111 Ada Lovelace", force=True,
                                                    vault="log")
@@ -432,7 +432,7 @@ class TestReleasedWindowLogScope:
 
         try:
             self._window()
-            assert redact.release_card_window("shopping", keep_for_browser=True)
+            assert redact_vault.release_card_window("shopping", keep_for_browser=True)
             inside = redact_vault.for_browser_task(
                 lambda args, **kw: redact.redact_sensitive_text("cvc 737", force=True, vault="log"))
             assert inside({}, task_id="t1") == "cvc •••"
@@ -445,7 +445,7 @@ class TestReleasedWindowLogScope:
     def test_the_log_formatter_scopes_a_released_window_by_the_records_logger(self):
         import logging
 
-        from agent import redact
+        from agent import redact, redact_vault
 
         log = redact.RedactingFormatter("%(message)s")
 
@@ -455,7 +455,7 @@ class TestReleasedWindowLogScope:
         try:
             self._window()
             assert log.format(record("cron.scheduler")) == "cvc •••, «redacted-card»"  # held: masked everywhere
-            assert redact.release_card_window("shopping", keep_for_browser=True)
+            assert redact_vault.release_card_window("shopping", keep_for_browser=True)
             assert log.format(record("cron.scheduler")) == "cvc 737, Ada Lovelace"
             assert log.format(record("tools.browser_vault_tool")) == "cvc •••, «redacted-card»"
         finally:

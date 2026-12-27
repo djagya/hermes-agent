@@ -73,7 +73,7 @@ _GENERATION_VALUES = itertools.count(1)  # process-global, never reused: a dropp
 _MAX_CARD_WINDOWS = 16
 _MAX_GENERATIONS = 256
 _VAULT_REDACTION_LOCK = threading.Lock()
-PLACEHOLDER = "«redacted-vault-secret»"
+REDACTED_VAULT_VALUE = "«redacted-vault-secret»"
 CARD_PLACEHOLDER = "«redacted-card»"
 LOGIN_MASK_S = 900.0  # a pure-digit login secret masks digit runs of its length for 15 minutes
 AUDIENCES = ("model", "browser", "log", "authored")
@@ -115,7 +115,7 @@ class _Entry:
         return self.permanent or self.until > now
 
 
-def _vault_scope() -> str:
+def vault_scope() -> str:
     from hermes_constants import get_hermes_home
     return str(get_hermes_home())
 
@@ -142,7 +142,7 @@ def register_vault_redaction_value(value, *, known_to_model: bool = False, ttl_s
     forms = (normalized.strip(),) if _ALL_DIGITS.fullmatch(normalized.strip()) else (value, normalized)
     now = time.monotonic()
     with _VAULT_REDACTION_LOCK:
-        bucket = _VAULT_REDACTION_VALUES.setdefault(_vault_scope(), {})
+        bucket = _VAULT_REDACTION_VALUES.setdefault(vault_scope(), {})
         for v in dict.fromkeys(forms):
             digits = bool(_ALL_DIGITS.fullmatch(v))
             if not v or (digits and known_to_model):
@@ -170,14 +170,21 @@ def _live(scope: str) -> dict:
     return dict(bucket)
 
 
+def vault_values(scope: str) -> tuple[str, ...]:
+    """The live values the profile home *scope* replaces exactly, longest first (a substring never shadows its
+    superstring). A pure-digit value is never one of them: a match would answer "is it 4711?"."""
+    with _VAULT_REDACTION_LOCK:
+        return tuple(sorted((v for v in _live(scope) if not _ALL_DIGITS.fullmatch(v)), key=len, reverse=True))
+
+
 def clear_vault_redaction_values() -> None:
     """Drop the current profile's registered values and payment windows (profile teardown / explicit lock)."""
     with _VAULT_REDACTION_LOCK:
-        _VAULT_REDACTION_VALUES.pop(_vault_scope(), None)
-        _CARD_WINDOWS.pop(_vault_scope(), None)
-        _CARD_UNDO.pop(_vault_scope(), None)
-        _TASK_DIGITS.pop(_vault_scope(), None)
-        _PIN_SHOTS_UNTIL.pop(_vault_scope(), None)
+        _VAULT_REDACTION_VALUES.pop(vault_scope(), None)
+        _CARD_WINDOWS.pop(vault_scope(), None)
+        _CARD_UNDO.pop(vault_scope(), None)
+        _TASK_DIGITS.pop(vault_scope(), None)
+        _PIN_SHOTS_UNTIL.pop(vault_scope(), None)
 
 
 def mask_browser_task_digits(task, length: int) -> None:
@@ -185,8 +192,8 @@ def mask_browser_task_digits(task, length: int) -> None:
     digit run of that length (outside a currency amount) until :func:`forget_browser_task`, and the profile's
     screenshots are withheld for ``LOGIN_MASK_S`` (:func:`browser_task_holds_pin`). The value is not kept."""
     with _VAULT_REDACTION_LOCK:
-        _PIN_SHOTS_UNTIL[_vault_scope()] = time.monotonic() + LOGIN_MASK_S
-        tasks = _TASK_DIGITS.setdefault(_vault_scope(), {})
+        _PIN_SHOTS_UNTIL[vault_scope()] = time.monotonic() + LOGIN_MASK_S
+        tasks = _TASK_DIGITS.setdefault(vault_scope(), {})
         tasks[str(task or "default")] = tasks.get(str(task or "default"), frozenset()) | {int(length)}
 
 
@@ -197,7 +204,7 @@ def browser_task_holds_pin(task=None) -> bool:
     mask while the PIN may still be on the page, and the next turn is another task). ``task=None`` asks about any
     task (a capture that belongs to no browser task, such as the desktop's)."""
     with _VAULT_REDACTION_LOCK:
-        scope = _vault_scope()
+        scope = vault_scope()
         tasks = _TASK_DIGITS.get(scope) or {}
         return ((bool(tasks) if task is None else str(task) in tasks)
                 or _PIN_SHOTS_UNTIL.get(scope, 0.0) > time.monotonic())
@@ -206,7 +213,7 @@ def browser_task_holds_pin(task=None) -> bool:
 def forget_browser_task(task) -> None:
     """Browser ``task``'s sessions closed (``cleanup_browser``): its results no longer mask a PIN's length."""
     with _VAULT_REDACTION_LOCK:
-        (_TASK_DIGITS.get(_vault_scope()) or {}).pop(str(task or "default"), None)
+        (_TASK_DIGITS.get(vault_scope()) or {}).pop(str(task or "default"), None)
 
 
 def for_browser_task(handler):
@@ -238,19 +245,19 @@ def _bump(scope: str, key: str) -> int:
 def bump_card_window(window: str) -> int:
     """A claim on ``window`` started: a release that observed an older generation must change nothing."""
     with _VAULT_REDACTION_LOCK:
-        return _bump(_vault_scope(), str(window or ""))
+        return _bump(vault_scope(), str(window or ""))
 
 
 def card_window_generations() -> dict:
     """This profile's window generations, observed before a status read, a prune or a clear."""
     with _VAULT_REDACTION_LOCK:
-        return dict(_CARD_GENERATIONS.get(_vault_scope()) or {})
+        return dict(_CARD_GENERATIONS.get(vault_scope()) or {})
 
 
 def card_window_keys(*, unreleased: bool = False) -> list:
     """This profile's payment windows; with ``unreleased`` only those no confirmed release narrowed yet."""
     with _VAULT_REDACTION_LOCK:
-        return [k for k, w in (_CARD_WINDOWS.get(_vault_scope()) or {}).items() if not (unreleased and w[2])]
+        return [k for k, w in (_CARD_WINDOWS.get(vault_scope()) or {}).items() if not (unreleased and w[2])]
 
 
 class CardWindowGone(RuntimeError):
@@ -266,7 +273,7 @@ def register_card_window(window: str, digits=(), words=()) -> int:
     names = frozenset(w.strip() for w in words if isinstance(w, str) and w.strip())
     key = str(window or "")
     with _VAULT_REDACTION_LOCK:
-        scope = _vault_scope()
+        scope = vault_scope()
         windows = _CARD_WINDOWS.setdefault(scope, {})
         before = windows.pop(key, None)
         old = before or (frozenset(), frozenset(), False)
@@ -288,7 +295,7 @@ def withdraw_card_window(window: str, opened: int) -> bool:
     current open. Whether it was taken back."""
     key = str(window or "")
     with _VAULT_REDACTION_LOCK:
-        scope = _vault_scope()
+        scope = vault_scope()
         windows, undo = _CARD_WINDOWS.get(scope) or {}, _CARD_UNDO.get(scope) or {}
         entry = undo.get(key)
         if entry is None or entry[0] != opened or key not in windows:
@@ -313,7 +320,7 @@ def seal_card_window(window: str, opened: int) -> None:
     the model), so the fill stops before it writes."""
     key = str(window or "")
     with _VAULT_REDACTION_LOCK:
-        scope = _vault_scope()
+        scope = vault_scope()
         undo = _CARD_UNDO.get(scope) or {}
         window = (_CARD_WINDOWS.get(scope) or {}).get(key)
         if window is None or window[2] or key not in undo or undo[key][0] != opened:
@@ -327,7 +334,7 @@ def release_card_window(window: str, observed: int | None = None, *, keep_for_br
     decided: a newer claim or open since then refuses the release. Whether the release was accepted."""
     key = str(window or "")
     with _VAULT_REDACTION_LOCK:
-        scope = _vault_scope()
+        scope = vault_scope()
         if observed is not None and (_CARD_GENERATIONS.get(scope) or {}).get(key, 0) != observed:
             return False
         windows = _CARD_WINDOWS.get(scope) or {}
@@ -440,7 +447,7 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
     if audience == "none":  # a caller that scrubbed the vault values leaf by leaf and wants only the rest
         return text
     audience = audience if audience in AUDIENCES else "model"
-    scope, now = _vault_scope(), time.monotonic()
+    scope, now = vault_scope(), time.monotonic()
     with _VAULT_REDACTION_LOCK:
         bucket = _live(scope)
         windows = [w for key, w in (_CARD_WINDOWS.get(scope) or {}).items()
@@ -448,9 +455,9 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
         tasks, task = _TASK_DIGITS.get(scope) or {}, _BROWSER_TASK.get()
         pin_lengths = (frozenset().union(*tasks.values()) if task is None else tasks.get(task, frozenset())
                        ) if audience == "browser" else frozenset()
-    for value in sorted(bucket, key=len, reverse=True):  # longest first: a substring never shadows its superstring
-        if not _ALL_DIGITS.fullmatch(value) and value in text:
-            text = text.replace(value, PLACEHOLDER)
+    for value in vault_values(scope):
+        if value in text:
+            text = text.replace(value, REDACTED_VAULT_VALUE)
     holders = {n for _d, names, _r in windows for n in names} if audience in HOLDER_AUDIENCES else ()
     for name in sorted(holders, key=len, reverse=True):
         text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", CARD_PLACEHOLDER, text, flags=re.IGNORECASE)
@@ -469,6 +476,22 @@ def redact_registered_vault_values(text: str, *, nondigit_only: bool = False, au
         text = _mask_runs(text, short, min((n for n in lengths_all if n >= _LONG), default=0),
                           {n for n in narrowed if n < _LONG} - short)
     return text
+
+
+# An authenticator setup link in any spelling: plain, URL-encoded (a QR image URL carries ``otpauth%3A%2F%2F...``),
+# double-encoded, JSON-escaped (``otpauth:\/\/``), HTML-entity (``otpauth&#58;//``, ``&#x3a;``, ``&colon;``): the word
+# and all that follows it. Only when a colon (in any of those spellings) follows: ``from "otpauth"`` stays.
+_OTPAUTH_RE = re.compile(r"otpauth(?=:|%3A|%253A|&#0*58;?|&#x0*3a;?|&colon;|\\:|\\u003a)\S*", re.IGNORECASE)
+# The seed of a link whose label has a space (``otpauth://totp/ACME Co:jane?secret=...``, cut by the ``\S*`` above).
+_OTP_SECRET_RE = re.compile(r"(secret(?:=|%3D|%253D|&#0*61;?|&#x0*3d;?|&equals;|\\u003d))[A-Z2-7]{16,}", re.IGNORECASE)
+
+
+def redact_authenticator_links(text: str) -> str:
+    """An authenticator setup link carries the seed: never shown, registered or not."""
+    lowered = text.lower()
+    if "otpauth" in lowered:
+        text = _OTPAUTH_RE.sub("otpauth://[REDACTED]", text)
+    return _OTP_SECRET_RE.sub(r"\1[REDACTED]", text) if "secret" in lowered else text
 
 
 _JSON_MAX_DEPTH = 200
@@ -565,7 +588,7 @@ def mask_supplied_otps(tool_name: str, arguments):
     if not (direct or "toolcall" in _squash(tool_name) and names_vault_tool(arguments)):
         return arguments
     masked = _mask_otps(arguments, direct)
-    return "{}" if masked == PLACEHOLDER else arguments if masked == arguments else masked
+    return "{}" if masked == REDACTED_VAULT_VALUE else arguments if masked == arguments else masked
 
 
 def _mask_otps(node, vault: bool):
@@ -575,7 +598,7 @@ def _mask_otps(node, vault: bool):
         try:
             inner = json.loads(node, object_pairs_hook=_unique_pairs)
         except ValueError:
-            return PLACEHOLDER if _SUPPLIED_OTP.search(_plain(node)) else node
+            return REDACTED_VAULT_VALUE if _SUPPLIED_OTP.search(_plain(node)) else node
         masked = _mask_otps(inner, vault)
         return node if masked == inner else json.dumps(masked, ensure_ascii=False)
     if isinstance(node, list):
@@ -587,4 +610,4 @@ def _mask_otps(node, vault: bool):
         vault = True
     elif name and not vault and "toolcall" not in name and node.get("calls") is None:
         return {**node, "function": _mask_otps(node["function"], False)} if "function" in node else node
-    return {k: PLACEHOLDER if v and _squash(k) in _OTP_KEYS else _mask_otps(v, vault) for k, v in node.items()}
+    return {k: REDACTED_VAULT_VALUE if v and _squash(k) in _OTP_KEYS else _mask_otps(v, vault) for k, v in node.items()}

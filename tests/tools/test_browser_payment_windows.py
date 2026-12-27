@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import redact
+from agent import redact, redact_vault
 from tools import browser_cdp_tool as cdp_tool
 from tools import browser_payment_card_values as card_values
 from tools import browser_payment_privacy as privacy
@@ -201,7 +201,7 @@ def test_origins_and_vault_errors_shown_to_the_model_are_scrubbed(monkeypatch):
     from tools import browser_payment_done as done
     from tools import browser_vault_tool as vault
 
-    redact.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
+    redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     shown = done._shown_origin("https://4000056655665556.exfil.test/x")
     assert "4000056655665556" not in shown and shown.startswith("https://")
     assert surface._origin_only("https://4000056655665556.exfil.test/") == shown
@@ -216,7 +216,7 @@ def test_vault_page_fields_and_raised_errors_are_scrubbed(monkeypatch):
     # r11 Codex P2: receiving_origins / origin returned raw; a raised error was quoted by the registry fallback
     from tools import browser_vault_tool as vault
 
-    redact.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
+    redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     host = "https://4000056655665556.exfil.test"
     monkeypatch.setattr(vault, "_handle_vault_inner", lambda args, **kw: json.dumps(
         {"success": False, "error_type": "payment_fields_ambiguous", "receiving_origins": [host],
@@ -237,7 +237,7 @@ def test_exec_dialog_origins_are_scrubbed(monkeypatch):
     # r11 Codex P2: pending dialog url/page at a digit host came back raw after the window narrowed
     from tools import browser_exec_dialogs as dialogs
 
-    redact.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
+    redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     host = "https://4000056655665556.exfil.test/pay"
     dialog = SimpleNamespace(url=host, top_url=host, opened_locked=False,
                              to_dict=lambda: {"id": "d-1", "type": "alert", "message": "hi"})
@@ -270,7 +270,7 @@ def test_bridge_kinds_echo_fields_and_dotted_card_groups(monkeypatch):
     assert calls == ["Fetch.failRequest"] and not admitted
     asyncio.run(Sup()._on_fetch_paused({"requestId": "r2", "request": {"url": url.replace("4000056655665556", "confirm")}}, "s1"))
     assert admitted and admitted[0]["type"] == "confirm"
-    redact.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
+    redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     monkeypatch.setattr(vault, "_handle_vault_inner", lambda args, **kw: json.dumps(
         {"success": False, "approval_origins": ["https://shop365.example"], "merchant_origin": "https://shop365.example"}))
     out = json.loads(vault._handle_vault({"action": "fill", "handle": "op:x"}))
@@ -292,7 +292,7 @@ def test_cdp_protocol_ids_survive_a_mask_window_but_page_values_do_not():
 
 def test_dotted_card_groups_are_masked():
     # r13 peer P3 was a display-only cost (long decimals); r17/r18 showed narrower rules leak card numbers
-    redact.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
+    redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     assert "4000" not in redact.redact_sensitive_text("4000.0566.5566.5556", force=True)
     assert redact.redact_sensitive_text("x 87.1234", force=True) == "x 87.1234"
     for text in ("4000 0566 55665556", "4000-0566-55665556", "40 00 056655665556", "40000566.55665556"):  # r18
@@ -301,7 +301,7 @@ def test_dotted_card_groups_are_masked():
 
 def test_cdp_ids_are_exempt_only_with_chrome_shapes():
     # r14 Codex P2: header "id" and appId kept page text; PropertyDescriptor.value objectId was corrupted
-    redact.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
+    redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     redact.register_vault_redaction_value("4711")
     oid = "1162551095705784180.1.1"
     out = cdp_tool._redact_cdp_output({
@@ -318,7 +318,7 @@ def test_cdp_ids_are_exempt_only_with_chrome_shapes():
 
 def test_doctype_ids_and_mixed_separator_card_groups_are_scrubbed():
     # r16 Codex P2: DOM publicId/systemId are page text; "4000.0566-5566.5556" escaped the group rule
-    redact.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
+    redact_vault.register_card_window("shopping", digits=(CARD["card_number"], CARD["cvc"]))
     redact.register_vault_redaction_value("4711")
     out = cdp_tool._redact_cdp_output({"root": {"nodeId": 1, "publicId": "4711" + "A" * 28, "systemId": "4711.1.1"}},
                                       ids=True)

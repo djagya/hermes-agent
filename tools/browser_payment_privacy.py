@@ -293,7 +293,7 @@ def _window_generations() -> dict:
     """The payment windows' generations, read before the marks: a release fenced by them leaves a window
     that a claim or a card fill touched since."""
     try:
-        from agent.redact import card_window_generations
+        from agent.redact_vault import card_window_generations
 
         return card_window_generations()
     except Exception:  # health: allow BLE001 -- nothing observed: nothing is released
