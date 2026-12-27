@@ -114,7 +114,7 @@ def _plugin_choice(home: Path, *, scan: bool = False):
     from gateway.config_loader import read_yaml_layers
     from hermes_constants import get_hermes_home, hermes_home_key
     from plugins.plugin_loader import PluginChoice
-    from hermes_cli.managed_scope import is_key_managed, load_managed_config
+    from hermes_cli.managed_scope import load_managed_config
     from pm.plugins_state import read_home_selection
     # The active home (agent start) keeps the scope it already has; any other (the update scan) gets its
     # own files only: no vault or helper is asked for secrets just to learn there is nothing to migrate.
@@ -125,9 +125,9 @@ def _plugin_choice(home: Path, *, scan: bool = False):
             config = read_yaml_layers(home)
         user = read_home_selection(home) if unresolved else None
 
-        def winning(section: str, key: str):  # the value before expansion: a managed pin, else the user's own
-            layer = load_managed_config() if is_key_managed(f"{section}.{key}") else user
-            return ((layer or {}).get(section) or {}).get(key)
+        def winning(section: str, key: str):  # the value before expansion: the user's own, else a managed seed
+            own, seed = (((layer or {}).get(section) or {}).get(key) for layer in (user, load_managed_config()))
+            return seed if own is None else own
 
         raw = str(winning("memory", "provider") or "") if unresolved else ""
         raw_disabled = winning("plugins", "disabled") if unresolved else None

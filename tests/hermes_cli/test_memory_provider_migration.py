@@ -693,22 +693,23 @@ def test_an_install_that_failed_while_this_start_waited_is_not_run_again(tmp_pat
         assert claim_kept_notices() == []
 
 
-def test_a_managed_memory_selection_is_the_one_migrated(tmp_path, monkeypatch):
-    """An administrator's managed config that selects RetainDB over the user's old ByteRover entry is
-    what the agent asks for, so it is what the migration installs."""
+@pytest.mark.parametrize("own, migrated", [("", "retaindb"), ("memory:\n  provider: byterover\n", "byterover")])
+def test_a_managed_memory_selection_is_migrated_for_a_user_who_selects_none(tmp_path, monkeypatch, own, migrated):
+    """A managed selection only seeds a config without one: the agent asks for the user's own provider
+    when there is one, so that is what the migration installs."""
     managed = tmp_path / "managed"
     managed.mkdir()
     (managed / "config.yaml").write_text("memory:\n  provider: retaindb\n", encoding="utf-8")
     home = tmp_path / "home"
     home.mkdir()
-    (home / "config.yaml").write_text("memory:\n  provider: byterover\n", encoding="utf-8")
+    (home / "config.yaml").write_text(own, encoding="utf-8")
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(mig, "catalog_source", lambda n: n)
     installs: list[str] = []
     assert mig.migrate_home(home, install=lambda n: installs.append(n) or (home / "plugins" / n).mkdir(
-        parents=True) or {"ok": True}, say=lambda s: None) == "retaindb"
-    assert installs == ["retaindb"]
+        parents=True) or {"ok": True}, say=lambda s: None) == migrated
+    assert installs == [migrated]
 
 def test_a_cron_start_that_installs_nothing_leaves_the_report_to_the_next_watched_start(tmp_path, monkeypatch):
     """Lazy installs off: a cron run (nobody watching) fetches nothing and must not use up the one
@@ -831,9 +832,9 @@ def test_an_unusable_lock_met_by_cron_is_explained_as_such_to_the_next_watched_s
     assert len(said) == 1 and "lock could not be taken" in said[0] and "Permission denied" in said[0]
 
 
-def test_a_managed_pin_over_a_user_reference_is_migrated_by_the_scan(tmp_path, monkeypatch):
-    """An administrator's pinned `memory.provider` wins over the user's `${MEMORY_BACKEND}` and expands
-    against the process environment only, so the update scan knows it and migrates it."""
+def test_a_user_reference_over_a_managed_seed_is_left_to_the_agent_start(tmp_path, monkeypatch):
+    """The user's `${MEMORY_BACKEND}` wins over a managed `memory.provider`, and the update scan cannot
+    know what it resolves to, so it installs neither."""
     managed = tmp_path / "managed"
     managed.mkdir()
     (managed / "config.yaml").write_text("memory:\n  provider: retaindb\n", encoding="utf-8")
@@ -843,10 +844,7 @@ def test_a_managed_pin_over_a_user_reference_is_migrated_by_the_scan(tmp_path, m
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch"))
     monkeypatch.setattr(mig, "catalog_source", lambda n: n)
-    installs: list[str] = []
-    assert mig.migrate_home(profile, install=lambda n: installs.append(n) or (profile / "plugins" / n).mkdir(
-        parents=True) or {"ok": True}, say=lambda s: None) == "retaindb"
-    assert installs == ["retaindb"]
+    assert mig.migrate_home(profile, install=lambda n: pytest.fail("must not install"), say=lambda s: None) is None
 
 
 def test_a_managed_reference_is_left_to_the_profile_agent_start_too(tmp_path, monkeypatch):
@@ -857,7 +855,7 @@ def test_a_managed_reference_is_left_to_the_profile_agent_start_too(tmp_path, mo
     (managed / "config.yaml").write_text("memory:\n  provider: ${MEMORY_BACKEND}\n", encoding="utf-8")
     profile = tmp_path / "launch" / "profiles" / "work"
     profile.mkdir(parents=True)
-    (profile / "config.yaml").write_text("memory:\n  provider: byterover\n", encoding="utf-8")
+    (profile / "config.yaml").write_text("model:\n  default: m\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "launch"))
     monkeypatch.setenv("MEMORY_BACKEND", "retaindb")
