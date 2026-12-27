@@ -1801,12 +1801,24 @@ class TestReasoningReplaySchema:
             return _ok_converse_response()
         client.converse.side_effect = converse
         with patch("agent.bedrock_adapter._get_bedrock_runtime_client", return_value=client):
-            response = call_converse(region="us-east-1", model="global.moonshotai.kimi-k3", messages=_kimi_turn_history())
+            response = call_converse(region="us-east-1", model="global.moonshotai.kimi-k3", messages=_kimi_turn_history(), tools=[
+                {"type": "function", "function": {"name": "read_file", "description": "Read.", "parameters": {"type": "object", "properties": {}}}}])
         assert response.choices[0].message.content == "done"
         replayed = client.converse.call_args.kwargs["messages"][1]["content"]
         assert replayed[0] == {"reasoningContent": {"reasoningText": {"text": "let me think", "signature": "sig-1"}}}
         assert replayed[1] == {"reasoningContent": {"redactedContent": b"sealed"}}
         assert "toolUse" in replayed[2]
+
+    def test_a_request_without_tools_names_the_calls_as_text(self):
+        """The captured blocks replay instead of ``content``, where the calls are written out for such a request."""
+        from agent.bedrock_adapter import call_converse
+        client = MagicMock()
+        client.converse.return_value = _ok_converse_response()
+        with patch("agent.bedrock_adapter._get_bedrock_runtime_client", return_value=client):
+            call_converse(region="us-east-1", model="global.moonshotai.kimi-k3", messages=_kimi_turn_history())
+        turn = client.converse.call_args.kwargs["messages"][1]["content"]
+        assert [b["text"] for b in turn if "text" in b] == ["[Tool calls:\n  read_file({})\n]", "[Tool result t1]: ok"]
+        assert not any("toolUse" in b for b in turn)
 
     def test_sync_response_reads_nested_reasoning_text(self):
         from agent.bedrock_adapter import normalize_converse_response

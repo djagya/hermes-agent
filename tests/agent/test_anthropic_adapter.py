@@ -1894,3 +1894,15 @@ def test_unsupported_inline_image_subtype_downgrades_to_text_for_anthropic(monke
     assert blocks[0]["source"] == {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}
     assert "image/svg+xml" in blocks[1]["text"]
     assert blocks[2]["source"]["media_type"] == "image/jpeg"
+
+
+def test_a_request_without_tools_names_the_calls_as_text():
+    """The captured blocks replay instead of ``content``, where the calls are written out for such a request."""
+    turn = {"role": "assistant", "content": "",
+            "anthropic_content_blocks": [{"type": "thinking", "thinking": "hm", "signature": "s"},
+                                         {"type": "tool_use", "id": "t1", "name": "read_file", "input": {}}],
+            "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]}
+    sent = build_anthropic_kwargs(model="claude-opus-4-6", tools=None, max_tokens=100, reasoning_config=None, messages=[
+        {"role": "user", "content": "go"}, turn, {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+        {"role": "user", "content": "sum it up"}])["messages"][1]["content"]
+    assert [b["text"] for b in sent] == ["[Tool calls:\n  read_file({})\n]", "[Tool result t1]: ok"]

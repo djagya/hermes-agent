@@ -44,7 +44,9 @@ def tool_history_for_request(messages: list[dict[str, Any]], tools: Any, tool_ch
                 for tc in msg["tool_calls"] if isinstance(tc, dict)
             )
             text = _text_of(msg.get("content"))
-            rewritten = {k: v for k, v in msg.items() if k != "tool_calls"}
+            # The captured provider blocks replay instead of ``content``, so they would hide the text below.
+            rewritten = {k: v for k, v in msg.items()
+                         if k not in ("tool_calls", "anthropic_content_blocks", "bedrock_content_blocks")}
             rewritten["content"] = (text + "\n" if text else "") + f"[Tool calls:\n{calls}\n]"
             out.append(rewritten)
         else:
