@@ -326,7 +326,7 @@ def test_session_cleanup_releases_held_managed_leases(monkeypatch):
     """The browser session layer's cleanup (gateway stop and exit both run it) hands every held lease back to control
     (v0.23 browser_session_lifecycle; the old per-session hook went with the deleted built-in session module): a lease
     left held would keep an orphaned payment lock from control's own clear."""
-    import browser.launcher as launcher
+    from browser import launcher
     import browser.session as bs
     import browser.session_lifecycle as lifecycle
 
@@ -362,7 +362,7 @@ def test_unmanaged_keeps_existing_bu_env(monkeypatch):
 
 
 def test_session_cdp_hides_every_ambient_override_in_managed(monkeypatch):
-    import browser.session_cdp as session_cdp
+    from browser import session_cdp
 
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_KEY", "secret-key")
@@ -375,7 +375,7 @@ def test_session_cdp_hides_every_ambient_override_in_managed(monkeypatch):
 
 
 def test_live_browser_connect_refused_in_managed(monkeypatch):
-    import browser.session_cdp as session_cdp
+    from browser import session_cdp
 
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(session_cdp, "_live_overrides", {})
@@ -387,7 +387,7 @@ def test_live_browser_connect_refused_in_managed(monkeypatch):
 
 
 def test_managed_probe_fails_closed_on_probe_error(monkeypatch):
-    import browser.session_cdp as session_cdp
+    from browser import session_cdp
 
     def boom():
         raise RuntimeError("probe exploded")
@@ -405,7 +405,7 @@ def test_managed_probe_fails_closed_on_probe_error(monkeypatch):
 def test_create_session_fails_closed_when_route_import_breaks(monkeypatch):
     import sys
 
-    import browser.session as session
+    from browser import session
 
     monkeypatch.delenv("HERMES_BROWSER_CONTROL_URL", raising=False)
     monkeypatch.setattr("hermes_cli.config.read_raw_config", dict)
@@ -420,7 +420,7 @@ def test_create_session_fails_closed_when_route_import_breaks(monkeypatch):
 def test_session_layer_refuses_every_browser_in_managed(monkeypatch):
     """No CDP override, cloud provider, sandbox, Lightpanda or packaged Chromium in managed mode, even
     with an ambient override set: a session request is a routing bug and fails closed."""
-    import browser.session as session
+    from browser import session
     import browser.session_lifecycle as lifecycle
 
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://127.0.0.1:9")
@@ -446,7 +446,7 @@ def test_browser_exec_route_refuses_ambient_cdp_url_in_managed(monkeypatch):
 
 
 def test_cloud_and_local_routing_disabled_in_managed(monkeypatch):
-    import browser.session_cloud as session_cloud
+    from browser import session_cloud
 
     monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://127.0.0.1:9")
     assert session_cloud.auto_local_for_private_urls() is False
