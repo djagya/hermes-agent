@@ -9,7 +9,7 @@ pytest.importorskip("mcp.client.auth.oauth2")
 from mcp.client.auth import OAuthTokenError
 
 from tools.mcp.auth import OAuthNonInteractiveError
-from tools.mcp.auth.coordinator import MCPRefreshError
+from tools.mcp.auth.coordinator import MCPRefreshError, get_manager
 from tools.mcp.connection import sdk_httpx
 
 http = sdk_httpx()
@@ -97,5 +97,6 @@ async def test_rejection_after_a_failed_early_refresh_asks_for_no_sign_in(signed
     with pytest.raises(MCPRefreshError):
         await signed_in.post()
     assert signed_in.events == ["refresh 1", "mcp 1"]
+    assert get_manager().refresh_owed("srv")
     assert await signed_in.post() == 200  # the endpoint is back: the same grant works
     assert signed_in.events == ["refresh 1", "mcp 1", "mcp 1", "refresh 1", "mcp 2"]

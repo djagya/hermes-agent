@@ -162,8 +162,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
                                  swallowed_401: Callable[[], bool] = lambda: False):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. A failure
-    returns the structured ``needs_reauth`` error so the model stops refreshing, unless the sign-in
-    may still be good (an outage of the token endpoint): signing in again would delete it.
+    returns the structured ``needs_reauth`` error so the model stops refreshing, unless a refresh is
+    still owed (an outage of the token endpoint): signing in again would delete a good sign-in.
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
     if not _is_auth_error(exc) and not swallowed_401():
         return None
@@ -182,7 +182,7 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         if result is not None:
             return result
     srv = _lookup_reconnectable_server(server_name)
-    if getattr(srv, "_auth_park", None) is None and get_manager().can_refresh(server_name):
+    if getattr(srv, "_auth_park", None) is None and get_manager().refresh_owed(server_name):
         _loop._wake_if_disconnected(srv)
         return _strike(server_name, _TRANSPORT_DOWN_MSG.format(s=server_name), server=server_name)
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)

@@ -5,6 +5,7 @@ can only replay the refused grant. A park for any other reason keeps probing."""
 import asyncio
 import json
 import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -190,15 +191,15 @@ def test_refused_refresh_on_a_tool_call_asks_for_one_login_and_then_stays_quiet(
         assert "error" not in json.loads(registry.get_entry("mcp__srv__read_item").handler({"item_id": "after"}))
 
 
-@pytest.mark.parametrize("fault", [500, "drop"], ids=["500", "dropped connection"])
-def test_an_outage_of_the_token_endpoint_never_asks_for_a_new_sign_in(hermes_home, monkeypatch, fault):
+@contextmanager
+def signed_in_server(hermes_home, monkeypatch):
+    """``(mcp server, OAuth server, answer of a tool call)`` over real sockets, with one good call behind it."""
     wait = runtime._signal_reconnect_and_wait
     monkeypatch.setattr(runtime, "_signal_reconnect_and_wait",
                         lambda *args, **kwargs: wait(*args, **{**kwargs, "timeout": 0.2}))
     with reset_mcp_state(), RunningFakeHttpMcpServer() as mcp, RunningFakeOAuthServer() as idp:
         idp.config.resource_url = mcp.url
         mcp.faults.resource_metadata_url = idp.protected_resource_metadata_url
-        mcp.faults.require_bearer = "tok-initial-1"
         config = {"url": mcp.url, "auth": "oauth", "trust": "full"}
         hermes_home.write_config({"mcp_servers": {"srv": config}})
         storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
@@ -206,9 +207,30 @@ def test_an_outage_of_the_token_endpoint_never_asks_for_a_new_sign_in(hermes_hom
         save_client(storage)
         assert register_mcp_servers({"srv": config})
         read = registry.get_entry("mcp__srv__read_item").handler
-        assert "error" not in json.loads(read({"item_id": "before"}))
 
+        def call():
+            return json.loads(read({"item_id": "1"}))
+
+        assert "error" not in call()
+        yield mcp, idp, call
+
+
+@pytest.mark.parametrize("fault", [500, "drop"], ids=["500", "dropped connection"])
+def test_an_outage_of_the_token_endpoint_never_asks_for_a_new_sign_in(hermes_home, monkeypatch, fault):
+    with signed_in_server(hermes_home, monkeypatch) as (mcp, idp, call):
         mcp.faults.require_bearer, idp.config.refresh_fault = "tok-second-2", fault
-        answer = json.loads(read({"item_id": "during"}))
+        answer = call()
         assert "needs_reauth" not in answer and "transport is down" in answer["error"]
         assert "login" not in answer["error"]
+
+
+@pytest.mark.parametrize("everything", [False, True], ids=["tool calls", "every request"])
+def test_a_server_that_rejects_fresh_tokens_asks_for_a_new_sign_in(hermes_home, monkeypatch, everything):
+    """The refresh works, so it is no outage: only a new sign-in can help."""
+    with signed_in_server(hermes_home, monkeypatch) as (mcp, _idp, call):
+        if everything:
+            mcp.faults.require_bearer = "tok-never-issued"
+        else:
+            mcp.faults.fail_all_tool_calls_with_401 = True
+        answer = call()
+        assert answer["needs_reauth"] is True and "hermes mcp login srv" in answer["error"]

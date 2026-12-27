@@ -1528,13 +1528,13 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 if outgoing is request and getattr(incoming, "status_code", None) == 401:
                     if refreshed_on_401:
                         break  # the caller gets this second 401: no loop and no unasked sign-in
-                    may_cure = self._hermes_refresh_may_cure(incoming)
-                    if may_cure and refresh_seen and self._hermes_margin_waived_for == sent_access_token:
-                        raise MCPRefreshError("MCP OAuth token rejected, and its early refresh had failed")
-                    if may_cure and not refresh_seen:
+                    early_refresh_failed = refresh_seen and self._hermes_margin_waived_for == sent_access_token
+                    if (early_refresh_failed or not refresh_seen) and self._hermes_refresh_may_cure(incoming):
                         # Expired in memory only, and before the lock is free, so of several requests that
                         # carried this token one refreshes and the others find its new token.
                         self.context.token_expiry_time = time.time() - 1
+                        if early_refresh_failed:
+                            raise MCPRefreshError("MCP OAuth token rejected, and its early refresh had failed")
                         refreshed_on_401 = True
                         await inner.aclose()
                         inner = self._drive_sdk_auth_flow(request)
@@ -1687,8 +1687,12 @@ class MCPOAuthManager:
         hermes_home: str | None,
     ) -> None:
         try:
-            can_refresh = (await self.invalidate_if_disk_changed(server_name, hermes_home=hermes_home)
-                           or self.can_refresh(server_name, hermes_home=hermes_home))
+            can_refresh = await self.invalidate_if_disk_changed(server_name, hermes_home=hermes_home)
+            if not can_refresh:
+                try:
+                    can_refresh = bool(entry.provider.context.can_refresh_token()) if entry.provider is not None else False
+                except Exception:
+                    can_refresh = False
         except Exception as exc:
             logger.warning("MCP OAuth '%s': 401 handler failed: %s", server_name, exc)
             can_refresh = False
@@ -1698,12 +1702,15 @@ class MCPOAuthManager:
         if not pending.done():
             pending.set_result(can_refresh)
 
-    def can_refresh(self, server_name: str, *, hermes_home: str | Path | None = None) -> bool:
-        """Whether the cached provider still holds a refresh token it can present."""
+    def refresh_owed(self, server_name: str) -> bool:
+        """Whether *server_name* waits for a refresh that has not come through: its access token ran out or was
+        rejected, and it still holds a refresh token. A fresh token that was rejected needs a new sign-in."""
         with self._entries_lock:
-            entry = self._entries.get(self._key(server_name, hermes_home))
-        provider = entry.provider if entry is not None else None
-        return provider is not None and bool(provider.context.can_refresh_token())
+            entry = self._entries.get(self._key(server_name))
+        if entry is None or entry.provider is None:
+            return False
+        context = entry.provider.context
+        return bool(context.can_refresh_token()) and not context.is_token_valid()
 
     async def handle_401(
         self,
