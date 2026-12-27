@@ -1,7 +1,7 @@
 # Upstream merge conflict ledger (v1.1.1 port)
 
 Fork line before the port: the v0.23.1 release line. Upstream base: tag `v1.1.1`
-(`4f19896848d3e48d7c1aa13a39cdd8a9a4ad1b4b`).
+(`4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`).
 
 Method: the fork's changes are replayed onto upstream's tree. Every path that conflicted, and every
 cleanly merged fork change that was to go, has one verdict:
@@ -25,8 +25,8 @@ Schema moves against the old fork line: config `_config_version` 53 -> 61, state
 - Delivery receipts and the never-redeliver rule are gone; upstream resends once, marked.
 - The setup-token intake is gone.
 - Per-job fallback providers in cron are gone.
-- `hermes doctor` does not count 1Password `secrets.onepassword.env` mappings as configured
-  credentials, so it can report a missing API key when the key comes only from such a mapping.
+- `hermes doctor` asks the runtime whether the configured provider has a credential; the fork's list of
+  1Password key names is gone.
 
 ## Where the built tree differs from the verdict
 
