@@ -67,8 +67,8 @@ def verify_on_stop_enabled(config: dict[str, Any] | None = None, *, platform: st
     legacy surface-aware mode: ON for interactive coding surfaces and
     programmatic callers, OFF for messaging surfaces where the verification
     narrative is chat noise. Missing/unrecognized values fall back to OFF.
-    dlz: ``"auto"`` is also OFF for a cron run (``platform="cron"``): its final reply is the job's
-    report, and a verification nudge replaced it (R-op-20261109-B3).
+    ``"auto"`` is also OFF for a cron run (``platform="cron"``): its final reply is the job's
+    report, and a verification nudge replaced it.
     """
     env = os.environ.get("HERMES_VERIFY_ON_STOP")
     if env is not None:

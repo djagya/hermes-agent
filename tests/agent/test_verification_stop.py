@@ -61,7 +61,7 @@ def test_verify_on_stop_auto_on_for_interactive_surfaces(clear_verify_env, sourc
     assert verify_on_stop_enabled({"agent": {"verify_on_stop": "auto"}}) is True
 
 def test_verify_on_stop_auto_is_off_for_a_cron_run(clear_verify_env):
-    # dlz (R-op-20261109-B3): a cron run's final reply is the job's report; under "auto" a
+    # A cron run's final reply is the job's report; under "auto" a
     # verification nudge replaced a [CRON_FAILURE] report. An explicit true still forces it.
     cfg = {"agent": {"verify_on_stop": "auto"}}
     assert verify_on_stop_enabled(cfg, platform="cron") is False
