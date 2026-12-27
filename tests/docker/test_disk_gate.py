@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "docker/sera-toolbox/disk-gate.sh"
 IMAGE_SQLITE = "SQLITE3=/usr/local/bin/sqlite3\n"
 # The system tools the gate runs. sqlite3 is not one of them: the image keeps it in /usr/local/bin.
-SYSTEM_TOOLS = ("sh", "stat", "find", "df", "awk", "dd", "mktemp", "rm")
+SYSTEM_TOOLS = ("sh", "stat", "find", "df", "awk", "dd", "mktemp", "mkdir", "rm")
 
 
 @unittest.skipUnless(shutil.which("sqlite3"), "needs the sqlite3 command")
@@ -53,9 +53,9 @@ class DiskGateTest(unittest.TestCase):
         free = {"HERMES_DISK_GATE_AVAIL_KB": "9999999", "HERMES_DISK_GATE_AVAIL_INODES": "99999",
                 "HERMES_DISK_GATE_TMP_AVAIL_KB": "999999"}
 
-        r = self._run("--check", str(home), env={"PATH": os.fspath(tools), **free})
-
-        self.assertEqual(r.returncode, 0, r.stderr)
+        for args, extra in ((("--check", str(home)), free), (("--self-test",), {})):
+            r = self._run(*args, env={"PATH": os.fspath(tools), **extra})
+            self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

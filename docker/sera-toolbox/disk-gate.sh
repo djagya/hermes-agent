@@ -233,7 +233,7 @@ self_test() {
     done
     mkdir -p "$tmp/profiles/p/repo/fixtures"
     printf 'not-a-db\n' > "$tmp/profiles/p/repo/fixtures/bad.db"
-    sqlite3 "$tmp/kanban/boards/x/kanban.db" "CREATE TABLE t(x INTEGER);"
+    "$SQLITE3" "$tmp/kanban/boards/x/kanban.db" "CREATE TABLE t(x INTEGER);"
     db_open_check "$tmp" || {
         echo "self-test: expected workspace/fixture DBs to be skipped" >&2
         return 1
