@@ -1107,6 +1107,8 @@ class TestExplicitCodeMode:
          {"calls": [{"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}}]}),
         ("tool_call", json.dumps({"name": "browser_vault", "arguments": CODE_ARGS}),
          {"calls": [{"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}}]}),
+        ("tool_call", '{"calls": [{"name": "\\u0062rowser_vault", "arguments": {"code": "042172"}}]}',
+         {"calls": [{"name": "browser_vault", "arguments": {"code": "«redacted-vault-secret»"}}]}),
         # Arguments that do not parse never run: nothing of them is kept.
         ("browser_vault", '{"action": "enter_code", "code": "042172"', {}),
         ("tool_call", '{"calls": [{"name": "browser_vault", "arguments": "{\\"code\\": \\"042172"}]}', {"calls": []}),
@@ -1121,6 +1123,7 @@ class TestExplicitCodeMode:
         ("tool_call", '{"calls": [ {"name":"browser_vault","arguments":{"action":"list"}} ]}'),
         ("tool_call", '{"calls": [{"name": "terminal", "arguments": {"command": "echo 042172"}}]}'),
         ("execute_code", '{"code": "print(42172)"}'),
+        ("tool_call", '{"calls": [{"name": "execute_code", "arguments": {"code": "print(1)"}'),
         ("terminal", '{"command": "PIN=042172"'),
         ("browser_vault", '{ }'),
         ("tool_call", '{"calls":[{"name":"tool_describe","arguments":{"name":"browser_vault"}}, {}]}'),

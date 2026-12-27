@@ -710,15 +710,17 @@ def mask_supplied_otps(function_name: str, raw_arguments: Any) -> Any:
     from tools.tool_search_validation import normalize_tool_call_entries
 
     name = _canonical_tool_name(str(function_name or ""))
-    bridged = name == TOOL_CALL_NAME and any(tool in str(raw_arguments) for tool in SUPPLIED_OTP_TOOLS)
+    bridged = name == TOOL_CALL_NAME
     if name not in SUPPLIED_OTP_TOOLS and not bridged:
         return raw_arguments
     args, _error = _parse_tool_arguments(raw_arguments)
     entries = normalize_tool_call_entries(args)[0] if bridged else [{"name": name, "arguments": args}]
     kept = [{**entry, "arguments": _redact_tool_args_for_display(entry["name"], entry["arguments"])}
             if entry["name"] in SUPPLIED_OTP_TOOLS else entry for entry in entries]
-    readable = args and entries
-    if kept == entries and (readable or not any(arg in str(raw_arguments) for arg in SUPPLIED_OTP_ARGS)):
+    unread = str(raw_arguments) if not (args and entries) else ""
+    names_code = any(arg in unread for arg in SUPPLIED_OTP_ARGS) and (
+        not bridged or any(tool in unread for tool in SUPPLIED_OTP_TOOLS))
+    if kept == entries and not names_code:
         return raw_arguments  # no code in it: keep the model's own bytes
     return json.dumps({"calls": kept} if bridged else kept[0]["arguments"], ensure_ascii=False)
 
