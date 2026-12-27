@@ -213,7 +213,7 @@ def _smart_approve(command: str, description: str, provenance: str = "") -> str:
             reasoning_config=_verdict_reasoning(),
         )
         logger.debug("Smart approvals: LLM call completed in %.1fs", time.monotonic() - _smart_t0)
-        answer = (response.choices[0].message.content or "").strip().upper()
+        answer = (response.choices[0].message.content or "").strip(" \t\r\n.,;:!?").upper()
         if not answer:
             # WARNING, not DEBUG: an empty-but-200 body is an infrastructure failure, not a
             # verdict — typically finish_reason=="length" after a reasoning model spent the
