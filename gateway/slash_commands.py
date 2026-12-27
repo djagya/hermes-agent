@@ -28,6 +28,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.session import AsyncSessionStore, is_single_principal_session
 from gateway.session_detached import chat_running_key
 from gateway.session_transcript import TranscriptReadError
+from gateway.voice_source_metadata import inbound_voice_metadata
 from gateway.slash_commands_goals import GatewayGoalCommandsMixin
 from gateway.slash_commands_model import GatewayModelCommandsMixin
 from gateway.slash_commands_session import GatewaySessionCommandsMixin
@@ -1145,7 +1146,10 @@ class GatewaySlashCommandsMixin(
         self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
             # Forward image/audio attachments so the background agent can see them.
-            media_urls=list(event.media_urls or []), media_types=list(event.media_types or [])))
+            media_urls=list(event.media_urls or []), media_types=list(event.media_types or []),
+            # dlz: native voice provenance from the raw inbound id, not the reply anchor.
+            persist_user_display_metadata=inbound_voice_metadata(event) or None,
+            inbound_message_id=str(event.message_id) if event.message_id else None))
         return t("gateway.background.started", preview=_preview(prompt), task_id=task_id)
 
     async def _handle_btw_command(self, event: MessageEvent) -> str:
@@ -1571,6 +1575,17 @@ class GatewaySlashCommandsMixin(
             return session_key, t(stale_key), []
         return session_key, t(none_key), []
 
+    @staticmethod
+    def _card_fill_held(session_key: str, resolve_all: bool) -> str:
+        """dlz: the reply line when typed /approve left a card fill pending, else ''. Bare /approve
+        stops at a card fill that is oldest (it never approves a later prompt instead); /approve all
+        approves the others and leaves it. Only the owner's button approves it (``approval.gate``)."""
+        from approval.gate import list_gateway_approvals
+        from tools.payment_consent_prompt import TYPED_APPROVE_HELD
+        waiting = list_gateway_approvals(session_key)
+        exact = [d for d in (waiting if resolve_all else waiting[:1]) if d.get("exact_request")]
+        return TYPED_APPROVE_HELD if exact else ""
+
     async def _handle_approve_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /approve — unblock waiting agent thread(s). They block inside approval/gate.py;
         signalling the event resumes them so the command executes inline (same flow as the CLI)."""
@@ -1610,11 +1625,14 @@ class GatewaySlashCommandsMixin(
         if settled is None:
             notice = t("gateway.exec_approval.text_prompt_deny_only")
             return f"⛔ (0/{len(request_ids)}) — {notice}" if len(request_ids) > 1 else notice
+        held = self._card_fill_held(session_key, "all" in args)  # dlz: a card fill among them stays pending
         if not settled:
-            return t("gateway.approve.no_pending")
+            return held or t("gateway.approve.no_pending")
         count = len(settled)
         choice = next(c for c in ("always", "session", "once") if c in settled)  # the widest grant made
         confirmation_text = _approved_text(choice, count, cards, include) + _suggestion_still_waiting(session_key)
+        if held:
+            confirmation_text += "\n" + held
         logger.info("User approved %d dangerous command(s) via /approve (%s)", count, choice)
         return await self._deliver_approval_confirmation(event, confirmation_text, "approve")
 

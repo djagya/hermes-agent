@@ -1,15 +1,14 @@
-"""dlz: approval-card identity and the owner-only payment card, kept out of the adapter facade.
+"""dlz: the owner-only card-fill approval card (``pa:``), kept out of the adapter facade.
 
-Every approval card's buttons carry ``<prefix>:<choice>:<nonce>`` with a random single-use nonce
-(``secrets.token_urlsafe(16)``), never a counter that restarts with the adapter. The nonce's record
-binds the card to its request id, session, chat, thread, message, offered choices and, for a
-payment card, the approver. A tap acts only when every binding matches; the record is popped on
-the one tap that acts, so a replay, another card's nonce, or any button from before an adapter
-restart (an empty map) resolves nothing.
+Its buttons carry ``pa:<once|deny>:<nonce>`` with a random single-use nonce (``secrets.token_urlsafe(16)``),
+never a counter that restarts with the adapter. The nonce's record binds the card to its request id, session,
+chat, thread, message and approver. A tap acts only when every binding matches; the record is popped on the one
+tap that acts, so a replay, another card's nonce, or any button from before an adapter restart (an empty map)
+resolves nothing.
 
-``ea:`` is the exec-approval card; ``pa:`` the card-fill approval card (``send_payment_approval``), sent to the
-approver's private chat or to a group chat (the session's own chat and thread, ``gateway.payment_approval``) and
-answered only by the approver's own Telegram user: anyone else's tap, Deny included, changes nothing.
+The card (``send_payment_approval``) goes to the approver's private chat or to a group chat (the session's own
+chat and thread, ``gateway.payment_approval``) and is answered only by the approver's own Telegram user: anyone
+else's tap, Deny included, changes nothing.
 Every tap is answered through ``callback_answer.answer_callback``: Telegram refusing the answer of an
 expired query never escapes the handler, so a settled card still loses its buttons.
 """
@@ -20,7 +19,6 @@ import contextlib
 import html
 import logging
 import secrets
-import time
 from typing import Any, Optional
 
 from plugins.platforms.telegram.callback_answer import answer_callback
@@ -32,6 +30,8 @@ logger = logging.getLogger(__name__)
 class TopicUnavailable(RuntimeError):
     """A fail-closed send found its forum topic gone; nothing was sent."""
 
+
+_CHOICES = ("once", "deny")
 _MAX_CARDS = 512
 _OWNER_ONLY = "Only the owner can approve this card payment."
 _INVALID = "This button does not match its approval card."
@@ -51,70 +51,61 @@ def _scalar(value: Any) -> Optional[str]:
 
 
 class TelegramApprovalCardsMixin:
-    """Nonce-bound approval cards for :class:`TelegramAdapter` (needs ``_send_prompt``,
-    ``_callback_authorized``, ``_bot`` and ``MAX_MESSAGE_LENGTH``)."""
+    """Nonce-bound payment cards for :class:`TelegramAdapter` (needs ``_payment_cards``,
+    ``_send_prompt``, ``_callback_authorized``, ``_bot`` and ``MAX_MESSAGE_LENGTH``)."""
 
-    def _approval_card_map(self) -> dict:
-        cards = self.__dict__.get("_approval_cards")
-        if cards is None:
-            cards = self._approval_cards = {}
-        return cards
-
-    def _arm_approval_card(self, nonce: str, kind: str, msg: Any, *, chat_id: str, session_key: str,
-                           request_id: Optional[str], choices, approver: Optional[str] = None,
-                           text: str = "", approved: str = "") -> None:
+    def _arm_payment_card(self, nonce: str, msg: Any, *, chat_id: str, session_key: str, request_id: str,
+                          approver: str, text: str, approved: str) -> None:
         """Record the card once it was sent: its identity is the sent message itself."""
         from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id
 
-        cards = self._approval_card_map()
+        cards = self._payment_cards
         while len(cards) >= _MAX_CARDS:  # oldest first; an evicted card's tap resolves nothing
             cards.pop(next(iter(cards)))
         cards[nonce] = {
-            "kind": kind, "session_key": session_key, "request_id": request_id, "choices": tuple(choices),
-            "approver": approver, "text": text, "approved": approved,
+            "session_key": session_key, "request_id": request_id, "approver": approver, "text": text,
+            "approved": approved,
             "chat_id": _scalar(getattr(msg, "chat_id", None)) or _scalar(normalize_telegram_chat_id(chat_id)),
             "message_id": _scalar(getattr(msg, "message_id", None)),
             "thread_id": _scalar(getattr(msg, "message_thread_id", None)),
-            "created": time.monotonic(),
         }
 
-    async def _claim_approval_card(self, query, data: str, cb: dict, kind: str, unauthorized: str, *,
-                                   already: str = _ALREADY, invalid: str = _INVALID):
+    async def _claim_payment_card(self, query, data: str, cb: dict):
         """``(record, choice, presser)`` for a tap that may act, after popping its record; else None
         (the tap was answered with a toast and nothing was resolved)."""
         def refused(why: str) -> None:
-            # dlz: a payment tap that resolves nothing leaves a trace (no nonce, no card text). "no armed card"
+            # A payment tap that resolves nothing leaves a trace (no nonce, no card text). "no armed card"
             # after a reconnect means this adapter is not the one that sent the card (it was rebuilt).
-            if kind == "pa":
-                logger.info("[%s] Payment approval tap refused (%s, message_id=%s)", self.name,
-                            why, _scalar(getattr(getattr(query, "message", None), "message_id", None)))
+            logger.info("[%s] Payment approval tap refused (%s, message_id=%s)", self.name,
+                        why, _scalar(getattr(getattr(query, "message", None), "message_id", None)))
 
         parts = data.split(":", 2)
         if len(parts) != 3:
             refused("malformed")
-            await answer_callback(query, invalid)
+            await answer_callback(query, _INVALID)
             return None
         _, choice, nonce = parts
-        if not await self._callback_authorized(query, cb, unauthorized):
+        # Every tap but the owner's is answered with the owner-only text, the callback allowlist's refusal too.
+        if not await self._callback_authorized(query, cb, _OWNER_ONLY):
             refused("unauthorized")
             return None
-        cards = self._approval_card_map()
+        cards = self._payment_cards
         record = cards.get(nonce)
-        if record is None or record["kind"] != kind:
+        if record is None:
             refused("no armed card on this adapter")
-            await answer_callback(query, already)
+            await answer_callback(query, _ALREADY)
             return None
         message = getattr(query, "message", None)
         if (record["message_id"] is None
                 or _scalar(getattr(message, "chat_id", None)) != record["chat_id"]
                 or _scalar(getattr(message, "message_id", None)) != record["message_id"]
                 or _scalar(getattr(message, "message_thread_id", None)) != record["thread_id"]
-                or choice not in record["choices"]):
+                or choice not in _CHOICES):
             refused("binding mismatch")
-            await answer_callback(query, invalid)
+            await answer_callback(query, _INVALID)
             return None
         presser = f"telegram:{_scalar(getattr(query.from_user, 'id', None)) or ''}"
-        if record["approver"] and presser != record["approver"]:
+        if presser != record["approver"]:
             refused("not the owner")
             # Not popped: the owner's own tap on this card still counts.
             await answer_callback(query, _OWNER_ONLY)
@@ -155,9 +146,8 @@ class TelegramApprovalCardsMixin:
                                              [InlineKeyboardButton(DENY_LABEL, callback_data=f"pa:deny:{nonce}")]])
 
             def on_sent(msg):
-                self._arm_approval_card(nonce, "pa", msg, chat_id=chat_id, session_key=session_key,
-                                        request_id=request_id, choices=("once", "deny"), approver=approver,
-                                        text=text, approved=approved_toast(facts))
+                self._arm_payment_card(nonce, msg, chat_id=chat_id, session_key=session_key, request_id=request_id,
+                                       approver=approver, text=text, approved=approved_toast(facts))
             return text, keyboard, on_sent
         return await self._send_prompt("send_payment_approval", chat_id, metadata, build, parse_mode=ParseMode.HTML,
                                        thread_id=self._metadata_thread_id(metadata), reply_to_mode=self._reply_to_mode,
@@ -166,8 +156,7 @@ class TelegramApprovalCardsMixin:
     async def remind_payment_card(self, request_id: str, text: str) -> bool:
         """One plain *text* replying to the armed payment card of *request_id*, in its chat and thread. False (nothing
         sent) once the card is gone: tapped, retired or evicted."""
-        record = next((r for r in self._approval_card_map().values()
-                       if r["kind"] == "pa" and r["request_id"] == request_id), None)
+        record = next((r for r in self._payment_cards.values() if r["request_id"] == request_id), None)
         if record is None or record["message_id"] is None or self._bot is None:
             return False
         from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id
@@ -216,9 +205,9 @@ class TelegramApprovalCardsMixin:
 
     async def retire_payment_card(self, request_id: str, reason: str) -> None:
         """The prompt settled without a tap on this card: drop its buttons and say so."""
-        cards = self._approval_card_map()
+        cards = self._payment_cards
         for nonce, record in list(cards.items()):
-            if record["kind"] != "pa" or record["request_id"] != request_id:
+            if record["request_id"] != request_id:
                 continue
             cards.pop(nonce, None)
             if self._bot is None or record["message_id"] is None:
@@ -237,13 +226,12 @@ class TelegramApprovalCardsMixin:
         """``pa:<once|deny>:<nonce>`` — the owner answers a card-fill approval."""
         from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 
-        # Every tap but the owner's is answered with the owner-only text, the callback allowlist's refusal too.
-        claimed = await self._claim_approval_card(query, data, cb, "pa", _OWNER_ONLY)
+        claimed = await self._claim_payment_card(query, data, cb)
         if claimed is None:
             return
         record, choice, presser = claimed
         try:
-            from tools.approval import resolve_gateway_approval
+            from approval.gate import resolve_gateway_approval
             count = resolve_gateway_approval(record["session_key"], choice, request_id=record["request_id"],
                                              approver=presser)
         except Exception as exc:

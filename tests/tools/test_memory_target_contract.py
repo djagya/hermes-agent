@@ -20,7 +20,7 @@ def _call(route, store, args):
         return store.apply_batch(args.get("target"), args["operations"])
     if route == "replay":
         payload = {"action": "batch", **args}
-        # dlz: replay needs the one-shot approval capability.
+        # A replay needs the one-shot approval capability.
         with patch.object(wa, "consume_pending_apply_capability", return_value=True):
             return apply_memory_pending(payload, store)
     if route == "inline":
@@ -109,7 +109,7 @@ def test_missing_target_can_be_corrected_without_writing_to_the_other_store(rout
 
 
 def test_replay_without_a_live_approval_capability_is_refused_not_raised():
-    """dlz: the commit boundary refuses a replay whose one-shot capability is gone (it raised TypeError)."""
+    """The commit boundary refuses a replay whose one-shot capability is gone."""
     store = MemoryStore()
     store.load_from_disk()
     assert store.add("user", "Existing user fact")["success"]

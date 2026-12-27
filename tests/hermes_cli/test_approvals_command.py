@@ -26,6 +26,26 @@ def test_shared_command_refuses_managed_mode_override(tmp_path, monkeypatch):
     assert not (home / "config.yaml").exists()
 
 
+def test_managed_seed_does_not_lock_approval_mode(tmp_path, monkeypatch):
+    """dlz: the managed file seeds the leaves a user omits; it does not stop ``/approvals`` from writing the mode."""
+    from hermes_cli import managed_scope
+    from hermes_cli.approval_mode import run_approval_mode_command
+    from hermes_cli.config import cfg_get, load_config
+
+    home, managed = tmp_path / "home", tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    (managed / "config.yaml").write_text("approvals:\n  cron_mode: deny\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+    try:
+        result = run_approval_mode_command("off")
+        assert result.ok and result.mode == "off" and (home / "config.yaml").exists()
+        assert cfg_get(load_config(), "approvals", "cron_mode") == "deny"
+    finally:
+        managed_scope.invalidate_managed_cache()
+
 
 def test_managed_profile_leaves_preapproved_only_without_a_profile_write(tmp_path, monkeypatch):
     """A locked profile can enter the chat-local mode, so it must be able to leave it: choosing the mode the

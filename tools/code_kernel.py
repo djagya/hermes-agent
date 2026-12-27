@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from hermes_cli._subprocess_compat import agent_job_prefix
+from tools.approval_cell_provenance import record_cell
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.results import truncation_notice
@@ -1204,6 +1205,8 @@ def execute_in_session_kernel(
                          session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
                          missing_cwd=missing_cwd)
     finally:
+        # dlz: what this cell defined, as context for whoever approves a later cell that calls it.
+        record_cell(key[0], code)
         with _REGISTRY.lock:
             kernel.attached -= 1
             kernel.last_used = time.monotonic()

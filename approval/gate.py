@@ -1,3 +1,5 @@
+# health: allow FILE_LINES -- fork patches (who may answer an exact request, what the guardian is told) stay beside the resolver they guard
+
 """Dangerous command approval -- the gate flow and per-session state.
 
 Owns the session state (approvals, yolo, gateway queues, denial breaker), the guard
@@ -16,6 +18,7 @@ import hashlib
 import importlib
 import logging
 import os
+import re
 import threading
 from copy import deepcopy
 from typing import Any, Callable, Iterable, Optional
@@ -55,6 +58,7 @@ from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
+from tools.approval_cell_provenance import context_for_cell
 
 logger = logging.getLogger(__name__)
 
@@ -164,11 +168,36 @@ def unregister_gateway_notify(session_key: str) -> None:
             _gateway_queues.pop(session_key, None)
 
 
+# dlz: an exact request (``exact_request``, every vault-payment prompt) is selected only by its own
+# request id, minted as ``uuid4().hex`` in ``approval.gateway_wait._ApprovalEntry``.
+_REQUEST_ID_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def valid_request_id(request_id) -> Optional[str]:
+    """``request_id`` when it is a minted approval id, else None."""
+    return request_id if isinstance(request_id, str) and _REQUEST_ID_RE.fullmatch(request_id) else None
+
+
+def _entry_accepts(entry, choice: str, approver: Optional[str], by_id: bool) -> bool:
+    """dlz: whether ``choice`` from this resolver may settle ``entry``. ``deny`` always may. An exact
+    entry accepts only ``once``, and only when selected by its own id. An entry naming an
+    approver accepts a non-deny choice only from that approver (the Telegram adapter passes
+    ``telegram:<from_user.id>``; every other resolver passes none and so can only deny)."""
+    if choice == "deny":
+        return True
+    data = entry.data
+    if data.get("exact_request") and (choice != "once" or not by_id):
+        return False
+    required = data.get("approver")
+    return not required or (isinstance(approver, str) and approver == required)
+
+
 def resolve_gateway_approval(session_key: str, choice: str,
                              resolve_all: bool = False,
                              reason: Optional[str] = None,
                              request_id: Optional[str] = None,
-                             include: Optional[list] = None) -> int:
+                             include: Optional[list] = None,
+                             approver: Optional[str] = None) -> int:
     """Unblock waiting agent thread(s) from the gateway's /approve or /deny handler.
 
     *resolve_all* resolves every pending approval (``/approve all``); otherwise the oldest
@@ -176,6 +205,11 @@ def resolve_gateway_approval(session_key: str, choice: str,
     relayed to the agent in the BLOCKED message. *include* (1-based): a batched card's kept jobs.
     Returns the number resolved. A non-deny *include* must name jobs of the ONE card answered: with
     *resolve_all*, or a number that card does not list, it raises ``ValueError`` and settles nothing.
+
+    dlz: an entry this resolver may not settle (:func:`_entry_accepts`) stays pending and is not
+    counted: ``resolve_all`` skips it, and bare FIFO settles nothing when the oldest entry is one
+    (it never moves on to a later one the user did not mean). *approver* is the authenticated
+    principal of the resolver; only the Telegram payment button passes it.
     """
     # Canonicalize where the answer is stored, not only in ``grant``: coalesced followers
     # (``choice == "once"`` covers only the leader) and the protected-write and elicitation
@@ -187,6 +221,9 @@ def resolve_gateway_approval(session_key: str, choice: str,
         if not queue or (request_id and entry is None):
             return 0
         targets = [entry] if entry else list(queue) if resolve_all else queue[:1]
+        targets = [e for e in targets if _entry_accepts(e, choice, approver, by_id=entry is not None)]
+        if not targets:
+            return 0
         if include is not None and choice != "deny" and (resolve_all or any(
                 not 1 <= i <= len(targets[0].data.get("jobs") or ()) for i in include)):
             raise ValueError(f"a job selection names jobs of the one card answered, not {sorted(include)}")
@@ -344,6 +381,16 @@ def observe_gateway_settle(session_key: str, request_id: str, observer) -> bool:
         return True
 
 
+def attach_delivery_probe(session_key: str, request_id: str, probe) -> bool:
+    """dlz: give a pending approval the delivering surface's transport check (see ``_ApprovalEntry``)."""
+    with _lock:
+        entry = _entry_for_request(session_key, request_id)
+        if entry is None:
+            return False
+        entry.delivery_probe = probe
+        return True
+
+
 def ack_gateway_approval(session_key: str, request_id: str) -> bool:
     """A client's receipt of one approval request: True while that request is still pending."""
     with _lock:
@@ -435,9 +482,10 @@ def clear_session(session_key: str) -> None:
     _forget_expired_rules(session_key)
     _release_permission_mode_dependents(session_key)
     # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a
-    # finished conversation cannot leak a live interpreter.
+    # finished conversation cannot leak a live interpreter; what their cells defined is forgotten with them.
     for module, shutdown in (("tools.code_kernel", "shutdown_kernels_for_owner"),
-                             ("tools.code_kernel_remote", "shutdown_remote_kernels_for_owner")):
+                             ("tools.code_kernel_remote", "shutdown_remote_kernels_for_owner"),
+                             ("tools.approval_cell_provenance", "forget_session")):
         try:
             getattr(importlib.import_module(module), shutdown)(session_key)
         except Exception:
@@ -1286,7 +1334,7 @@ _ACTION_GATE = _GateSpec(
 
 def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: str,
                 pattern_keys: list[str], session_key: str, *,
-                human_present: bool) -> tuple[dict | None, bool]:
+                human_present: bool, provenance: str = "") -> tuple[dict | None, bool]:
     """Guardian-LLM step -> ``(result, smart_denied_for_owner)``: a result ends the gate;
     ``smart_denied_for_owner`` means an interactive owner may still override the DENY for this
     one operation (once/deny only, nothing persists).
@@ -1296,7 +1344,7 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     counts toward the denial breaker even when an owner may override it. ESCALATE follows the
     normal, potentially persistent manual behavior.
     """
-    verdict = _smart_verdict(command, description, pattern_key, pattern_keys, session_key)
+    verdict = _smart_verdict(command, description, pattern_key, pattern_keys, session_key, provenance)
     if verdict == "approve":
         _reset_denials(session_key)
         logger.debug(spec.smart_log.format(command=command[:60], description=description, session_key=session_key))
@@ -1344,7 +1392,12 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
     if refusal := preapproved.refuse(ask["session_key"], kind=spec.noun, target=target):
         return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved",
                        noun=spec.noun)
-    return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
+    result = _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
+    if "status" not in result:  # dlz: who decided, for the result log (a pending result has no decision yet)
+        smart = result.get("smart_approved") or result.get("smart_denied")
+        result.update(decision_source="smart" if smart else "human",
+                      gate_id=pattern_key if spec.noun == "code" else spec.noun)
+    return result
 
 
 def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
@@ -1375,7 +1428,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
                why=None, boundary=None, effect=None, once_only: bool = False,
-               kind: str = "command", jobs: Optional[list] = None) -> dict:
+               kind: str = "command", jobs: Optional[list] = None, provenance: str = "") -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``kind`` picks the card every surface draws (sent only when not ``command``); ``jobs`` (a batched schedule
@@ -1399,6 +1452,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     command (:func:`_saved_choice_context`), built only once a human is asked; every surface shows
     it as one line saying which policy asked. ``once_only`` asks for the same one-call answer from
     the caller (a connector effect whose recipients or account the card could not name).
+    ``provenance`` (dlz) is what earlier kernel cells defined, for the guardian.
     """
     from agent.redact import redact_approval_display
 
@@ -1406,7 +1460,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
     if smart and not manual_only:
         result, smart_denied = _smart_gate(spec, command, description, pattern_key, pattern_keys,
-                                           session_key, human_present=is_cli or is_gateway or is_ask)
+                                           session_key, human_present=is_cli or is_gateway or is_ask,
+                                           provenance=provenance)
         if result is not None:
             return result
     pending_body = pending_body() if pending_body else None
@@ -1951,11 +2006,13 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # from unattended_mode.
     contexts, denial = _unattended_scan(
         [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
-    if denial is not None:
+    # dlz: a permanent ``browser_exec`` grant (``command_allowlist``) also covers turns nobody typed.
+    if denial is not None and not (tool == "browser_exec" and _is_permanently_approved(pattern_key)):
         return _denied(
             f"BLOCKED: {tool} runs arbitrary local Python (including "
             "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail,
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
+            decision_source="unattended", gate_id=pattern_key,
         )
     if contexts:
         return _approved()
@@ -1986,12 +2043,19 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
     # display; the raw code is what gets assessed and run.
     from agent.redact import redact_approval_display
+    helpers = context_for_cell(session_key, script) if tool == "execute_code" else ""  # dlz
+
+    def pending_body() -> str:
+        shown = f"**Code:**\n```python\n{redact_approval_display(script)}\n```"
+        return shown + (f"\n\n**Kernel helpers:**\n```\n{redact_approval_display(helpers, force=True)}\n```" if helpers else "")
+
     return _human_decision(
         gate_spec, command=command, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,
+        provenance=helpers,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
-        pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
+        pending_body=pending_body,
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
 

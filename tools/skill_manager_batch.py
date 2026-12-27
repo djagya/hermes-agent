@@ -21,14 +21,6 @@ from utils import atomic_write_bytes
 
 logger = logging.getLogger("tools.skill_manager_tool")
 
-# Declared shape of the atomic batch contract implemented here, read by
-# tools/skill_manager_batch reviewers (pending-skill-review reconciler): snapshot
-# -> ordered apply -> rollback on returned failure OR raised exception, with
-# snapshot evidence retained when rollback itself fails. This declares the
-# ordinary in-process guarantees only; abrupt process/power loss is a separate
-# recovery boundary and is NOT covered by this version.
-BATCH_ATOMIC_CONTRACT_VERSION = 2
-
 _BATCH_OP_ACTIONS = {"create", "patch", "write_file", "remove_file"}
 _BATCH_MAX_OPS = 20
 
@@ -428,11 +420,6 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # compact success row otherwise hides them and the model never sees a finding.
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
                 results.append(entry)
-        except BaseException:
-            # A raised op has the same atomicity obligation as a failed result.
-            # Keep the original exception, and retain snapshots if restoration fails.
-            _, rollback_failed = _rollback(snapshots, _smt._find_skill, results)
-            raise
         finally:
             _smt._skill_gate_bypass.reset(token)
             for _, publish in pending:
