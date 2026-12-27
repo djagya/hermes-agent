@@ -143,7 +143,11 @@ def is_headed_mode() -> bool:
 
 def auto_local_for_private_urls() -> bool:
     """``browser.auto_local_for_private_urls`` (default True): route private/LAN URLs to a local sidecar
-    browser even with a cloud provider configured."""
+    browser even with a cloud provider configured. dlz: never in managed mode (the leased slot is the only
+    browser)."""
+    from browser.session_cdp import managed_browser
+    if managed_browser():
+        return False
     return _memo("auto_local", lambda: browser_cfg("auto_local_for_private_urls", True, bool))
 
 
@@ -236,7 +240,11 @@ def _resolve_provider_uncached() -> tuple[Optional[BrowserProvider], bool]:
 
 
 def get_cloud_provider() -> Optional[BrowserProvider]:
-    """The cloud provider for the active profile, or None for local browsing."""
+    """The cloud provider for the active profile, or None for local browsing. dlz: None in managed mode, where
+    no cloud browser may be created (and no engine is injected); every browser is a control lease."""
+    from browser.session_cdp import managed_browser
+    if managed_browser():
+        return None
     scope = hermes_home_key()
     with _provider_lock:
         while True:
@@ -259,8 +267,9 @@ def is_local_backend() -> bool:
     SSRF protection matters only when the browser reaches networks the terminal cannot (cloud backends,
     containerized terminals). A CDP override is never trusted as local (that Chrome may live off-host).
     """
-    from browser.session_cdp import get_cdp_override_raw
-    if get_cdp_override_raw() or get_cloud_provider() is not None:
+    from browser.session_cdp import get_cdp_override_raw, managed_browser
+    # dlz: a managed slot is a remote container browser, never local: the private-network guard stays on.
+    if managed_browser() or get_cdp_override_raw() or get_cloud_provider() is not None:
         return False
     # Scope-aware: under multiplexing the routed profile's terminal backend lives in the per-turn scope (#68559).
     from terminal_backends.terminal_scope import terminal_env
