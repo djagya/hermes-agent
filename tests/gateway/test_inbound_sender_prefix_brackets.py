@@ -20,7 +20,7 @@ from gateway.run_inbound import GatewayInboundMixin
 from gateway.session import SessionSource
 
 
-def _prefix(user_name, message_text="go AB12", platform=Platform.TELEGRAM, user_id="u1"):
+def _prefix(user_name, message_text="go AB12", platform=Platform.TELEGRAM, user_id="u1", internal=False):
     """Run the real prefix method with a stub runner (config only)."""
     runner = SimpleNamespace(
         config=SimpleNamespace(group_sessions_per_user=False, thread_sessions_per_user=False)
@@ -34,6 +34,7 @@ def _prefix(user_name, message_text="go AB12", platform=Platform.TELEGRAM, user_
     )
     event = MagicMock(spec=MessageEvent)
     event.channel_context = None
+    event.internal = internal
     return GatewayInboundMixin._prefix_inbound_sender_context(
         runner,  # type: ignore[arg-type]
         event,
@@ -76,6 +77,7 @@ class TestBracketPrefixNeutralization:
         )
         event = MagicMock(spec=MessageEvent)
         event.channel_context = None
+        event.internal = False
         assert (
             GatewayInboundMixin._prefix_inbound_sender_context(
                 runner,  # type: ignore[arg-type]
@@ -85,3 +87,10 @@ class TestBracketPrefixNeutralization:
             )
             == "hi"
         )
+
+    def test_internal_notice_in_a_shared_topic_gets_no_prefix(self):
+        """A notice the gateway injects (a background process finished) borrows the topic's source, so it
+        carries a person's name; no person wrote it."""
+        notice = "[IMPORTANT: Background process finished]"
+        assert _prefix("Ann", notice, internal=True) == notice
+        assert _prefix("Ann", "hi", internal=False) == "[Ann] hi"

@@ -848,9 +848,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run_turn_runner_clarify_delivery import (
             UNDELIVERED_NO_SURFACE, _clarify_send_then_wait, deliver_clarify, text_fallback_coro)
         from approval import clarify_gateway as clarify_mod, gate
+        from approval.context import is_api_turn_without_approver
         import uuid
         ctx = self._ctx
-        if not ctx._status_adapter:
+        if not ctx._status_adapter or is_api_turn_without_approver():
             # Nothing can render the question: say so, or the batch's blank answers read as
             # user inactivity (#112684).
             return UNDELIVERED_NO_SURFACE, False
@@ -938,6 +939,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         return response, answered
 
     def _approval_notify_sync(self, approval_data: dict) -> None:
+        from approval.context import is_api_turn_without_approver
+        if is_api_turn_without_approver():
+            # The command gate asks this itself; a protected-file write or a connector question does not.
+            raise _ExecApprovalDeclined("exec approval undeliverable: no client of this API turn can answer it")
         if self._approval_owner is not None:
             authority, session_id, generation = self._approval_owner
             authority.check_approval_generation(session_id, generation)

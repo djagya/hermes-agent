@@ -41,9 +41,9 @@ class GatewayBackgroundMixin:
     ) -> None:
         """Execute a background agent task and deliver the result to the chat.
 
-        dlz: ``persist_user_display_metadata`` (the native voice binding) and ``inbound_message_id``
-        (the RAW inbound id, not the ``event_message_id`` reply anchor) are captured at dispatch and
-        persisted on the /bg user row like a main-session row; the binding names that id."""
+        ``persist_user_display_metadata`` (the native voice binding) and ``inbound_message_id`` (the raw
+        inbound id, not the ``event_message_id`` reply anchor) land on the task's user row, as on a
+        main-session row; the binding names that id."""
         from gateway.run import (
             _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config,
             _platform_config_key,
@@ -82,8 +82,8 @@ class GatewayBackgroundMixin:
             ]
             if image_paths:
                 try:
-                    # dlz: credential letters are sealed before vision; a photographed letter never
-                    # reaches the model or the transcript (B3). A seal failure leaves the bare prompt.
+                    # A photographed credential letter is sealed before vision: it reaches neither the
+                    # model nor the transcript. A seal failure leaves the bare prompt.
                     from agent.vault_letter import seal_into_message
                     enriched_prompt, _ = await seal_into_message(
                         prompt, image_paths, self._prepend_media_prefix, self._enrich_message_with_vision)

@@ -91,7 +91,7 @@ async def test_native_voice_reaches_agent_persistence_metadata(followup, monkeyp
 
 @pytest.mark.asyncio
 async def test_background_voice_row_keeps_provenance_without_reply_anchor(tmp_path):
-    """GW-2: /bg forwards the binding from the raw inbound id even when no reply anchor exists."""
+    """/bg forwards the binding from the raw inbound id even when no reply anchor exists."""
     from unittest.mock import AsyncMock, MagicMock, patch
 
     from gateway.config import Platform
@@ -115,31 +115,30 @@ async def test_background_voice_row_keeps_provenance_without_reply_anchor(tmp_pa
          patch("gateway.run._load_gateway_config", return_value={}), \
          patch("run_agent.AIAgent", return_value=agent):
         await tasks[0]
-    # The real persisted row must satisfy the Morning Pages binding rule (hermes/identity
-    # morning_pages_ingest/session_source.py:_voice_metadata): the binding names the row's own id.
+    # What a consumer needs of the persisted row: the binding names the row's own platform id.
     from agent.turn_context import build_turn_context
-    from hermes_state import SessionDB
     from run_agent import AIAgent
-    from tests.gateway.test_restart_drain_recovery_dedup import _MinimalAgent, _build_turn_context_for_test
+    from tests.gateway.test_restart_drain_recovery_dedup import (
+        _build_turn_context_for_test, _make_db, _MinimalAgent, seed_session)
 
     kwargs = agent.run_conversation.call_args.kwargs
     ctx = _build_turn_context_for_test(
         build_turn_context, None, user_message=kwargs["user_message"],
         persist_user_display_metadata=kwargs.get("persist_user_display_metadata"),
         persist_user_platform_id=kwargs.get("persist_user_platform_id"))
-    db = SessionDB(db_path=tmp_path / "state.db")
-    session_id = db.create_session("bg-voice", "gateway")
+    db = _make_db(tmp_path)
+    session_id = seed_session(db, "bg-voice", "gateway")
     AIAgent._flush_messages_to_session_db_unlocked(
         _MinimalAgent(db, session_id), [m for m in ctx.messages if m.get("role") == "user"],
         conversation_history=None)
-    (row,) = [m for m in db.get_messages(session_id) if m.get("role") == "user"]
+    (row,) = [r.as_wire_row() for r in db.messages.read_transcript(session_id)]
     voice = row["display_metadata"]["inbound_voice"]
     assert voice == {"schema": 1, "platform_message_id": "fixture-message", "audio_paths": [path]}
     assert str(row["platform_message_id"]) == voice["platform_message_id"]
 
 
 def test_voice_binding_survives_carrier_folds_and_restatement():
-    """GW-1: a voice request folded into compaction carriers keeps its binding, and the plain
+    """A voice request folded into compaction carriers keeps its binding, and the plain
     restatement rebuilt from a merged carrier gets it back with the platform id it names."""
     from agent.context_compressor import (
         _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, COMPRESSED_SUMMARY_METADATA_KEY,
@@ -166,7 +165,7 @@ def test_voice_binding_survives_carrier_folds_and_restatement():
 
 
 def test_gateway_replay_keeps_voice_provenance():
-    """GW-1: replay conversion keeps the binding (durable-only), merged with scaffolding flags."""
+    """Replay conversion keeps the binding (durable-only), merged with scaffolding flags."""
     from agent.message_metadata import INFLIGHT_TASK_RESTATEMENT
     from gateway.run import _build_gateway_agent_history
 

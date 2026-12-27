@@ -20,4 +20,3 @@ def inbound_voice_metadata(event):
     return {'inbound_voice': {'schema': 1,
                              'platform_message_id': str(message_id),
                              'audio_paths': list(dict.fromkeys(paths))}}
-

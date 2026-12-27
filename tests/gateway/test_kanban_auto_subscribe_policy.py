@@ -123,20 +123,20 @@ async def test_unavailable_config_backend_does_not_stop_gateway(tmp_path, monkey
     monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
     runner = GatewayRunner.__new__(GatewayRunner)
     source = _source()
-    auto_subscribe = runner._kanban_auto_subscribe
+    source_target = runner._kanban_source_target
 
-    async def unavailable_during_subscription(event, task_id, board):
-        # Change the real backend only after the real CLI has created the task.
+    async def unavailable_during_subscription(event):
+        # The real backend is gone only while the chat's route is resolved.
         with monkeypatch.context() as backend:
             backend.setenv("HERMES_CONFIG_BACKEND", "unavailable_for_test")
-            return await auto_subscribe(event, task_id, board)
+            return await source_target(event)
 
     with _profile_runtime_scope(home):
         with monkeypatch.context() as backend:
             if phase == "command":
                 backend.setenv("HERMES_CONFIG_BACKEND", "unavailable_for_test")
             else:
-                backend.setattr(runner, "_kanban_auto_subscribe", unavailable_during_subscription)
+                backend.setattr(runner, "_kanban_source_target", unavailable_during_subscription)
             reply = await runner._handle_kanban_command(
                 MessageEvent(text='/kanban create "survives" --assignee alice', source=source)
             )
@@ -151,3 +151,28 @@ async def test_unavailable_config_backend_does_not_stop_gateway(tmp_path, monkey
         # Restoring the backend leaves the same owner able to serve the next command.
         follow_up = await runner._handle_kanban_command(MessageEvent(text="/kanban list", source=source))
         assert ("survives" in follow_up) is (phase == "subscription")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["", " --json"])
+async def test_a_fixed_notify_route_never_replaces_the_chat_that_made_the_card(tmp_path, monkeypatch, flag):
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, kanban_db_notify as kbn
+    from hermes_cli.config import atomic_config_write
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    atomic_config_write(home / "config.yaml", {"kanban": {"fixed_notify_target": {
+        "enabled": True, "platform": "telegram", "chat_id": "operator-chat", "delivery_mode": "notify"}}})
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    with _profile_runtime_scope(home):
+        reply = await GatewayRunner.__new__(GatewayRunner)._handle_kanban_command(
+            MessageEvent(text=f'/kanban create "routed" --assignee alice{flag}', source=_source()))
+        with kbc.connect() as conn:
+            [task] = kb.list_tasks(conn)
+            modes = {sub["chat_id"]: sub["delivery_mode"] for sub in kbn.list_notify_subs(conn, task.id)}
+    assert modes == {"chat1": "notify+wake", "operator-chat": "notify"}
+    assert ("subscribed" in reply.lower()) is (not flag)

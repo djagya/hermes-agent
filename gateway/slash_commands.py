@@ -433,90 +433,61 @@ class GatewaySlashCommandsMixin(
         text = (event.text or "").strip().lstrip("/")
         if text.startswith("kanban"):
             text = text[len("kanban"):].lstrip()
-        requested_board = action = None
+        action = None
         tokens = iter(shlex.split(text) if text else [])
         for tok in tokens:  # leading --board/--board=<b> options, then the action verb
             if tok == "--board":
-                requested_board = next(tokens, requested_board)
-            elif tok.startswith("--board="):
-                requested_board = tok.split("=", 1)[1]
-            else:
+                next(tokens, None)
+            elif not tok.startswith("--board="):
                 action = tok
                 break
+        source_target = None
+        if action == "create":
+            try:
+                source_target = await self._kanban_source_target(event)
+            except (ConfigBackendUnavailable, Exception) as exc:
+                logger.warning("kanban create auto-subscribe failed: %s", exc, exc_info=True)
         try:
-            output = await asyncio.to_thread(run_slash, text)
+            output = await asyncio.to_thread(run_slash, text, source_notify_target=source_target)
         except Exception as exc:  # pragma: no cover - defensive
             return t("gateway.kanban.error_prefix", error=exc)
 
-        # Auto-subscribe on create, parsing the task id from the CLI's standard success line
-        # ("Created t_abcd  (ready, ...)"). With --json there is no such line, so a scripting user
-        # gets no subscription and can call /kanban notify-subscribe explicitly.
-        m = re.search(r"Created\s+(t_[0-9a-f]+)\b", output) if action == "create" and output else None
+        # Say so under the CLI's standard success line ("Created t_abcd  (ready, ...)"); --json output stays JSON.
+        m = re.search(r"Created\s+(t_[0-9a-f]+)\b", output) if source_target and output else None
         if m:
-            task_id = m.group(1)
-            try:
-                if await self._kanban_auto_subscribe(event, task_id, requested_board):
-                    output = output.rstrip() + "\n" + t("gateway.kanban.subscribed_suffix", task_id=task_id)
-            except (ConfigBackendUnavailable, Exception) as exc:
-                logger.warning("kanban create auto-subscribe failed: %s", exc, exc_info=True)
+            output = output.rstrip() + "\n" + t("gateway.kanban.subscribed_suffix", task_id=m.group(1))
 
         # Gateway messages have practical length caps; truncate long listings.
         if len(output) > 3800:
             output = output[:3800] + "\n" + t("gateway.kanban.truncated_suffix")
         return output or t("gateway.kanban.no_output")
 
-    async def _kanban_auto_subscribe(self, event: MessageEvent, task_id: str, requested_board) -> bool:
-        """Subscribe the event's chat to *task_id* notifications (notify+wake). False when the
-        profile disables auto-subscription or the source has no platform/chat to route back to."""
+    async def _kanban_source_target(self, event: MessageEvent) -> Optional[dict]:
+        """The chat *event* came from, for the create transaction to subscribe (notify+wake): bound there, a
+        fixed notify route adds to it and never replaces it. None when the profile disables
+        auto-subscription or the source has no platform/chat to route back to."""
+        from hermes_cli.config import load_config
         source = event.source
 
         def _field(name: str) -> Optional[str]:
             return str(getattr(source, name, "") or "") or None
         platform = getattr(source, "platform", None)
         platform_str = (platform.value if hasattr(platform, "value") else str(platform or "")).lower()
-        chat_id, chat_type = _field("chat_id"), _field("chat_type")
-        delivery_metadata = self._reply_metadata(event) or None
-        if isinstance(delivery_metadata, dict) and chat_type:
-            delivery_metadata.setdefault("chat_type", chat_type)
-        if not (platform_str and chat_id):
-            return False
-
-        def _sub():
-            from hermes_cli.config import load_config
-            from hermes_cli import kanban_db_connect as _kbc
-            from hermes_cli import kanban_db_notify as _kbn
-
-            # Match kanban_create's opt-out. Read inside the worker so config
-            # I/O stays off-loop; asyncio.to_thread carries the profile scope.
-            if not cfg_get(load_config(), "kanban", "auto_subscribe_on_create", default=True):
-                return False
-            conn = _kbc.connect(board=requested_board)
-            try:
-                thread_id = _field("thread_id")
-                if any(
-                    sub["platform"] == platform_str
-                    and sub["chat_id"] == chat_id
-                    and (sub["thread_id"] or "") == (thread_id or "")
-                    for sub in _kbn.list_notify_subs(conn, task_id)
-                ):
-                    # An idempotent create can run this path again. Keep the
-                    # existing row's explicit delivery policy instead of
-                    # overwriting it with the automatic notify+wake default.
-                    return True
-                _kbn.add_notify_sub(
-                    conn, task_id=task_id, platform=platform_str, chat_id=chat_id, chat_type=chat_type,
-                    thread_id=thread_id, user_id=_field("user_id"),
-                    # Also persist the stable alt id (Signal UUID, Feishu union_id): build_session_key
-                    # keys the participant on ``user_id_alt or user_id``, so a replayed wake rebuilds
-                    # the same session key only when the alt id survives the round-trip.
-                    user_id_alt=_field("user_id_alt"),
-                    notifier_profile=_field("profile") or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
-                    # Subscribing from chat: deliver the passive message and wake the destination agent.
-                    delivery_mode="notify+wake", delivery_metadata=delivery_metadata)
-                return True
-            finally:
-                conn.close()
-        return await asyncio.to_thread(_sub)
+        if not (platform_str and _field("chat_id")):
+            return None
+        # Match kanban_create's opt-out. Config I/O stays off-loop; asyncio.to_thread carries the profile scope.
+        if not cfg_get(await asyncio.to_thread(load_config), "kanban", "auto_subscribe_on_create", default=True):
+            return None
+        return dict(
+            platform=platform_str, chat_id=_field("chat_id"), chat_type=_field("chat_type"),
+            thread_id=_field("thread_id"), user_id=_field("user_id"),
+            # Also persist the stable alt id (Signal UUID, Feishu union_id): build_session_key
+            # keys the participant on ``user_id_alt or user_id``, so a replayed wake rebuilds
+            # the same session key only when the alt id survives the round-trip.
+            user_id_alt=_field("user_id_alt"),
+            notifier_profile=_field("profile") or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
+            # Subscribing from chat: deliver the passive message and wake the destination agent.
+            delivery_mode="notify+wake", delivery_metadata={**(self._reply_metadata(event) or {}), "kanban_source": True})
 
     def _snapshot_slash_confirm_ids(self, event: MessageEvent, *keys: str) -> dict[str, str]:
         """Capture live answerable confirmation IDs for *keys* before an await without clearing them."""

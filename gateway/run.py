@@ -1144,6 +1144,11 @@ def _build_replay_entry(
     if preserve_timestamp and msg.get("timestamp"):
         entry["timestamp"] = msg["timestamp"]
     entry.update(replay_metadata_fields(msg))  # a proactive prune re-persists this view: keep flags and stamp
+    # The same re-persist would drop a native voice note's provenance.
+    from agent.voice_provenance import voice_replay_fields
+    if voice_fields := voice_replay_fields(msg):
+        entry["display_metadata"] = {**(entry.get("display_metadata") or {}), **voice_fields.pop("display_metadata")}
+        entry.update(voice_fields)
     # Replay rebuilds the SAME conversation: every role keeps its uid and merge witness, so a context engine sees the
     # uids the store holds. Tool-call uid maps stay on rows that still carry their calls (those pass through whole).
     copy_identity_fields({key: msg[key] for key in (MESSAGE_UID, ABSORBED_MESSAGE_UIDS) if key in msg}, entry)
@@ -4113,6 +4118,10 @@ def _start_gateway_housekeeping(
         # PID alive — the thread (or a chore blocked on the loop) wedged (#113372). Runs first so a
         # wedged chore stops the NEXT stamp instead of a slow one delaying this tick's.
         (1, "Runtime heartbeat", _write_runtime_status_quiet)]
+    if runner is not None and loop is not None:
+        # A late worker or a delegation that ends, and ``WORKER_LIMIT_S``, lower the active-work count with no
+        # turn boundary to write it. Counted on the loop, which owns the maps it reads.
+        chores.append((1, "Active work recount", lambda: loop.call_soon_threadsafe(runner._persist_active_agents)))
     if adapters is not None or runner is not None:
         # Restart-safe cron workers run outside the gateway cgroup and queue their final send for
         # whichever gateway is live; drained here (not the scheduler tick) so external providers get it too.

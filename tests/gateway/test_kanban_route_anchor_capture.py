@@ -36,11 +36,10 @@ def test_slash_subscription_keeps_the_routed_source_owner(tmp_path, monkeypatch)
     runner._kanban_notifier_profile = "default"
     source = SessionSource(platform=Platform.DISCORD, chat_id="post", chat_type="thread",
                            thread_id="post", scope_id="guild", parent_chat_id="parent", profile="yuki")
+    asyncio.run(runner._handle_kanban_command(MessageEvent(text='/kanban create "slash-created"', source=source)))
     with kbc.connect() as conn:
-        task = kb.create_task(conn, title="slash-created")
-    assert asyncio.run(runner._kanban_auto_subscribe(MessageEvent(text="/kanban create", source=source), task, None))
-    with kbc.connect() as conn:
-        sub = kbn.list_notify_subs(conn, task)[0]
+        [task] = kb.list_tasks(conn)
+        [sub] = kbn.list_notify_subs(conn, task.id)
     assert sub["notifier_profile"] == source.profile
     assert all(sub["delivery_metadata"][key] == getattr(source, key)
                for key in ("scope_id", "parent_chat_id"))
