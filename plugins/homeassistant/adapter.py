@@ -242,9 +242,9 @@ class HomeAssistantAdapter(BasePlatformAdapter):
         self._watch_all: bool = bool(extra.get("watch_all", False))
         self._cooldown_seconds: int = self._read_cooldown(extra.get("cooldown_seconds"))
         self._ws_heartbeat: Optional[float] = self._read_heartbeat(extra.get("ws_heartbeat_seconds"))
-        # A stable ID updates one HA notification instead of accumulating routine replies.
-        # An explicit empty value preserves HA's default create-a-new behavior.
-        self._notification_id: str = str(extra.get("notification_id", "hermes_agent"))
+        # dlz: each reply is its own notification. A stable ID keeps one, so an unread alert would be
+        # replaced by the next routine reply; set ``notification_id`` to opt in.
+        self._notification_id: str = str(extra.get("notification_id") or "")
         self._last_event_time: Dict[str, float] = {}  # entity_id -> last event ts
         # True while connect() returned without a live WebSocket (HA not up yet at cold boot).
         self._awaiting_first_connect: bool = False

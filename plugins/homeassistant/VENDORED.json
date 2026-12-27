@@ -16,8 +16,8 @@
     },
     "adapter.py": {
       "upstream_sha256": "d8f3c162dbd172b46113ec859147c69e590c60e672347d69682699e49692f792",
-      "fork_patch": "cold-boot connect grace: the first connect retries quietly for up to 180 s (tests/plugins/platforms/homeassistant/test_boot_connect_grace.py)",
-      "fork_sha256": "a4b0144cf202ee8f2a3f64d0cbf3ab3e44f550c86da2c28f055618918bff06b0"
+      "fork_patch": "cold-boot connect grace: the first connect retries quietly for up to 180 s (tests/plugins/platforms/homeassistant/test_boot_connect_grace.py); no default notification_id, so a reply never replaces an unread one",
+      "fork_sha256": "237f224d4ad9e1c98bf3d904c2d6f4158384d91ecf2401663a6284e564b01a38"
     },
     "tools.py": {
       "upstream_sha256": "2508ceed997854f8d28e0beb266ed71d9bddf6a7341a8689cb88033746ec88ab"
@@ -29,7 +29,9 @@
       "upstream_sha256": "5f79d321c17de8ef6e5f34967dc5b484afebeeefd87180890d9741941f6b815f"
     },
     "README.md": {
-      "upstream_sha256": "2dc983977fcd944855292f96ebc7506195bd98a7fb1d67137541dcab5e54f104"
+      "upstream_sha256": "2dc983977fcd944855292f96ebc7506195bd98a7fb1d67137541dcab5e54f104",
+      "fork_patch": "no default notification_id, so a reply never replaces an unread one",
+      "fork_sha256": "b26c03d17d9e573bf5843cd2797da171815a8a3a5b189a600a15597c9ab76af0"
     }
   },
   "tests": {
@@ -47,7 +49,9 @@
       "upstream_sha256": "0d9f35023f6a967fb2fa18fed193e9021a3f879429eb9f7c0798a0a8fb362923"
     },
     "test_homeassistant_adapter.py": {
-      "upstream_sha256": "84da3118f138996db97b31daa12102831dd927abd8ac0ef764836659ca821947"
+      "upstream_sha256": "84da3118f138996db97b31daa12102831dd927abd8ac0ef764836659ca821947",
+      "fork_patch": "no default notification_id, so a reply never replaces an unread one",
+      "fork_sha256": "a64fc456cf241d17f8a372213b6970114aeac2b1f356c9335ed6cf40066f59fb"
     },
     "test_homeassistant_adapter_ported.py": {
       "upstream_sha256": "103888327b02f0ea1c2309580df230c45d008dd37a8b3bdb05fa7be23b7e9220"

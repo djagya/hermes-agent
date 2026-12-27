@@ -327,7 +327,7 @@ class TestSendViaRestApi:
         assert "/api/services/persistent_notification/create" in call_args[0][0]
         assert call_args[1]["json"]["title"] == NOTIFICATION_TITLE == "Hermes Agent"
         assert call_args[1]["json"]["message"] == "Test notification"
-        assert call_args[1]["json"]["notification_id"] == "hermes_agent"
+        assert "notification_id" not in call_args[1]["json"]  # dlz: a reply never replaces an unread one
         assert "Bearer tok" in call_args[1]["headers"]["Authorization"]
 
     @pytest.mark.asyncio
