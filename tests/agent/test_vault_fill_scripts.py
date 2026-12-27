@@ -57,7 +57,7 @@ function __byValue(v) {
 class Node {
   constructor(tag, props) {
     Object.assign(this, { tagName: tag.toUpperCase(), attrs: {}, children: [], shadowRoot: null,
-                          value: "", type: "", parent: null, root: null }, props || {});
+                          value: "", type: "", parent: null, root: null, isConnected: true }, props || {});
     this.listeners = [];
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -448,7 +448,7 @@ _OWN_VERDICTS = {
     "origin-check": (_GUARDED_SCRIPTS["origin-check"], {"ok": True}),
     "focus": (_GUARDED_SCRIPTS["focus"], {"focused": 1}),
     "clear": (_GUARDED_SCRIPTS["clear"], {"cleared": 1}),
-    "fill": (_GUARDED_SCRIPTS["fill"], {"filled": 1}),
+    "fill": (_GUARDED_SCRIPTS["fill"], {"filled": 1, "reasons": ["written"]}),
     "read-back": (_GUARDED_SCRIPTS["read-back"], {"landed": 1, "reverted": 0, "missing": []}),
     "unstamp": (lambda: build_unstamp_js(NONCE), {"unstamped": True}),
 }

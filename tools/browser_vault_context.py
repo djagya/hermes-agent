@@ -34,7 +34,7 @@ def saved_origins(meta) -> list[str]:
 
 def _has_own_context(backend) -> bool:
     """True when the backend overrides ``LoginBackend.fill_context`` (a plugin lock/snapshot/session).
-    dlz: a duck-typed backend with no ``fill_context`` at all freezes nothing, like the default."""
+    A duck-typed backend with no ``fill_context`` at all freezes nothing, like the default."""
     from agent.vault_backends.base import LoginBackend
 
     own = getattr(type(backend), "fill_context", None)
@@ -78,7 +78,7 @@ def write_backend_code(backend, handle, meta, origin, write):
             try:
                 code = backend.resolve_otp(handle)
             except BackendError as exc:
-                # dlz: a typed manager outage (rate budget, expired token, network) is reported as itself,
+                # A typed manager outage (rate budget, expired token, network) is reported as itself,
                 # never as "save an authenticator key"; an untyped op failure still falls back to asking.
                 if type(exc) is not BackendError:
                     return json.dumps(exc.result())

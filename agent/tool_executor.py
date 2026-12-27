@@ -669,12 +669,12 @@ def _register_supplied_otp_for_redaction(function_name: str, function_args: dict
     if not names_vault_tool(function_name) or not isinstance(function_args, dict):
         return
     from agent.redact import register_vault_redaction_value
-    from tools.browser_vault_tool import _validate_supplied_otp
+    from tools.browser_vault_code import validate_supplied_otp
 
     for name in SUPPLIED_OTP_ARGS:
         # Only a value the handler would accept: a malformed or 1-3 character one is refused
         # before any fill, and registering it would scrub that text from every later output.
-        code, _error = _validate_supplied_otp(function_args.get(name))
+        code, _error = validate_supplied_otp(function_args.get(name))
         if code:  # the model typed it: non-digit ones scrubbed exactly, pure-digit never registered (redact_vault)
             register_vault_redaction_value(code, known_to_model=True)
 

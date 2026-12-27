@@ -1,4 +1,4 @@
-"""Stored recovery / backup codes into the page (D-0365; split from ``browser_vault_tool``, 11-18).
+"""Stored recovery / backup codes into the page.
 
 ``browser_vault enter_code code_source=recovery`` types ONE stored code per human approval. The origin is bound
 to the item before anything else; the backend picks the item's one recovery-code field from metadata (no value);
@@ -10,7 +10,6 @@ approval, into a field whose pixels are masked first. The code never enters a re
 from __future__ import annotations
 
 import json
-import secrets
 from typing import Any, Optional
 
 from tools.browser_vault_context import fill_context, snapshot_refusal
@@ -33,11 +32,11 @@ def confirm_recovery_code(item: str, field: str, origin: str) -> str:
 
 def _choose_target(listed: list) -> tuple[Any, Optional[str]]:
     from agent.vault_login_classifier import classify_recovery_code_controls
-    from tools import browser_vault_tool as vault
+    from tools.browser_vault_code import no_code_field_result
 
     targets = classify_recovery_code_controls(listed)
     if not targets:
-        return None, json.dumps(vault._no_code_field_result(listed))
+        return None, json.dumps(no_code_field_result(listed))
     top = max(t.score for t in targets)
     best = sorted((t for t in targets if t.score == top), key=lambda t: t.control.index)
     if len({t.control.form_index for t in best}) > 1:
@@ -46,25 +45,19 @@ def _choose_target(listed: list) -> tuple[Any, Optional[str]]:
     return best[0].control, None
 
 
-def _prepare(handle: str, task_id: str) -> tuple[Any, Any, str, Any, str, Optional[str]]:
-    """``(backend, meta, origin, target, nonce, refusal)``: the item, the page and its code field; nothing secret."""
+def _saved_login(handle: str) -> tuple[Any, Any, Optional[str]]:
+    """``(backend, meta, refusal)``: the login item the codes belong to; nothing secret."""
     from tools import browser_vault_tool as vault
 
-    none = (None, None, "", None, "")
     backend, meta = vault._saved_login(handle)
     if meta is None and backend is not None and backend.needs_unlock and not backend.is_unlocked():
-        return *none, _refuse("unlock_required", f"{backend.display_name} is locked; call browser_vault action=unlock.")
+        return None, None, _refuse("unlock_required", f"{backend.display_name} is locked; call browser_vault action=unlock.")
     if meta is None:
-        return *none, _refuse("vault_item_not_found", "No saved login with this handle. Use browser_vault action=list.")
+        return None, None, _refuse("vault_item_not_found", "No saved login with this handle. Use browser_vault action=list.")
     if meta.kind != "login":
-        return *none, _refuse("recovery_login_required", "Recovery codes are read from a saved login item. Nothing "
-                                                         "was written.")
-    origin = vault._bound_page_origin(task_id, meta, "otp")
-    if isinstance(origin, dict):
-        return *none, json.dumps(origin)
-    nonce = secrets.token_hex(8)
-    target, refusal = _choose_target(vault._page_controls(task_id, nonce))
-    return backend, meta, origin, target, nonce, refusal
+        return None, None, _refuse("recovery_login_required", "Recovery codes are read from a saved login item. "
+                                                              "Nothing was written.")
+    return backend, meta, None
 
 
 def _fields(backend: Any, handle: str, reveal: bool) -> tuple[list, Optional[str]]:
@@ -154,38 +147,25 @@ def _take(item_id: str, fit: list[str]) -> tuple[Optional[str], int, Optional[st
     return code, left, None
 
 
-def _written(result: dict, origin: str, left: int) -> str:
-    from tools import browser_vault_outcome as outcome
+def enter_recovery_code(handle: str, task_id: str, field: str) -> str:
+    """One stored recovery code into the page's recovery/one-time-code field, one approval per code."""
     from tools import browser_vault_tool as vault
 
-    if not result.get("success"):
-        return _refuse(str(result.get("error_type") or "fill_failed"), "The browser did not confirm the code write; "
-                       "the code counts as spent. Read the page before anything else.")
-    parsed = vault._parse_json_result(result.get("result"))
-    if isinstance(parsed, str):
-        parsed = vault._parse_json_result(parsed)
-    if isinstance(parsed, dict) and parsed.get("refused") == "origin_changed":
-        return _refuse("origin_changed", "The page navigated before the code could be entered. Nothing was written.")
-    filled = vault._filled_count(parsed, 1)
-    if filled is None:
-        return json.dumps(vault._FILL_UNVERIFIED)
-    if not filled:
-        reasons = outcome.fill_reasons(parsed, 1)
-        return _refuse("code_not_written", "The code field did not take the code. Do not submit; read the page.",
-                       reason=(reasons or ["unknown"])[0])
-    return json.dumps({"success": True, "filled_fields": 1, "origin": origin, "source": "recovery_codes",
-                       "codes_left": left,
-                       "next": ("Submit the form. That code is now spent; Hermes will not type it again."
-                                + (" Few codes are left: tell the user to generate new ones." if left <= 2 else ""))})
+    backend, meta, refusal = _saved_login(handle)
+    if refusal is not None:
+        return refusal
+    page = vault._bound_page_origin(task_id, meta, "otp")
+    if isinstance(page, dict):
+        return json.dumps(page)
+    with vault._inspection(task_id, page) as (nonce, moved):
+        return moved or _enter_on_page(backend, handle, meta, page.origin, task_id, field, nonce)
 
 
-def enter_recovery_code(handle: str, task_id: str, field: str) -> str:
-    """D-0365: one stored recovery code into the page's recovery/one-time-code field, one approval per code."""
-    from agent.vault_login_classifier import build_fill_js
+def _enter_on_page(backend: Any, handle: str, meta: Any, origin: str, task_id: str, field: str, nonce: str) -> str:
     from tools import browser_vault_tool as vault
     from tools.browser_vault_signup import not_given, outcome_of
 
-    backend, meta, origin, target, nonce, refusal = _prepare(handle, task_id)
+    target, refusal = _choose_target(vault._page_controls(task_id, nonce))
     if refusal is not None:
         return refusal
     chosen, refusal = _choose_field(backend, handle, field)
@@ -197,9 +177,9 @@ def enter_recovery_code(handle: str, task_id: str, field: str) -> str:
     if vault._current_page_origin(task_id) != origin:
         return _refuse("origin_changed", "The page origin changed during approval. Nothing was written.")
     with fill_context(backend):
-        refusal = snapshot_refusal(backend, handle, meta, origin)
-        if refusal is not None:
-            return json.dumps(refusal)
+        changed = snapshot_refusal(backend, handle, meta, origin)
+        if changed is not None:
+            return json.dumps(changed)
         fit, refusal = _read_codes(backend, handle, chosen, target)
         if refusal is not None:
             return refusal
@@ -210,8 +190,12 @@ def enter_recovery_code(handle: str, task_id: str, field: str) -> str:
         refused = vault._register_redactions([code])
         if refused:
             return refused
-        result = vault._eval_js_secret(task_id, build_fill_js(
-            [{"index": target.index, "token": "one-time-code", "value": code, "mask": True}],
-            expected_origin=origin, nonce=nonce))
-        del code
-    return _written(result, origin, left)
+        written = vault._js_write(task_id, [{"index": target.index, "token": "one-time-code", "value": code,
+                                             "mask": True}], origin, nonce, {"code": code})
+    if not written["success"]:
+        return json.dumps({**written, "codes_left": left,
+                           "next": "That code counts as spent. Read the page before anything else."})
+    return json.dumps({"success": True, "filled_fields": 1, "origin": origin, "source": "recovery_codes",
+                       "codes_left": left,
+                       "next": ("Submit the form. That code is now spent; Hermes will not type it again."
+                                + (" Few codes are left: tell the user to generate new ones." if left <= 2 else ""))})

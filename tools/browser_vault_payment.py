@@ -636,7 +636,7 @@ def _ownership_refusal(vault, task_id: str, supervisor, inspected, lease: str) -
         if live is not supervisor:
             return changed
     if vault._bot_desktop_browser_session(task_id):
-        from tools.bot_desktop import lease as desktop
+        from bots.desktop import lease as desktop
 
         try:
             desktop.assert_agent_may_act()

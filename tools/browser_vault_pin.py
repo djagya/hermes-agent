@@ -1,7 +1,7 @@
-"""``browser_vault set_pin`` (D-1989 a): a permanent customer PIN that 1Password keeps.
+"""``browser_vault set_pin``: a permanent customer PIN that 1Password keeps.
 
 On a sign-up or order form that asks the customer for a PIN ("Kundenkennzahl", "Wunschkennzahl", ...), the
-page's ONE such field is picked from metadata (no value). The owner approves a card naming the item (or a new item for
+page's ONE such field is picked from metadata (no value). The user approves a card naming the item (or a new item for
 the origin), the origin and the field's label; it offers the item's saved "Customer PIN" when 1Password holds one (never
 replaced), else a NEW PIN, "decline if this site asks for a code you already have": the card decides, never the page's
 wording. A new digits-only PIN is made only after the tap, a fresh inspection and a re-read of the item, and is saved
@@ -148,7 +148,7 @@ def _field_label(c: LoginControl) -> str:
 
 
 def confirm_pin(item: str, origin: str, field: str, length: int, held: bool) -> str:
-    """The owner's card. ``held``: the item's saved PIN is entered; else a NEW one is made, and the owner, who sees
+    """The approval card. ``held``: the item's saved PIN is entered; else a NEW one is made, and the user, who sees
     the page, declines when the site asks for a code the customer already has."""
     from tools.browser_vault_signup import ask_consent
 
@@ -224,18 +224,20 @@ def set_pin(handle: str, task_id: Optional[str], *, label: str = "") -> str:
         meta, refusal = account._login_meta(backend, handle)
         if refusal:
             return refusal
-        origin = vault._bound_page_origin(tid, meta, "pin")
-        if isinstance(origin, dict):
-            if origin.get("error_type") == "origin_mismatch":
-                origin["next"] = "Call set_pin without a handle to save the PIN in a new item for this site."
-            return json.dumps(origin)
+        page = vault._bound_page_origin(tid, meta, "pin")
+        if isinstance(page, dict):
+            if page.get("error_type") == "origin_mismatch":
+                page["next"] = "Call set_pin without a handle to save the PIN in a new item for this site."
+            return json.dumps(page)
     else:
-        vault._focus_bound_origin(tid, "", "pin")
-        origin = vault._current_page_origin(tid)
-        if not origin:
+        page = vault._open_page(tid, "pin")
+        if page is None:
             return _refuse("no_page", "Open the page that asks for the customer PIN first." + _NOTHING)
-    nonce, tag = secrets.token_hex(8), secrets.token_hex(8)
-    raw, _classified, refusal = vault._inspect_fill_controls(tid, nonce, "login")
+    origin = page.origin
+    with vault._inspection(tid, page) as (nonce, moved):
+        if moved is not None:
+            return moved
+        raw, _classified, refusal = vault._inspect_fill_controls(tid, nonce, "login")
     if refusal:
         return refusal
     field, reason = choose_pin_field([LoginControl.from_dict(r) for r in raw if isinstance(r, dict)])
@@ -258,13 +260,13 @@ def set_pin(handle: str, task_id: Optional[str], *, label: str = "") -> str:
             return not_given("pin_declined", "Setting a customer PIN", outcome)
         if vault._current_page_origin(tid) != origin:
             return _refuse("origin_changed", "The page origin changed during approval." + _NOTHING)
-        saved, generated, refusal = _saved_pin(backend, handle, origin, tid, field, label.strip(), length, held)
+        saved, generated, refusal = _saved_pin(backend, handle, page, tid, field, label.strip(), length, held)
         if refusal:
             return refusal
-        return _fill(backend, saved, origin, tid, field, tag, created=not handle, generated=generated)
+        return _fill(backend, saved, page, tid, field, created=not handle, generated=generated)
 
 
-def _saved_pin(backend: Any, handle: str, origin: str, tid: str, approved: LoginControl, label: str, length: int,
+def _saved_pin(backend: Any, handle: str, page: Any, tid: str, approved: LoginControl, label: str, length: int,
                held: bool) -> tuple[str, bool, Optional[str]]:
     """``(handle, generated, None)`` once 1Password holds the PIN to fill, else ``("", False, refusal)``. ``held``
     (the card named the saved PIN): that PIN, never a new one. Else the page is inspected again and the item re-read
@@ -273,7 +275,9 @@ def _saved_pin(backend: Any, handle: str, origin: str, tid: str, approved: Login
     from tools import browser_vault_tool as vault
 
     if not held:  # the form may have changed during the approval
-        _field, _nonce, refusal = _approved_field(tid, origin, approved, {"saved": False}, "Call set_pin again.")
+        with vault._inspection(tid, page) as (nonce, moved):
+            refusal = moved or _approved_field(tid, nonce, page.origin, approved, {"saved": False},
+                                               "Call set_pin again.")[1]
         if refusal:
             return "", False, refusal
     now, refusal = _held(backend, handle)
@@ -290,7 +294,7 @@ def _saved_pin(backend: Any, handle: str, origin: str, tid: str, approved: Login
     if (refusal := vault._register_redactions([pin])) is not None:
         return "", False, refusal
     try:
-        saved = backend.save_customer_pin(handle, pin, origin=origin, title=label)
+        saved = backend.save_customer_pin(handle, pin, origin=page.origin, title=label)
     except BackendNetwork as exc:  # a timeout or a lost connection: the write may have landed
         return "", False, _refuse(exc.error_type, f"{backend.display_name}: the call did not finish, so a new PIN MAY "
                                   f"have been saved. {not_filled}", saved="unknown",
@@ -315,36 +319,31 @@ def _identity(c: LoginControl) -> tuple:
             c.form_action)
 
 
-def _approved_field(tid: str, origin: str, approved: LoginControl, done: dict, retry: str):
-    """``(field, nonce, None)``: a fresh inspection (its stamps are what the write uses) whose one PIN field is the
-    approved one on the bound origin; else ``(None, "", refusal)`` naming what is saved."""
+def _approved_field(tid: str, nonce: str, origin: str, approved: LoginControl, done: dict,
+                    retry: str) -> tuple[Optional[LoginControl], Optional[str]]:
+    """``(field, None)``: a fresh inspection (its stamps are what the write uses) whose one PIN field is the
+    approved one on the bound origin; else ``(None, refusal)`` naming what is saved."""
     from tools import browser_vault_account as account
     from tools import browser_vault_tool as vault
 
-    nonce = secrets.token_hex(8)
     gone = "After the approval the page no longer shows the approved field, so nothing was filled."
-    try:
-        raw, _classified, refusal = vault._inspect_fill_controls(tid, nonce, "login")
-    except vault._PageUnavailable as exc:
-        return None, "", json.dumps({**exc.result(), **done, "next": retry})
+    raw, _classified, refusal = vault._inspect_fill_controls(tid, nonce, "login")
     if refusal:
-        return None, "", json.dumps({**json.loads(refusal), **done, "next": retry})
+        return None, json.dumps({**json.loads(refusal), **done, "next": retry})
     field, reason = choose_pin_field([LoginControl.from_dict(r) for r in raw if isinstance(r, dict)])
     if field is not None and account._inspected_origin(field) != origin:
-        return None, "", _refuse("origin_changed", "The page left the site the PIN was approved for, so nothing was "
-                                 "filled.", **done, next=retry)
+        return None, _refuse("origin_changed", "The page left the site the PIN was approved for, so nothing was "
+                             "filled.", **done, next=retry)
     if field is None or _identity(field) != _identity(approved):
-        return None, "", _refuse("pin_field_not_found", gone, reason=reason or "page_changed", **done, next=retry)
-    return field, nonce, None
+        return None, _refuse("pin_field_not_found", gone, reason=reason or "page_changed", **done, next=retry)
+    return field, None
 
 
-def _fill(backend: Any, saved: str, origin: str, tid: str, approved: LoginControl, tag: str, *,
-          created: bool, generated: bool) -> str:
+def _fill(backend: Any, saved: str, page: Any, tid: str, approved: LoginControl, *, created: bool,
+          generated: bool) -> str:
     """Read the PIN back from 1Password, check the approved field is still the page's one, write the PIN (masked)
     into it, check it held by length."""
     from agent.redact_vault import mask_browser_task_digits
-    from agent.vault_login_classifier import SIGNUP_SETTLE_MS, build_fill_js
-    from tools import browser_vault_outcome as outcome
     from tools import browser_vault_tool as vault
 
     done = {"saved": True, "handle": saved, "created": created, "generated": generated}
@@ -361,39 +360,24 @@ def _fill(backend: Any, saved: str, origin: str, tid: str, approved: LoginContro
     if (refusal := vault._register_redactions([pin])) is not None:
         return json.dumps({**json.loads(refusal), **done, "next": retry})
     mask_browser_task_digits(tid, len(pin))  # the site may show it again on a later page of this task
-    field, nonce, refusal = _approved_field(tid, origin, approved, done, retry)
-    if refusal:
-        return refusal
-    if not pin_fits(field, pin):
-        del pin
-        return _refuse("pin_length_mismatch", "The PIN saved on this item does not fit the page's field (its length "
-                       "or digits), so nothing was filled.", **done, next="Ask the user.")
     try:
-        answer = vault._eval_js_secret(tid, build_fill_js(
-            [{"index": field.index, "token": "customer-pin", "value": pin, "mask": True, "retain": "length"}],
-            expected_origin=origin, nonce=nonce, refusal_tag=tag, settle_ms=SIGNUP_SETTLE_MS))
-    except Exception:  # health: allow BLE001 -- a CDP failure may have written the field: uncertain
-        answer = {"success": False}
-    del pin
-    if not answer.get("success"):
-        return json.dumps({**vault._FILL_UNVERIFIED, **done, "next": "Do not submit. " + retry})
-    parsed, refusal = vault._parse_fill_result(answer, origin, tag)
-    if refusal:
-        return json.dumps({**json.loads(refusal), **done, "next": retry})
-    filled = vault._filled_count(parsed, 1)
-    if filled is None:
-        return json.dumps({**vault._FILL_UNVERIFIED, **done, "next": "Do not submit. " + retry})
-    if not filled:
-        return _refuse("pin_not_written", "The field did not take the PIN. Nothing was submitted.", **done,
-                       reason=(outcome.fill_reasons(parsed, 1) or ["unknown"])[0], next=retry)
-    if parsed.get("navigated") is True:  # the site moved on by itself during the settle: the write landed
-        return json.dumps({"success": True, "filled_fields": 1, "origin": origin, **done, "retention_verified": None,
-                           "navigated_after_write": True, "next": "The page moved on by itself: read it." + _SHOTS})
-    if parsed.get("retained") != 1:
-        return _refuse("pin_not_retained", "The PIN was written, but after the page settled the field no longer held "
-                       "a value of its length. Nothing was submitted.", **done, filled_fields=1,
-                       retained_fields=parsed.get("retained") if type(parsed.get("retained")) is int else None,
-                       next="Do not submit. " + retry)
-    return json.dumps({"success": True, "filled_fields": 1, "origin": origin, **done, "retention_verified": True,
+        with vault._inspection(tid, page) as (nonce, moved):
+            if moved is not None:
+                return json.dumps({**json.loads(moved), **done, "next": retry})
+            field, refusal = _approved_field(tid, nonce, page.origin, approved, done, retry)
+            if field is None:
+                return refusal
+            if not pin_fits(field, pin):
+                return _refuse("pin_length_mismatch", "The PIN saved on this item does not fit the page's field (its "
+                               "length or digits), so nothing was filled.", **done, next="Ask the user.")
+            fills = [{"index": field.index, "token": "customer-pin", "value": pin, "mask": True, "retain": "length"}]
+            written = vault._js_write(tid, fills, page.origin, nonce, {"pin": pin})
+            if written["success"]:
+                written = vault._read_back(tid, fills, nonce, page.origin)
+    except vault._PageUnavailable as exc:
+        written = exc.result()
+    if not written["success"]:
+        return json.dumps({**written, **done, "next": "Do not submit. " + retry})
+    return json.dumps({"success": True, "filled_fields": 1, "origin": page.origin, **done,
                        "next": "Review the form, then submit it. The PIN is saved in 1Password under handle (field "
                                "\"Customer PIN\"): tell the user that item's name, never a code." + _SHOTS})

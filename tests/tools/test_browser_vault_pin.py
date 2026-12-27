@@ -1,4 +1,4 @@
-"""browser_vault set_pin (D-1989 a): a permanent customer PIN that 1Password keeps. The page's one customer-PIN
+"""browser_vault set_pin: a permanent customer PIN that 1Password keeps. The page's one customer-PIN
 field is recognised from metadata; the owner approves a card naming item, origin and field BEFORE a PIN is made;
 the PIN is saved to the item, read back and only then written (masked) into the page; retention is checked by
 length inside the page; the PIN never reaches a result or a log line. Fake backend and page; synthetic sites."""
@@ -14,8 +14,8 @@ from unittest.mock import Mock
 import pytest
 
 from agent.vault_backends.base import BackendError, BackendNetwork
-from agent.vault_login_classifier import LoginControl, build_fill_js
-from tests.tools.test_browser_vault_signup import ORIGIN as PAGE_ORIGIN, _run
+from agent.vault_login_classifier import LoginControl, build_fill_js, build_fill_verify_js
+from tests.tools.test_browser_vault_signup import ORIGIN as PAGE_ORIGIN, _run, _step
 from tools import browser_vault_pin as pin_step
 from tools import browser_vault_tool as vault
 from tools.registry import registry
@@ -27,7 +27,7 @@ NEW_PIN = "3907"  # what the generator makes in these tests (a real run uses sec
 
 
 def pin_field(**changes):
-    """Shaped like the field of the 2026-12-07 incident: a short tel input with an opaque id and its label."""
+    """Shaped like a real shop's field: a short tel input with an opaque id and its label."""
     return dict({"autocomplete": "", "formIndex": 0, "index": 4, "name": " InputSecurityPKK",
                  "label": "Persönliche Kundenkennzahl (4-stellig, frei wählbar)", "type": "tel", "maxLength": 4,
                  "pageUrl": ORIGIN + "/order", "rendered": True, "visible": True}, **changes)
@@ -72,21 +72,23 @@ def shop(monkeypatch):
     monkeypatch.setattr("agent.vault_backends.backend_for_handle", Mock(return_value=backend))
     monkeypatch.setattr("agent.vault_backends.enabled_backends", Mock(return_value=[backend]))
     monkeypatch.setattr("tools.browser_use_cli.vault_route", Mock(return_value={"slot_id": "shopping"}))
-    monkeypatch.setattr(vault, "_fill_page_origin", Mock(return_value=ORIGIN))
-    monkeypatch.setattr(vault, "_focus_bound_origin", Mock(return_value=None))
+    monkeypatch.setattr(vault, "_focus_bound_origin", lambda task, origins, kind: vault._CheckedPage(ORIGIN))
+    monkeypatch.setattr(vault, "_ensure_supervisor", lambda task: None)
+    for name in ("_FILL_VERIFY_INTERVAL_S", "_FILL_VERIFY_CEILING_S", "_FILL_VERIFY_STABLE_S"):
+        monkeypatch.setattr(vault, name, 0)
     monkeypatch.setattr(vault, "_current_page_origin", Mock(return_value=ORIGIN))
     state = SimpleNamespace(controls=[EMAIL, PASSWORD, pin_field()], verdict="accept", reason=None, later=None,
-                            answer={"filled": 1, "reasons": ["written"], "retained": 1})
-    # ``state.later``: what the page shows on the inspection after the approval (None: the same controls)
+                            answer={"filled": 1, "reasons": ["written"]}, kept={"landed": 1, "reverted": 0})
+    # ``state.answer`` / ``state.kept``: what the page says to the write and to the read-back. ``state.later``: what the page shows on the inspection after the approval (None: the same controls)
     monkeypatch.setattr(vault, "_eval_js", Mock(side_effect=lambda task, script: {
         "success": True, "result": json.dumps(state.later if state.later is not None and "consent" in events
                                               else state.controls)}))
 
     def write(task, script):
-        events.append("write")
+        events.append(_step(script))
         written.append(script)
-        answer = state.answer(script) if callable(state.answer) else state.answer
-        return answer if "success" in answer else {"success": True, "result": json.dumps(answer)}
+        answer = state.answer if _step(script) == "write" else state.kept
+        return answer if "success" in answer else {"success": True, "result": answer}
     monkeypatch.setattr(vault, "_eval_js_secret", Mock(side_effect=write))
 
     def consent(message, description, *, surface, title, outcome=None, **kw):
@@ -95,13 +97,13 @@ def shop(monkeypatch):
         if state.reason and outcome is not None:
             outcome["reason"] = state.reason
         return state.verdict
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
     monkeypatch.setattr(pin_step, "_new_pin", lambda length: events.append(f"generate:{length}") or NEW_PIN[:length]
                         .ljust(length, "1"))
     monkeypatch.setattr("agent.redact.register_vault_redaction_value",
                         lambda value, **kw: events.append("redact") or redacted.append(value) or redact_kw.append(kw))
     monkeypatch.setattr(vault, "_fenced_page_op", lambda tid, fn: vault.typed_page_op(fn))
-    monkeypatch.setattr(vault, "_outside_payment_lock", lambda tid, op: op())
+    monkeypatch.setattr(vault, "outside_payment_lock", lambda tid, op: op())
     return SimpleNamespace(events=events, written=written, consents=consents, redacted=redacted, store=store,
                            redact_kw=redact_kw,
                            backend=backend, meta=meta, state=state)
@@ -200,8 +202,8 @@ def test_a_new_pin_is_approved_then_generated_saved_and_read_back_before_it_is_w
     caplog.set_level(logging.DEBUG)
     out = call(label="Shop")
     assert out["success"] is True and out["saved"] and out["created"] and out["generated"]
-    assert out["handle"] == NEW_HANDLE and out["retention_verified"] is True and out["filled_fields"] == 1
-    assert shop.events == ["consent", "generate:4", "redact", "save", "read", "redact", "write"]
+    assert out["handle"] == NEW_HANDLE and out["filled_fields"] == 1
+    assert shop.events == ["consent", "generate:4", "redact", "save", "read", "redact", "write", "read back"]
     assert shop.backend.save_customer_pin.call_args.kwargs == {"origin": ORIGIN, "title": "Shop"}
     assert shop.store[NEW_HANDLE] == NEW_PIN and json.dumps(NEW_PIN) in shop.written[0]
     assert NEW_PIN not in json.dumps(out) and NEW_PIN not in caplog.text
@@ -233,7 +235,7 @@ def test_an_item_that_holds_a_pin_gets_the_same_pin_and_no_new_one(shop):
     shop.store[HANDLE] = "4821"
     out = call(handle=HANDLE)
     assert out["success"] is True and out["generated"] is False and out["created"] is False
-    assert shop.events == ["read", "consent", "read", "read", "redact", "write"]
+    assert shop.events == ["read", "consent", "read", "read", "redact", "write", "read back"]
     assert json.dumps("4821") in shop.written[0] and "4821" not in json.dumps(out)
 
 
@@ -259,29 +261,26 @@ def test_the_length_comes_from_the_field(shop):
     assert "generate:6" in shop.events and "6-digit" in shop.consents[0].message
 
 
-def test_the_write_is_masked_and_checked_by_length_after_the_settle(shop):
+def test_the_write_is_masked_and_read_back_by_length(shop):
     call()
-    script = shop.written[0]
-    assert '"mask": true' in script and '"retain": "length"' in script and "settleMs = 1000" in script
+    write, read_back = shop.written
+    assert '"mask": true' in write and '"retain": "length"' in read_back
 
 
-def _tag(script):
-    return re.search(r'tag: "([0-9a-f]{16})"', script).group(1)
-
-
-_AFTER_SAVE = {
-    "not_retained": ({"filled": 1, "reasons": ["written"], "retained": 0}, "pin_not_retained"),
-    "not_written": ({"filled": 0, "reasons": ["value_rejected"]}, "pin_not_written"),
-    "transport": ({"success": False, "error": "cdp closed"}, "fill_result_unverified"),
-    "garbled": ({"filled": "4821"}, "fill_result_unverified"),
-    "moved": (lambda script: {"refused": "origin_changed", "tag": _tag(script)}, "origin_changed"),
+_WRITTEN, _KEPT = {"filled": 1, "reasons": ["written"]}, {"landed": 1, "reverted": 0}
+_AFTER_SAVE = {  # case: (answer to the write, answer to the read-back, error_type)
+    "reverted": (_WRITTEN, {"landed": 0, "reverted": 1}, "fill_reverted"),
+    "not_written": ({"filled": 0, "reasons": ["value_rejected"]}, _KEPT, "fill_not_written"),
+    "transport": ({"success": False, "error": f"cdp closed {NEW_PIN}"}, _KEPT, "eval_failed"),
+    "no_read_back": (_WRITTEN, {"success": False, "error": "cdp closed"}, "fill_unverified"),
+    "moved": ({"refused": "origin_changed", "found": "https://other.example"}, _KEPT, "origin_changed"),
 }
 
 
 @pytest.mark.parametrize("case", list(_AFTER_SAVE))
 def test_a_page_that_does_not_hold_the_pin_answers_saved_true_success_false(shop, caplog, case):
     caplog.set_level(logging.DEBUG)
-    shop.state.answer, error_type = _AFTER_SAVE[case]
+    shop.state.answer, shop.state.kept, error_type = _AFTER_SAVE[case]
     out = call()
     assert out["success"] is False and out["saved"] is True and out["handle"] == NEW_HANDLE
     assert out["error_type"] == error_type and "set_pin once more with this handle" in out["next"]
@@ -289,11 +288,11 @@ def test_a_page_that_does_not_hold_the_pin_answers_saved_true_success_false(shop
 
 
 def test_a_retry_with_the_handle_after_a_lost_fill_fills_the_same_pin(shop):
-    shop.state.answer = {"filled": 1, "reasons": ["written"], "retained": 0}
+    shop.state.kept = {"landed": 0, "reverted": 1}
     handle = call()["handle"]
-    shop.state.answer = {"filled": 1, "reasons": ["written"], "retained": 1}
+    shop.state.kept = _KEPT
     assert call(handle=handle)["success"] is True
-    assert shop.backend.save_customer_pin.call_count == 1 and json.dumps(NEW_PIN) in shop.written[1]
+    assert shop.backend.save_customer_pin.call_count == 1 and json.dumps(NEW_PIN) in shop.written[-1]
 
 
 def test_a_saved_pin_longer_than_the_field_is_not_written(shop):
@@ -375,7 +374,7 @@ def test_a_saved_pin_is_named_on_the_card_and_filled_and_none_is_made(shop):
     assert "Enter the customer PIN saved on 1Password item 'Shop' (handle: op:vault-h:abc)" in card.message
     assert ORIGIN in card.message and "'Persönliche Kundenkennzahl (4-stellig, frei wählbar)'" in card.message
     assert "Create a NEW" not in card.message
-    assert shop.events == ["read", "consent", "read", "read", "redact", "write"]  # read before the card
+    assert shop.events == ["read", "consent", "read", "read", "redact", "write", "read back"]  # read before the card
     assert shop.store == {HANDLE: "4821"} and json.dumps("4821") in shop.written[0]
 
 
@@ -387,7 +386,7 @@ def test_no_saved_pin_asks_to_create_a_new_one_then_generates_saves_and_fills(sh
     assert card.message.startswith(f"Create a NEW 4-digit PIN for {ORIGIN}, save it to 1Password ({where})")
     assert "Decline if this site asks for a code you already have." in card.message
     after = shop.events[shop.events.index("consent") + 1:]
-    assert after[after.index("generate:4"):] == ["generate:4", "redact", "save", "read", "redact", "write"]
+    assert after[after.index("generate:4"):] == ["generate:4", "redact", "save", "read", "redact", "write", "read back"]
 
 
 def test_a_pin_saved_during_the_approval_is_the_one_filled_and_none_is_made(shop):
@@ -448,7 +447,7 @@ def test_a_checkout_form_that_asks_for_a_chosen_pin_gets_one_made_and_filled(sho
 def test_a_second_creation_for_the_same_item_while_one_is_in_flight_refuses(shop, monkeypatch, handle, second_handle):
     import threading
 
-    from tools import approval_prompt
+    from approval import prompt as approval_prompt
 
     entered, release, first = threading.Event(), threading.Event(), []
     stub = approval_prompt.request_elicitation_consent  # the shop's card stub
@@ -459,7 +458,7 @@ def test_a_second_creation_for_the_same_item_while_one_is_in_flight_refuses(shop
             entered.set()
             assert release.wait(10), "the second call never answered: a lock is held across the approval"
         return stub(message, description, **kw)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", blocking)
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", blocking)
 
     results = []
     worker = threading.Thread(target=lambda: results.append(call(handle=handle)))
@@ -614,7 +613,7 @@ def test_a_page_that_changes_after_the_approval_is_inspected_again_before_the_wr
 
 def test_the_write_uses_the_fresh_inspections_stamps(shop):
     call()
-    scripts = [c.args[1] for c in vault._eval_js.call_args_list]
+    scripts = [c.args[1] for c in vault._eval_js.call_args_list if "formText" in c.args[1]]  # the inspections
     first, second = scripts[0], scripts[-1]  # before the approval, and just before the write
     nonce = lambda script: re.search(r'"([0-9a-f]{16})"', script).group(1)
     assert nonce(first) != nonce(second) and nonce(second) in shop.written[0]
@@ -628,7 +627,7 @@ def test_the_first_read_of_the_item_timing_out_says_nothing_was_saved(shop, capl
     vault._eval_js_secret.assert_not_called()
 
 
-# ── the writer's length check, on a synthetic page ─────────────────────────────────────────────────────────
+# ── the read-back's length check, on a synthetic page ─────────────────────────────────────────────────────────
 
 _DOTS = "byIdx[2].on('change', () => later(() => { byIdx[2].held = '••••'; }));"
 _CLEARED = "byIdx[2].on('change', () => later(() => { byIdx[2].held = ''; }));"
@@ -641,10 +640,10 @@ _CSS = ("globalThis.CSS = { supports: (p, v) => p === '-webkit-text-security' &&
     ("", True, 1), (_DOTS, True, 1), (_CLEARED, True, 0), (_SHORT, True, 0),
     (_DOTS, False, 0),  # the login writer's exact check would call a dotted PIN widget lost
 ])
-def test_the_writer_checks_retention_by_length_without_returning_the_value(mutate, by_length, retained):
+def test_the_read_back_checks_retention_by_length_without_returning_the_value(mutate, by_length, retained):
     fill = {"index": 2, "token": "customer-pin", "value": NEW_PIN, "mask": True, **({"retain": "length"} if by_length else {})}
-    script = build_fill_js([fill], PAGE_ORIGIN, "nonce", settle_ms=20)
+    scripts = (build_fill_js([fill], PAGE_ORIGIN, "nonce"),
+               build_fill_verify_js([fill], "nonce", expected_origin=PAGE_ORIGIN))
     control = {"autocomplete": "", "formIndex": 0, "index": 2, "label": "PIN", "name": "pin", "type": "tel",
                "rendered": True, "visible": True}
-    observed = _run(script, [control], _CSS + mutate, expected=NEW_PIN)
-    assert json.loads(observed["raw"]) == {"filled": 1, "reasons": ["written"], "retained": retained}
+    assert _run(scripts, [control], _CSS + mutate, expected=NEW_PIN)["raw"]["landed"] == retained

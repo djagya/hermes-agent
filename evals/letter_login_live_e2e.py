@@ -137,8 +137,9 @@ def _wait(sup, expr: str, want, tries: int = 50):
 
 def main() -> int:
     from agent import vault_letter
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_vault_letter as letter
     from tools import browser_vault_tool as bvt
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
 
     home = Path(os.environ.get("HERMES_HOME") or tempfile.mkdtemp())
     work = Path(tempfile.mkdtemp(prefix="letter-e2e-", dir=home / "cache" if (home / "cache").is_dir() else None))
@@ -181,14 +182,14 @@ def main() -> int:
             time.sleep(0.2)
         assert _wait(sup, "document.readyState", "complete") == "complete"
 
-        raw = bvt.browser_vault_letter_login(handle, task_id=TASK)
+        raw = letter.letter_login(handle, task_id=TASK)
         seen.append(raw)
         out = json.loads(raw)
         print("2. letter_login:", out)
         assert out["success"] and out["filled_fields"] == 2 and out["identifier_filled"], out
         assert _wait(sup, "document.querySelector('#q').value", "") == ""  # the search box stays untouched
 
-        again = bvt.browser_vault_letter_login(handle, task_id=TASK)
+        again = letter.letter_login(handle, task_id=TASK)
         seen.append(again)
         assert json.loads(again)["error_type"] == "attempt_unclear", again
         print("3. blind second fill refused")
@@ -209,27 +210,27 @@ def main() -> int:
             seen.append(raw)
             return json.loads(raw)
 
-        assert call(bvt.browser_vault_letter_signed_in, handle, task_id=TASK)["success"]
+        assert call(letter.letter_signed_in, handle, task_id=TASK)["success"]
         STATE["sessions"].clear()  # the portal's session expires
         sup.evaluate_runtime("location.href = '/anketa'")
         assert _wait(sup, "!!document.querySelector('#ekw')", True), "expired session did not show the login form"
         _wait(sup, "document.readyState", "complete")
-        assert call(bvt.browser_vault_letter_login, handle, task_id=TASK,
+        assert call(letter.letter_login, handle, task_id=TASK,
                     after_failed_login=True)["error_type"] == "reauth_required"
-        bvt._confirm_letter_reuse = lambda *a: False
+        letter._confirm_reuse = lambda *a: False
         cred.last_fill_at -= 120
-        assert call(bvt.browser_vault_letter_login, handle, task_id=TASK,
+        assert call(letter.letter_login, handle, task_id=TASK,
                     session_expired=True)["error_type"] == "reuse_declined"
         assert _wait(sup, "document.querySelector('#ekw').value", "") == ""
-        bvt._confirm_letter_reuse = lambda *a: True
-        out = call(bvt.browser_vault_letter_login, handle, task_id=TASK, session_expired=True)
+        letter._confirm_reuse = lambda *a: True
+        out = call(letter.letter_login, handle, task_id=TASK, session_expired=True)
         assert out["success"] and out["filled_fields"] == 2, out
-        assert call(bvt.browser_vault_letter_login, handle, task_id=TASK,
+        assert call(letter.letter_login, handle, task_id=TASK,
                     session_expired=True)["error_type"] == "reauth_unproven"
         sup.evaluate_runtime("document.querySelector('form').requestSubmit()")
         assert _wait(sup, "location.pathname", "/anketa") == "/anketa", "renewed sign-in did not reach the questionnaire"
         assert STATE["attempts"] == 2, STATE
-        assert call(bvt.browser_vault_letter_signed_in, handle, task_id=TASK)["success"]
+        assert call(letter.letter_signed_in, handle, task_id=TASK)["success"]
         print("5. expired session renewed once with the user's yes; failed-login path and a second renewal refused")
 
         other = f"http://localhost:{srv.server_address[1]}/fragebogen"  # not printed in the letter
@@ -237,14 +238,14 @@ def main() -> int:
         sup.evaluate_runtime(f"location.href = {json.dumps(other)}")
         _wait(sup, "location.host", f"localhost:{srv.server_address[1]}")
         _wait(sup, "document.readyState", "complete")
-        wrong = bvt.browser_vault_letter_login(handle, task_id=TASK)
+        wrong = letter.letter_login(handle, task_id=TASK)
         seen.append(wrong)
         assert json.loads(wrong)["error_type"] == "origin_unverified", wrong
         assert _wait(sup, "document.querySelector('#ekw').value", "") == ""
         print("6. site not printed in the letter refused, nothing written")
 
-        assert call(bvt.browser_vault_letter_done, handle)["success"]
-        assert call(bvt.browser_vault_letter_login, handle, task_id=TASK,
+        assert call(letter.letter_done, handle)["success"]
+        assert call(letter.letter_login, handle, task_id=TASK,
                     session_expired=True)["error_type"] == "letter_consumed"
         assert vault_letter.get_letter(handle).secret == ""
         print("7. a sent form retires the letter")
