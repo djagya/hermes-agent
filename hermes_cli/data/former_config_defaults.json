@@ -6,7 +6,6 @@
   600
  ],
  "agent.max_turns": [
-  500,
   60,
   90
  ],
@@ -44,6 +43,9 @@
  "compression.threshold": [
   0.85
  ],
+ "cron.output_retention": [
+  50
+ ],
  "curator.archive_after_days": [
   90
  ],
@@ -80,6 +82,15 @@
  "gateway.scale_to_zero.idle_timeout_minutes": [
   5
  ],
+ "goals.max_turns": [
+  20
+ ],
+ "lsp.enabled": [
+  true
+ ],
+ "lsp.install_strategy": [
+  "auto"
+ ],
  "moa.presets.default.reference_models": [
   [
    {
@@ -99,6 +110,9 @@
    "default": "anthropic/claude-opus-4.6",
    "provider": "auto"
   }
+ ],
+ "model_catalog.url": [
+  "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
  ],
  "prompt_caching.cache_ttl": [
   "5m"
@@ -134,6 +148,9 @@
   [
    "all"
   ]
+ ],
+ "tts.openai.voice": [
+  "alloy"
  ],
  "updates.pre_update_backup": [
   false,
