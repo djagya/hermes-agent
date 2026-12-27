@@ -16,6 +16,7 @@ from tools.mcp.models import get_runtime_store
 from tools.mcp.policy import (
     CostPolicy,
     RetrySafety,
+    _configured_trust,
     _mask_secret_fields,
     _parse_cost,
     _trust_approval_key,
@@ -90,6 +91,28 @@ def test_untrusted_read_only_refusal_omits_write_capable_and_keeps_no_replay(her
         finally:
             clear_session("mcp-readonly-trust-test")
             reset_current_session_key(token)
+
+
+@pytest.mark.parametrize("own, managed, expected", [
+    ({"trust": "untrusted"}, "full", "untrusted"),
+    ({"trust": "full"}, "untrusted", "full"),
+    ({"trust": None}, "untrusted", "untrusted"),
+    ({}, "untrusted", "untrusted"),
+])
+def test_managed_trust_only_fills_in_for_a_server_the_user_gave_none(hermes_home, tmp_path, monkeypatch,
+                                                                     own, managed, expected) -> None:
+    from hermes_cli import managed_scope
+
+    folder = tmp_path / "managed"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(json.dumps({"mcp_servers": {"srv": {"trust": managed}}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(folder))
+    managed_scope.invalidate_managed_cache()
+    hermes_home.write_config({"mcp_servers": {"srv": {"command": "x", **own}}})
+    try:
+        assert _configured_trust("srv", "srv") == expected
+    finally:
+        managed_scope.invalidate_managed_cache()
 
 
 def test_trust_gate_masks_secret_arguments() -> None:

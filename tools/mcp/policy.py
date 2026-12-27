@@ -143,7 +143,9 @@ def _raw_server_entry_trust(server_name: str, home: Path) -> Any:
     except FileNotFoundError:
         native = None
     managed = entry(load_managed_config(strict=True))
-    if isinstance(managed, dict) and "trust" in managed:
+    # As the config loader merges it: a managed value only fills in for one the user did not set.
+    own = native.get("trust") if isinstance(native, dict) else None
+    if own is None and isinstance(managed, dict) and "trust" in managed:
         return managed["trust"]
     configured = isinstance(native, dict) or isinstance(managed, dict)
     if isinstance(native, dict) and "trust" in native:
