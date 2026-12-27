@@ -595,6 +595,24 @@ def mask_supplied_otps(tool_name: str, arguments):
     return "{}" if masked == REDACTED_VAULT_VALUE else arguments if masked == arguments else masked
 
 
+def register_call_otps(tool_name: str, arguments) -> None:
+    """Register a one-time code given to ``browser_vault``, so a page or a hook that echoes it is scrubbed.
+
+    Runs at the dispatch chokepoint, before the pre_tool_call hooks; the call's own arguments are masked earlier, by
+    :func:`mask_supplied_otps`. Any action counts: a code on another action is still live bytes.
+    """
+    if not names_vault_tool(tool_name) or not isinstance(arguments, dict):
+        return
+    from tools.browser_vault_code import validate_supplied_otp
+
+    for name in SUPPLIED_OTP_ARGS:
+        # Only a value the handler would accept: a malformed or 1-3 character one is refused
+        # before any fill, and registering it would scrub that text from every later output.
+        code, _error = validate_supplied_otp(arguments.get(name))
+        if code:  # the model typed it: a non-digit code is scrubbed exactly, a pure-digit one never registered
+            register_vault_redaction_value(code, known_to_model=True)
+
+
 @functools.cache
 def _vault_arguments() -> frozenset:
     from tools.browser_vault_schema import BROWSER_VAULT_SCHEMA

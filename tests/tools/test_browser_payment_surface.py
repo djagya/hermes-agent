@@ -162,7 +162,7 @@ class FakeSup:
             await asyncio.sleep(self.pre_delays[method])  # health: allow HX013 -- the slow send IS the behaviour under test
         self.calls.append((method, params or {}, session_id))
         if method in self.delays:
-            await asyncio.sleep(self.delays[method])
+            await asyncio.sleep(self.delays[method])  # health: allow HX013 -- the slow reply IS the behaviour under test
         return {"id": len(self.calls), "result": self.on(method, params or {}, session_id)}
 
     async def _payment_tree(self, sid, child_sessions):
@@ -748,7 +748,7 @@ def test_a_late_click_never_presses_after_reporting_nothing_clicked(monkeypatch,
     sup.delays = {"DOM.getContentQuads": delay}
     out = surface.payment_click(sup, ref)
     assert out["error_type"] == "payment_surface_unavailable" and "nothing was clicked" in out["error"]
-    time.sleep(delay + 0.3)
+    time.sleep(delay + 0.3)  # health: allow HX013 -- a late press would come after the slow reply; nothing signals that none came
     assert not [c for c in sup.sent("Input.dispatchMouseEvent") if c[1]["type"] == "mousePressed"]
 
 

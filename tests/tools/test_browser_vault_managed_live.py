@@ -290,7 +290,7 @@ def managed(tmp_path, monkeypatch):
             c.send(json.dumps({"id": 1, "method": "Target.createTarget", "params": {"url": target}}))
             while json.loads(c.recv(10)).get("id") != 1:
                 pass
-        time.sleep(1.0)
+        time.sleep(1.0)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
 
     # A real Chromium refuses ``Hermes.*``: on the supervisor's socket the gate answers them, as control does.
@@ -350,11 +350,11 @@ def _seed_persistent_slot(port, origin):
     with ws:
         blank = [t["targetId"] for t in call("Target.getTargets")["result"]["targetInfos"] if t["type"] == "page"]
         crashed = call("Target.createTarget", {"url": origin + "/other", "background": True})["result"]["targetId"]
-        time.sleep(0.8)
+        time.sleep(0.8)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         sid = call("Target.attachToTarget", {"targetId": crashed, "flatten": True})["result"]["sessionId"]
         call("Page.crash", sid=sid, wait=False)
         call("Target.createTarget", {"url": origin + "/login?stale=1", "background": True})
-        time.sleep(0.8)
+        time.sleep(0.8)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         for tid in blank:
             call("Target.closeTarget", {"targetId": tid})
 

@@ -1288,6 +1288,7 @@ def _press_only(supervisor, meta, stated) -> dict | None:
     return {"success": True, "press_only": True, "message": PRESS_APPROVED}
 
 
+# health: allow CC -- one ordered list of checks between the approval and the write; splitting it would hide the order
 def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, strict: bool = False,
                  cart=None, approve_origins=None, holder_name=None, billing_postal_code=None) -> str:
     """Native card fill after the owner's approval. ``strict`` (the unreviewed-destination feature): a managed
@@ -1507,6 +1508,5 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
         if inspected is not None and not inspected.consumed:
             try:
                 supervisor.discard_payment(inspected)
-            except Exception:
-                # Disconnected contexts have already lost their remote references.
+            except Exception:  # health: allow BLE001 S110 -- disconnected contexts have already lost their remote references
                 pass

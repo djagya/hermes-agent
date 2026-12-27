@@ -340,7 +340,7 @@ class OnePasswordLoginBackend(LoginBackend):
             raise  # typed causes carry no card data, only the scrubbed CLI error
         except CardInvalid as exc:  # dlz: the same fixed text, with the check's fixed code
             raise CardInvalid("Payment card resolution failed", exc.code) from None
-        except Exception:
+        except Exception:  # health: allow BLE001 -- untyped errors may quote the card: fixed text only
             raise ValueError("Payment card resolution failed") from None
 
     def payment_revision(self, meta: VaultItemMeta) -> str:
@@ -362,7 +362,7 @@ class OnePasswordLoginBackend(LoginBackend):
                                                          "--format", "json")))
         except (UnlockRequired, ItemNotFound, BackendRateLimited, BackendAuthExpired, BackendNetwork):
             raise  # typed causes carry no card data, only the scrubbed CLI error
-        except Exception:
+        except Exception:  # health: allow BLE001 -- untyped errors may quote the item: fixed text only
             raise BackendError(self.display_name, "card revision lookup failed") from None
         return looked if revision_binding(looked) == "version" else listed
 

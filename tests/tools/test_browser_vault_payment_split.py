@@ -1534,14 +1534,14 @@ class _CancelSupervisor(sp.PaymentSupervisionMixin):
 
     async def _payment_is_current(self, i):
         if self.stall == "freshness":
-            await asyncio.sleep(5)
+            await asyncio.sleep(5)  # health: allow HX013 -- a commit stalled past its budget IS the behaviour under test
         return True
 
     async def _cdp(self, method, params=None, session_id=None, timeout=None):
         params = params or {}
         if method == "Runtime.releaseObject":
             if self.stall == "cleanup" and not self.released:
-                await asyncio.sleep(0.6)
+                await asyncio.sleep(0.6)  # health: allow HX013 -- a release slower than the budget IS the behaviour under test
             self.released.append(params["objectId"])
         elif method == "Target.detachFromTarget":
             self.detached.append(params["sessionId"])

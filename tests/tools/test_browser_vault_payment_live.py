@@ -834,7 +834,7 @@ def test_preloaded_second_tab_hosted_native_fill(
         sup._loop,
         timeout=10,
     )
-    time.sleep(1)
+    time.sleep(1)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
     with sup._state_lock:
         sup._frames.clear()  # Existing frames must be discovered without historical events.
     store = VaultStore(base_dir=tmp_path / "vault")
@@ -934,7 +934,7 @@ def test_hosted_oopif_identity_races_and_single_use(payment_browser):
                 "reembed": "const e=document.querySelector('iframe');e.replaceWith(e.cloneNode())",
             }[mutation]
             sup.evaluate_runtime(expression)
-            time.sleep(0.3)
+            time.sleep(0.3)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         elif mutation in {"expire", "stale_session"}:
             if mutation == "expire":
                 i.expires_at = time.monotonic() - 1
@@ -1011,7 +1011,7 @@ def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, 
             "remove_cvc_frame": "document.querySelectorAll('iframe')[1].remove()",
             "navigate_number_frame": "document.querySelector('iframe').src += '?swapped'",
         }[mutation])
-        time.sleep(0.3)
+        time.sleep(0.3)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         out = sup.commit_payment(i, fills)
         assert not out["success"] and "partially_filled" not in out, (mutation, out)
         assert sup.evaluate_runtime("Array.from(document.querySelectorAll('input'), e => e.value)")["result"] == ["", ""]

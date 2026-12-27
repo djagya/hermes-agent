@@ -569,7 +569,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                         if belongs is True:
                             parent = record[0]
                             break
-                    except Exception:
+                    except Exception:  # health: allow BLE001 -- a frame that left is no parent; without one the tree is refused
                         continue
                     finally:
                         if obj:
@@ -1148,15 +1148,13 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         for sid in dict.fromkeys(sessions.values()):
             try:
                 await self._cdp("Target.detachFromTarget", {"sessionId": sid})
-            except Exception:
-                # A frame gone from the browser has no live session to detach.
+            except Exception:  # health: allow BLE001 -- a frame gone from the browser has no live session to detach
                 continue
 
     async def _release_payment_object(self, sid: str, obj: str) -> None:
         try:
             await self._cdp("Runtime.releaseObject", {"objectId": obj}, session_id=sid)
-        except Exception:
-            # Navigation/disconnect already destroys the isolated world's object.
+        except Exception:  # health: allow BLE001 -- navigation or a disconnect already destroyed the isolated world's object
             return
 
     def payment_is_current(self, inspected: PaymentInspection) -> bool:
@@ -1314,7 +1312,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             inspected.consumed = True
             try:
                 self.discard_payment(inspected)
-            except Exception:  # health: allow BLE001 -- a stalled loop or gone browser; the release task keeps going
+            except Exception:  # health: allow BLE001 S110 -- a stalled loop or gone browser; the release task keeps going
                 pass
             return {"success": False, "error_type": "payment_transport_uncertain", "partially_filled": True,
                     "write_uncertain": True}

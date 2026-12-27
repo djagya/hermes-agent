@@ -10,17 +10,17 @@ from tests.tools.test_browser_vault_signup import HANDLE, core, field, fill  # c
 from tools import browser_vault_tool as vault
 
 
-def _consent_says(core, verdict, reason):
+def _consent_says(mocks, verdict, reason):
     def consent(*a, outcome=None, **kw):
         if outcome is not None:
             outcome["reason"] = reason
         return verdict
-    core.consent.side_effect = consent
+    mocks.consent.side_effect = consent
 
 
 @pytest.mark.parametrize("verdict,reason,final", [("decline", "refused", True), ("decline", "timeout", False),
                                                   ("decline", "unavailable", False)])
-def test_b17_signup_consent_outcome_only_refusal_is_final(core, caplog, verdict, reason, final):
+def test_b17_signup_consent_outcome_only_refusal_is_final(core, caplog, verdict, reason, final):  # health: allow F811 -- pytest injects the imported core fixture by parameter name
     _consent_says(core, verdict, reason)
     with caplog.at_level(logging.INFO, logger="tools.browser_vault_signup"):
         out = fill()
@@ -43,7 +43,7 @@ def test_b17_letter_origin_and_reuse_carry_the_outcome(tmp_path):
     ([field(autocomplete="username", type="email", name="email", label="Email", index=0)], "identifier"),
     ([field(autocomplete="new-password")], "purpose=signup"),
 ])
-def test_b19_no_matching_login_field_is_typed_with_a_hint(core, monkeypatch, controls, hint):
+def test_b19_no_matching_login_field_is_typed_with_a_hint(core, monkeypatch, controls, hint):  # health: allow F811 -- pytest injects the imported core fixture by parameter name
     monkeypatch.setattr(vault, "_eval_js", lambda *a: {"success": True, "result": json.dumps(controls)})
     out = json.loads(vault.browser_vault_fill(HANDLE))
     assert out["error_type"] == "no_matching_field" and hint in out["next"]

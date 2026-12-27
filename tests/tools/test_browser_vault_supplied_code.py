@@ -81,14 +81,14 @@ class TestExplicitCodeMode:
     def test_only_codes_the_handler_accepts_are_registered_for_redaction(self):
         """A 1-3 character or malformed value is refused before any fill; registering it early would
         scrub that text (a "0", an "a1") from every later tool output and transcript row."""
-        from agent.tool_executor import _register_supplied_otp_for_redaction
+        from agent.redact_vault import register_call_otps
 
         registered = []
-        with patch("agent.redact.register_vault_redaction_value", lambda value, **kw: registered.append(value)):
+        with patch("agent.redact_vault.register_vault_redaction_value", lambda value, **kw: registered.append(value)):
             for bad in ("0", "a1", "123", "12 34", "ab\ncd", "12345678901234567", ""):
-                _register_supplied_otp_for_redaction("browser_vault_enter_code", {"code": bad})
-            _register_supplied_otp_for_redaction("browser_vault_enter_code", {"code": " 0421-72 "})
-            _register_supplied_otp_for_redaction("browser_type", {"code": "999999"})
+                register_call_otps("browser_vault_enter_code", {"code": bad})
+            register_call_otps("browser_vault_enter_code", {"code": " 0421-72 "})
+            register_call_otps("browser_type", {"code": "999999"})
         assert registered == ["0421-72"]
 
     def test_expected_origin_is_mandatory_and_exact(self):
@@ -196,11 +196,11 @@ class TestExplicitCodeMode:
         it from request dumps, logs and any tool_calls row projection. a pure-digit code the model
         typed is never registered (masking it would answer "is my guess the PIN?")."""
         from agent.redact import clear_vault_redaction_values, redact_sensitive_text
-        from agent.tool_executor import _register_supplied_otp_for_redaction
+        from agent.redact_vault import register_call_otps
 
         try:
             for code in ("A7K2Q9", "042172"):
-                _register_supplied_otp_for_redaction(
+                register_call_otps(
                     "browser_vault_enter_code", {"code": code, "expected_origin": "https://x.example"})
             payload = json.dumps({
                 "tool_calls": [{"function": {"name": "browser_vault_enter_code",
@@ -209,7 +209,7 @@ class TestExplicitCodeMode:
             scrubbed = redact_sensitive_text(payload, force=True)
             assert "A7K2Q9" not in scrubbed and "042172" in scrubbed
             # other tools' args are untouched by the registration itself
-            _register_supplied_otp_for_redaction("browser_type", {"text": "042172"})
+            register_call_otps("browser_type", {"text": "042172"})
             # (same value already registered; the point is the hook ignores other tools)
         finally:
             clear_vault_redaction_values()
