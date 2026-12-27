@@ -1068,7 +1068,7 @@ def _describe_result(result: dict, backend, inspected, fills: list, prompt: dict
     if unreviewed:
         result.update(destination_reviewed=False, approval_origins=list(inspected.approval_origins))
     if stated is not None:  # nothing after the commit may raise: the result must say what was written
-        result.update(cart_stated_by="sera",
+        result.update(cart_stated_by="assistant",
                       page_match=str((getattr(inspected, "page_match", None) or ("not_checked",))[0]))
     return result
 

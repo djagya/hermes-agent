@@ -842,7 +842,7 @@ def test_the_owner_card_names_the_unreviewed_destination_and_the_fill_runs_stric
     run, events = flow
     out = run(cart=CART, approve_origins=[KPS])
     assert out["success"] is True and out["destination_reviewed"] is False and out["submitted"] is False
-    assert out["page_match"] == "matched" and out["cart_stated_by"] == "sera"
+    assert out["page_match"] == "matched" and out["cart_stated_by"] == "assistant"
     assert out["one_tap"] == _CARD_ONE_TAP  # recorded on the fill result
     kwargs = run.consent_calls[0]
     assert kwargs["surface"] == "vault-payment" and 1 <= kwargs["timeout_seconds"] <= 120
