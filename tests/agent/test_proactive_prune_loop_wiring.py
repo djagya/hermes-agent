@@ -342,7 +342,7 @@ class TestCommittedPruneIsDedupBoundary:
         return skill_stubbed, file_in_generation
 
     def test_committed_prune_releases_file_dedup_keeps_skill_stub(self, agent, tmp_path):
-        """The proactive prune keeps every skill_view body (ops review sessions-3), so a repeat
+        """The proactive prune keeps every skill_view body, so a repeat
         skill_view after it still gets the "unchanged" stub; demoted file reads are served again."""
         task_id = "prune-boundary-task"
         self._seed_dedup(tmp_path, task_id)

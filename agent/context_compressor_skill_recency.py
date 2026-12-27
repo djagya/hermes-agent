@@ -1,6 +1,6 @@
-"""Volume-based recency for just-loaded skill bodies (dlz, djagya/hermes-agent#99).
+"""Volume-based recency for just-loaded skill bodies.
 
-Upstream protects a skill_view body for a fixed window of trailing messages. The fork extends
+Upstream protects a skill_view body for a fixed window of trailing messages. This extends
 that recency by context volume: walking back from the newest message, every message whose
 running total still fits the look-back budget counts as recent, so a burst of short turns does
 not demote a skill the model is still following. The look-back charges skill bodies and call

@@ -1,6 +1,6 @@
 """A compacted transcript carries the Skill Safety Rule exactly once.
 
-Prune-only never demotes a ``skill_view`` body (ops review sessions-3: a demoted body made the model reload the skill
+Prune-only never demotes a ``skill_view`` body (a demoted body made the model reload the skill
 on its next turn), so it adds no marker and no rule; a later full compaction demotes the body and rules the handoff.
 """
 
