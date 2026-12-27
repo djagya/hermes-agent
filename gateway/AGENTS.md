@@ -177,9 +177,8 @@ detached (`_spawn_hermes_action`: `start_new_session` / `DETACHED_PROCESS`) so b
   eviction all route through it so `on_session_end`/memory flush hit the OWNING profile's provider),
   shutdown (`run_shutdown.py::_finalize_session`), post-turn media delivery
   (`platforms/base.py::_media_delivery_scope`), deferred callbacks (pickers, reactions — capture the
-  routed home at command time, re-enter the scope in the callback), Telegram plugin handler callbacks
-  (`run_adapters.py::_plugin_callback_scope`, via `plugins/platforms/telegram/plugin_handler_scope.py`), notifiers and outbound
-  webhooks.
+  routed home at command time, re-enter the scope in the callback), Telegram plugin handlers
+  (`wire_scoped`), notifiers and outbound webhooks.
   Resolve the owning home from the session record (`profile_home`, `agent:<profile>:` key), never
   from `os.environ`, which holds the launch profile. Why: eviction under the launch scope wrote a
   secondary profile's memories into the default profile's store.
