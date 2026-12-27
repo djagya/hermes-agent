@@ -11,19 +11,10 @@
 # the release scan (--skip-files, --skip-dirs) and tracked in the monolith
 # supply-chain ignore rows, not here.
 
-# zod (CVE-2023-54404, denial of service on unbounded array validation).
-# The photon sidecar is on zod 4.6.7 (fixed). clickup-mcp zod 3.25.76: clickup-mcp 1.8.0 and the latest 1.9.0 require
-# zod ^3.24.2 and the fix exists only in zod 4, a major the server is not
-# written for, so an override would break it. It validates tool arguments
-# from Sera's own model over stdio, not inbound messages. Re-check then.
-# Re-checked 2026-11-09: Trivy no longer flags zod 3.25.76 (GHSA still lists
-# < 4.6.6); kept dated to 2026-12-01 in case the DB is corrected.
-CVE-2023-54404 exp:2026-12-01
-
 # tar 7.5.22 (22 node-tar CVEs, HIGH; CVE-2026-140229 added 2026-12-07, CVE-2026-140118/140119 2026-12-09; renewed to 2027-01-07), npm's own dependency. pm's npm 12.2.2
 # bundles it (see the header: the Dockerfile assembler replaces the npm inside
 # the Node tarball with that tree), so the same copy shows up under
-# node-26.13.1/lib/node_modules/npm and npm-12.2.2/lib/node_modules/npm; no
+# node-26.15.1/lib/node_modules/npm and npm-12.2.2/lib/node_modules/npm; no
 # other copy of tar is in the image (trivy, 2026-12-05). Fixed in tar 8.0.0
 # (released 2026-12-05; CVE-2026-140242 also in 7.5.24) and no npm release
 # bundles either yet: npm 12.2.3 still depends on tar ^7.5.22. Re-check when
