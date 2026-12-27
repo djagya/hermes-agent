@@ -564,16 +564,14 @@ def mask_supplied_otps(tool_name: str, arguments):
     direct = names_vault_tool(tool_name)
     if not (direct or "toolcall" in _squash(tool_name) and names_vault_tool(arguments)):
         return arguments
-    masked = _mask_otps(arguments, direct or None)
+    masked = _mask_otps(arguments, direct)
     return "{}" if masked == PLACEHOLDER else arguments if masked == arguments else masked
 
 
-def _mask_otps(node, vault: bool | None):
-    """``vault``: whose arguments these are, by the nearest tool name above them. False is another tool, whose
-    ``code`` is its own; None is a call that names no tool."""
+def _mask_otps(node, vault: bool):
+    """``vault``: a name above says this is a vault call. Without one, a code argument counts as the vault's,
+    except in an entry that names another tool: what that tool gets is never looked into."""
     if isinstance(node, str):
-        if vault is False:
-            return node
         try:
             inner = json.loads(node, object_pairs_hook=_unique_pairs)
         except ValueError:
@@ -588,6 +586,5 @@ def _mask_otps(node, vault: bool | None):
     if "browservault" in name:
         vault = True
     elif name and not vault and "toolcall" not in name and node.get("calls") is None:
-        vault = False
-    return {k: PLACEHOLDER if v and vault is not False and _squash(k) in _OTP_KEYS else _mask_otps(v, vault)
-            for k, v in node.items()}
+        return {**node, "function": _mask_otps(node["function"], False)} if "function" in node else node
+    return {k: PLACEHOLDER if v and _squash(k) in _OTP_KEYS else _mask_otps(v, vault) for k, v in node.items()}

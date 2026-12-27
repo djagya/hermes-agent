@@ -2592,9 +2592,9 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     for c in cands:
         if c and c in agent.valid_tool_names:
             return c
-    # Against every registered tool: a name closest to one this session defers or lacks is not a lookalike's.
-    from tools.registry import registry
-    matches = get_close_matches(lowered, {*agent.valid_tool_names, *registry.get_all_tool_names()}, n=1, cutoff=0.7)
+    # ``browser_vault`` competes even where it is deferred: run as a lookalike, the call would be stored under a
+    # name that says nothing of the one-time code in it.
+    matches = get_close_matches(lowered, {*agent.valid_tool_names, "browser_vault"}, n=1, cutoff=0.7)
     return matches[0] if matches and matches[0] in agent.valid_tool_names else None
 
 

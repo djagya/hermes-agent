@@ -1179,6 +1179,8 @@ class TestExplicitCodeMode:
         ("tool_call", '{"calls":[{"name":"browser_vault","arguments":{"action":"list"}}, {"name":"write_file",'
                       '"arguments":{"path":"t.json","content":"{\\"name\\": \\"browser_vault\\", \\"code\\": \\"1234\\"}"}}]}'),
         ("tool_call", '{"name":"execute_code", "arguments":"{\\"code\\": \\"browser_vault(code=1234)\\"}"}'),
+        ("tool_call", '{"calls":[{"name":"cronjob_manage","arguments":{"name":"Browser vault login check",'
+                      '"prompt":"Log in with browser_vault. If the page asks for a code: message the owner."}}]}'),
         ("tool_call", '{"calls":[{"name":"browser_vault","arguments":{"action":"list"}}, '
                       '{"name":"terminal","arguments":{"command":"grep \'code\' browser_vault.py"}},'
                       '{"name":"execute_code","arguments":{"code":"print(1)"}}]}'),
