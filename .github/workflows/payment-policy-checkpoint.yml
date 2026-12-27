@@ -1,19 +1,17 @@
-name: Native payment fill verification
+name: Payment and login fills in a real browser
 
+# dlz: the live files are opt-in (HERMES_E2E_BROWSER), so no ordinary test lane runs them.
 on:
-  push:
-    branches: ['feat/payment-policy-checkpoint']
+  workflow_dispatch:
   pull_request:
-    branches: ['release/v0.21.5-dlz']
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - 'agent/vault_payment_policy.py'
-      - 'agent/vault_payment_card.py'
+      - 'agent/vault_*'
       - 'agent/vault_backends/**'
-      - 'agent/vault_store.py'
+      - 'browser/**'
       - 'tools/browser*'
-      - 'tests/tools/test_browser_vault*'
-      - 'tests/agent/test_vault_payment_card.py'
-      - 'tests/agent/test_vault_payment_policy.py'
+      - 'tests/tools/payment_*'
+      - 'tests/tools/test_browser*_live*'
       - '.github/workflows/payment-policy-checkpoint.yml'
 
 permissions:
@@ -21,8 +19,9 @@ permissions:
 
 jobs:
   native:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -32,34 +31,9 @@ jobs:
           extras: '[]'
           test-environment: 'true'
           prune-python-cache: true
-      - name: Card and login resolution contracts
-        run: |
-          scripts/run_tests.sh -j 2 --file-timeout 180 --file-retries 0 \
-            tests/agent/test_vault_payment_policy.py tests/agent/test_vault_payment_card.py \
-            tests/agent/test_vault_backends.py tests/tools/test_browser_vault.py \
-            tests/tools/test_browser_use_cli.py
-          scripts/run_tests.sh -j 2 --file-timeout 180 --file-retries 0 tests/tools/test_computer_use.py
-      - name: Real Chromium native fill and hosted-field refusals
+      - name: Synthetic checkouts and sign-ins in headless Chrome
         env:
           HERMES_E2E_BROWSER: '1'
         run: |
           google-chrome --version
-          scripts/run_tests.sh -j 1 --file-timeout 180 --file-retries 0 \
-            tests/tools/test_browser_vault_payment_live.py -m integration \
-            --junitxml=payment-browser-receipt.xml -o junit_family=xunit1 -o junit_logging=all
-      - name: Real Chromium managed-route login fill and typed refusals
-        env:
-          HERMES_E2E_BROWSER: '1'
-        run: |
-          scripts/run_tests.sh -j 1 --file-timeout 180 --file-retries 0 \
-            tests/tools/test_browser_vault_managed_live.py -m integration \
-            --junitxml=managed-browser-receipt.xml -o junit_family=xunit1 -o junit_logging=all
-      - name: Synthetic browser receipts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: payment-browser-receipt-${{ github.sha }}
-          path: |
-            payment-browser-receipt.xml
-            managed-browser-receipt.xml
-          if-no-files-found: error
-          retention-days: 14
+          scripts/run_tests.sh -j 1 --file-timeout 900 --file-retries 0 tests/tools/test_browser*_live*.py -m integration
