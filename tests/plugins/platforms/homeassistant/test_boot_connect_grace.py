@@ -1,4 +1,4 @@
-"""dlz fork patch on the bundled homeassistant plugin (re-lands fork #97, 9182a191b0).
+"""dlz fork patch on the bundled homeassistant plugin (VENDORED.json, ``fork_patch``).
 
 Cold boot: when the gateway and Home Assistant start together, HA's port opens a minute or two after
 the gateway's first connect. Within a 180 s grace window the first connect retries quietly on a short
@@ -46,16 +46,18 @@ class TestBootConnectGrace:
         monkeypatch.setattr(adapter, "_BOOT_BACKOFF_STEPS", [0])
         adapter._ws_connect = AsyncMock(side_effect=[_refused(), _refused(), True])
         adapter._listen_loop = AsyncMock()
-        adapter._mark_connected = MagicMock()
+        published = []
+        adapter._write_runtime_status_safe = lambda _why, **kw: published.append(kw["platform_state"])
 
         assert await adapter.connect() is True
-        assert adapter.send_path_degraded is True  # startup publishes "retrying", not "connected"
+        assert adapter.send_path_degraded is True
+        assert published == ["retrying"]
         assert adapter._listen_task is not None
         await adapter._listen_task
 
         assert adapter._ws_connect.await_count == 3
         assert adapter.send_path_degraded is False
-        adapter._mark_connected.assert_called_once()
+        assert published == ["retrying", "connected"]
         adapter._listen_loop.assert_awaited_once()
         assert _loud_records(caplog) == []
         await adapter.disconnect()
@@ -86,13 +88,9 @@ class TestBootConnectGrace:
         adapter._running = True
         adapter._awaiting_first_connect = True
         monkeypatch.setattr(adapter, "_BACKOFF_STEPS", [0])
-        adapter._mark_connected = MagicMock()
-
-        async def _connected():
-            adapter._running = False  # one reconnect pass, then the loop exits
-            return True
-
-        adapter._ws_connect = AsyncMock(side_effect=_connected)
+        # one reconnect pass, then the loop exits
+        adapter._mark_connected = MagicMock(side_effect=lambda: setattr(adapter, "_running", False))
+        adapter._ws_connect = AsyncMock(return_value=True)
         await adapter._listen_loop()
         assert adapter.send_path_degraded is False
         adapter._mark_connected.assert_called_once()

@@ -174,8 +174,11 @@ def _home_env(home: Path, name: str, *, process_env: bool) -> str:
 
 
 def plugin_present(plugin: str, home: Path) -> bool:
-    """Installed in *home* (enabled or not: a user who disabled it chose to). Read-only."""
-    return (home / "plugins" / plugin).is_dir()
+    """Installed in *home* (enabled or not: a user who disabled it chose to), or bundled with this install:
+    the fork's image ships ``plugins/homeassistant`` because it cannot fetch it at gateway start. Read-only."""
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    return ((home / "plugins" / plugin).is_dir()
+            or (get_bundled_plugins_dir() / plugin / "plugin.yaml").is_file())
 
 
 def _placed(home: Path, plugin: str) -> Path:

@@ -7,7 +7,7 @@ HA_TOOLS = {"ha_list_entities", "ha_get_state", "ha_list_services", "ha_call_ser
 def test_bundled_homeassistant_defers_the_adapter_and_registers_its_tools(monkeypatch):
     monkeypatch.delenv("HERMES_BUNDLED_PLUGINS", raising=False)
     from hermes_cli.plugins import PluginManager
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     mgr = PluginManager()
     mgr.discover_and_load()
