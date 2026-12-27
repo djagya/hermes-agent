@@ -35,6 +35,7 @@ from agent.display import (
 from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
+from agent.redact_vault import SUPPLIED_OTP_ARGS, names_vault_tool
 from agent import plugin_live_notes, session_worktrees
 from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
@@ -658,6 +659,26 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         return None, ref.args
 
 
+def _register_supplied_otp_for_redaction(function_name: str, function_args: dict) -> None:
+    """Register an explicitly supplied one-time code with the redaction boundary.
+
+    Runs at the dispatch chokepoint, before pre_tool_call hooks, so a page or a hook that echoes the code is
+    scrubbed; the call's own arguments are masked earlier, by ``mask_supplied_otps``. Any action counts:
+    a code on another action is still live bytes.
+    """
+    if not names_vault_tool(function_name) or not isinstance(function_args, dict):
+        return
+    from agent.redact import register_vault_redaction_value
+    from tools.browser_vault_tool import _validate_supplied_otp
+
+    for name in SUPPLIED_OTP_ARGS:
+        # Only a value the handler would accept: a malformed or 1-3 character one is refused
+        # before any fill, and registering it would scrub that text from every later output.
+        code, _error = _validate_supplied_otp(function_args.get(name))
+        if code:  # the model typed it: non-digit ones scrubbed exactly, pure-digit never registered (redact_vault)
+            register_vault_redaction_value(code, known_to_model=True)
+
+
 def _dispatch_authorized_once(
     agent, state: _ManagedToolResult, ref: _ToolCallRef, *,
     execute, scope_block: str | None, display_index: int | None, begin_execution,
@@ -680,6 +701,8 @@ def _dispatch_authorized_once(
         _advance_start_order()
         state.blocked = True
         return _blocked_tool_result(agent, ref, block_body=body, block_error_type=error_type, guardrail_decision=decision)
+
+    _register_supplied_otp_for_redaction(ref.name, ref.args)
 
     # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context

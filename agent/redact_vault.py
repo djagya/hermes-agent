@@ -524,3 +524,67 @@ def redact_json_text(text: str, audience: str = "model", then=None) -> str:
         scrubbed = _scrub_json(parsed, audience)
         out = text if scrubbed == parsed else json.dumps(scrubbed, ensure_ascii=False)
     return then(out) if then else out
+
+
+# A one-time code the model supplies to ``browser_vault``: the argument names, and a text that gives one a value.
+SUPPLIED_OTP_ARGS = ("code", "otp", "one_time_code", "one_time_password")
+_SUPPLIED_OTP = re.compile(
+    rf"""(?<!\w)(?:{"|".join(SUPPLIED_OTP_ARGS).replace("_", "[^a-z0-9]?")})[\\"'\s]*[:=<>]\W*\w""", re.IGNORECASE)
+_JSON_ESCAPE = re.compile(r"\\+(?:u([0-9a-fA-F]{4})|[nrt])")
+
+
+def _plain(text: object) -> str:
+    return _JSON_ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else " ", str(text))
+
+
+def _squash(name: object) -> str:
+    """A name without what models vary in it: case and separators."""
+    return re.sub(r"[\W_]+", "", _plain(name)).lower()
+
+
+_OTP_KEYS = frozenset(map(_squash, SUPPLIED_OTP_ARGS))
+
+
+def names_vault_tool(text: object) -> bool:
+    """``browser_vault`` by any spelling a model gives it: a prefix, other case or separators, the old
+    ``browser_vault_enter_code``. A misspelt call is refused, but it is stored like any other."""
+    return "browservault" in _squash(text)
+
+
+def mask_supplied_otps(tool_name: str, arguments):
+    """A new call's arguments as the transcript and the progress UI keep them: a one-time code supplied to
+    ``browser_vault``, directly or through the ``tool_call`` bridge, is the placeholder. It is found by its
+    argument name wherever it stands, also in a shape the tool refuses, and masked whatever its value, so the
+    mask says nothing about whether a guess was right. Without a code the same object comes back.
+
+    The tool runs from the live call, so this changes only what is stored and replayed. Unlike a masked
+    credential in a command (#43083) it is safe to replay: a one-time code is not used twice, and the handler
+    refuses the placeholder as too long. Text that does not parse, or names a key twice, never masks in part:
+    it is dropped if it gives a code argument a value."""
+    direct = names_vault_tool(tool_name)
+    if not (direct or "toolcall" in _squash(tool_name) and names_vault_tool(arguments)):
+        return arguments
+    masked = _mask_otps(arguments, direct)
+    return "{}" if masked == PLACEHOLDER else arguments if masked == arguments else masked
+
+
+def _mask_otps(node, vault: bool):
+    """``vault``: a name above says this is a vault call. Without one, a code argument counts as the vault's,
+    except in an entry that names another tool: what that tool gets is never looked into."""
+    if isinstance(node, str):
+        try:
+            inner = json.loads(node, object_pairs_hook=_unique_pairs)
+        except ValueError:
+            return PLACEHOLDER if _SUPPLIED_OTP.search(_plain(node)) else node
+        masked = _mask_otps(inner, vault)
+        return node if masked == inner else json.dumps(masked, ensure_ascii=False)
+    if isinstance(node, list):
+        return [_mask_otps(item, vault) for item in node]
+    if not isinstance(node, dict):
+        return node
+    name = _squash(node.get("name") or "")
+    if "browservault" in name:
+        vault = True
+    elif name and not vault and "toolcall" not in name and node.get("calls") is None:
+        return {**node, "function": _mask_otps(node["function"], False)} if "function" in node else node
+    return {k: PLACEHOLDER if v and _squash(k) in _OTP_KEYS else _mask_otps(v, vault) for k, v in node.items()}

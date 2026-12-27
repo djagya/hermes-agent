@@ -572,6 +572,20 @@ def _tc_set(tc: Any, key: str, value: Any) -> None:
     tc.__setitem__(key, value) if isinstance(tc, dict) else setattr(tc, key, value)
 
 
+def replayable_blocks(blocks: list, calls: dict, call_id: Callable[[Any], Any]) -> list:
+    """The captured provider blocks to replay next to ``calls``, the turn's stored arguments by call id
+    (``call_id(block)`` is None for a block that is no tool call). A captured block keeps a call's place in the
+    turn, not its arguments, so a block whose call is gone is dropped; a call without a block (ids can change
+    after capture) means none replay, and the caller rebuilds the turn from its other fields."""
+    left, kept = set(calls), []
+    for block in blocks:
+        id_ = call_id(block)
+        if id_ is None or id_ in left:
+            left.discard(id_)
+            kept.append(block)
+    return [] if left else kept
+
+
 # --------------------------------------------------------------------------- call_id policy — single owner
 # (audit F4, incident chain I4) ---------------------------------------------------------------------------
 # Three forked policy sites converged here: * agent/codex_responses_adapter.py `_deterministic_call_id` —
@@ -584,7 +598,8 @@ def _tc_set(tc: Any, key: str, value: Any) -> None:
 # prompt caches. HARD INVARIANT: everything here must stay deterministic (never uuid4) and byte-identical
 # for existing inputs — these ids feed prompt-cache prefixes.
 def deterministic_call_id(fn_name: str, arguments: str, index: int = 0) -> str:
-    """Deterministic call_id fallback when the API omits one (random ids would break caching)."""
+    """Deterministic call_id fallback when the API omits one (random ids would break caching). The id is stored:
+    pass arguments through ``mask_supplied_otps`` first, or it confirms a guessed one-time code."""
     seed = f"{fn_name}:{arguments}:{index}"
     return f"call_{hashlib.sha256(seed.encode('utf-8', errors='replace')).hexdigest()[:12]}"
 

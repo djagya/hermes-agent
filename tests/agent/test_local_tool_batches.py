@@ -215,9 +215,9 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
     bedrock_thinking = {"reasoningContent": {"reasoningText": {"text": "opaque", "signature": "signed"}}}
     provider_data = {
         "anthropic_content_blocks": [thinking, {"type": "tool_use", "id": "batch",
-            "name": "tool_call", "input": json.loads(original)}],
+            "name": "tool_call"}],
         "bedrock_content_blocks": [bedrock_thinking, {"toolUse": {"toolUseId": "batch",
-            "name": "tool_call", "input": json.loads(original)}}],
+            "name": "tool_call"}}],
     }
     signed = copy.deepcopy((thinking, bedrock_thinking))
     expanded = expand_local_tool_batches([call], provider_data=provider_data)
@@ -236,7 +236,7 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
         bedrock = provider_data["bedrock_content_blocks"][index]["toolUse"]
         assert anthropic["id"] == bedrock["toolUseId"] == child.id
         assert anthropic["name"] == bedrock["name"] == child.function.name == "tool_call"
-        assert anthropic["input"] == bedrock["input"] == json.loads(child.function.arguments) == {"calls": [entry]}
+        assert json.loads(child.function.arguments) == {"calls": [entry]}
 
 
 def test_expansion_keeps_native_blocks_paired_when_a_sibling_is_renamed():

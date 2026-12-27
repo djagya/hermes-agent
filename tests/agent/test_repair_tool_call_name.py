@@ -152,3 +152,13 @@ def test_repaired_name_reaches_the_native_replay(name, repaired):
     assert verdict.action == "ok" and tc.function.name == repaired
     assert [b["name"] for b in _convert_assistant_message(stored)["content"] if b["type"] == "tool_use"] == [repaired]
     assert [b["toolUse"]["name"] for b in _assistant_blocks(stored, "") if "toolUse" in b] == [repaired]
+
+
+@pytest.mark.parametrize("name", ["browser_vault", "BrowserVault", "browser-vault", "browser_vault ", "browser_valut"])
+def test_the_vault_tool_is_not_turned_into_a_lookalike(name):
+    """A deferred tool called directly is a real name in the wrong place. Fuzzy matching ran ``browser_dialog``
+    with the vault tool's arguments and stored a one-time code under a name nothing masks."""
+    from run_agent import AIAgent
+
+    stub = SimpleNamespace(valid_tool_names={"browser_dialog", "tool_call"})
+    assert AIAgent._repair_tool_call.__get__(stub, AIAgent)(name) is None

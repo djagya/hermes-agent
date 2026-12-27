@@ -558,7 +558,7 @@ class TestNormalizeConverseStreamEvents:
         assert msg.content == "I'll echo banana now."
         assert msg.bedrock_content_blocks == [
             {"text": "I'll echo banana now."},
-            {"toolUse": {"toolUseId": "tooluse_1", "name": "echo", "input": {"s": "banana"}}},
+            {"toolUse": {"toolUseId": "tooluse_1", "name": "echo"}},
         ]
         assert [tc.function.name for tc in msg.tool_calls] == ["echo"]
 
@@ -574,7 +574,7 @@ class TestNormalizeConverseStreamEvents:
         msg = normalize_converse_stream_events({"stream": events}).choices[0].message
         assert msg.content == "I'll echo banana now.\ndone"
         assert [list(b) for b in msg.bedrock_content_blocks] == [["text"], ["toolUse"], ["text"]]
-        assert msg.bedrock_content_blocks[1]["toolUse"]["input"] == {"s": "banana"}
+        assert [json.loads(tc.function.arguments) for tc in msg.tool_calls] == [{"s": "banana"}]
 
 
 # ---------------------------------------------------------------------------
