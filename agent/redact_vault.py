@@ -91,7 +91,7 @@ _BROWSER_SLOT: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_r
 _BROWSER_TASK: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_result_task", default=None)
 # dlz (D-2426 a): log text from the browser and payment stack, which a released window keeps masking
 _BROWSER_LOG: contextvars.ContextVar = contextvars.ContextVar("hermes_browser_log", default=False)
-_BROWSER_LOGGERS = ("tools.browser", "tools.payment", "tools.bot_desktop", "agent.browser", "agent.vault",
+_BROWSER_LOGGERS = ("tools.browser", "tools.payment", "browser.", "bots.desktop", "agent.browser", "agent.vault",
                     "gateway.payment", "plugins.browser", "hermes.cdp")
 _CURRENCY = (r"(?:[€$£¥₹₣]|\b(?:EUR|USD|GBP|CHF|CAD|AUD|NZD|JPY|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|TRY|SGD|HKD|"
              r"Fr|SFr)\b)")
@@ -553,7 +553,7 @@ def redact_json_text(text: str, audience: str = "model", then=None) -> str:
 SUPPLIED_OTP_ARGS = ("code", "otp", "one_time_code", "one_time_password")
 _SUPPLIED_OTP = re.compile(
     rf"""(?<!\w)(?:{"|".join(SUPPLIED_OTP_ARGS).replace("_", "[^a-z0-9]?")})[\\"'\s]*[:=<>]\W*\w""", re.IGNORECASE)
-_JSON_ESCAPE = re.compile(r"\\+(?:u([0-9a-fA-F]{4})|[nrt])")
+_JSON_ESCAPE = re.compile(r"(?<!\\)\\+(?:u([0-9a-fA-F]{4})|[nrt])")
 
 
 def _plain(text: object) -> str:
@@ -566,12 +566,17 @@ def _squash(name: object) -> str:
 
 
 _OTP_KEYS = frozenset(map(_squash, SUPPLIED_OTP_ARGS))
+_VAULT_NAME = "browservault"
+# The name itself, then with one typo: a letter missing, wrong or added, or two swapped.
+_VAULT_NAMES = re.compile("|".join([_VAULT_NAME, *(
+    head + typo for i in range(1, len(_VAULT_NAME)) for head, rest in [(_VAULT_NAME[:i], _VAULT_NAME[i:])]
+    for typo in (rest[1:], "[a-z0-9]" + rest[1:], "[a-z0-9]" + rest, rest[1:2] + rest[0] + rest[2:]))]))
 
 
 def names_vault_tool(text: object) -> bool:
-    """``browser_vault`` by any spelling a model gives it: a prefix, other case or separators, the old
+    """``browser_vault`` by any spelling a model gives it: a prefix, other case or separators, one typo, the old
     ``browser_vault_enter_code``. A misspelt call is refused, but it is stored like any other."""
-    return "browservault" in _squash(text)
+    return _VAULT_NAMES.search(_squash(text)) is not None
 
 
 def mask_supplied_otps(tool_name: str, arguments):
@@ -591,23 +596,32 @@ def mask_supplied_otps(tool_name: str, arguments):
     return "{}" if masked == REDACTED_VAULT_VALUE else arguments if masked == arguments else masked
 
 
-def _mask_otps(node, vault: bool):
+@functools.cache
+def _vault_arguments() -> frozenset:
+    from tools.browser_vault_schema import BROWSER_VAULT_SCHEMA
+
+    return frozenset(BROWSER_VAULT_SCHEMA["parameters"]["properties"])
+
+
+def _mask_otps(node, vault: bool, prose: bool = False):
     """``vault``: a name above says this is a vault call. Without one, a code argument counts as the vault's,
-    except in an entry that names another tool: what that tool gets is never looked into."""
+    except in an entry that names another tool: what that tool gets is never looked into. ``prose``: the value of
+    an argument the tool declares (``secret_field: "Access code: PIN"``), which is no argument text itself."""
     if isinstance(node, str):
         try:
             inner = json.loads(node, object_pairs_hook=_unique_pairs)
         except ValueError:
-            return REDACTED_VAULT_VALUE if _SUPPLIED_OTP.search(_plain(node)) else node
-        masked = _mask_otps(inner, vault)
+            return REDACTED_VAULT_VALUE if not prose and _SUPPLIED_OTP.search(_plain(node)) else node
+        masked = _mask_otps(inner, vault, prose)
         return node if masked == inner else json.dumps(masked, ensure_ascii=False)
     if isinstance(node, list):
-        return [_mask_otps(item, vault) for item in node]
+        return [_mask_otps(item, vault, prose) for item in node]
     if not isinstance(node, dict):
         return node
     name = _squash(node.get("name") or "")
-    if "browservault" in name:
+    if names_vault_tool(name):
         vault = True
     elif name and not vault and "toolcall" not in name and node.get("calls") is None:
         return {**node, "function": _mask_otps(node["function"], False)} if "function" in node else node
-    return {k: REDACTED_VAULT_VALUE if v and _squash(k) in _OTP_KEYS else _mask_otps(v, vault) for k, v in node.items()}
+    return {k: REDACTED_VAULT_VALUE if v and _squash(k) in _OTP_KEYS
+            else _mask_otps(v, vault, prose or k in _vault_arguments()) for k, v in node.items()}

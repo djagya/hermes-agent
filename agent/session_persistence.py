@@ -27,6 +27,7 @@ from session_rules.turn_spans import holds_only_durable_turns, splice_turn_const
 from session_rules.turns import (
     MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
 )
+from agent.redact import redact_json_text
 from agent.transcript_repair import sync_flushed_message_markers
 from persistence.conversation.messages import NewMessage, RowDisposition
 from session_rules.turns import _EPHEMERAL_SCAFFOLDING_FLAGS, _IMAGE_PART_TYPES
@@ -229,6 +230,25 @@ def _db_flush_scan_start(agent, messages: list[dict]) -> int:
     return scan_start
 
 
+def _durable_tool_calls(tool_calls: Any) -> Any:
+    """The stored projection of an assistant's tool calls: vault-registered values in the arguments are scrubbed
+    leaf by leaf, so the arguments stay valid JSON. The model wrote this text, so pure-digit values are left as
+    written (a reload must not confirm a guess); a supplied one-time code is already masked in the live message
+    (``mask_supplied_otps``). Only the vault scrub: a generic credential rule can cut the JSON mid-escape."""
+    if not isinstance(tool_calls, list) or not tool_calls:
+        return tool_calls
+    out = []
+    for tc in tool_calls:
+        function = tc.get("function") if isinstance(tc, dict) else None
+        args = function.get("arguments") if isinstance(function, dict) else None
+        if isinstance(args, str) and args:
+            redacted = redact_json_text(args, "authored")
+            if redacted != args:
+                tc = {**tc, "function": {**function, "arguments": redacted}}
+        out.append(tc)
+    return out
+
+
 def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any]:
     """Build the session-db row for ``msg``, applying the persist override to THIS row only."""
     role = msg.get("role", "unknown")
@@ -253,7 +273,7 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
     row = {
         "role": role, "content": _durable_content(content),
         "tool_name": msg.get("tool_name") or (msg.get("name") if role == "tool" else None),
-        "tool_calls": msg["tool_calls"] if isinstance(msg.get("tool_calls"), list) else None,
+        "tool_calls": _durable_tool_calls(msg["tool_calls"]) if isinstance(msg.get("tool_calls"), list) else None,
         "tool_call_id": msg.get("tool_call_id"), "effect_disposition": msg.get("effect_disposition"),
         "token_count": msg.get("token_count"), "finish_reason": msg.get("finish_reason"),
         **{k: msg.get(k) for k in _ROW_REASONING_KEYS},

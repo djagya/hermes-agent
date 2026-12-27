@@ -1,5 +1,6 @@
 """Pure tool-call guardrail primitive tests."""
 
+import hashlib
 import json
 
 import pytest
@@ -33,6 +34,21 @@ def test_tool_call_signature_hashes_canonical_nested_unicode_args_without_exposi
     assert metadata == {"tool_name": "web_search", "args_hash": sig_a.args_hash}
     assert "secret-token-value" not in json.dumps(metadata)
     assert "☤" not in json.dumps(metadata)
+
+
+def test_a_stored_argument_hash_does_not_confirm_a_guessed_code():
+    """The hash of a refused call stands in the transcript. A plain digest would let anyone who reads it try
+    every six-digit code; two different codes still count as different calls."""
+    args = {"action": "enter_code", "code": "042172"}
+    stored = ToolCallSignature.from_call("browser_vault", args).to_metadata()["args_hash"]
+    assert stored != hashlib.sha256(canonical_tool_args(args).encode()).hexdigest()
+    assert stored != ToolCallSignature.from_call("browser_vault", {**args, "code": "731904"}).args_hash
+
+
+def test_the_note_on_a_repeated_result_does_not_repeat_the_code():
+    controller = ToolCallGuardrailController()
+    note = controller._build_result_reference_stub("browser_vault", {"action": "enter_code", "code": "042172"})
+    assert "enter_code" in note and "042172" not in note
 
 
 

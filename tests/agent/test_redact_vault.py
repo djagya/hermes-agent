@@ -113,7 +113,7 @@ class TestVaultRedactionByAudience:
         # masks every digit run of its length in its OWN browser results, amounts spared, until its browser cleanup;
         # another task's browser results, and every other audience, follow only the usual 15-minute window
         from agent import redact, redact_vault
-        from tools import browser_session_lifecycle as lifecycle
+        from browser import session_lifecycle as lifecycle
 
         clock = [1000.0]
         monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
@@ -148,12 +148,12 @@ class TestVaultRedactionByAudience:
     def test_screenshots_are_withheld_for_every_task_until_the_cleanup_and_15_minutes_have_passed(self, monkeypatch):
         # vault-pin r8 M2: the headless per-turn cleanup ends the task's mask while the PIN may still be on the page
         from agent import redact, redact_vault
-        from tools import browser_session_lifecycle as lifecycle
+        from browser import session_lifecycle as lifecycle
 
         clock = [1000.0]
         monkeypatch.setattr(redact_vault.time, "monotonic", lambda: clock[0])
         home = ["/profiles/a"]
-        monkeypatch.setattr(redact_vault, "_vault_scope", lambda: home[0])
+        monkeypatch.setattr(redact_vault, "vault_scope", lambda: home[0])
         holds = redact_vault.browser_task_holds_pin
         try:
             redact.clear_vault_redaction_values()
@@ -185,7 +185,7 @@ class TestVaultRedactionByAudience:
         from agent import redact, redact_vault
 
         home = ["/profiles/a"]
-        monkeypatch.setattr(redact_vault, "_vault_scope", lambda: home[0])
+        monkeypatch.setattr(redact_vault, "vault_scope", lambda: home[0])
         try:
             redact_vault.mask_browser_task_digits("t1", 4)
             assert redact.redact_registered_vault_values("x 1234", audience="browser") == "x ••••"
@@ -410,7 +410,7 @@ class TestReleasedWindowLogScope:
             redact.clear_vault_redaction_values()
 
     @pytest.mark.parametrize("logger", ["tools.browser_payment_surface", "tools.browser_supervisor_dialogs",
-                                        "tools.payment_consent_prompt", "tools.bot_desktop.browser",
+                                        "tools.payment_consent_prompt", "browser.desktop_profile",
                                         "agent.browser_registry", "agent.vault_payment_card",
                                         "gateway.payment_approval", "plugins.browser.browserbase.provider",
                                         "hermes.cdp.transport", "hermes_agent.tools.browser_vault_tool"])

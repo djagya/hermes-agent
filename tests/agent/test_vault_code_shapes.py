@@ -5,10 +5,11 @@ import random
 
 import pytest
 
-from agent.redact_vault import PLACEHOLDER, mask_supplied_otps
+from agent.redact_vault import REDACTED_VAULT_VALUE, mask_supplied_otps
 
 CODE = "473519"
-VAULT_NAMES = ("browser_vault", "browser_vault_enter_code", "functions.browser_vault", "BrowserVault", "browser-vault")
+VAULT_NAMES = ("browser_vault", "browser_vault_enter_code", "functions.browser_vault", "BrowserVault", "browser-vault",
+               "browser_valut", "browser_vaul", "brower_vault", "browser_vaullt")
 CODE_KEYS = ("code", "otp", "one_time_code", "one_time_password", "Code", "oneTimeCode")
 # Another tool's arguments: they name the vault, hold a ``code`` and a ``name``, and must stay as they are.
 OTHER_CALLS = (
@@ -33,7 +34,7 @@ def vault_entry(rng, code):
         code = int(code)
     args = dict(plain or {"action": "enter_code", key: code, "expected_origin": "https://a.example"})
     form = rng.choice(("object", "object", "json", "json in json", "text")) if plain is None else rng.choice(("object", "json"))
-    text = PLACEHOLDER if code == PLACEHOLDER else "\n".join(f"{k}: {v}" for k, v in args.items())
+    text = REDACTED_VAULT_VALUE if code == REDACTED_VAULT_VALUE else "\n".join(f"{k}: {v}" for k, v in args.items())
     given = {"object": args, "json": json.dumps(args), "json in json": json.dumps(json.dumps(args)), "text": text}[form]
     call = {"name": name, "arguments": given}
     return rng.choice((
@@ -83,6 +84,6 @@ def test_only_the_code_of_a_vault_call_changes(block):
         if not coded:
             assert stored is raw, seed
             continue
-        assert normal(stored) == normal(json.dumps(bridge_call(seed, PLACEHOLDER)[0])), (seed, raw)
+        assert normal(stored) == normal(json.dumps(bridge_call(seed, REDACTED_VAULT_VALUE)[0])), (seed, raw)
         cut = raw[:random.Random(seed).randrange(raw.index(CODE) + len(CODE), len(raw))]
         assert CODE not in mask_supplied_otps("tool_call", cut), (seed, cut)
