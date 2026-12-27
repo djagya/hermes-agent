@@ -34,13 +34,16 @@ def test_parse_rejects_malformed_ids():
     assert hb.parse({**ok, "event": "other"})[0] is None
 
 
-def _runner(calls):
+def _runner(calls, dispatch=None):
     class Store:
         async def lookup_by_session_id(self, sid):
             return SimpleNamespace(session_key="telegram:dm:1") if sid == "s-1" else None
 
-    return SimpleNamespace(async_session_store=Store(),
-                           _schedule_plugin_message_injection=lambda **kw: (calls.append(kw), True)[1])
+    async def admit(**kw):
+        calls.append(kw)
+        return True
+
+    return SimpleNamespace(async_session_store=Store(), _dispatch_plugin_message_injection=dispatch or admit)
 
 
 EVENT_ID = "e" * 32
@@ -67,7 +70,7 @@ def _run(runner, session="s-1", lease="lease-1", event_id=EVENT_ID, **kw):
 
 
 def test_a_local_claim_alone_never_wakes_control_must_confirm_every_event(monkeypatch):
-    """Codex recheck P1: a minted handoff and a held lease, but control confirms nothing: no wake."""
+    """A minted handoff and a held lease, but control confirms nothing: no wake."""
     calls, asked = [], []
     runner = _runner(calls)
     route.note_handoff("s-1", "shopping", "lease-1", 1200)
@@ -109,15 +112,8 @@ def test_expired_link_ask_and_distinct_confirmed_ends_each_wake(monkeypatch):
     assert run("human_ended", "c" * 32) == "injected" and len(calls) == 2
 
 
-def _dispatching_runner(dispatch):
-    runner = _runner([])
-    runner._dispatch_plugin_message_injection = dispatch
-    runner._plugin_injection_accepting = lambda: True
-    return runner
-
-
 def test_dispatch_carries_the_authorized_session_and_the_event_id_and_a_restart_retry_reuses_it(monkeypatch):
-    """Recheck P2: the dispatcher refuses a key that rotated to another conversation (it gets the
+    """The dispatcher refuses a key that rotated to another conversation (it gets the
     authorized session id), and the event id is the durable FIFO admission id, so admit -> lost 202
     -> gateway restart -> retry is the same admission."""
     seen = []
@@ -126,7 +122,7 @@ def test_dispatch_carries_the_authorized_session_and_the_event_id_and_a_restart_
         seen.append(kw)
         return True
 
-    runner = _dispatching_runner(dispatch)
+    runner = _runner([], dispatch)
     _control_confirms(monkeypatch, RECORD)
     assert _run(runner) == "injected"
     hb._handled.clear()  # gateway restart: the in-process receipt is gone
@@ -135,7 +131,7 @@ def test_dispatch_carries_the_authorized_session_and_the_event_id_and_a_restart_
 
 
 def test_a_cancelled_request_still_records_its_admission_so_the_retry_is_a_replay(monkeypatch):
-    """Recheck P2: cancelling the request mid-dispatch must not drop the receipt or release the
+    """Cancelling the request mid-dispatch must not drop the receipt or release the
     in-flight marker before the dispatch finished."""
     gate, calls = None, []
 
@@ -144,7 +140,7 @@ def test_a_cancelled_request_still_records_its_admission_so_the_retry_is_a_repla
         await gate.wait()
         return True
 
-    runner = _dispatching_runner(dispatch)
+    runner = _runner([], dispatch)
     _control_confirms(monkeypatch, RECORD)
 
     async def scenario():
@@ -182,7 +178,7 @@ def test_concurrent_events_serialize_and_the_dispatcher_decides(monkeypatch):
         await gate.wait()
         return results.pop(0)
 
-    runner = _dispatching_runner(dispatch)
+    runner = _runner([], dispatch)
     end = {"event": "handoff_ended", "session_id": "s-1", "slot_id": "shopping", "lease_id": "lease-1",
            "reason_code": "human_ended", "event_id": "c" * 32}
     _control_confirms(monkeypatch, RECORD, end)
@@ -202,7 +198,7 @@ def test_concurrent_events_serialize_and_the_dispatcher_decides(monkeypatch):
 
 
 def test_a_local_session_is_woken_through_its_owning_profile_or_refused_terminally(monkeypatch, tmp_path):
-    """Recheck P2: a CLI/TUI/Desktop session is woken through the profile authority that holds it
+    """A CLI/TUI/Desktop session is woken through the profile authority that holds it
     live; with no live owner the answer is 404 once, not 30 minutes of 503s."""
     import gateway.session_authorities as authorities
     from gateway.config import Platform
@@ -213,7 +209,7 @@ def test_a_local_session_is_woken_through_its_owning_profile_or_refused_terminal
         seen.append(kw)
         return True
 
-    runner = _dispatching_runner(dispatch)
+    runner = _runner([], dispatch)
 
     class Store:
         async def lookup_by_session_id(self, sid):
@@ -235,7 +231,8 @@ async def test_the_fifo_admits_one_event_id_once_and_refuses_a_rotated_session(t
     row; an authorized session id the key no longer resolves to is refused."""
     from gateway.platforms.event import MessageEvent
     from gateway.session_ingress_context import native_callback
-    from hermes_state_runtime import list_session_admissions
+    from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
+    from persistence.core.errors import AuthorityRefusal
     from tests.gateway.test_automation_notification_category import _SOURCE, _native_owner
 
     runner, authority, adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, "human-1")
@@ -250,22 +247,23 @@ async def test_the_fifo_admits_one_event_id_once_and_refuses_a_rotated_session(t
         with native_callback(runner, human, tmp_path):
             await authority.admit_native(human)
         assert await runner._dispatch_plugin_message_injection(**kw) is True
-        rows = [r for r in list_session_admissions(authority.db, session_id=authority.logical_owner(sid),
-                                                   pending_only=False)
-                if (r["payload"].get("native_text_v1") or {}).get("automation")]
+        rows = [r for r in authority.persistence.admissions.list(
+                    session_id=authority.logical_owner(sid), pending_only=False)
+                if (r.payload.get("native_text_v1") or {}).get("automation")]
         assert len(rows) == 1
         # /new rotated the key: an event authorized for an older conversation is refused there.
         assert await runner._dispatch_plugin_message_injection(
             **{**kw, "expected_session_id": "s-older", "admission_id": "handback:" + "f" * 32}) is False
-        # A replay whose borrowed envelope changed conflicts on the digest: the row at that identity
-        # exists, so it is the same admission; a conflict for an id never admitted stays refused.
-        from hermes_state_runtime import RuntimeStoreError
+        # A replay whose borrowed envelope changed conflicts with the row at its own identity: the same
+        # admission. The store's other conflict (the route moved) admitted nothing: refused.
+        refusal = AuthorityRefusal("admission_conflict", **ADMITTED_REQUEST_CONFLICT)
 
         async def conflict(*_a, **_k):
-            raise RuntimeStoreError("admission_conflict")
+            raise refusal
 
         monkeypatch.setattr(authority, "admit_automation", conflict)
         assert await runner._dispatch_plugin_message_injection(**kw) is True
-        assert await runner._dispatch_plugin_message_injection(**{**kw, "admission_id": "handback:" + "d" * 32}) is False
+        refusal = AuthorityRefusal("admission_conflict")
+        assert await runner._dispatch_plugin_message_injection(**kw) is False
     finally:
-        authority.db.close()
+        runner.session_store.close_all_db_handles()
