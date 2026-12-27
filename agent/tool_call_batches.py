@@ -70,8 +70,7 @@ def _anthropic_children(block, replacements):
     children = replacements.get(block.get("id")) if block.get("type") == "tool_use" else None
     if children is None:
         return [block]
-    return [{**block, "id": coalesce_tool_call_id(child),
-             "input": json.loads(child.function.arguments)} for child in children]
+    return [{**block, "id": coalesce_tool_call_id(child)} for child in children]
 
 
 def _bedrock_children(block, replacements):
@@ -79,5 +78,4 @@ def _bedrock_children(block, replacements):
     children = replacements.get(tool.get("toolUseId")) if isinstance(tool, dict) else None
     if children is None:
         return [block]
-    return [{**block, "toolUse": {**tool, "toolUseId": coalesce_tool_call_id(child),
-                                 "input": json.loads(child.function.arguments)}} for child in children]
+    return [{**block, "toolUse": {**tool, "toolUseId": coalesce_tool_call_id(child)}} for child in children]

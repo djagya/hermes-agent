@@ -144,9 +144,9 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
     bedrock_thinking = {"reasoningContent": {"reasoningText": {"text": "opaque", "signature": "signed"}}}
     provider_data = {
         "anthropic_content_blocks": [thinking, {"type": "tool_use", "id": "batch",
-            "name": "tool_call", "input": json.loads(original)}],
+            "name": "tool_call"}],
         "bedrock_content_blocks": [bedrock_thinking, {"toolUse": {"toolUseId": "batch",
-            "name": "tool_call", "input": json.loads(original)}}],
+            "name": "tool_call"}}],
     }
     expanded = expand_local_tool_batches([call], provider_data=provider_data)
     assert provider_data["anthropic_content_blocks"][0] is thinking
@@ -155,4 +155,3 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
         anthropic = provider_data["anthropic_content_blocks"][index]
         bedrock = provider_data["bedrock_content_blocks"][index]["toolUse"]
         assert anthropic["id"] == bedrock["toolUseId"] == child.id
-        assert anthropic["input"] == bedrock["input"] == json.loads(child.function.arguments)

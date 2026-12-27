@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 import httpx
 
 from agent.errors import EmptyStreamError
+from agent.message_sanitization import replayable_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -775,12 +776,22 @@ def _decode_redacted(encoded) -> Optional[bytes]:
         return None
 
 
+def _captured_call(tool_use_id, name) -> dict:
+    """A tool call as the ordered sidecar keeps it: its arguments live only in ``tool_calls``, where a
+    one-time code is masked."""
+    return {"toolUse": {"toolUseId": tool_use_id, "name": name}}
+
+
+def _captured_call_id(block) -> Optional[str]:
+    tool = block.get("toolUse") if isinstance(block, dict) else None
+    return tool.get("toolUseId", "") if isinstance(tool, dict) else None
+
+
 def _replay_ordered_blocks(ordered_blocks: list, args: dict) -> list[dict]:
     """Rebuild the exact Bedrock block sequence captured at normalization time; redacted reasoning is
-    stored base64 (JSON-safe sidecar) and undecodable entries are skipped. A tool call's input comes from
-    the redacted tool_calls (``args`` by call id), like the Anthropic carrier's below."""
+    stored base64 (JSON-safe sidecar) and undecodable entries are skipped. ``args``: stored arguments by call id."""
     content_blocks: list[dict] = []
-    for block in ordered_blocks:
+    for block in replayable_blocks(ordered_blocks, args, _captured_call_id):
         if not isinstance(block, dict):
             continue
         if "text" in block and isinstance(block["text"], str):
@@ -802,9 +813,8 @@ def _replay_ordered_blocks(ordered_blocks: list, args: dict) -> list[dict]:
                 if redacted is not None:
                     content_blocks.append({"reasoningContent": {"redactedContent": redacted}})
         elif "toolUse" in block and isinstance(block["toolUse"], dict):
-            tu = block["toolUse"]
-            tool_id = tu.get("toolUseId", "")
-            content_blocks.append(_tool_use_block(tool_id, tu.get("name", ""), args.get(tool_id, tu.get("input", {}))))
+            tool_id = _captured_call_id(block)
+            content_blocks.append(_tool_use_block(tool_id, block["toolUse"].get("name", ""), args[tool_id]))
     return content_blocks
 
 
@@ -834,24 +844,23 @@ _ANTHROPIC_TO_CONVERSE = {
     "thinking": lambda b, args: _reasoning_text_block(b.get("thinking"), b.get("signature")),
     "redacted_thinking": lambda b, args: _redacted_reasoning_block(b.get("data")),
     "text": lambda b, args: {"text": b["text"]} if isinstance(b.get("text"), str) and b["text"].strip() else None,
-    # Input is re-sourced from the redacted tool_calls, never the raw captured block.
-    "tool_use": lambda b, args: _tool_use_block(b.get("id", ""), b.get("name", ""), args.get(b.get("id"), b.get("input", {}))),
+    "tool_use": lambda b, args: _tool_use_block(b.get("id", ""), b.get("name", ""), args[b.get("id", "")]),
 }
 
 
 def _tool_call_inputs(msg: dict) -> dict:
     return {
-        tc.get("id"): _parse_tool_args((tc.get("function") or {}).get("arguments", "{}"))
+        tc.get("id") or "": _parse_tool_args((tc.get("function") or {}).get("arguments", "{}"))
         for tc in (msg.get("tool_calls") or []) if isinstance(tc, dict)
     }
 
 
 def _anthropic_ordered_blocks(msg: dict) -> list[dict]:
     args = _tool_call_inputs(msg)
+    blocks = [b for b in (msg.get("anthropic_content_blocks") or []) if isinstance(b, dict) and b.get("type") in _ANTHROPIC_TO_CONVERSE]
     converted = (
         _ANTHROPIC_TO_CONVERSE[b["type"]](b, args)
-        for b in (msg.get("anthropic_content_blocks") or [])
-        if isinstance(b, dict) and b.get("type") in _ANTHROPIC_TO_CONVERSE
+        for b in replayable_blocks(blocks, args, lambda b: b.get("id", "") if b["type"] == "tool_use" else None)
     )
     return [block for block in converted if block is not None]
 
@@ -1156,7 +1165,7 @@ def normalize_converse_response(response: dict) -> SimpleNamespace:
                 ordered_blocks.append({"reasoningContent": ordered_reasoning})
         elif "toolUse" in block:
             tu = block["toolUse"]
-            ordered_blocks.append(_tool_use_block(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input", {})))
+            ordered_blocks.append(_captured_call(tu.get("toolUseId", ""), tu.get("name", "")))
             parts.tool_calls.append(_tool_call_ns(tu.get("toolUseId", ""), tu.get("name", ""), tu.get("input", {})))
     return parts.build(
         ordered_blocks, response.get("usage", {}), response.get("stopReason", "end_turn"), response.get("modelId", ""),
@@ -1219,7 +1228,7 @@ def stream_converse_with_callbacks(
                 has_tool_use = True
                 flush_text()
                 current_tool = {"toolUseId": start["toolUse"].get("toolUseId", ""), "name": start["toolUse"].get("name", ""), "input_json": ""}
-                stream_blocks[idx] = _tool_use_block(current_tool["toolUseId"], current_tool["name"], {})
+                stream_blocks[idx] = _captured_call(current_tool["toolUseId"], current_tool["name"])
                 if on_tool_start:
                     on_tool_start(current_tool["name"])
         elif "contentBlockDelta" in event:
@@ -1241,13 +1250,10 @@ def stream_converse_with_callbacks(
                     block = stream_blocks.setdefault(idx, {"reasoningContent": {}}).setdefault("reasoningContent", {})
                     parts.absorb_reasoning(reasoning, block, on_reasoning_delta)
         elif "contentBlockStop" in event:
-            idx = block_index(event["contentBlockStop"])
             current_block_index = None  # a following index-less delta opens a fresh slot, not this one
             if current_tool is not None:
                 input_dict = _parse_tool_args(current_tool["input_json"])  # "" → {} via the JSON-error path
                 parts.tool_calls.append(_tool_call_ns(current_tool["toolUseId"], current_tool["name"], input_dict))
-                if "toolUse" in stream_blocks.get(idx, {}):
-                    stream_blocks[idx]["toolUse"]["input"] = input_dict
                 current_tool = None
             else:
                 flush_text()

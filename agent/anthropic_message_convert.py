@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
+from agent.message_sanitization import replayable_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -306,7 +307,8 @@ def _replay_redacted_thinking(b: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 
 def _replay_tool_use(b: dict[str, Any]) -> dict[str, Any]:
-    return _carry_cache_control(_tool_use_block(b.get("id", ""), b.get("name", ""), b.get("input", {})), b)
+    """No ``input``: a call's arguments live only in ``tool_calls``, where a one-time code is masked."""
+    return _carry_cache_control({"type": "tool_use", "id": _sanitize_tool_id(b.get("id", "")), "name": b.get("name", "")}, b)
 
 
 def _replay_image(b: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -344,14 +346,14 @@ def _apply_assistant_cache_control_to_last_cacheable_block(blocks: list[dict[str
 def _replay_ordered_blocks(m: dict[str, Any], ordered_blocks: list[Any]) -> Optional[list[dict[str, Any]]]:
     """Interleaved-thinking replay: rebuild the assistant turn from the verbatim block list
     normalize_response stored (only for turns interleaving SIGNED thinking with tool_use).
-    Preserves block ORDER; returns None if nothing survives. tool_use ``input`` is re-sourced from
-    ``tool_calls`` (redacted at storage time) rather than the captured block (raw API response, NOT
-    redacted), so a secret the model inlined into a tool call never goes back on the wire."""
-    redacted_input_by_id = {
+    Preserves block ORDER; returns None if nothing survives. tool_use ``input`` comes from ``tool_calls``."""
+    inputs = {
         _sanitize_tool_id(tc.get("id", "")): _parse_tool_args((tc.get("function", {}) or {}).get("arguments", "{}"))
         for tc in m.get("tool_calls", []) or []
         if isinstance(tc, dict)
     }
+    ordered_blocks = replayable_blocks(
+        ordered_blocks, inputs, lambda b: _sanitize_tool_id(b.get("id", "")) if _block_type(b) == "tool_use" else None)
     replayed: list[dict[str, Any]] = []
     relocated_cc = None
     dropped_blank_text = False
@@ -362,8 +364,8 @@ def _replay_ordered_blocks(m: dict[str, Any], ordered_blocks: list[Any]) -> Opti
             if (cc := _cache_control_of(b)) is not None:  # relocate a dropped block's breakpoint
                 relocated_cc = cc
             continue
-        if clean.get("type") == "tool_use" and (redacted := redacted_input_by_id.get(clean.get("id", ""))) is not None:
-            clean["input"] = redacted
+        if clean["type"] == "tool_use":
+            clean["input"] = inputs[clean["id"]]
         replayed.append(clean)
     # Nothing cacheable survived (e.g. signed thinking + blank text): emit the placeholder so the
     # turn stays schema-valid and a relocated marker has a carrier.
