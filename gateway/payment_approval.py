@@ -183,7 +183,7 @@ def deliver(turn_runner, approval_data: dict) -> None:
             raise PaymentCardUndeliverable("gateway loop unavailable")
         try:
             result = fut.result(timeout=SEND_TIMEOUT_S)
-        except Exception as exc:  # timeout included: a card that may have posted is still unavailable
+        except Exception as exc:  # timeout included: a card that may have posted is still unavailable  # health: allow BLE001 -- any send failure makes the card unavailable: fail closed
             _retire_if_sent_late(turn_runner, adapter, fut, request_id)
             raise PaymentCardUndeliverable(f"payment card send failed: {type(exc).__name__}") from None
         # The session's topic is gone: the adapter sent nothing (never the group's General topic); the card goes

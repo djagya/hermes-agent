@@ -87,7 +87,7 @@ def _fixed_notify_targets(
             if isinstance(kanban, Mapping)
             else {}
         )
-    except Exception:
+    except Exception:  # health: allow BLE001 -- unreadable config binds no fixed route; the card is still made
         _log.warning("kanban.fixed_notify_target could not be read; no fixed route is bound", exc_info=True)
         return []
     if not isinstance(raw, Mapping) or not raw.get("enabled"):

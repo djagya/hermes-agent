@@ -169,7 +169,7 @@ def _record_cell(session_key: str, code: str) -> None:
 def _format_args(node) -> str:
     try:
         return ", ".join(a.arg for a in node.args.args) if hasattr(node, "args") else ""
-    except Exception:
+    except Exception:  # health: allow BLE001 -- display hint only
         return ""
 
 
@@ -179,7 +179,7 @@ def _format_source(node, code: str) -> str:
     marker. Computed ONCE at record time from the parseable source segment."""
     try:
         text = ast.get_source_segment(code, node) or ""
-    except Exception:
+    except Exception:  # health: allow BLE001 -- display hint only
         return ""
     text = _strip_comments_and_docstrings(text)
     text = " ".join(text.split())
@@ -369,7 +369,7 @@ def describe_name(session_key: str, name: str, code: str) -> Optional[str]:
     try:
         from agent.redact import redact_sensitive_text
         return redact_sensitive_text("\n".join(parts), force=True)[:_MAX_MARKER_CHARS + 900]
-    except Exception:
+    except Exception:  # health: allow BLE001 -- if redaction cannot load, the bounded text is used as is
         return "\n".join(parts)[:_MAX_MARKER_CHARS + 900]
 
 

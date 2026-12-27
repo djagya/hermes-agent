@@ -84,7 +84,7 @@ class Context:
         before: str = "0" * 40,
         inputs: dict[str, str] | None = None,
     ) -> None:
-        sha = subprocess.run(
+        sha = subprocess.run(  # health: allow HX006 -- a local git read; the job's own timeout-minutes bounds it
             ["git", "rev-parse", "HEAD"],
             cwd=workspace,
             check=True,
@@ -554,7 +554,7 @@ def setup_uv(with_: dict, ctx: Context, tools: Path) -> None:
         with tempfile.NamedTemporaryFile(suffix=".tgz", dir=tools) as tgz:
             urllib.request.urlretrieve(url, tgz.name)
             # The binary runs with docker-socket access: verify it like setup-uv does.
-            with urllib.request.urlopen(url + ".sha256") as resp:
+            with urllib.request.urlopen(url + ".sha256") as resp:  # health: allow HX006 -- a download in a CI step; the job's own timeout-minutes bounds it
                 want = resp.read().decode().split()[0]
             got = hashlib.sha256(Path(tgz.name).read_bytes()).hexdigest()
             if got != want:
@@ -827,7 +827,7 @@ def start_container(image: str, workspace: Path, tools: Path) -> str:
     # A worktree's .git points into its common git dir (which may borrow objects
     # through alternates): mount those at the same paths or git fails in the steps.
     common = Path(
-        subprocess.run(
+        subprocess.run(  # health: allow HX006 -- a local git read; the job's own timeout-minutes bounds it
             ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
             cwd=workspace,
             check=True,
@@ -882,7 +882,7 @@ def start_container(image: str, workspace: Path, tools: Path) -> str:
         image,
         "infinity",
     ]
-    cid = subprocess.run(
+    cid = subprocess.run(  # health: allow HX006 -- docker on the runner; the job's own timeout-minutes bounds it
         cmd,
         check=True,
         capture_output=True,
@@ -910,12 +910,12 @@ def _setup_container(cid: str) -> None:
         "apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive "
         f"apt-get install -y -qq --no-install-recommends {' '.join(RUNNER_EXTRA_PACKAGES)} >/dev/null"
     )
-    subprocess.run(["docker", "exec", cid, "bash", "-c", setup], check=True)
+    subprocess.run(["docker", "exec", cid, "bash", "-c", setup], check=True)  # health: allow HX006 -- docker on the runner; the job's own timeout-minutes bounds it
 
 
 def checkout_extras(workspace: Path) -> set[str]:
     """Untracked and ignored paths in the checkout (whole new directories collapsed)."""
-    out = subprocess.run(
+    out = subprocess.run(  # health: allow HX006 -- a local git read; the job's own timeout-minutes bounds it
         [
             "git",
             "status",
@@ -952,7 +952,7 @@ def remove_job_outputs(
     paths = [workspace / p for p in created]
     if container:
         # As root in the job's container: docker tests can leave root-owned files.
-        subprocess.run(
+        subprocess.run(  # health: allow HX006 -- docker on the runner; the job's own timeout-minutes bounds it
             ["docker", "exec", container, "rm", "-rf", "--", *map(str, paths)],
             capture_output=True,
             check=False,
@@ -1035,7 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.container:
                 ctx.container = start_container(args.container, workspace, tools)
-                ctx.container_path = subprocess.run(
+                ctx.container_path = subprocess.run(  # health: allow HX006 -- docker on the runner; the job's own timeout-minutes bounds it
                     ["docker", "exec", ctx.container, "printenv", "PATH"],
                     check=True,
                     capture_output=True,
@@ -1047,7 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             remove_job_outputs(workspace, before_job, ctx.container)
             if ctx.container:
-                subprocess.run(
+                subprocess.run(  # health: allow HX006 -- docker on the runner; the job's own timeout-minutes bounds it
                     ["docker", "rm", "-f", ctx.container], capture_output=True,
                     check=False,
                 )

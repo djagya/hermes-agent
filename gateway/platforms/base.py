@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork inline-image hook; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """Base platform adapter interface; every platform adapter inherits from BasePlatformAdapter."""
 
 import asyncio

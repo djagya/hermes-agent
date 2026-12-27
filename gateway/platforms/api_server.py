@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- one route list from a fork module; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """OpenAI-compatible API server platform adapter (aiohttp).
 
 Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/sessions, /v1/runs, /api/jobs and

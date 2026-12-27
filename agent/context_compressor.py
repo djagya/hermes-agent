@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork skill retention and voice provenance hooks; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """Automatic context window compression: a cheap auxiliary model summarizes middle turns while head and
 tail are protected (iterative summaries, token-budget tail, tool-output pruning first, scaled budgets)."""
 

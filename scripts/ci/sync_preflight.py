@@ -36,7 +36,7 @@ TARGETS = {
 
 
 def git(*args: str) -> str:
-    return subprocess.check_output(["git", *args], text=True, encoding="utf-8").strip()
+    return subprocess.check_output(["git", *args], text=True, encoding="utf-8").strip()  # health: allow HX006 -- a local git read; the job's own timeout-minutes bounds it
 
 
 def exact_sha(value: str) -> str:

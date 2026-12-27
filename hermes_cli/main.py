@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# health: allow FILE_LINES -- fork required-skills passthrough; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """Hermes CLI - Main entry point.
 
 Usage:

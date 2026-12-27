@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork native-album and lost-thread lines; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """Cron delivery: target resolution (origin/home/explicit/bot-chat/room), transcript mirroring and
 session seeding, live-adapter / relay / standalone send lanes, and ``_deliver_result``.
 

@@ -262,7 +262,7 @@ def _ambient_cdp_override() -> str:
         section = cfg.get("browser", {}) if isinstance(cfg, dict) else {}
         if isinstance(section, dict):
             return str(section.get("cdp_url", "") or "").strip()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- unreadable config means no ambient override
         return ""
     return ""
 
