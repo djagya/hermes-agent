@@ -137,12 +137,15 @@ def test_park_that_is_not_about_the_sign_in_keeps_probing(hermes_home, monkeypat
     server.run(scenario)
 
 
-def save_sign_in(storage, idp, token):
-    """The files a finished ``hermes mcp login`` leaves for the server signed in at *idp*."""
+def save_tokens(storage, idp, token):
+    """The token file of a sign-in at *idp*."""
     storage._tokens_path().parent.mkdir(parents=True, exist_ok=True)
     storage._tokens_path().write_text(json.dumps({
         "access_token": token, "refresh_token": f"rt-{token}", "token_type": "Bearer",
         "expires_in": 3600, "expires_at": time.time() + 3600, "hermes_issuer": idp.issuer}))
+
+
+def save_client(storage):
     storage._client_info_path().write_text(json.dumps({
         "client_id": "fake-client-1", "redirect_uris": ["http://127.0.0.1:9999/callback"],
         "token_endpoint_auth_method": "none"}))
@@ -159,12 +162,13 @@ def test_refused_refresh_on_a_tool_call_asks_for_one_login_and_then_stays_quiet(
         storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
 
         def save(token):
-            save_sign_in(storage, idp, token)
+            save_tokens(storage, idp, token)
 
         def refreshes():
             return [r for r in idp.config.requests if r["body"].get("grant_type") == "refresh_token"]
 
         save("tok-initial-1")
+        save_client(storage)
         assert register_mcp_servers({"srv": config})
         read = registry.get_entry("mcp__srv__read_item").handler
         assert "error" not in json.loads(read({"item_id": "before"}))
@@ -198,7 +202,8 @@ def test_an_outage_of_the_token_endpoint_never_asks_for_a_new_sign_in(hermes_hom
         config = {"url": mcp.url, "auth": "oauth", "trust": "full"}
         hermes_home.write_config({"mcp_servers": {"srv": config}})
         storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
-        save_sign_in(storage, idp, "tok-initial-1")
+        save_tokens(storage, idp, "tok-initial-1")
+        save_client(storage)
         assert register_mcp_servers({"srv": config})
         read = registry.get_entry("mcp__srv__read_item").handler
         assert "error" not in json.loads(read({"item_id": "before"}))
