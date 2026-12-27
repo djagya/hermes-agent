@@ -1,7 +1,8 @@
-"""Managed scope — IT-pushed, user-immutable config & env layer.
+"""Managed scope — IT-pushed config seeds and a locked env layer.
 
-DISTINCT from ``hermes_cli.config.is_managed()`` / ``HERMES_MANAGED`` (a coarse package-manager
-write-lock that blocks all mutation); this layer injects specific immutable values. The two are
+A managed config leaf is a seed: it fills a leaf the user did not set, and the user's own value wins.
+A managed ``.env`` value stays immutable. DISTINCT from ``hermes_cli.config.is_managed()`` /
+``HERMES_MANAGED`` (a coarse package-manager write-lock that blocks all mutation); the two are
 independent and may coexist. v1 enforcement is filesystem permissions only (see
 ``docs/design/managed-scope.md`` §7); ``get_managed_dir()`` is the single seam for adding
 macOS / Windows native locations later.
@@ -180,29 +181,93 @@ def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
     return config, managed
 
 
-def apply_managed_overlay(config: dict, *, strict: bool = False, expand: bool = True) -> dict:
-    """Overlay administrator-pinned config values on top of an already-built dict.
+def _user_presence(user: dict) -> dict:
+    """*user* (a raw ``config.yaml``) in the shape a load gives it, so a leaf written under an alias (root
+    ``max_turns``, ``model.name``, a bare ``model: x``) counts as set by the user."""
+    # Imported lazily to avoid an import cycle (config imports managed_scope).
+    from hermes_cli.config import _normalize_root_model_keys
 
-    ``${VAR}`` refs in the managed config expand against the PROCESS env only, so a user cannot
-    shadow a managed literal via a ref they control; a bare root ``model: x/y`` string is promoted
-    to ``model.default`` so it can't clobber the dict shape callers expect; managed values
-    deep-merge ON TOP per leaf while sibling keys stay user-controlled. Returns ``config`` unchanged
-    when no scope is present; an error also returns it unchanged, or raises under *strict*.
-    Otherwise returns a merged copy. Use ``expand=False`` only for provenance reads
-    that must retain the original templates in both layers.
+    presence, _ = promote_bare_models(_normalize_root_model_keys(user), {"model": {}})
+    if "max_turns" in presence:
+        agent = presence.get("agent") if isinstance(presence.get("agent"), dict) else {}
+        if agent.get("max_turns") is None:
+            agent = {**agent, "max_turns": presence["max_turns"]}
+        presence = {**presence, "agent": agent}
+    return presence
+
+
+def _omit_present_leaves(managed: dict, user: dict) -> dict:
+    """The managed leaves *user* does not set. YAML ``null`` counts as not set."""
+    out: dict = {}
+    for key, value in managed.items():
+        user_value = user.get(key)
+        if user_value is None:
+            out[key] = value
+        elif isinstance(value, dict) and isinstance(user_value, dict):
+            if nested := _omit_present_leaves(value, user_value):
+                out[key] = nested
+    return out
+
+
+def _seeds(user: dict, *, strict: bool = False, expand: bool = True) -> dict:
+    """The managed leaves a load fills in for *user*, a raw or expanded user ``config.yaml``."""
+    managed = load_managed_config(strict=strict)
+    if not managed:
+        return {}
+    from hermes_cli.config import _expand_env_vars, _normalize_root_model_keys
+
+    normalized = _normalize_root_model_keys(_expand_env_vars(managed) if expand else managed)
+    return _omit_present_leaves(promote_bare_models({}, normalized)[1], _user_presence(user))
+
+
+def apply_managed_overlay(
+    config: dict, *, user_raw: Optional[dict] = None, strict: bool = False, expand: bool = True,
+) -> dict:
+    """Fill the leaves the user did not set with the managed config's values.
+
+    The managed config is a seed, not a lock: a leaf the user set wins, per leaf. When *config* already
+    holds the schema defaults, pass the user's own document as *user_raw*, or the defaults would pass
+    for the user's values. ``${VAR}`` refs in the managed config expand against the PROCESS env only; a
+    bare root ``model: x/y`` string is promoted to ``model.default``. Returns ``config`` unchanged when
+    there is nothing to fill in; an error also returns it unchanged, or raises under *strict*. Otherwise
+    returns a merged copy. Use ``expand=False`` only for provenance reads that must retain the original
+    templates in both layers.
     """
     try:
-        managed = load_managed_config(strict=strict)
-        if not managed:
+        seeds = _seeds(config if user_raw is None else user_raw, strict=strict, expand=expand)
+        if not seeds:
             return config
-        # Imported lazily to avoid an import cycle (config imports managed_scope).
-        from hermes_cli.config import _deep_merge, _expand_env_vars, _normalize_root_model_keys
-        normalized = _normalize_root_model_keys(_expand_env_vars(managed) if expand else managed)
-        return _deep_merge(*promote_bare_models(config, normalized))
+        from hermes_cli.config import _deep_merge
+        return _deep_merge(*promote_bare_models(config, seeds))
     except Exception:
         if strict:
             raise
         logger.warning("managed scope: failed to apply config overlay", exc_info=True)
+        return config
+
+
+def drop_unwritten_seeds(config: dict, user_raw: dict, keep: set) -> dict:
+    """*config* without the seeds a load put there, so that load -> save leaves a seed a seed and a later
+    managed change still applies. Dropped: a leaf *user_raw* (the file on disk) does not set and whose
+    value is still the seed. A changed value, or a path in *keep*, is the user's and stays."""
+    def drop(target: dict, seeds: dict, path: tuple) -> dict:
+        out = dict(target)
+        for key, seed in seeds.items():
+            here = (*path, key)
+            if key not in out or here in keep:
+                continue
+            if seed and isinstance(seed, dict) and isinstance(out[key], dict):
+                out[key] = drop(out[key], seed, here)
+                if not out[key]:  # the section was the seed's alone
+                    del out[key]
+            elif out[key] == seed:
+                del out[key]
+        return out
+
+    try:
+        return drop(config, _seeds(user_raw), ())
+    except Exception:
+        logger.warning("managed scope: failed to leave the seeds out of a save", exc_info=True)
         return config
 
 

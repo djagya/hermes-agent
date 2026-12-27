@@ -204,7 +204,8 @@ def check_key_write_locks(
     sets: Iterable[str] = (),
     unsets: Iterable[str] = (),
 ) -> None:
-    """Refuse whole-batch writes if any target key is administrator-managed or remote-locked.
+    """Refuse whole-batch writes if any target key is remote-locked. A managed ``config.yaml`` leaf is a
+    seed (``managed_scope.apply_managed_overlay``): the user may set it, and the user's value wins.
 
     Distinct from package-manager ``is_managed()``: runtime key-level writers (CLI slash commands,
     TUI ``config.set``) still persist user settings on NixOS/Homebrew installs.
@@ -214,8 +215,6 @@ def check_key_write_locks(
     backend = get_config_backend()
     for action, keys in (("set", sets), ("unset", unsets)):
         for key in keys:
-            if msg := managed_key_refusal(key, action):
-                raise ConfigLockedError(key, "managed", msg)
             level = backend.locked(home, key)
             if level:
                 raise ConfigLockedError(
@@ -434,7 +433,7 @@ class ConfigStore:
     ) -> None:
         """Apply a batch of dotted-key sets and unsets as ONE atomic write (#151791 Step 6).
 
-        Validates every key and checks managed/backend locks up front so a refusal changes
+        Validates every key and checks backend locks up front so a refusal changes
         nothing, serializes concurrent writers both in-process (``CONFIG_MUTATION_LOCK``) and
         cross-process (``_config_file_lock`` on the file backend), checks optional optimistic
         ``expected_version`` CAS, verifies the file on disk is readable/parseable before modifying

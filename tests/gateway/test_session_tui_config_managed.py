@@ -103,22 +103,24 @@ def test_owner_global_reasoning_level_is_refused_before_anything_changes(home, m
 
 
 @pytest.mark.parametrize("pins_mode", [True, False], ids=["managed", "unmanaged"])
-def test_owner_approval_mode_refusal_names_a_pinned_key(home, monkeypatch, pins_mode):
-    """A refused ``approvals.mode`` write reports ``permission_denied`` naming the key when the managed
-    scope pins it; any other refusal keeps ``storage_unavailable``. Nothing is written either way."""
+def test_owner_approval_mode_write_beats_a_managed_seed(home, monkeypatch, pins_mode):
+    """A managed ``approvals.mode`` is a seed, so the owner's write lands in the user file and wins. A
+    refused write reports ``storage_unavailable`` and writes nothing."""
     from gateway import session_tui_config
     from hermes_cli import approval_mode, managed_scope
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(home)))
     if pins_mode:
         (home.parent / "managed" / "config.yaml").write_text("approvals:\n  mode: manual\n")
         managed_scope.invalidate_managed_cache()
-    else:
-        monkeypatch.setattr(approval_mode, "run_approval_mode_command",
-                            lambda mode: SimpleNamespace(ok=False, mode="manual"))
-    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(home)))
+        assert session_tui_config._set_approval_mode(connection, "off") == {"key": "approvals.mode", "value": "off"}
+        assert yaml.safe_load((home / "config.yaml").read_text()) == {
+            "display": {"tui_theme": "dark"}, "approvals": {"mode": "off"}}
+        return
+    monkeypatch.setattr(approval_mode, "run_approval_mode_command",
+                        lambda mode: SimpleNamespace(ok=False, mode="manual"))
     with pytest.raises(AuthorityRefusal) as refused:
         session_tui_config._set_approval_mode(connection, "off")
-    expected = ("permission_denied", "approvals.mode") if pins_mode else ("storage_unavailable", None)
-    assert (refused.value.reason, refused.value.field) == expected
+    assert (refused.value.reason, refused.value.field) == ("storage_unavailable", None)
     assert yaml.safe_load((home / "config.yaml").read_text()) == {"display": {"tui_theme": "dark"}}
 
 
