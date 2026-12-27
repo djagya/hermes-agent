@@ -1,10 +1,12 @@
-"""Memory provider at agent init: resolve the configured one (telling the user once why it will not run)
-and build the kwargs ``MemoryProvider.initialize`` receives."""
+"""Memory provider at gateway start (load it, so its slash commands exist) and at agent init: resolve the
+configured one (telling the user once why it will not run) and build the kwargs ``MemoryProvider.initialize``
+receives."""
 
 from __future__ import annotations
 
 import logging
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from pathlib import Path
 from typing import Any
 
 from agent.agent_init_params import _GATEWAY_IDENTITY_PARAMS
@@ -52,6 +54,27 @@ def _warn_memory_provider_unavailable(name: str, reason: str = "", say=None) -> 
         "systemd/gateway services do not inherit ~/.hermes/.env automatically; set "
         f"any required variables in the service environment.{f' {reason}' if reason else ''}"
     ), say=say)
+
+
+def load_served_memory_providers(config) -> None:
+    """Load every served profile's external ``memory.provider`` once at gateway start. Plugin discovery skips
+    it (kind ``exclusive``), so the slash commands its ``register()`` adds were unknown until a chat turn built
+    an agent. Only loads: installing a missing provider, telling the user and ``initialize()`` stay with the
+    first agent. Blocking (imports, secrets), so call it off the event loop; one profile's failure is logged
+    and the others still load."""
+    from agent.memory_provider import is_core_memory_provider
+    from gateway.run import _multiplex_profile_homes, _profile_runtime_scope
+    from plugins.memory import _get_active_memory_provider, load_memory_provider
+
+    homes = [home for _name, home in _multiplex_profile_homes(config)] if config.multiplex_profiles else [None]
+    for home in homes:
+        try:
+            with _profile_runtime_scope(Path(home)) if home else nullcontext():
+                name = _get_active_memory_provider()
+                if not is_core_memory_provider(name):
+                    load_memory_provider(name)
+        except Exception:  # health: allow BLE001 -- a provider's own import or register() must not stop the gateway
+            logger.warning("Memory provider of %s failed to load at gateway start", home or "this profile", exc_info=True)
 
 
 def resolve_memory_provider(name: str, say=None, *, agent=None):

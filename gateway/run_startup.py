@@ -1206,6 +1206,8 @@ class GatewayStartupMixin:
         with _log_suppressed(logging.WARNING, "plugin re-wire subscription failed", exc_info=True):
             from hermes_cli.plugins import get_plugin_manager
             self._subscribe_plugin_rewire(get_plugin_manager())
+        from agent.agent_init_memory_provider import load_served_memory_providers
+        await asyncio.to_thread(load_served_memory_providers, self.config)
         self.hooks.discover_and_load()
         # Recover background processes from checkpoint (crash recovery). ``_checkpoint_path`` is
         # scope-relative, so a served secondary's turn wrote ITS home's processes.json; recover each
