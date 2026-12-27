@@ -358,7 +358,7 @@ async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state,
     assert ("does not cover pressing Pay: Pay needs your go in chat" in scope_line(facts)) is not pays
     assert ("One tap covers one fill and one purchase" in text) is pays
     assert ("One tap covers one fill only" in text) is not pays
-    # D-2371 a: every card-fill approval card (a fill-only one too: the owner's go in chat then covers the Buy press
+    # Every card-fill approval card (a fill-only one too: the owner's go in chat then covers the Buy press
     # that ticks) names the terms box the tool ticks, in fixed words
     assert TERMS_LINE == "Hermes ticks the shop's terms checkbox (AGB) on the review, no other box."
     assert len(TERMS_LINE) < 80  # J-4249: the line is on every card (it was 98 characters)

@@ -170,6 +170,48 @@ def test_only_the_owners_press_accepts(monkeypatch, answer, outcome):
     assert PaymentPromptFacts.from_dict(data["payment"]) == _facts()
 
 
+def test_payment_prompt_refused_in_preapproved_chat(monkeypatch):
+    """A chat that runs only preapproved actions refuses the payment without a card: neither the mode nor a
+    saved session or permanent grant stands in for the owner's tap, and the payment is listed as skipped."""
+    from approval import preapproved
+
+    _gateway_session(monkeypatch)
+    notifier = _CardNotifier((OWNER, "once"))
+    approval.register_gateway_notify(SESSION, notifier)
+    monkeypatch.setitem(approval._session_approved, SESSION, {"mcp_elicitation"})
+    monkeypatch.setattr(approval, "_permanent_approved", {"mcp_elicitation"})
+    preapproved.enable(SESSION)
+    try:
+        consent = request_payment_approval(_facts(), timeout_seconds=5)
+        skipped = preapproved.skipped(SESSION)
+    finally:
+        preapproved.disable(SESSION)
+    assert (consent.outcome, consent.reason) == ("unavailable", "unavailable")
+    assert not notifier.sent and not approval.has_blocking_approval(SESSION)
+    assert [item["kind"] for item in skipped.items] == ["card payment"]
+    # The same grants with the mode off: the card is still shown and only the owner's tap pays.
+    assert request_payment_approval(_facts(), timeout_seconds=5).outcome == "accept"
+    assert len(notifier.sent) == 1
+
+
+@pytest.mark.parametrize("module", ["gateway.payment_approval", "tools.payment_consent_prompt",
+                                    "plugins.platforms.telegram.telegram_approval_cards", "approval.prompt"])
+def test_lazy_imports_on_the_payment_card_path_resolve(module):
+    """The card path imports inside functions and turns a failure into a refused payment, so a moved module would
+    only show as "unavailable". The test run's finder refuses the names upstream moved."""
+    import ast
+    import importlib
+    import inspect
+
+    tree = ast.parse(inspect.getsource(importlib.import_module(module)))
+    names = [(node.module, alias.name) for node in ast.walk(tree)
+             if isinstance(node, ast.ImportFrom) and node.module and not node.level for alias in node.names]
+    assert names
+    for source, name in names:
+        owner = importlib.import_module(source)
+        assert hasattr(owner, name) or importlib.import_module(f"{source}.{name}"), f"{source}.{name}"
+
+
 def test_vault_payment_surface_without_facts_never_prompts(monkeypatch):
     _gateway_session(monkeypatch)
     notifier = _CardNotifier()
