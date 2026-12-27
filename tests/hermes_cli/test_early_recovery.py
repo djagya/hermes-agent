@@ -21,13 +21,6 @@ from pm import recovery
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.fixture(autouse=True)
-def _restore_update_retry_flag(monkeypatch):
-    """``recover_if_needed(argv=["update"])`` sets a process global that makes every later
-    dotenv load skip external secret sources; without this, later test modules see none."""
-    monkeypatch.setattr(er, "_UPDATE_RETRY_RECOVERED", er._UPDATE_RETRY_RECOVERED)
-
-
 @pytest.mark.parametrize("prefix", [[], ["-p", "default"], ["--profile=default"]])
 def test_bootstrap_and_pm_cli_work_without_site_packages(tmp_path, prefix):
     env = {**os.environ, "HERMES_HOME": str(tmp_path / "home"), "PYTHONPATH": str(REPO_ROOT)}

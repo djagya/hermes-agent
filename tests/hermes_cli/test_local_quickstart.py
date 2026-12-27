@@ -137,11 +137,7 @@ def capable_hardware(monkeypatch):
 
 def test_quickstart_runs_all_three_legs(client, capable_hardware, monkeypatch, tmp_path):
     """Fresh machine: install runtime -> download recommended -> activate.
-    Each leg is asserted by its observable call, in order.
-
-    Uses the ``quickstart_ready`` fixture so the catalog fits this machine
-    (CI runners are small: without it the fit/engine preflight 409s before
-    the legs run — that behavior has its own test above)."""
+    Each leg is asserted by its observable call, in order."""
     calls: list[str] = []
 
     # Supply the same supported backend to preflight and the stubbed install;
@@ -203,10 +199,7 @@ def test_quickstart_runs_all_three_legs(client, capable_hardware, monkeypatch, t
 
 def test_quickstart_skips_satisfied_legs(client, capable_hardware, monkeypatch):
     """Runtime present and model already staged: the response says so and
-    the job goes straight to activation.
-
-    Uses ``quickstart_ready`` so preflight finds a fitting variant on small
-    CI runners instead of 409ing."""
+    the job goes straight to activation."""
     calls: list[str] = []
 
     monkeypatch.setattr(
