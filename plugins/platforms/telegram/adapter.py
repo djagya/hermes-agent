@@ -317,6 +317,8 @@ from plugins.platforms.telegram.telegram_markdown import (
 from plugins.platforms.telegram.rich_markdown import (
     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
 from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
+from plugins.platforms.telegram.inline_photos import TelegramInlinePhotosMixin
+from plugins.platforms.telegram.plugin_handler_scope import wire_scoped
 
 
 from plugins.platforms.telegram.telegram_chunking import (
@@ -411,7 +413,7 @@ class _PollingStallError(RuntimeError):
     """
 
 
-class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramReplacementMixin, TelegramTopicRoutingMixin, TelegramPendingProbeMixin, TelegramMediaFloodMixin, TelegramSendPathRecoveryMixin, TelegramVaultCodeMixin, TelegramFloodCooldownMixin, TelegramApprovalCardsMixin, BasePlatformAdapter):
+class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramHeldInboundMixin, TelegramReplacementMixin, TelegramTopicRoutingMixin, TelegramPendingProbeMixin, TelegramMediaFloodMixin, TelegramSendPathRecoveryMixin, TelegramVaultCodeMixin, TelegramFloodCooldownMixin, TelegramApprovalCardsMixin, BasePlatformAdapter):
     """Telegram bot adapter: users/groups, MarkdownV2 replies, forum topics, media."""
 
     # Bound for the per-(chat_id, status_key) status-message cache; FIFO half-trim on overflow.
@@ -1200,7 +1202,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return bool(content and self._RICH_CJK_RE.search(content))
 
     def _needs_rich_rendering(self, content: str) -> bool:
-        """True for constructs MarkdownV2 degrades: pipe tables, task lists, <details>, block math.
+        """True for constructs MarkdownV2 degrades: pipe tables, task lists, <details>, block math, and
+        (dlz) public photos written inside prose, which only a rich message shows in place.
         Ordinary replies stay on MarkdownV2 so clients render consistent font weight/spacing.
 
         The rich endpoint is reserved for constructs where raw markdown materially improves output: pipe
@@ -1215,7 +1218,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return True
         if re.search(r"(?m)^<details\b|^</details>|^<summary\b|^</summary>", content):
             return True
-        return "$$" in content
+        return "$$" in content or bool(self._inline_photos(content))
 
     def _rich_delivery_enabled(self) -> bool:
         """Whether rich delivery is allowed (``rich_messages`` opt-in)."""
@@ -2746,19 +2749,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
         """PTB dispatches the first match per group. Keep late plugin handlers ahead of core catch-alls."""
-        handlers = getattr(native, "handlers", None)
-        if not isinstance(handlers, dict) or not (core_ids := getattr(self, "_core_handler_ids", None)):
-            return super()._wire_plugin_handlers(native)
-        before = {g: list(hs) for g, hs in handlers.items()}
-        super()._wire_plugin_handlers(native)
-        for group, current in handlers.items():
-            prior_ids = {id(h) for h in before.get(group, ())}
-            kept = [h for h in current if id(h) in prior_ids]
-            added = [h for h in current if id(h) not in prior_ids]
-            first_core = next((i for i, h in enumerate(kept) if id(h) in core_ids), None)
-            if not added or first_core is None:
-                continue
-            current[:] = kept[:first_core] + added + kept[first_core:]
+        wire_scoped(self, native, super()._wire_plugin_handlers)
 
     async def _build_ptb_requests(self) -> tuple:
         """Build the (general, getUpdates) HTTPXRequest pair: fallback-IP transport, explicit proxy, or
@@ -3428,7 +3419,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if rich_result is not None:
                 if rich_result.success:
                     await self._retrigger_typing(chat_id, metadata)
-                return rich_result
+                return self._consumed_inline_photos(content, rich_result)
+            content = self._text_beside_photo_fallback(content, metadata)
             # Entities cut by a split are closed and reopened; the (N/M) markers come back MarkdownV2-escaped.
             chunks = split_formatted_mdv2(self.format_message(content), self.MAX_MESSAGE_LENGTH, self.truncate_message, utf16_len)
             if as_file := await hand_off_split(self, chat_id, content, len(chunks), reply_to=reply_to, metadata=metadata):
@@ -3582,7 +3574,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if finalize:
             rich_result = await edit_rich_parts(self, chat_id, message_id, content, metadata)
             if rich_result is not None:
-                return rich_result
+                return self._consumed_inline_photos(content, rich_result)
+            content = self._text_beside_photo_fallback(content, metadata)
         # Pre-flight: if content already exceeds the limit, split-and-deliver without round-tripping a
         # doomed edit. During streaming (finalize=False) we truncate instead of splitting — splitting
         # creates continuation messages whose IDs become the new edit target, and on the next token chunk
@@ -4908,6 +4901,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return SendResult(success=False, error="Not connected")
         if not images:
             return SendResult(success=False, error="no images to send")
+        if (metadata or {}).get("_require_native_media_group"):
+            from plugins.platforms.telegram.telegram_album import send_required_album
+            return await send_required_album(self, chat_id, images, metadata, human_delay)
         try:
             from telegram import InputMediaPhoto
         except Exception as exc:  # pragma: no cover - missing SDK

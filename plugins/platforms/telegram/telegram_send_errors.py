@@ -43,9 +43,10 @@ def send_error_kind(error: Exception) -> str:
     if (tg._looks_like_connect_timeout(error) or tg._looks_like_pool_timeout(error)
             or tg._exception_graph_matches(error, "connecterror")):
         return UNSENT
-    # A timeout (PTB TimedOut, the send deadline, a 504 Gateway Timeout) or a raw socket error that
-    # may have failed mid-write.
-    if tg._is_timed_out(error) or "timeout" in str(error).lower() or isinstance(error, OSError):
+    # A timeout (PTB TimedOut, the send deadline, a 504 Gateway Timeout), a raw socket error that
+    # may have failed mid-write, or (dlz) a success answer PTB could not parse ("Invalid server response").
+    text = str(error).lower()
+    if tg._is_timed_out(error) or isinstance(error, OSError) or "timeout" in text or "invalid server response" in text:
         return LOST
     if not tg._looks_like_network_error(error):
         return LOCAL

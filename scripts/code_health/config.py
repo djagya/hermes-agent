@@ -47,8 +47,9 @@ METRIC_FIX = {
 # pin; the fork's own tests beside them stay in scope.
 PY_EXCLUDE = ("apps/docs/*", "*/node_modules/*", "node_modules/*", "plugins/homeassistant/*",
               *(f"tests/plugins/platforms/homeassistant/{name}" for name in (
-                  "conftest.py", "test_homeassistant_adapter.py", "test_homeassistant_tools.py",
-                  "test_plugin_registration.py")))
+                  "conftest.py", "test_call_service_data_type.py", "test_device_event_regressions.py",
+                  "test_ha_registry_trust_env.py", "test_homeassistant_*.py", "test_plugin_registration.py",
+                  "test_service_policy.py")))
 TS_EXCLUDE = PY_EXCLUDE + ("*.d.ts", "*/dist/*", "*/build/*", "*/generated/*", "*.generated.ts")
 TESTS = ("tests/*", "*/tests/*", "tests-js/*", "*/conftest.py")
 # One-shot processes that serve a single profile (CI/release scripts, skill scripts run as a

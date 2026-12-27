@@ -400,6 +400,21 @@ def test_confirmed_album_reports_its_receipt_id(standalone) -> None:
     assert not result.get("warnings")
 
 
+def test_album_without_a_receipt_leaves_the_texts_id_or_an_error(standalone) -> None:
+    """dlz: an unconfirmed album does not hide the id of the text sent before it, and an album whose
+    photos are all unreadable is an error, never a delivery."""
+    standalone.bot.send_media_group = AsyncMock(side_effect=TimedOut("Timed out"))
+    photos = _photos(standalone.home, 2)
+
+    assert standalone.run("Two photos", media_files=photos)["message_id"] == "7"
+
+    for path, _ in photos:
+        os.unlink(path)
+        os.mkdir(path)
+    failed = standalone.run("", media_files=photos)
+    assert "success" not in failed and failed["error"]
+
+
 @pytest.mark.parametrize("fence", ["~~~", "~~~~", "  ~~~"])
 def test_tag_inside_a_tilde_fence_is_an_example_not_html(standalone, fence) -> None:
     """dlz (fork ``_telegram_has_html``): a tilde-fenced block is Markdown code like a backtick one, so

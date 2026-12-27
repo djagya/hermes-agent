@@ -159,6 +159,7 @@ def test_a_hosted_named_profile_plugin_reads_its_own_profile(tmp_path, monkeypat
         manager._plugin_host().shutdown()
 
 
+@pytest.mark.usefixtures("upstream_plugin_toolsets")
 @pytest.mark.parametrize("has_config", [False, True])
 def test_managed_toolsets_and_scheduling_agree_with_cron(tmp_path, monkeypatch, has_config):
     """Only the scheduling opt-in needs a user file, even when managed."""

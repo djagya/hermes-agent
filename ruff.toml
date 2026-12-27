@@ -36,6 +36,9 @@ exclude = [
     # dlz: vendored at the catalog pin (plugins/homeassistant/VENDORED.json); not fork-authored.
     "plugins/homeassistant/**",
     # dlz: vendored upstream tests, pinned by hash in plugins/homeassistant/VENDORED.json.
+    "tests/plugins/platforms/homeassistant/test_call_service_data_type.py",
+    "tests/plugins/platforms/homeassistant/test_device_event_regressions.py",
+    "tests/plugins/platforms/homeassistant/test_ha_registry_trust_env.py",
     "tests/plugins/platforms/homeassistant/test_homeassistant_*.py",
     "tests/plugins/platforms/homeassistant/test_plugin_registration.py",
     "tests/plugins/platforms/homeassistant/test_service_policy.py",
