@@ -12,14 +12,14 @@ from telegram.error import BadRequest, TimedOut
 
 PHOTO = "https://example.org/item.jpg?size=600"
 CONTENT = f"## First\n\n![first]({PHOTO})\n\nFirst description\n\n## Second\n\n![second](https://example.org/second.webp)\n\nSecond description"
-KNIFE_URLS = [
-    "https://assets.katogroup.eu/i/katogroup/MC-0192C_01_mcusta?%24product-image%24=&fmt=jpg&h=434&w=652",
-    "https://assets.katogroup.eu/i/katogroup/MC163D_01_mcusta?%24product-image%24=&fmt=jpg&h=434&w=652",
-    "https://www.coutellerie-tourangelle.com/images/imagecache/400x400/jpg/mcu193c-mcusta-folder-green-and-black-mcu193c.webp",
+CATALOG_URLS = [  # invented; an extensionless CDN address, its percent-encoded query and a long path
+    "https://assets.shop-a.example/i/shop/ITEM-1_01?%24product-image%24=&fmt=jpg&h=434&w=652",
+    "https://assets.shop-a.example/i/shop/ITEM2_01?%24product-image%24=&fmt=jpg&h=434&w=652",
+    "https://www.shop-b.example/images/imagecache/400x400/jpg/item-3-folder-green-and-black-item3.webp",
 ]
-KNIFE_CONTENT = '\n\n'.join(
-    f'## Knife {index}\n\n![knife {index}]({url})\n\nDescription {index}; SKU `MC-193C`'
-    for index, url in enumerate(KNIFE_URLS)
+CATALOG_CONTENT = '\n\n'.join(
+    f'## Product {index}\n\n![product {index}]({url})\n\nDescription {index}; SKU `ITEM-3`'
+    for index, url in enumerate(CATALOG_URLS)
 )
 
 
@@ -168,7 +168,7 @@ async def test_photos_beside_an_attached_file_go_out_as_an_album(tmp_path, monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failure', [None, BadRequest('invalid rich media'), TypeError('no endpoint')])
-async def test_exact_prior_knife_selection_final_route(monkeypatch, failure):
+async def test_exact_catalog_selection_final_route(monkeypatch, failure):
     adapter = _make_adapter()
     adapter.config.typing_indicator = False
     adapter._get_human_delay = lambda: 0
@@ -179,28 +179,28 @@ async def test_exact_prior_knife_selection_final_route(monkeypatch, failure):
     if failure:
         adapter._bot.do_api_request.side_effect = failure
     async def handler(_event):
-        return KNIFE_CONTENT
+        return CATALOG_CONTENT
     async def ledgered(evt, key, text, metadata, **kwargs):
         return await adapter.send(evt.source.chat_id, text, metadata=metadata), adapter
     monkeypatch.setattr(adapter, 'send_final_ledgered', ledgered)
     adapter.set_message_handler(handler)
-    await adapter._process_message_background(event(), 'prior-knife-selection')
+    await adapter._process_message_background(event(), 'catalog-selection')
     adapter._bot.do_api_request.assert_awaited_once()
     payload = adapter._bot.do_api_request.call_args.kwargs['api_kwargs']['rich_message']
     assert 'media' not in payload
     markdown = payload['markdown']
     positions = [markdown.index(part) for i in range(3)
-                 for part in (f'## Knife {i}', KNIFE_URLS[i], f'Description {i}')]
+                 for part in (f'## Product {i}', CATALOG_URLS[i], f'Description {i}')]
     assert positions == sorted(positions)
-    assert all(url in markdown for url in KNIFE_URLS)
+    assert all(url in markdown for url in CATALOG_URLS)
     if failure:
         adapter.send_multiple_images.assert_awaited_once()
         assert adapter.send_multiple_images.call_args.kwargs['images'] == [
-            (url, f'knife {i}') for i, url in enumerate(KNIFE_URLS)]
+            (url, f'product {i}') for i, url in enumerate(CATALOG_URLS)]
         adapter._bot.send_message.assert_awaited_once()
         text = adapter._bot.send_message.call_args.kwargs['text']
         assert all(f'Description {i}' in text for i in range(3))
-        assert 'katogroup' not in text and 'coutellerie' not in text
+        assert 'shop-a' not in text and 'shop-b' not in text
         assert '![' not in text
     else:
         adapter.send_multiple_images.assert_not_called()
@@ -212,12 +212,12 @@ async def test_exact_prior_knife_selection_final_route(monkeypatch, failure):
 def test_extensionless_formats_share_fallback_criterion(key, fmt):
     adapter = _make_adapter()
     url = f'https://unlisted-cdn.example/image?id=42&{key}={fmt}'
-    content = f'SKU `MC-193C`\n\n![item]({url})\n\nDescription'
+    content = f'SKU `ITEM-3`\n\n![item]({url})\n\nDescription'
     assert adapter.preserves_inline_images(content)
     assert url in adapter._rich_message_payload(content)['markdown']
     images, cleaned = adapter.extract_images(content)
     assert images == [(url, 'item')]
-    assert url not in cleaned and '`MC-193C`' in cleaned
+    assert url not in cleaned and '`ITEM-3`' in cleaned
 
 
 @pytest.mark.parametrize('url', [
@@ -235,21 +235,21 @@ def test_no_inline_photo_ownership_for_nonphoto_format_or_credentials(url):
 @pytest.mark.asyncio
 async def test_code_image_literals_never_compile_or_deliver(monkeypatch, wrapper):
     adapter = _make_adapter()
-    literal = wrapper.format(f'![literal]({KNIFE_URLS[0]})')
+    literal = wrapper.format(f'![literal]({CATALOG_URLS[0]})')
     code_only = 'Example:\n\n' + literal
     assert not adapter.preserves_inline_images(code_only)
     assert 'media' not in adapter._rich_message_payload(code_only)
     assert adapter.extract_images(code_only) == ([], code_only)
     # Code next to real photos neither disables them nor becomes a fallback attachment.
-    content = KNIFE_CONTENT + '\n\n' + literal
+    content = CATALOG_CONTENT + '\n\n' + literal
     payload = adapter._rich_message_payload(content)
     assert 'media' not in payload
     assert adapter.preserves_inline_images(content)
     # Existing rich newline normalization may add hard breaks to tilde/open fences;
     # the literal photo itself must remain unbound.
-    assert f'![literal]({KNIFE_URLS[0]})' in payload['markdown']
+    assert f'![literal]({CATALOG_URLS[0]})' in payload['markdown']
     images, cleaned = adapter.extract_images(content)
-    assert images == [(url, f'knife {i}') for i, url in enumerate(KNIFE_URLS)]
+    assert images == [(url, f'product {i}') for i, url in enumerate(CATALOG_URLS)]
     assert literal in cleaned
     adapter.config.typing_indicator = False
     adapter._get_human_delay = lambda: 0
