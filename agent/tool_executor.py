@@ -21,8 +21,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from agent.display import (
-    SUPPLIED_OTP_ARGS,
-    SUPPLIED_OTP_TOOLS,
     KawaiiSpinner,
     build_tool_preview as _build_tool_preview,
     build_tool_label as _build_tool_label,
@@ -36,6 +34,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
 from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
 from agent.message_sanitization import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
+from agent.redact_vault import SUPPLIED_OTP_ARGS, names_vault_tool
 from agent import plugin_live_notes
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
@@ -682,10 +681,10 @@ def _register_supplied_otp_for_redaction(function_name: str, function_args: dict
     """Register an explicitly supplied one-time code with the redaction boundary.
 
     Runs at the dispatch chokepoint, before pre_tool_call hooks, so a page or a hook that echoes the code is
-    scrubbed; the call's own arguments are masked earlier, by :func:`mask_supplied_otps`. Any action counts:
+    scrubbed; the call's own arguments are masked earlier, by ``mask_supplied_otps``. Any action counts:
     a code on another action is still live bytes.
     """
-    if function_name not in SUPPLIED_OTP_TOOLS or not isinstance(function_args, dict):
+    if not names_vault_tool(function_name) or not isinstance(function_args, dict):
         return
     from agent.redact import register_vault_redaction_value
     from tools.browser_vault_tool import _validate_supplied_otp
@@ -696,33 +695,6 @@ def _register_supplied_otp_for_redaction(function_name: str, function_args: dict
         code, _error = _validate_supplied_otp(function_args.get(name))
         if code:  # the model typed it: non-digit ones scrubbed exactly, pure-digit never registered (redact_vault)
             register_vault_redaction_value(code, known_to_model=True)
-
-
-def mask_supplied_otps(function_name: str, raw_arguments: Any) -> Any:
-    """A new call's arguments as the transcript keeps them: a one-time code supplied to ``browser_vault``,
-    directly or through the ``tool_call`` bridge, is the placeholder.
-
-    The call runs from the live tool-call object, so this changes only what is stored and replayed. Unlike a
-    masked credential in a command (#43083) it is safe to replay: a one-time code is not used twice, and the
-    handler refuses the placeholder as too long. Arguments that do not parse never run: they are dropped if a
-    code argument is named in them."""
-    from tools.tool_search_catalog import TOOL_CALL_NAME
-    from tools.tool_search_validation import normalize_tool_call_entries
-
-    name = _canonical_tool_name(str(function_name or ""))
-    bridged = name == TOOL_CALL_NAME
-    if name not in SUPPLIED_OTP_TOOLS and not bridged:
-        return raw_arguments
-    args, _error = _parse_tool_arguments(raw_arguments)
-    entries = normalize_tool_call_entries(args)[0] if bridged else [{"name": name, "arguments": args}]
-    kept = [{**entry, "arguments": _redact_tool_args_for_display(entry["name"], entry["arguments"])}
-            if entry["name"] in SUPPLIED_OTP_TOOLS else entry for entry in entries]
-    unread = str(raw_arguments) if not (args and entries) else ""
-    names_code = any(arg in unread for arg in SUPPLIED_OTP_ARGS) and (
-        not bridged or any(tool in unread for tool in SUPPLIED_OTP_TOOLS))
-    if kept == entries and not names_code:
-        return raw_arguments  # no code in it: keep the model's own bytes
-    return json.dumps({"calls": kept} if bridged else kept[0]["arguments"], ensure_ascii=False)
 
 
 def _dispatch_authorized_once(

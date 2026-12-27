@@ -8,6 +8,7 @@ import logging
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from agent.redact_vault import names_vault_tool
 from tools.registry import tool_error
 from tools.tool_search_catalog import BRIDGE_TOOL_NAMES, _registry_entry
 
@@ -124,7 +125,9 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
             return None
         path = _validation_path(validation_error)
         constraint = str(getattr(validation_error, "validator", None) or "schema")
-        detail = re.sub(r"\s+", " ", str(validation_error.message)).strip()
+        # The validator's own message repeats the value, and this text is stored: for a one-time code, say what is allowed.
+        detail = (f"expected {json.dumps(validation_error.validator_value)}" if names_vault_tool(name)
+                  else re.sub(r"\s+", " ", str(validation_error.message)).strip())
         if len(detail) > 600:
             detail = detail[:597] + "..."
         return _validation_error(
@@ -199,8 +202,8 @@ def local_batch_error(entries: list[dict[str, Any]]) -> str:
     when told only the constraint, and the echoed payload is what gets them unstuck."""
     first = entries[0]
     args = json.dumps(first.get("arguments", {}), ensure_ascii=False, separators=(",", ":"))
-    if len(args) > _ECHO_ARGS_MAX_CHARS:
-        args = "{...}"  # keep the correction readable; the model still has its own arguments
+    if len(args) > _ECHO_ARGS_MAX_CHARS or names_vault_tool(first["name"]):
+        args = "{...}"  # readable, and no one-time code in a stored result; the model still has its own arguments
     retry = '{{"calls":[{{"name":{},"arguments":{}}}]}}'.format(json.dumps(first["name"], ensure_ascii=False), args)
     remaining = (f" then issue the remaining {len(entries) - 1} call(s) as separate tool_call invocations"
                  if len(entries) > 1 else "")

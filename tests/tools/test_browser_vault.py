@@ -1104,17 +1104,47 @@ class TestExplicitCodeMode:
          {"calls": [{"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}},
                     {"name": "execute_code", "arguments": {"code": "print(1)"}}]}),
         ("tool_call", json.dumps({"calls": json.dumps([{"name": "browser_vault", "arguments": json.dumps(CODE_ARGS)}])}),
-         {"calls": [{"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}}]}),
+         {"calls": json.dumps([{"name": "browser_vault", "arguments": json.dumps(
+             {**CODE_ARGS, "code": "«redacted-vault-secret»"}, ensure_ascii=False)}], ensure_ascii=False)}),
         ("tool_call", json.dumps({"name": "browser_vault", "arguments": CODE_ARGS}),
-         {"calls": [{"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}}]}),
+         {"name": "browser_vault", "arguments": {**CODE_ARGS, "code": "«redacted-vault-secret»"}}),
         ("tool_call", '{"calls": [{"name": "\\u0062rowser_vault", "arguments": {"code": "042172"}}]}',
          {"calls": [{"name": "browser_vault", "arguments": {"code": "«redacted-vault-secret»"}}]}),
-        # Arguments that do not parse never run: nothing of them is kept.
+        # The code one level too high, or under another key: the call is refused, and stored all the same.
+        ("tool_call", '{"calls": [{"name": "browser_vault", "code": "042172", "arguments": {"action": "enter_code"}}]}',
+         {"calls": [{"name": "browser_vault", "code": "«redacted-vault-secret»", "arguments": {"action": "enter_code"}}]}),
+        ("tool_call", json.dumps({"name": "browser_vault", **CODE_ARGS}),
+         {"name": "browser_vault", **CODE_ARGS, "code": "«redacted-vault-secret»"}),
+        ("tool_call", '{"calls": [{"name": "browser_vault", "input": {"code": "042172"}}, '
+                      '{"name": "browser_vault", "args": "{\\"otp\\": 42172}"}]}',
+         {"calls": [{"name": "browser_vault", "input": {"code": "«redacted-vault-secret»"}},
+                    {"name": "browser_vault", "args": '{"otp": "«redacted-vault-secret»"}'}]}),
+        ("tool_call", '{"calls": [{"name": "browser_vault"}], "code": "042172"}',
+         {"calls": [{"name": "browser_vault"}], "code": "«redacted-vault-secret»"}),
+        ("tool_call", '{"calls": [{"name": "tool_call", "arguments": {"calls": [{"name": "browser_vault", '
+                      '"arguments": {"code": "042172"}}]}}]}',
+         {"calls": [{"name": "tool_call", "arguments": {"calls": [
+             {"name": "browser_vault", "arguments": {"code": "«redacted-vault-secret»"}}]}}]}),
+        ("browser_vault", '{"arguments": {"code": "042172"}}', {"arguments": {"code": "«redacted-vault-secret»"}}),
+        # Another spelling of the tool: refused too.
+        ("functions.browser_vault", '{"code": "042172"}', {"code": "«redacted-vault-secret»"}),
+        ("BrowserVault", '{"code": "042172"}', {"code": "«redacted-vault-secret»"}),
+        ("functions.tool_call", '{"calls": [{"name": "browser-vault", "arguments": {"code": "042172"}}]}',
+         {"calls": [{"name": "browser-vault", "arguments": {"code": "«redacted-vault-secret»"}}]}),
+        ("tool_call", '{"calls": [{"name": "\\u0062rowser_vault", "arguments": {"code": "042172"}}, {}]}',
+         {"calls": [{"name": "browser_vault", "arguments": {"code": "«redacted-vault-secret»"}}, {}]}),
+        # Text that does not parse, or names an argument twice, is dropped: only a parsed value can be masked.
         ("browser_vault", '{"action": "enter_code", "code": "042172"', {}),
-        ("tool_call", '{"calls": [{"name": "browser_vault", "arguments": "{\\"code\\": \\"042172"}]}', {"calls": []}),
+        ("browser_vault", '{"code": "042172", "code": ""}', {}),
+        ("browser_vault", 'action=enter_code code=042172', {}),
+        ("browser_vault", '<parameter name="code">042172</parameter>', {}),
+        ("tool_call", '{"calls": [{"name": "browser_vault", "arguments": "{\\"code\\": \\"042172"}]}',
+         {"calls": [{"name": "browser_vault", "arguments": "«redacted-vault-secret»"}]}),
+        ("tool_call", '{"calls": "[{\\"name\\": \\"\\\\u0062rowser_vault\\", \\"arguments\\": {\\"code\\": \\"042172"}',
+         {"calls": "«redacted-vault-secret»"}),
     ])
     def test_transcript_keeps_the_placeholder_for_a_supplied_code(self, name, raw, kept):
-        from agent.tool_executor import mask_supplied_otps
+        from agent.redact_vault import mask_supplied_otps
 
         assert json.loads(mask_supplied_otps(name, raw)) == kept
 
@@ -1127,9 +1157,14 @@ class TestExplicitCodeMode:
         ("terminal", '{"command": "PIN=042172"'),
         ("browser_vault", '{ }'),
         ("tool_call", '{"calls":[{"name":"tool_describe","arguments":{"name":"browser_vault"}}, {}]}'),
+        ("browser_vault", '{"action":"enter_code", "code_source":"otp","handle":"h"}'),
+        ("browser_vault", '{"action":"enter_code", "code":"","handle":"h"}'),
+        ("tool_call", '{"calls":[{"name":"browser_vault","arguments":{"action":"list"}}, '
+                      '{"name":"terminal","arguments":{"command":"grep \'code\' browser_vault.py"}},'
+                      '{"name":"execute_code","arguments":{"code":"print(1)"}}]}'),
     ])
     def test_transcript_keeps_other_arguments_byte_for_byte(self, name, raw):
-        from agent.tool_executor import mask_supplied_otps
+        from agent.redact_vault import mask_supplied_otps
 
         assert mask_supplied_otps(name, raw) is raw
 
@@ -1250,4 +1285,7 @@ class TestExplicitCodeMode:
         shown = redact_tool_args_for_display("browser_vault", args)
         assert "042172" not in json.dumps(shown) and shown["expected_origin"] == self.PAGE_ORIGIN
         assert "042172" not in (build_tool_preview("browser_vault", args) or "")
+        assert "042172" not in str(redact_tool_args_for_display("tool_call", {"calls": [{"name": "browser_vault", **args}]}))
+        other = {"calls": [{"code": "print(1)"}]}
+        assert redact_tool_args_for_display("tool_call", other) is other
         assert args["code"] == "042172"  # the dispatched args are untouched

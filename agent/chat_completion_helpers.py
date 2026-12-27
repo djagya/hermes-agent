@@ -1570,8 +1570,7 @@ def _assistant_content_for_storage(agent, assistant_message):
 
 
 def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
-    from agent.tool_executor import mask_supplied_otps
-    # The one exception to "NOT redacted" below: no later call needs a one-time code.
+    from agent.redact_vault import mask_supplied_otps
     name, arguments = tool_call.function.name, mask_supplied_otps(tool_call.function.name, tool_call.function.arguments)
     raw_id = getattr(tool_call, "id", None)
     call_id = getattr(tool_call, "call_id", None)
@@ -1594,7 +1593,8 @@ def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
         "function": {"name": name, "arguments": arguments}}
     # Preserve extra_content (Gemini thought_signature) or Gemini 3 thinking
     # models 400 on the next request.
-    # Tool-call arguments are intentionally NOT redacted here. This dict enters the in-memory conversation
+    # Except for a one-time code (masked above: no later call needs it), tool-call arguments are
+    # intentionally NOT redacted here. This dict enters the in-memory conversation
     # history that is replayed to the model on every subsequent turn AND persisted to state.db, which is
     # itself replayed verbatim on session resume (get_messages_as_conversation). Masking a credential to
     # `***` here poisons that replay: the model reads back its own `PGPASSWORD='***' psql ...` call and

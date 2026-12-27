@@ -19,7 +19,7 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
     before it is persisted; never rewrite an earlier conversation message.
     Connector-only batches keep their existing dispatcher and wire shape.
     """
-    from agent.tool_executor import mask_supplied_otps
+    from agent.redact_vault import mask_supplied_otps
 
     expanded, replacements = [], {}
     for call in tool_calls:

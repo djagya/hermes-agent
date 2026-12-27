@@ -385,6 +385,12 @@ def _replay_ordered_blocks(m: dict[str, Any], ordered_blocks: list[Any]) -> Opti
     return replayed
 
 
+def _calls_before_last_thinking(blocks: list[Any]) -> int:
+    """How many calls the turn's last signature covers: fewer in the replay means that one of them is gone."""
+    types = [_block_type(b) for b in blocks]
+    return types[:max((i for i, t in enumerate(types) if t in _THINKING_TYPES), default=0)].count("tool_use")
+
+
 def assistant_replay_carrier(m: dict[str, Any]) -> tuple[bool, list[dict[str, Any]]]:
     """``(ordered, blocks)``: the sanitized ordered sidecar when any block survives it (the whole turn
     then replays from it), else the ``reasoning_details`` thinking blocks. Single owner of carrier
@@ -409,7 +415,10 @@ def _convert_assistant_message(m: dict[str, Any]) -> dict[str, Any]:
     content = m.get("content", "")
     ordered, blocks = assistant_replay_carrier(m)
     if ordered:
-        return {"role": "assistant", "content": blocks}
+        message = {"role": "assistant", "content": blocks}
+        if _calls_before_last_thinking(blocks) != _calls_before_last_thinking(m["anthropic_content_blocks"]):
+            message["_thinking_signature_invalidated"] = True  # as in _strip_orphaned_tool_blocks
+        return message
     # Blank text blocks are dropped; a cache marker riding on one is relocated onto the last
     # surviving cacheable block (prompt_caching sets cache_control on content[-1], which may be
     # exactly the blank block).

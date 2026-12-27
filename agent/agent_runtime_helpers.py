@@ -2598,6 +2598,9 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     for c in cands:
         if c and c in agent.valid_tool_names:
             return c
+    from tools.registry import registry
+    if any(registry.get_entry(c) for c in cands):  # a real tool this session defers or lacks, not a misspelling
+        return None
     matches = get_close_matches(lowered, agent.valid_tool_names, n=1, cutoff=0.7)
     return matches[0] if matches else None
 

@@ -133,3 +133,20 @@ def test_signed_blocks_keep_their_order(repeated):
     message = build_assistant_message(_FakeAgent(), turn, "tool_calls")
     sent = [b.get("signature") or b.get("id") for b in _convert_assistant_message(message)["content"]]
     assert sent == ["one", "t1", "two", "t2"]
+
+
+@pytest.mark.parametrize(("content", "still_signed"), [
+    pytest.param(["one", "t1", "two", "t2", "t2", "three", "t3"], False, id="removed_before_a_signed_block"),
+    pytest.param(["one", "t1", "two", "t2", "t2"], True, id="removed_after_the_last_signed_block"),
+])
+def test_thinking_signed_after_a_removed_call_is_not_replayed_as_signed(content, still_signed):
+    """A signature covers what stood before it. The provider refuses a signed block whose earlier call is gone."""
+    from agent.anthropic_message_convert import _manage_thinking_signatures
+
+    blocks = [NS(type="tool_use", id=f"{b}-{i}", name=b, input={}) if b.startswith("t") and b[1:].isdigit()
+              else NS(type="thinking", thinking=b, signature=b) for i, b in enumerate(content)]
+    turn = AnthropicTransport().normalize_response(NS(stop_reason="tool_use", content=blocks))
+    _deduplicate(turn)
+    sent = _convert_assistant_message(build_assistant_message(_FakeAgent(), turn, "tool_calls"))
+    _manage_thinking_signatures([sent], None, "claude-opus-5")
+    assert any(b.get("signature") for b in sent["content"]) is still_signed

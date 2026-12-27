@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from utils import safe_json_loads
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
-from agent.redact_vault import PLACEHOLDER
+from agent.redact_vault import mask_supplied_otps
 from agent.tool_result_classification import (
     shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
 
@@ -325,22 +325,14 @@ def _read_file_line_label(args: dict) -> str:
     return f"L{offset}-{offset + limit - 1}" if isinstance(limit, int) and limit > 1 else f"L{offset}"
 
 
-# Folded ``browser_vault`` (any action) plus the old ``browser_vault_enter_code`` name for older transcripts.
-SUPPLIED_OTP_TOOLS = frozenset({"browser_vault", "browser_vault_enter_code"})
-SUPPLIED_OTP_ARGS = ("code", "otp", "one_time_code", "one_time_password")
-
-
 def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | None:
-    """Return a copy of tool args safe for logs/progress UI and the transcript (masks ``browser_type`` secrets
-    and a one-time code supplied to ``browser_vault``). A code is masked by its argument name, whatever the
-    value, so the mask says nothing about whether a guess was right."""
+    """Return a copy of tool args safe for logs/progress UI (masks ``browser_type`` secrets and a one-time code
+    supplied to ``browser_vault``)."""
     if not isinstance(args, dict):
         return args
     if tool_name == "browser_type" and isinstance(args.get("text"), str):
         return {**args, "text": redact_sensitive_text(args["text"], force=True)}
-    if tool_name in SUPPLIED_OTP_TOOLS and any(args.get(name) for name in SUPPLIED_OTP_ARGS):
-        return {k: PLACEHOLDER if v and k in SUPPLIED_OTP_ARGS else v for k, v in args.items()}
-    return args
+    return mask_supplied_otps(tool_name, args)
 
 
 def _delegate_task_goals(tasks: Any, *, per_goal_len: int) -> list[str]:
