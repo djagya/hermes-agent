@@ -1035,7 +1035,8 @@ def test_a_change_during_the_total_read_never_gets_the_press(change):
 
 def test_a_top_page_that_changed_after_its_total_was_read_never_gets_the_press():
     """The control sits in the card frame, whose own document stays the same. The merchant page around it
-    navigates once its total is read and checked: only the last look at the top page sees that."""
+    navigates once its total is read and checked: the last look at the top page says so (without it the press
+    is still refused, as a changed control)."""
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
     base, read = sup.on, []

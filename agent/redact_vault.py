@@ -550,7 +550,7 @@ def redact_json_text(text: str, audience: str = "model", then=None) -> str:
 
 # A one-time code the model supplies to ``browser_vault``: any argument name that ends like one (``code``, ``passcode``,
 # ``sms_code``, ``totp``), but not a postcode or a country code; and a text that gives such a name a value.
-_OTP_NAME = (r"\w*(?:" + "".join(rf"(?<!{word})(?<!{word}[\W_])" for word in ("post", "postal", "zip", "country"))
+_OTP_NAME = (r"\w*(?:" + "".join(rf"(?<!{word})(?<!{word}[ _-])" for word in ("post", "postal", "zip", "country"))
              + r"code|otp|one[\W_]?time[\W_]?password)")
 _OTP_KEY = re.compile(_OTP_NAME)
 _SUPPLIED_OTP = re.compile(rf"""(?<!\w){_OTP_NAME}[\\"'\s]*[:=<>]\W*\w""", re.IGNORECASE)
@@ -608,7 +608,7 @@ def register_call_otps(tool_name: str, arguments) -> None:
     """
     if not names_vault_tool(tool_name) or not isinstance(arguments, dict):
         return
-    from tools.browser_vault_code import validate_supplied_otp
+    from tools.browser_vault_code import OTP_REDACTION_TTL_S, validate_supplied_otp
 
     for name, value in arguments.items():
         if not _is_otp_key(name):
@@ -617,7 +617,7 @@ def register_call_otps(tool_name: str, arguments) -> None:
         # before any fill, and registering it would scrub that text from every later output.
         code, _error = validate_supplied_otp(value)
         if code:  # the model typed it: a non-digit code is scrubbed exactly, a pure-digit one never registered
-            register_vault_redaction_value(code, known_to_model=True)
+            register_vault_redaction_value(code, known_to_model=True, ttl_s=OTP_REDACTION_TTL_S)
 
 
 def _mask_otps(node, vault: bool):
@@ -640,5 +640,6 @@ def _mask_otps(node, vault: bool):
         vault = True
     elif name and not vault and "toolcall" not in name and node.get("calls") is None:
         return {**node, "function": _mask_otps(node["function"], False)} if "function" in node else node
-    return {k: REDACTED_VAULT_VALUE if v and _is_otp_key(k)
+    # The tool's old name ends like a code argument, but what stands under it is a whole call.
+    return {k: REDACTED_VAULT_VALUE if v and _is_otp_key(k) and not names_vault_tool(k)
             else _mask_otps(v, vault) for k, v in node.items()}

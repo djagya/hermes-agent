@@ -91,6 +91,23 @@ class TestExplicitCodeMode:
             register_call_otps("browser_type", {"code": "999999"})
         assert registered == ["0421-72"]
 
+    def test_a_registered_code_lapses(self):
+        """An ordinary word under a code-like name is registered too, so none may stay scrubbed for good."""
+        from types import SimpleNamespace
+
+        from agent import redact_vault
+        from agent.redact import clear_vault_redaction_values
+
+        now = [1000.0]
+        try:
+            with patch.object(redact_vault, "time", SimpleNamespace(monotonic=lambda: now[0])):
+                redact_vault.register_call_otps("browser_vault", {"language_code": "de-DE"})
+                assert "de-DE" not in redact_vault.redact_registered_vault_values("lang de-DE")
+                now[0] += 301
+                assert redact_vault.redact_registered_vault_values("lang de-DE") == "lang de-DE"
+        finally:
+            clear_vault_redaction_values()
+
     def test_expected_origin_is_mandatory_and_exact(self):
         from tools import browser_vault_tool
 
@@ -327,6 +344,14 @@ class TestExplicitCodeMode:
           "smsCode": "«redacted-vault-secret»"}),
         ("browser_vault", '{"handle": "sms_code=A7K2Q9", "label": "TOTP: 042172"}',
          {"handle": "«redacted-vault-secret»", "label": "«redacted-vault-secret»"}),
+        # The tool's old name ends like a code: the call under it keeps its other arguments.
+        ("tool_call", '{"calls": [{"browser_vault_enter_code": {"action": "enter_code", "handle": "h", "code": "042172"}}]}',
+         {"calls": [{"browser_vault_enter_code": {"action": "enter_code", "handle": "h", "code": "«redacted-vault-secret»"}}]}),
+        # A postcode is one name: a value that happens to end in "Post" does not excuse the code after it.
+        ("tool_call", json.dumps({"calls": [{"name": "browser_vault",
+                                             "arguments": "action: enter_code\nlabel: Deutsche Post\ncode: A7K2Q9"}]}),
+         {"calls": [{"name": "browser_vault", "arguments": "«redacted-vault-secret»"}]}),
+        ("browser_vault", "label=Post,code=A7K2Q9", {}),
         # The price of that: a field's name that reads like a code argument goes too. The tool gets the real one.
         ("browser_vault", '{"action":"letter_login","secret_field":"Access code: PIN"}',
          {"action": "letter_login", "secret_field": "«redacted-vault-secret»"}),

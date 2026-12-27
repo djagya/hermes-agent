@@ -48,7 +48,8 @@ from typing import TYPE_CHECKING, Any, Callable, Generator, Optional
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_payment_policy import PaymentPolicyError, destination_consent_enabled, effective_frame_origins
 from agent.vault_store import normalize_origin
-from tools.browser_vault_code import no_code_field_result, no_code_prompt, supplied_code_origin_refusal, validate_supplied_otp
+from tools.browser_vault_code import (
+    OTP_REDACTION_TTL_S, no_code_field_result, no_code_prompt, supplied_code_origin_refusal, validate_supplied_otp)
 from tools.browser_vault_context import (fill_context, plugin_errors_as_refusal, saved_origins, snapshot_refusal,
                                          write_backend_code)
 from tools.browser_vault_outcome import LOGIN_REASONS, fill_reasons, frames_refusal, log_outcome
@@ -60,9 +61,6 @@ if TYPE_CHECKING:
     from browser.supervisor import CDPSupervisor
 
 logger = logging.getLogger(__name__)
-
-# A one-time code is worthless after minutes: the masking of its length ends with it.
-_OTP_REDACTION_TTL_S = 300.0
 
 
 # ---------------------------------------------------------------------------
@@ -955,7 +953,7 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
         return json.dumps(framed or no_code_field_result(listed))
 
     def write(code: str, source: str) -> str:
-        register_vault_redaction_value(code, known_to_model=source == "supplied", ttl_s=_OTP_REDACTION_TTL_S)
+        register_vault_redaction_value(code, known_to_model=source == "supplied", ttl_s=OTP_REDACTION_TTL_S)
         fills = build_otp_fills(otp_controls, code, listed)
         if not fills:  # the code would not fit the chosen field (maxlength): nothing is written
             return json.dumps({"success": False, "error_type": "no_code_field",
