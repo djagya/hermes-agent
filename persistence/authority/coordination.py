@@ -45,6 +45,7 @@ __all__ = [
     "DELEGATION_TASK_KEYS",
     "OBLIGATION_FLOOD_MARKER",
     "OBLIGATION_MAX_ATTEMPTS",
+    "OBLIGATION_MAX_COPIES",
     "OBLIGATION_MAX_ROWS",
     "OBLIGATION_RECONNECTED_MARKER",
     "OBLIGATION_RETENTION_SECONDS",
@@ -119,6 +120,8 @@ DELEGATION_EVENT_KEYS = DELEGATION_TASK_KEYS | frozenset(DELEGATION_ROUTE_KEYS) 
 
 #: Redelivery attempts an obligation may spend.
 OBLIGATION_MAX_ATTEMPTS = 3
+#: Copies of one obligation that may be in the chat: the reply, and one marked resend.
+OBLIGATION_MAX_COPIES = 2
 #: An obligation older than this is abandoned by the sweeps.
 OBLIGATION_STALE_AFTER_SECONDS = 24 * 60 * 60
 #: Delivered and abandoned obligations older than this are pruned.
@@ -630,15 +633,15 @@ class CoordinationRepository(SubagentLedger, Protocol):
         ...
 
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
-        """State ``attempting``, ``updated_at`` now, error cleared."""
+        """State ``attempting``, ``updated_at`` now, error cleared, one more possible copy: written right before every send, first or repeated."""
         ...
 
     def mark_obligation_delivered(self, *, obligation_id: str) -> None:
         """State ``delivered``, ``updated_at`` now, error cleared."""
         ...
 
-    def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
-        """State ``failed``, ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
+    def mark_obligation_failed(self, *, obligation_id: str, error: str = '', may_have_landed: bool = False, refund_attempt: bool = False) -> bool:
+        """State ``failed``, ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL. The send's possible copy is taken back unless it ``may_have_landed``, its attempt only on ``refund_attempt`` (neither below 0). ``abandoned`` instead, and True, when ``OBLIGATION_MAX_COPIES`` copies may be in the chat."""
         ...
 
     def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
@@ -646,11 +649,11 @@ class CoordinationRepository(SubagentLedger, Protocol):
         ...
 
     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
-        """An ``attempting`` row stamped exactly to ``owner`` returns to ``failed`` with one attempt refunded (not below 0) and the error; ``owner.started_at`` None is False with no store access."""
+        """An ``attempting`` row stamped exactly to ``owner`` returns to ``failed`` with one attempt refunded (not below 0), its possible copies as they are, and the error; ``owner.started_at`` None is False with no store access."""
         ...
 
     def sweep_recoverable_obligations(self, *, now: Optional[float] = None, deliverable_platforms: Optional[frozenset[str]] = None, deliverable_targets: Optional[frozenset[tuple[str, str]]] = None, owner: OwnerStamp, dead_owners: frozenset[RecordedOwner]) -> tuple[ClaimedObligation, ...]:
-        """One write: the sweep loop, with ``dead_owners`` as the owner probe (a stamp not in the set counts as live); exhausted rows abandoned, a flood row inside its wait adopted, else a claim guarded on the previous owner."""
+        """One write: the sweep loop, with ``dead_owners`` as the owner probe (a stamp not in the set counts as live); rows out of attempts, copies or time abandoned, a flood row inside its wait adopted, else a claim guarded on the previous owner."""
         ...
 
     def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None, profile: Optional[str] = None, owner: OwnerStamp, due: Sequence[RetryDue]) -> tuple[ClaimedObligation, ...]:

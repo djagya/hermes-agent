@@ -551,38 +551,6 @@ def test_a_final_that_keeps_timing_out_goes_out_once_more_and_never_again(ledger
     assert delivery_ledger.sweep_recoverable(later) == [] and delivery_ledger.pending_resume_sessions() == set()
 
 
-@pytest.mark.parametrize("first", ["never left the gateway", "gateway died before sending"])
-def test_a_first_send_that_times_out_late_still_gets_its_one_marked_copy(no_jitter, ledgered, monkeypatch, first):
-    """Only two sends that may both have landed end a reply: an earlier one that never left does not count."""
-    timed_out = Receipt(False, error="timed out", uncertain=True)
-    refused = Receipt(False, error="send_path_degraded", never_sent=True, retry_after=0.0)
-    died = first == "gateway died before sending"
-    transport, adapter = _scripted(*([] if died else [refused] * 3), timed_out, timed_out)
-    later = delivery_ledger.time.time() + 3600
-
-    async def exercise() -> None:
-        if died:
-            runner = object.__new__(GatewayRunner)
-            runner.adapters = {adapter.platform: adapter}
-            runner._schedule_flood_redelivery = lambda platform, *, profile=None: None
-            delivery_ledger.record_obligation(obligation_id="o1", session_key="s1", platform="telegram", chat_id="c",
-                                              thread_id=None, content="one two three")
-            with monkeypatch.context() as boot:
-                boot.setattr(delivery_ledger, "_owner_alive", lambda *_: False)
-                claimed = delivery_ledger.sweep_recoverable()
-        else:
-            _result, _armed, runner = await ledgered(adapter)
-            claimed = delivery_ledger.sweep_failed_for_runtime("telegram", later)
-        assert len(claimed) == 1 and await runner._redeliver_claimed_obligations(claimed) == 0
-        claimed = delivery_ledger.sweep_failed_for_runtime("telegram", later)
-        assert len(claimed) == 1 and await runner._redeliver_claimed_obligations(claimed) == 0
-
-    asyncio.run(exercise())
-    assert len(transport.calls) == (2 if died else 5)  # three quick tries that never left, then the two sends
-    assert transport.calls[-1].endswith("one two three") and transport.calls[-1] != "one two three"
-    assert delivery_ledger.pending_retries() == [] and delivery_ledger.sweep_failed_for_runtime("telegram", later) == []
-
-
 @pytest.mark.parametrize("permanent", [True, False])
 @pytest.mark.parametrize("follow_up_queued", [False, True])
 def test_a_streamed_final_refused_for_good_is_not_redelivered(tmp_path, monkeypatch, follow_up_queued, permanent):

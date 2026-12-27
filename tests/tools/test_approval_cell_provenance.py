@@ -10,6 +10,8 @@ process is involved — the fixtures are plain source strings.
 
 from __future__ import annotations
 
+import pytest
+
 import tools.approval_cell_provenance as prov
 from approval import gate as A
 
@@ -129,6 +131,18 @@ class TestProvenanceContext:
         prov.record_cell(key, SCAN_CELL)
         text = prov.context_for_cell(key, "print(len(json.loads(open(os.path.join('a', 'b')).read())))\nscan('x')")
         assert "scan: known" in text and "print" not in text
+
+    @pytest.mark.parametrize("before", [
+        "print(isinstance(1, int), min(1, 2), max(1, 2), list(zip([1], [2])), any([0]), abs(-1))",
+        "requests.get(u); Path('a'); np.zeros(3); pd.DataFrame(); datetime.now()",
+    ])
+    def test_a_recorded_helper_is_listed_however_many_other_names_come_first(self, before):
+        """Only five names are listed: the one thing the approver cannot see elsewhere must be among them."""
+        key = _fresh("t-ctx4")
+        prov.record_cell(key, SCAN_CELL)
+        text = prov.context_for_cell(key, before + "\nscan('x')")
+        assert "scan: known" in text and "urlopen" in text
+        assert "isinstance" not in text
 
 
 class TestLifecycle:

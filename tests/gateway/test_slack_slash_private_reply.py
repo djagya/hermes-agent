@@ -1188,7 +1188,7 @@ def _record_ledger_rows(monkeypatch):
     monkeypatch.setattr(ledger, "record_obligation", lambda **kw: rows.append(kw["content"]))
     for name in ("mark_attempting", "mark_delivered"):
         monkeypatch.setattr(ledger, name, lambda _oid: None)
-    monkeypatch.setattr(ledger, "mark_failed", lambda _oid, _error: None)
+    monkeypatch.setattr(ledger, "mark_failed", lambda _oid, _error, **_kw: None)
     return rows
 
 

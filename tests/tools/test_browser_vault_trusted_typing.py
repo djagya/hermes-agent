@@ -298,6 +298,18 @@ def test_a_read_back_refused_for_a_moved_channel_never_says_that_nothing_was_wri
     assert "Nothing was written" not in out["error"] and "read the page before you fill again" in out["error"]
 
 
+@pytest.mark.parametrize("wrote", [True, False])
+def test_a_lease_that_ends_after_the_write_says_to_read_the_page_first(wrote):
+    """The lease check's own text says to retry: right before the write, a second fill after it."""
+    from tools import browser_vault_tool
+
+    ended = {"success": False, "error_type": "lease_unavailable", "error": "Control did not answer. Retry."}
+    out = browser_vault_tool._channel_refusal(ended, wrote=wrote)
+    assert out["success"] is False and out["error_type"] == "lease_unavailable"
+    assert out["error"].startswith("Control did not answer. Retry.")
+    assert ("read the page before you fill again" in out["error"]) is wrote
+
+
 @pytest.mark.parametrize("identifier_typed", [True, False], ids=["typed identifier", "script only"])
 def test_a_write_whose_answer_is_lost_says_the_value_may_be_in_the_page(tmp_path, identifier_typed):
     sup = _Supervisor(_LOGIN)

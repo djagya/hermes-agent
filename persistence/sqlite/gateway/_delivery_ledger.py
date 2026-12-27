@@ -13,8 +13,8 @@ from collections.abc import Sequence
 from typing import Any, Callable, Optional, TypeVar
 
 from persistence.authority.coordination import (
-    OBLIGATION_FLOOD_MARKER, OBLIGATION_MAX_ATTEMPTS, OBLIGATION_MAX_ROWS, OBLIGATION_RECONNECTED_MARKER,
-    OBLIGATION_RETENTION_SECONDS, OBLIGATION_STALE_AFTER_SECONDS, ClaimedObligation, FailedObligationRow, OwnerStamp,
+    OBLIGATION_FLOOD_MARKER, OBLIGATION_MAX_ATTEMPTS, OBLIGATION_MAX_COPIES, OBLIGATION_MAX_ROWS,
+    OBLIGATION_RECONNECTED_MARKER, OBLIGATION_RETENTION_SECONDS, OBLIGATION_STALE_AFTER_SECONDS, ClaimedObligation, FailedObligationRow, OwnerStamp,
     RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_flood_error,
 )
 from sqlite_support import add_column_if_missing
@@ -29,7 +29,7 @@ T = TypeVar("T")
 LEDGER_PATIENCE_S = 10.0
 
 
-# Creates the obligations table and adds ``adapter_profile`` to a table that predates it.
+# Creates the obligations table and adds the columns a table that predates them lacks.
 def _ensure_obligations_table(conn) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS delivery_obligations (
@@ -47,7 +47,8 @@ def _ensure_obligations_table(conn) -> None:
             owner_started_at INTEGER,
             last_error TEXT,
             adapter_profile TEXT,
-            routing_metadata TEXT
+            routing_metadata TEXT,
+            possible_copies INTEGER NOT NULL DEFAULT 0
         )"""
     )
     columns = {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}
@@ -55,6 +56,10 @@ def _ensure_obligations_table(conn) -> None:
         add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
     if "routing_metadata" not in columns:
         add_column_if_missing(conn, "delivery_obligations", "routing_metadata", "routing_metadata TEXT")
+    if "possible_copies" not in columns and add_column_if_missing(
+            conn, "delivery_obligations", "possible_copies", "possible_copies INTEGER NOT NULL DEFAULT 0"):
+        # An older build did not count: a row it was sending, or had claimed for a resend, may be in the chat once.
+        conn.execute("UPDATE delivery_obligations SET possible_copies=1 WHERE state='attempting' OR attempts > 0")
 
 
 # Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
@@ -88,6 +93,11 @@ def _claimed_row(oid, session_key, platform, chat_id, thread_id, content, attemp
         content=content, needs_marker=needs_marker, marker=marker if needs_marker and marker else None,
         profile=profile, runtime_recovery=runtime, last_error=last_error or None, attempts=attempts + 1,
         routing_metadata=routing_metadata)
+
+
+def _exhausted(attempts: int, possible_copies: int, created_at: float, now: float) -> bool:
+    return bool(attempts >= OBLIGATION_MAX_ATTEMPTS or possible_copies >= OBLIGATION_MAX_COPIES
+                or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS)
 
 
 def _expected_profile(profile: Optional[str]) -> str:
@@ -134,16 +144,16 @@ class DeliveryObligationVerbs:
     def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
                                 thread_id: Optional[str], content: str, since: float,
                                 adapter_profile: Optional[str] = None) -> None:
-        """Adopt a reply a killed process persisted but never ledgered: unowned and ``attempting``, a no-op when the
-        same reply was ledgered since ``since``."""
+        """Adopt a reply a killed process persisted but never ledgered: unowned, ``attempting`` and possibly streamed
+        to the chat once, a no-op when the same reply was ledgered since ``since``."""
         now = time.time()
         def _do(conn):
             conn.execute(
                 """INSERT OR IGNORE INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile)
-                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?
+                    owner_pid, owner_started_at, adapter_profile, possible_copies)
+                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?, 1
                    WHERE NOT EXISTS (SELECT 1 FROM delivery_obligations
                                      WHERE session_key = ? AND content = ? AND created_at >= ?)""",
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
@@ -164,13 +174,33 @@ class DeliveryObligationVerbs:
             self._obligation_write(_do)
 
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
-        self._update_state(obligation_id, "attempting")
+        """Count the possible copy before the send, so a crash during it is counted too."""
+        def _do(conn):
+            conn.execute(
+                """UPDATE delivery_obligations
+                   SET state='attempting', possible_copies=possible_copies+1, updated_at=?, last_error=NULL
+                   WHERE obligation_id=?""", (time.time(), obligation_id))
+        with translated():
+            self._obligation_write(_do)
 
     def mark_obligation_delivered(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "delivered")
 
-    def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
-        self._update_state(obligation_id, "failed", error=error)
+    def mark_obligation_failed(self, *, obligation_id: str, error: str = '', may_have_landed: bool = False,
+                               refund_attempt: bool = False) -> bool:
+        """Settle a failed send. True when the row is given up: every copy it may have has been sent."""
+        def _do(conn):
+            row = conn.execute(
+                """UPDATE delivery_obligations
+                   SET possible_copies=MAX(0, possible_copies - ?), attempts=MAX(0, attempts - ?),
+                       state=CASE WHEN possible_copies - ? >= ? THEN 'abandoned' ELSE 'failed' END,
+                       updated_at=?, last_error=?
+                   WHERE obligation_id=? RETURNING state""",
+                (not may_have_landed, refund_attempt, not may_have_landed, OBLIGATION_MAX_COPIES, time.time(),
+                 error[:500] if error else None, obligation_id)).fetchone()
+            return row is not None and row[0] == "abandoned"
+        with translated():
+            return self._obligation_write(_do)
 
     def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
         self._update_state(obligation_id, "abandoned", error=error)
@@ -210,15 +240,17 @@ class DeliveryObligationVerbs:
             rows = conn.execute(
                 """SELECT obligation_id, session_key, platform, chat_id, thread_id,
                           content, state, attempts, created_at,
-                          owner_pid, owner_started_at, adapter_profile, last_error, updated_at, routing_metadata
+                          owner_pid, owner_started_at, adapter_profile, last_error, updated_at, routing_metadata,
+                          possible_copies
                    FROM delivery_obligations
                    WHERE state IN ('pending', 'attempting', 'failed')"""
             ).fetchall()
             for (oid, session_key, platform, chat_id, thread_id, content, state, attempts, created_at,
-                 owner_pid, owner_started_at, adapter_profile, last_error, updated_at, routing_metadata) in rows:
+                 owner_pid, owner_started_at, adapter_profile, last_error, updated_at, routing_metadata,
+                 possible_copies) in rows:
                 if RecordedOwner(pid=owner_pid, started_at=owner_started_at) not in dead_owners:
                     continue  # a live gateway still owns this row
-                if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
+                if _exhausted(attempts, possible_copies, created_at, now):
                     conn.execute(
                         """UPDATE delivery_obligations
                            SET state='abandoned', updated_at=? WHERE obligation_id=?""", (now, oid))
@@ -279,7 +311,8 @@ class DeliveryObligationVerbs:
             rows = conn.execute(
                 """SELECT obligation_id, session_key, platform, chat_id, thread_id,
                           content, attempts, created_at, owner_pid,
-                          owner_started_at, last_error, adapter_profile, updated_at, routing_metadata
+                          owner_started_at, last_error, adapter_profile, updated_at, routing_metadata,
+                          possible_copies
                    FROM delivery_obligations
                    WHERE state='failed' AND platform=?""", (platform,)).fetchall()
             current = {row[0]: row for row in rows}
@@ -288,14 +321,15 @@ class DeliveryObligationVerbs:
                 if row is None:
                     continue
                 (oid, session_key, row_platform, chat_id, thread_id, content, attempts, created_at,
-                 owner_pid, owner_started_at, last_error, adapter_profile, updated_at, routing_metadata) = row
+                 owner_pid, owner_started_at, last_error, adapter_profile, updated_at, routing_metadata,
+                 possible_copies) = row
                 # Exact process-start matching prevents PID reuse from stealing work.
                 if adapter_profile != expected_profile or owner_pid != pid or owner_started_at != started:
                     continue
                 if (updated_at, last_error, attempts) != (item.updated_at, item.last_error, item.attempts):
                     continue  # changed since the candidate read
                 owner_guard = (now, oid, owner_pid, owner_started_at)
-                if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
+                if _exhausted(attempts, possible_copies, created_at, now):
                     conn.execute(
                         """UPDATE delivery_obligations
                            SET state='abandoned', updated_at=?

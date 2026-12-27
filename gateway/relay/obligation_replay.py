@@ -125,22 +125,26 @@ async def resolve_obligation_adapter(runner, row: dict, *, relay_adapter=None):
             error=last_error if is_flood_error(last_error) else reconnect_error,
         )
         return None
-    return adapter
-
-
-async def send_relay_obligation(runner, adapter, row, content, metadata):
-    platform = Platform(row["platform"])
     routing = row.get("routing_metadata") or {}
-    if not (routing.get("scope_id") or routing.get("user_id")):
+    if (
+        getattr(adapter, "platform", None) is Platform.RELAY
+        and platform is not Platform.RELAY
+        and not (routing.get("scope_id") or routing.get("user_id"))
+    ):
         await runner._release_runtime_claim_quiet(
             row["obligation_id"],
             "failed to defer unrouted relay obligation %s",
             error="relay routing metadata unavailable",
         )
         return None
+    return adapter
+
+
+async def send_relay_obligation(adapter, row, content, metadata):
+    platform = Platform(row["platform"])
     # The specific failed send owns its routing. Session creation origins and
     # live caches may now describe another author in this same thread.
-    metadata = {**(metadata or {}), **routing}
+    metadata = {**(metadata or {}), **row["routing_metadata"]}
     transport = getattr(adapter, "_transport", None)
     written = getattr(transport, "write_attempts", None)
     result = await adapter.send_for_platform(

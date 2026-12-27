@@ -63,7 +63,7 @@ async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str
             saved.append(obligation_id)
             logger.warning("Final for session %s may not have landed; the delivery ledger "
                            "redelivers it with the duplicate marker", session_key)
-        return SendResult(success=False, error=error)
+        return SendResult(success=False, error=error, raw_response={"delivery_uncertain": True})
     await ledger_bracket(adapter, event, session_key, text, _attempted)
     return bool(saved)
 

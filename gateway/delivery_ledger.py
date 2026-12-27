@@ -7,8 +7,9 @@ only on SendResult.success | mark_failed() 'failed' on a definitive rejection. C
 = crashed mid-await, platform MAY have it, redeliver WITH a visible recovered marker; failed =
 rejected once, restart is a retry boundary, also marked; delivered = prune. Attempts are capped
 and stale rows expire, both -> 'abandoned' (kept briefly, then pruned), as is a send the platform
-refused for good (mark_refused()). Everything is
-best-effort: ledger failures must never block a send; callers wrap every call in try/except.
+refused for good (mark_refused()). mark_attempting() also counts a copy that may be in the chat, before
+every send; a send that certainly did not land takes it back, and at two the row is 'abandoned'. Everything
+is best-effort: ledger failures must never block a first send; callers wrap every call in try/except.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from gateway.dead_targets import classify_dead_error, refused_for_good
+from gateway.dead_targets import classify_dead_error, refused_for_good, send_may_have_landed
 from hermes_constants import get_process_hermes_home
 from persistence.authority.coordination import ClaimedObligation, OwnerStamp, RetryDue
 
@@ -266,37 +267,31 @@ def mark_delivered(obligation_id: str) -> None:
         store.coordination.mark_obligation_delivered(obligation_id=obligation_id)
 
 
-def mark_failed(obligation_id: str, error: str = "") -> None:
+def mark_failed(obligation_id: str, error: str = "", *, may_have_landed: bool = False,
+                refund_attempt: bool = False) -> bool:
+    """Settle a failed send: ``failed``, or ``abandoned`` (returned as True) once two copies may be in the
+    chat. The one marked resend is the last that may land, however many certain failures lie between."""
     with _DB_LOCK, _store() as store:
-        store.coordination.mark_obligation_failed(obligation_id=obligation_id, error=error)
+        return store.coordination.mark_obligation_failed(
+            obligation_id=obligation_id, error=error, may_have_landed=may_have_landed, refund_attempt=refund_attempt)
 
 
-_MAY_HAVE_LANDED = " (may have landed)"
-
-
-def _may_have_landed(claim: dict[str, Any]) -> bool:
-    """Whether the send before *claim* may have reached the chat: it timed out, or died without an answer."""
-    earlier = claim.get("last_error") or ""
-    return bool(claim.get("needs_marker")) and (not earlier or earlier.endswith(_MAY_HAVE_LANDED))
-
-
-def mark_refused(obligation_id: str, result: Any, error: str = "", *, claim: Optional[dict[str, Any]] = None) -> bool:
-    """Settle a failed send from its result: ``abandoned``, which no sweep or timer sends again, when the
-    adapter says the platform refused it for good, whatever the error text, or when this send and the one
-    before it (*claim*, the swept row) may both have landed; else ``failed``. A send that may have landed
-    (``delivery_uncertain``: a timeout after the request left) says so in the row, for the next one.
-    Returns whether the row is abandoned."""
+def mark_refused(obligation_id: str, result: Any, error: str = "", *, refund_attempt: bool = False) -> bool:
+    """Settle a failed send from its result (None: it raised). Besides ``mark_failed``'s rule, a send the
+    adapter says the platform refused for good is ``abandoned``, whatever the error text. Returns whether
+    the row is abandoned: no sweep or timer sends it again."""
+    if refused_for_good(result):
+        with _DB_LOCK, _store() as store:
+            store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error)
+        logger.warning("obligation %s: refused for good, not redelivering: %s", obligation_id, error)
+        return True
     raw = getattr(result, "raw_response", None)
-    uncertain = isinstance(raw, dict) and bool(raw.get("delivery_uncertain"))
-    second_copy = uncertain and claim is not None and _may_have_landed(claim)
-    if not second_copy and not refused_for_good(result):
-        mark_failed(obligation_id, error + _MAY_HAVE_LANDED if uncertain else error)
-        return False
-    with _DB_LOCK, _store() as store:
-        store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error)
-    logger.warning("obligation %s: %s, not redelivering: %s", obligation_id,
-                   "the resend may have landed" if second_copy else "refused for good", error)
-    return True
+    landed = result is None or send_may_have_landed(result) or (
+        isinstance(raw, dict) and bool(raw.get("partial_overflow") or raw.get("ambiguous")))
+    given_up = mark_failed(obligation_id, error, may_have_landed=landed, refund_attempt=refund_attempt)
+    if given_up:
+        logger.warning("obligation %s: the resend may have landed too, not redelivering: %s", obligation_id, error)
+    return given_up
 
 
 def release_runtime_claim(obligation_id: str, error: str = "") -> bool:

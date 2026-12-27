@@ -12,6 +12,7 @@ from typing import Any, Optional
 from persistence.authority.coordination import (
     OBLIGATION_FLOOD_MARKER,
     OBLIGATION_MAX_ATTEMPTS,
+    OBLIGATION_MAX_COPIES,
     OBLIGATION_MAX_ROWS,
     OBLIGATION_RECONNECTED_MARKER,
     OBLIGATION_RETENTION_SECONDS,
@@ -36,7 +37,7 @@ def _profile(adapter_profile: Optional[str]) -> str:
 
 
 def _exhausted(row: dict[str, Any], now: float) -> bool:
-    return bool(row["attempts"] >= OBLIGATION_MAX_ATTEMPTS or (now - row["created_at"]) > OBLIGATION_STALE_AFTER_SECONDS)
+    return bool(row["attempts"] >= OBLIGATION_MAX_ATTEMPTS or row["possible_copies"] >= OBLIGATION_MAX_COPIES or (now - row["created_at"]) > OBLIGATION_STALE_AFTER_SECONDS)
 
 
 def _stamped(row: dict[str, Any], owner: OwnerStamp) -> bool:
@@ -70,7 +71,7 @@ class ObligationLedger:
             "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "pending", "attempts": 0,
             "created_at": now, "updated_at": now, "owner_pid": owner.pid, "owner_started_at": owner.started_at,
-            "last_error": None, "adapter_profile": _profile(adapter_profile)}
+            "possible_copies": 0, "last_error": None, "adapter_profile": _profile(adapter_profile)}
         for key in [key for key, row in rows.items() if row["state"] in ("delivered", "abandoned") and row["updated_at"] < now - OBLIGATION_RETENTION_SECONDS]:
             del rows[key]
         if len(rows) > OBLIGATION_MAX_ROWS:
@@ -87,7 +88,7 @@ class ObligationLedger:
             "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "attempting", "attempts": 0,
             "created_at": now, "updated_at": now, "owner_pid": None, "owner_started_at": None,
-            "last_error": None, "adapter_profile": _profile(adapter_profile)}
+            "possible_copies": 1, "last_error": None, "adapter_profile": _profile(adapter_profile)}
 
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         row = self._obligations().get(obligation_id)
@@ -96,12 +97,21 @@ class ObligationLedger:
 
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "attempting")
+        if (row := self._obligations().get(obligation_id)) is not None:
+            row["possible_copies"] += 1
 
     def mark_obligation_delivered(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "delivered")
 
-    def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
-        self._update_state(obligation_id, "failed", error)
+    def mark_obligation_failed(self, *, obligation_id: str, error: str = '', may_have_landed: bool = False, refund_attempt: bool = False) -> bool:
+        row = self._obligations().get(obligation_id)
+        if row is None:
+            return False
+        row["possible_copies"] = max(0, row["possible_copies"] - (0 if may_have_landed else 1))
+        row["attempts"] = max(0, row["attempts"] - (1 if refund_attempt else 0))
+        given_up = row["possible_copies"] >= OBLIGATION_MAX_COPIES
+        self._update_state(obligation_id, "abandoned" if given_up else "failed", error)
+        return bool(given_up)
 
     def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
         self._update_state(obligation_id, "abandoned", error)

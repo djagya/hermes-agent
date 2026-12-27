@@ -89,6 +89,41 @@ def test_an_abandoned_row_is_owed_to_nobody(backend, scope_a, clock):
     assert coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD) == ()
 
 
+def test_a_row_ends_at_two_copies_that_may_have_landed(backend, scope_a, clock):
+    # CONTRACT: every ``mark_obligation_attempting`` counts a copy; a failure takes it back unless it may have landed; at two the row is abandoned, by the failure or by either sweep.
+    coord = backend.open(scope_a).coordination
+    record(coord, "o-sent", owner=ME)
+    coord.mark_obligation_attempting(obligation_id="o-sent")
+    assert coord.mark_obligation_failed(obligation_id="o-sent", error="timed out", may_have_landed=True) is False
+    coord.mark_obligation_attempting(obligation_id="o-sent")
+    assert coord.mark_obligation_failed(obligation_id="o-sent", error="never left") is False
+    coord.mark_obligation_attempting(obligation_id="o-sent")
+    assert coord.mark_obligation_failed(obligation_id="o-sent", error="timed out", may_have_landed=True) is True
+    assert coord.list_owned_failed_obligations(owner=ME) == () and coord.list_obligation_owners() == frozenset()
+    for oid, owner in (("o-stopped", ME), ("o-killed", OLD)):
+        record(coord, oid, owner=owner)
+        for _ in range(2):
+            coord.mark_obligation_attempting(obligation_id=oid)
+    assert coord.release_runtime_obligation_claim(obligation_id="o-stopped", owner=ME) is True
+    (row,) = coord.list_runtime_retry_candidates("telegram", owner=ME)
+    due = RetryDue(obligation_id="o-stopped", updated_at=row.updated_at, last_error=row.last_error, attempts=row.attempts, not_before=NOW)
+    assert coord.sweep_failed_obligations_for_runtime("telegram", owner=ME, due=(due,)) == ()
+    assert coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD) == ()
+    assert coord.list_obligation_owners() == frozenset()
+
+
+def test_a_failed_send_gives_its_attempt_back_only_on_request(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    record(coord, "o-run")
+    (claimed,) = coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD)
+    assert claimed.attempts == 1
+    coord.mark_obligation_failed(obligation_id="o-run", error="boom")
+    assert coord.list_owned_failed_obligations(owner=ME)[0].attempts == 1
+    for _ in range(2):  # never below 0
+        coord.mark_obligation_failed(obligation_id="o-run", error="never written", refund_attempt=True)
+        assert coord.list_owned_failed_obligations(owner=ME)[0].attempts == 0
+
+
 def test_release_runtime_claim_refunds_only_this_owners_attempting_row(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
     record(coord, "o-run", owner=ME)

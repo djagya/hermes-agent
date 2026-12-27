@@ -8,7 +8,7 @@ import contextlib
 import logging
 from typing import Any, Callable, Optional
 
-from gateway.dead_targets import refused_for_good
+from gateway.dead_targets import refused_for_good, send_may_have_landed
 from gateway.platforms.base import BasePlatformAdapter as _BasePlatformAdapter
 from gateway.platforms.helpers import reply_file_off, try_reply_file
 from gateway.platform_registry import registered_trait
@@ -392,7 +392,7 @@ class StreamFallbackMixin:
         fully shown and the caller treats it as undelivered (a repeated head beats a lost tail).
         ``final=False`` is a preview: its refusal does not settle the answer, which may still go out."""
         shown = False
-        while self._send_failure_may_have_delivered(result):
+        while send_may_have_landed(result):
             raw = getattr(result, "raw_response", None)
             if not (isinstance(raw, dict) and raw.get("unattempted_chunks")):
                 shown = True
@@ -468,20 +468,6 @@ class StreamFallbackMixin:
         self._fallback_preserve_partial_messages = False
         self._notify_new_message()
         return "delivered"
-
-    @staticmethod
-    def _send_failure_may_have_delivered(result_or_exc: Any) -> bool:
-        """Return True for timeout failures where retrying may duplicate, or a result the adapter
-        marked ``raw_response["delivery_uncertain"]`` (e.g. a connection reset after the write);
-        ``False`` there says the adapter knows exactly what landed."""
-        if getattr(result_or_exc, "retryable", None) is True:
-            return False
-        raw = getattr(result_or_exc, "raw_response", None)
-        if isinstance(raw, dict) and "delivery_uncertain" in raw:
-            return bool(raw["delivery_uncertain"])  # the adapter's own verdict beats its error text
-        error = str(getattr(result_or_exc, "error", None) or result_or_exc).lower()
-        name = result_or_exc.__class__.__name__.lower()
-        return "timeout" in error or "timed out" in error or "timeout" in name
 
     def _fallback_flood_retry_delay(self, result: Any) -> float | None:
         """Return a bounded retry delay for a fallback send, if safe to retry."""

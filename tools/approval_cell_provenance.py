@@ -35,6 +35,7 @@ verdict stays with the existing gate.
 from __future__ import annotations
 
 import ast
+import builtins
 import logging
 import threading
 from typing import Dict, List, Optional
@@ -348,18 +349,18 @@ def describe_name(session_key: str, name: str, code: str) -> Optional[str]:
         return "\n".join(parts)[:_MAX_MARKER_CHARS + 900]
 
 
-# Names an earlier cell usually imported or that are builtin: nothing to add for the reviewer.
-_ORDINARY_NAMES = frozenset({
-    "print", "len", "range", "open", "str", "int", "float", "list", "dict", "set", "tuple", "json", "os", "sys",
-    "re", "time", "math", "sorted", "sum", "enumerate"})
+# Builtins, and modules an earlier cell usually imported: nothing to add for the reviewer.
+_ORDINARY_NAMES = frozenset(dir(builtins)) | {"json", "os", "sys", "re", "time", "math"}
 
 
 def context_for_cell(session_key: str, code: str) -> str:
-    """What this session's earlier cells defined for the first few names *code* uses but does not define:
-    ``- name: classification: description`` lines for whoever approves, or "" (nothing to add, or any failure)."""
+    """What this session's earlier cells defined for the first few names *code* uses but does not define, those with
+    a recorded definition first: ``- name: classification: description`` lines for whoever approves, or "" (nothing
+    to add, or any failure)."""
     try:
         parts = []
         named = [(name, classify_name(session_key, name)) for name in undefined_names_in_cell(code)]
+        named.sort(key=lambda item: item[1] == UNKNOWN)
         for name, classification in [item for item in named if item[1] != UNKNOWN or item[0] not in _ORDINARY_NAMES][:5]:
             description = (describe_name(session_key, name, code) or "") if classification != UNKNOWN else \
                 "(no recorded definition in this session's kernel)"

@@ -15,7 +15,7 @@ effect-level invariant that follows, per obligation id, is:
 
 * at most ONE unmarked copy ever reaches the platform (every extra copy is
   labelled as a possible duplicate);
-* at least one copy reaches it (nothing is lost);
+* at least one copy reaches it (nothing is lost), and at most two may have: the reply and one marked resend;
 * after a clean boot sweep the ledger row is terminal (delivered/abandoned);
 * further reboots deliver nothing new (no re-send once recorded);
 * N gateways rebooting concurrently over the same rows never both send one
@@ -394,7 +394,7 @@ KILL_POINTS = {
     "attempting-unsent": (["attempting"] * N_OBLIGATIONS, False),
     # (b) send accepted by the transport, SIGKILL before mark_delivered.
     "sent-unacked": (["sent"] * N_OBLIGATIONS, False),
-    # (b') the REBOOTING gateway is itself killed inside its redelivery send.
+    # (b') the REBOOTING gateway is itself killed inside its redelivery send: that copy was the last.
     "resend-crash-attempting": (["attempting"] * N_OBLIGATIONS, True),
 }
 
@@ -424,21 +424,19 @@ def test_crash_between_send_and_record_never_double_delivers(tmp_path, kill_poin
     first = cell.boot()
     copies = _assert_effect_exactly_once(cell, ids, kill_point)
 
-    owed = {m["id"] for m in ids.values() if m["kind"] != "delivered"}
+    owed = {m["id"] for body, m in ids.items() if m["kind"] != "delivered" and body != crashed_resend}
     assert set(first["claimed"]) == owed, (
         f"[{kill_point}] first clean boot claimed {sorted(first['claimed'])}, owed {sorted(owed)}"
     )
     for body, meta in ids.items():
         unmarked, marked = EXPECTED[meta["kind"]]
-        if body == crashed_resend:
-            marked += 1  # the killed boot's accepted resend: marked, so honest
         got = copies[meta["id"]]
         assert (got["unmarked"], got["marked"]) == (unmarked, marked), (
             f"[{kill_point}] {body!r} ({meta['kind']}): copies unmarked/marked="
             f"{got['unmarked']}/{got['marked']}, want {unmarked}/{marked} (roles={got['roles']})"
         )
         if meta["kind"] != "delivered":
-            assert cell.ledger()[meta["id"]][0] == "delivered", (
+            assert cell.ledger()[meta["id"]][0] == ("abandoned" if body == crashed_resend else "delivered"), (
                 f"[{kill_point}] {body!r}: redelivered but ledger says {cell.ledger()[meta['id']]}"
             )
 

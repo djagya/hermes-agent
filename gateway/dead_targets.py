@@ -51,6 +51,20 @@ def refused_for_good(result: Any) -> bool:
     return isinstance(raw, dict) and bool(raw.get("permanent"))
 
 
+def send_may_have_landed(result_or_exc: Any) -> bool:
+    """Return True for timeout failures where retrying may duplicate, or a result the adapter
+    marked ``raw_response["delivery_uncertain"]`` (e.g. a connection reset after the write);
+    ``False`` there says the adapter knows exactly what landed."""
+    if getattr(result_or_exc, "retryable", None) is True:
+        return False
+    raw = getattr(result_or_exc, "raw_response", None)
+    if isinstance(raw, dict) and "delivery_uncertain" in raw:
+        return bool(raw["delivery_uncertain"])  # the adapter's own verdict beats its error text
+    error = str(getattr(result_or_exc, "error", None) or result_or_exc).lower()
+    name = result_or_exc.__class__.__name__.lower()
+    return "timeout" in error or "timed out" in error or "timeout" in name
+
+
 class DeadTargetRegistry:
     """Thread-safe, persistent set of confirmed-dead targets keyed ``platform:chat_id``. Each entry stores
     reason + timestamp for observability; :meth:`clear` (called on a successful send) removes the flag."""

@@ -22,8 +22,9 @@ Schema moves against the old fork line: config `_config_version` 53 -> 61, state
 
 - Our own xAI routing is gone; upstream's Grok subscription proxy route serves it.
 - Gateway auto-resume of interrupted turns is gone.
-- Delivery receipts and the never-redeliver rule are gone. A reply that may have been lost is resent once, marked;
-  upstream would resend it up to three times while the resends time out too.
+- Delivery receipts and the never-redeliver rule are gone. A reply that may have been lost is resent once, marked:
+  the ledger counts the copies that may be out (`possible_copies`) and stops at two; upstream would resend up to
+  three times while the resends time out too.
 - The setup-token intake is gone.
 - Per-job fallback providers in cron are gone, and so are the old per-job spellings `catch_up_missed` (now
   `catch_up`) and `alert_when_stale_minutes`: check the live job files for them before the switch.
@@ -37,7 +38,7 @@ Schema moves against the old fork line: config `_config_version` 53 -> 61, state
 | `agent/agent_runtime_helpers.py`, `agent/trace_upload.py`, `model_tools.py` | shrink, keep | equal to upstream: upstream scrubs leaf by leaf, and the tool note lives in `tools/schemas.py` |
 | `tests/agent/test_redact.py` | keep | its case moved to `tests/agent/redaction/test_cdp_path.py` |
 | `gateway/run_busy.py`, `gateway/run_inbound_transcription.py`, the two busy tests, the Telegram group-gating test | shrink, keep | equal to upstream: upstream now has the behaviour or the test |
-| `gateway/delivery_ledger.py`, `gateway/run_startup.py` | drop, shrink | one rule kept: a resend that may have landed is the last one |
+| `gateway/delivery_ledger.py`, `gateway/run_startup.py` | drop, shrink | one rule kept: at most two copies of a reply may be out, counted in `possible_copies` before each send |
 | `gateway/run_turn_persistence.py` | keep | the voice flag goes through `gateway/response_filters.py` |
 | `gateway/session.py`, `gateway/session_transcript.py`, `tests/gateway/test_session.py` | upstream | the fork's removal of the search-index rebuild retry stays |
 | `agent/secret_sources/base.py` | keep | upstream has the rate-limited case |

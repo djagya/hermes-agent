@@ -97,7 +97,7 @@ async def test_a_refusal_whose_failed_row_lands_after_recovery_is_still_swept(mo
     runner = _Runner()
     adapter, generation = _degraded_adapter(runner)
     marked = []
-    monkeypatch.setattr(ledger, "mark_failed", lambda oid, error: marked.append((oid, error)))
+    monkeypatch.setattr(ledger, "mark_failed", lambda oid, error, **kw: marked.append((oid, error, kw)))
     notice_open, release_notice = asyncio.Event(), asyncio.Event()
 
     async def _send_with_retry(**_kw):
@@ -117,7 +117,8 @@ async def test_a_refusal_whose_failed_row_lands_after_recovery_is_still_swept(mo
 
     release_notice.set()
     await final
-    assert marked == [("oid-1", "send_path_degraded")]
+    # Refused before anything left: no copy may be out, so the sweep still has both sends.
+    assert marked == [("oid-1", "send_path_degraded", {"may_have_landed": False, "refund_attempt": False})]
     await _drain(adapter)
     assert runner.sweeps == [("telegram", "work"), ("telegram", "work")]
 

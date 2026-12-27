@@ -1342,8 +1342,10 @@ def _channel_refusal(failure: Optional[dict[str, Any]], *, wrote: bool) -> Optio
         return None
     if failure["error_type"] == "supervisor_required" and wrote:
         return {"success": False, "error_type": "fill_unverified", "filled_fields": 0, "error": _MOVED_AFTER_WRITE}
-    text = _MOVED["error"] if failure["error_type"] == "supervisor_required" else failure.get("error")
-    return {"success": False, "error_type": failure["error_type"], "filled_fields": 0, "error": str(text or "")}
+    text = str((_MOVED["error"] if failure["error_type"] == "supervisor_required" else failure.get("error")) or "")
+    if wrote and failure["error_type"] == "lease_unavailable":  # its text says to retry
+        text = f"{text} {_READ_FIRST}"
+    return {"success": False, "error_type": failure["error_type"], "filled_fields": 0, "error": text}
 
 
 def _typing_channel(task_id: str) -> CDPSupervisor | None:

@@ -517,7 +517,7 @@ class GatewayStartupMixin:
         # No early return on an empty claim: the boot sweep may have ADOPTED flood-refused rows that are
         # not due yet, and those still need their timer armed below.
         try:
-            from gateway.delivery_ledger import RECOVERED_MARKER, mark_refused
+            from gateway.delivery_ledger import RECOVERED_MARKER, mark_attempting, mark_refused
         except Exception:
             logger.debug("delivery ledger import failed", exc_info=True)
             return 0
@@ -535,14 +535,13 @@ class GatewayStartupMixin:
                 content = row.get("marker", RECOVERED_MARKER) + content
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             try:
+                await asyncio.to_thread(mark_attempting, row["obligation_id"])  # raises: a resend not counted is not sent
                 relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
-                send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
+                send = (send_relay_obligation(adapter, row, content, metadata) if relay else
                         adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
                 if (row.get("session_key") or "").startswith("cron:"):
                     send = recording_cron_delivery(send, partial(record_replayed_cron, row))
                 result = await send
-                if relay and result is None:
-                    continue  # deferred before sending; the claim's attempt was refunded
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
                 result = None
@@ -555,11 +554,9 @@ class GatewayStartupMixin:
                         "Redelivered recovered final response to %s:%s (obligation %s, attempt %d)",
                         row["platform"], row["chat_id"], row["obligation_id"], row["attempts"],
                     )
-                elif relay_refused_before_sending(adapter, row, result):
-                    await self._release_runtime_claim_quiet(
-                        row["obligation_id"], "failed to refund unsent relay obligation %s", error=error)
                 else:
-                    await asyncio.to_thread(mark_refused, row["obligation_id"], result, error, claim=row)
+                    await asyncio.to_thread(mark_refused, row["obligation_id"], result, error,
+                                            refund_attempt=relay_refused_before_sending(adapter, row, result))
         # Whatever is still waiting on a flood penalty or a retry backoff (adopted at boot, skipped as not
         # yet due, refused again just now) gets a timer, so no rejected reply waits for the next restart.
         with _log_suppressed(logging.DEBUG, "arming flood redelivery timers failed", exc_info=True):
