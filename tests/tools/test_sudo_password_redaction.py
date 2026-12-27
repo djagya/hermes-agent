@@ -67,6 +67,13 @@ def _cached_sudo_with_typed_password(tmp_path, monkeypatch):
     sudo.write_text(_CACHED_SUDO, encoding="utf-8")
     sudo.chmod(sudo.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    # The login shell rebuilds PATH from the host profile (macOS path_helper puts /usr/bin first), then
+    # sources ~/.profile: the fake goes first there, or the host's own sudo runs and asks for a password.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".profile").write_text(f'PATH="{bindir}:$PATH"; export PATH\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    assert json.loads(tt.terminal_tool("command -v sudo", timeout=30))["output"].strip() == str(sudo)
     monkeypatch.delenv("SUDO_PASSWORD", raising=False)
     tt.set_sudo_password_callback(lambda: TYPED)
     # Typed at an earlier prompt of this session: cached, so no prompt and no NOPASSWD probe now.
