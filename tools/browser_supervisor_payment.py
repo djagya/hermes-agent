@@ -49,17 +49,17 @@ from tools.browser_supervisor_payment_stop import await_cleanup, release_object,
 logger = logging.getLogger(__name__)
 
 _MAX_CARD_DOCUMENTS = 4
-# dlz (build C6): more than one tab on the merchant origin (typed, so Sera is told the one way on)
+# dlz: more than one tab on the merchant origin (typed, so the agent is told the one way on)
 MERCHANT_TAB_AMBIGUOUS = "payment_merchant_tab_ambiguous"
-# dlz (design v2 B3): global traversal bounds, both paths: frames in the whole tree, nesting depth below the top
+# dlz: global traversal bounds, both paths: frames in the whole tree, nesting depth below the top
 # document (``_MAX_FRAME_DEPTH``, in ``_admission``), and out-of-process iframe targets expanded into this page's tree.
 _MAX_FRAMES = 64
 _MAX_OOPIF_TARGETS = 32
-# dlz (Codex B r1 #9): iframe targets browser-wide that the ownership search may consider, and DOM.getFrameOwner
+# dlz: iframe targets browser-wide that the ownership search may consider, and DOM.getFrameOwner
 # probes per tree walk: both bounded before traversal, so unrelated or unresolvable targets cannot stall a checkout.
 _MAX_IFRAME_TARGETS = 128
 _MAX_OWNER_PROBES = 512
-# dlz (v1 §3.3, v2 B1-B4): the unreviewed-destination discovery. Shown frames that are not reviewed (any provider's or
+# dlz: the unreviewed-destination discovery. Shown frames that are not reviewed (any provider's or
 # nested ones too) and get the inspect closure; card documents on the ONE unreviewed origin (the PAYONE shape: number,
 # CVC, month, year, holder); pinned card-free admissible frames (the nesting bound: ``_admission``).
 _MAX_UNREVIEWED_FRAMES = 16
@@ -67,7 +67,7 @@ _MAX_UNREVIEWED_DOCUMENTS = 5
 _MAX_ABSENCE_WITNESSES = 8
 _MAX_DESCRIBE_BYTES = 256 * 1024
 _DISCOVERY_LIMITS = {"inputs": 300, "shadow": 16, "text": 200, "bytes": _MAX_DESCRIBE_BYTES}
-# dlz (Codex B r1 #5): the exact shape of one discovery descriptor (describeOne in _INSPECT_TEMPLATE).
+# dlz: the exact shape of one discovery descriptor (describeOne in _INSPECT_TEMPLATE).
 _DESCRIPTOR_KEYS = frozenset({"index", "autocomplete", "name", "label", "type", "formIndex", "maxLength"})
 _SELECT_TYPES = ("select", "select-multiple")
 
@@ -96,7 +96,7 @@ def _page_too_large() -> PaymentDestinationError:
 
 
 def _unverifiable() -> PaymentDestinationError:
-    """dlz (Codex B r1 #4/#5/#7): unknown, malformed or unjudgeable page data never counts as a safe negative."""
+    """dlz: unknown, malformed or unjudgeable page data never counts as a safe negative."""
     return PaymentDestinationError("payment_page_unverifiable", PAGE_UNVERIFIABLE)
 # Refusals that mean "no complete reviewed card document": these get coverage_hint's reason, and may lead to the
 # owner-approved discovery.
@@ -112,9 +112,9 @@ _COVERAGE_REFUSALS = frozenset({
 _SETTLE_SECONDS = 2.0
 # dlz: commit_payment's whole budget; no write lands in a renderer after it (see _renderer_deadline_ms).
 _COMMIT_BUDGET_SECONDS = 20.0
-# dlz: one inspection's life, and so the owner's approval window (owner 2026-11-13: 5 min, was 120 s).
+# dlz: one inspection's life, and so the owner's approval window (5 min, was 120 s).
 INSPECTION_WINDOW_S = 300
-# r9: discovery's wrapper; cleanup bound (``discard_payment``'s); r10: what a pass's cleanup leaves the wrapper
+# discovery's wrapper; cleanup bound (``discard_payment``'s); what a pass's cleanup leaves the wrapper
 _INSPECT_WRAPPER_S, _INSPECT_CLEANUP_RESERVE_S, _INSPECT_MARGIN_S = 25, 12, 2
 # Card fields a saved card may lack: left empty for the user instead of refusing the whole fill.
 OPTIONAL_CARD_TOKENS = frozenset({"cc-name", "postal-code"})
@@ -131,11 +131,11 @@ class PaymentDocument:
     controls: tuple
     # dlz: host monotonic time just after this document's closure was created (its renderer clock anchor).
     clock_anchor: float | None = None
-    # dlz (D-0358 a, 11-18): inspection indexes of its exposed fields the fill does not write (``_left_for_user``), and
+    # dlz: inspection indexes of its exposed fields the fill does not write (``_left_for_user``), and
     # those of its exposed fields that held no value at inspection (None: unknown, every such field counts as empty).
     left_for_user: tuple = ()
     blank: Any = None
-    # dlz (B final): empty fields exposed after the fill that were not exposed at inspection (counted, not written).
+    # dlz: empty fields exposed after the fill that were not exposed at inspection (counted, not written).
     revealed: int = 0
 
 
@@ -156,60 +156,60 @@ class PaymentInspection:
     frame_owners: dict = field(default_factory=dict, repr=False)
     # dlz: the one release pass (asyncio task) shared by commit and discard.
     release_task: Any = field(default=None, repr=False, compare=False)
-    # dlz (Track B): the receiving origins with a card document that is not reviewed (``frame_review``: judged by
+    # dlz: the receiving origins with a card document that is not reviewed (``frame_review``: judged by
     # document, so a reviewed provider's origin too), in document order; empty = a reviewed fill, and none of the
     # fields below changes how it is checked.
     unreviewed_origins: tuple = ()
-    # The reviewed hosted origins the inspection admitted (re-admission of new frames, B4).
+    # The reviewed hosted origins the inspection admitted (re-admission of new frames).
     allowed_frames: tuple = ()
-    # (session, object id) of each pinned card-free admissible document: it must stay card-free (B4).
+    # (session, object id) of each pinned card-free admissible document: it must stay card-free.
     absence: tuple = field(default=(), repr=False)
-    # dlz (Codex B r1 #2): their frame ids, and those of the frames the inspection could not read (skipped). With the
+    # dlz: their frame ids, and those of the frames the inspection could not read (skipped). With the
     # card chains these are the frames the freshness check leaves alone while unchanged; any other admissible frame on
     # an approved origin, new or present but hidden at inspection, must stay unexposed.
     absence_frames: tuple = ()
-    # dlz (fill-auto): the frame ids of every admissible document this inspection looked into and found without a card
+    # dlz: the frame ids of every admissible document this inspection looked into and found without a card
     # field (the reviewed pass releases them at once, discovery keeps them as absence witnesses): the armed fill's
     # approval records them, and such a document may not become card-bearing in a re-inspection.
     free_frames: tuple = ()
-    # dlz (Codex B r1, switch/write race): a callable answering whether the destination policy still holds (set by
+    # dlz (switch/write race): a callable answering whether the destination policy still holds (set by
     # fill_payment for an unreviewed fill); re-read between documents and on every paced resume.
     policy_check: Any = field(default=None, repr=False, compare=False)
-    # (session, object id) of each pinned amount witness (B5), and the page-check result shown to the owner.
+    # (session, object id) of each pinned amount witness, and the page-check result shown to the owner.
     witnesses: tuple = field(default=(), repr=False)
     page_match: tuple = ("not_checked", "")
-    # dlz (fill-auto): the stated cart this inspection was read with and each witnessed document's reading; set by
+    # dlz: the stated cart this inspection was read with and each witnessed document's reading; set by
     # arm_payment_auto: ``auto`` (this fill may be continued on a re-inspection), ``approval`` (what the owner's
     # approval binds: tab, top document, card field tokens per origin, unreviewed origins, cart readings), and the
     # name shared by every inspection of the approval (their isolated world, the role record in it).
     cart: Any = None
     cart_pins: tuple = ()
     auto: bool = False
-    # the caller stopped waiting for the arming (it runs the base fill): a late finish never arms (r3 G6)
+    # the caller stopped waiting for the arming (it runs the base fill): a late finish never arms
     arm_abandoned: bool = False
-    # r3 G2: a re-inspection an armed fill continues on (before the card read or under the fill). Its fields were not in
+    # a re-inspection an armed fill continues on (before the card read or under the fill). Its fields were not in
     # the reading the approval card was built from: before each setter they get the exposure/hit test and, in a frame,
     # the paced owner-chain check, whichever generation writes them.
     adopted: bool = False
     approval: Any = field(default=None, repr=False, compare=False)
     approval_id: str = ""
-    # approval-qol r4 C6: the result of the documents Pay is gated on (the merchant page, and a reviewed wrapper's
+    # the result of the documents Pay is gated on (the merchant page, and a reviewed wrapper's
     # checkout frame: ``wrapper_frames``), without the payment forms'
     merchant_match: str = "not_checked"
-    stale: str = ""  # dlz (11-14): the part of the approved page the last freshness check found changed (a fixed code)
-    # dlz (11-15, D-0094 "b"): config ``vault.payment_consent_strict_exposure`` at the discovery inspection (a re-inspection
+    stale: str = ""  # dlz: the part of the approved page the last freshness check found changed (a fixed code)
+    # dlz: config ``vault.payment_consent_strict_exposure`` at the discovery inspection (a re-inspection
     # carries it over). False (the default): the frames of an unreviewed fill are judged with the reviewed providers'
     # visibility rule (``_OWNER_VISIBLE``); True: with the strict exposure rule (``_EXPOSED``, ``_OWNER_HIT``). Only
     # read when ``unreviewed_origins`` is set (``_strict_exposure``). That rule judges the frames bound after approval.
     strict_exposure: bool = False
-    # dlz (11-15 r8): the rule that chose its frames, "strict" or "shown_fallback" (the strict pass found no complete
+    # dlz: the rule that chose its frames, "strict" or "shown_fallback" (the strict pass found no complete
     # card form): its end check and new-frame checks (``_relevant_unchanged``) use the same (``_admission_strict``).
     admission: str = "strict"
-    # dlz (D-0358 a, 11-18): hosted frames on a card document's origin with fields but no card field, holding an empty
+    # dlz: hosted frames on a card document's origin with fields but no card field, holding an empty
     # field; and what the inspection saw (``_summary``: counts and tokens only).
     cardless_frames: int = 0
     summary: dict = field(default_factory=dict)
-    # dlz (D-0358 a): set by an armed commit on the inspection it was given: ``(inspection, fills)`` of the generation
+    # dlz: set by an armed commit on the inspection it was given: ``(inspection, fills)`` of the generation
     # that finished it (a re-inspection after a re-render), the one the result's form report describes.
     settled: Any = field(default=None, repr=False, compare=False)
 
@@ -294,7 +294,7 @@ def _card_documents(candidates: list, merchant: str, unreviewed: frozenset = fro
 def _explained_card_documents(candidates: list, merchant: str, tree: tuple, allowed: tuple,
                               summary: dict | None = None) -> tuple:
     """``_card_documents``, with a coverage refusal naming the provider-level cause it can see in the
-    frame tree (an unsupported PSP, a reviewed one not enabled, a non-card-field page). dlz (11-18): a refusal
+    frame tree (an unsupported PSP, a reviewed one not enabled, a non-card-field page). dlz: a refusal
     carries ``summary`` (``_summary``: counts and tokens) for the re-inspection's stop record."""
     try:
         return _card_documents(candidates, merchant)
@@ -302,7 +302,7 @@ def _explained_card_documents(candidates: list, merchant: str, tree: tuple, allo
         hint = coverage_hint(tree, merchant, allowed) if str(exc) in _COVERAGE_REFUSALS else ""
         if hint:
             explained = PaymentPolicyError(f"{exc} ({hint})")
-            # dlz (Codex B r1 #8): the same cause without page-controlled paths, for typed results.
+            # dlz: the same cause without page-controlled paths, for typed results.
             explained.coverage = f"{exc} ({coverage_hint(tree, merchant, allowed, paths=False)})"
             explained.summary = summary or {}
             raise explained from None
@@ -346,7 +346,7 @@ def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset,
             if not isinstance(refused, PaymentDestinationError):  # another error's text gives no next step
                 refused = _unverifiable()
         else:
-            # dlz (11-18): with what the inspection saw (counts and card field tokens only, ``_summary``).
+            # dlz: with what the inspection saw (counts and card field tokens only, ``_summary``).
             refused = PaymentDestinationError("payment_fields_unsupported", FIELDS_UNSUPPORTED,
                                               {"unreviewed_frames_inspected": inspected_frames,
                                                **({"inspection": summary} if summary else {})})
@@ -355,8 +355,8 @@ def _discovery_documents(candidates: list, merchant: str, unreviewed: frozenset,
 
 
 def _bounded_description(raw: Any) -> list:
-    """dlz (B3): the discovery closure's description, or ``payment_page_too_large`` when it overflowed its element
-    or shadow-depth limit, exceeds the payload limit or has more than ``inputs`` rows. dlz (Codex B r1 #5): every
+    """dlz: the discovery closure's description, or ``payment_page_too_large`` when it overflowed its element
+    or shadow-depth limit, exceeds the payload limit or has more than ``inputs`` rows. dlz: every
     row must be a complete descriptor of the exact shape (``_valid_descriptor``) with strictly increasing indexes;
     anything else, and the closure's ``unknown`` marker (a field whose exposure it cannot judge), is
     ``payment_page_unverifiable``: a malformed reading never becomes a card-free document."""
@@ -398,7 +398,7 @@ def _valid_options(options: Any) -> bool:
 
 
 def _take_probe(owner_nodes: dict, key: tuple) -> bool:
-    """dlz (Codex B r1 #9): whether ``(target, session)`` may be asked (False: it already answered that it does not
+    """dlz: whether ``(target, session)`` may be asked (False: it already answered that it does not
     own the target); a new key spends one probe of ``_MAX_OWNER_PROBES`` and is held at None until it answers."""
     if key in owner_nodes:
         return owner_nodes[key] is not None
@@ -413,7 +413,7 @@ def _card_controls(raw: list, merchant_doc: bool = False) -> tuple:
 
 
 def _relevant_frames(i: PaymentInspection) -> set:
-    """The top document plus every card document and its whole ancestor chain (B4)."""
+    """The top document plus every card document and its whole ancestor chain."""
     by_id = {f[0]: f for f in i.tree}
     out = {i.tree[0][0]} if i.tree else set()
     for d in i.documents:
@@ -469,10 +469,10 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         cart: tuple | None = None,
         strict_exposure: bool = False,
     ) -> PaymentInspection:
-        """``unreviewed``: the discovery inspection (v1 §3, v2 B1-B5) that also admits unreviewed hosted frames by
-        structure. ``cart``: ``(cents, currency)`` of the stated total, for the page check (B5). ``strict_exposure``
+        """``unreviewed``: the discovery inspection that also admits unreviewed hosted frames by
+        structure. ``cart``: ``(cents, currency)`` of the stated total, for the page check. ``strict_exposure``
         (discovery only; config ``vault.payment_consent_strict_exposure``): the strict exposure rule for its frames."""
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         return _schedule(
             self._inspect_payment(merchant_origin, bound_origins, frame_origins, unreviewed, cart,
@@ -492,7 +492,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
 
         def walk(node, parent=""):
             frame = node["frame"]
-            # dlz (B3): bounded while walking, not after: frames in the whole tree and depth below the top.
+            # dlz: bounded while walking, not after: frames in the whole tree and depth below the top.
             level = depth.get(parent, 0) + 1 if parent else 0
             if level > _MAX_FRAME_DEPTH or len(frames) >= _MAX_FRAMES:
                 raise _page_too_large()
@@ -514,7 +514,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         pending = [t for t in targets if t.get("type") == "iframe"]
         if len(pending) > _MAX_IFRAME_TARGETS:
             raise _page_too_large()
-        # dlz (Codex B r1 #9): one DOM.getFrameOwner per (target, session), at most _MAX_OWNER_PROBES per walk; a
+        # dlz: one DOM.getFrameOwner per (target, session), at most _MAX_OWNER_PROBES per walk; a
         # session that does not own the target is not asked again for its other frames or in a later round.
         owner_nodes: dict = {}
         while pending:
@@ -569,7 +569,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                         if belongs is True:
                             parent = record[0]
                             break
-                    except Exception:
+                    except Exception:  # health: allow BLE001 -- a frame that left is no parent; without one the tree is refused
                         continue
                     finally:
                         if obj:
@@ -612,14 +612,14 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         cart: tuple | None = None, prior: PaymentInspection | None = None, strict_exposure: bool = False,
         budget: float | None = None,
     ) -> PaymentInspection:
-        """``prior`` (dlz, fill-auto): a re-inspection inside ``prior``'s approval: the same page session (never a
+        """``prior`` (dlz): a re-inspection inside ``prior``'s approval: the same page session (never a
         tab search), its frame sessions reused, its approval window and bindings carried over; the inspect closures
         go into the approval's isolated world, where the role record of the earlier inspections lives.
-        ``strict_exposure`` (11-15): the strict exposure rule for every frame (a re-inspection: ``prior``'s). Else (r8,
-        Opus P2-1) an unreviewed inspection, a re-inspection too, chooses its frames by the strict rule first (a hidden
+        ``strict_exposure``: the strict exposure rule for every frame (a re-inspection: ``prior``'s). Else
+        an unreviewed inspection, a re-inspection too, chooses its frames by the strict rule first (a hidden
         copy beside the shown form stays out), by the shown rule only when that finds no complete card form."""
         strict = unreviewed and (strict_exposure is True if prior is None else prior.strict_exposure is True)
-        end = None if budget is None else time.monotonic() + budget - _INSPECT_MARGIN_S  # r10: see await_cleanup
+        end = None if budget is None else time.monotonic() + budget - _INSPECT_MARGIN_S  # see await_cleanup
         if not unreviewed or strict:
             return await self._inspect_pass(origin, bound, allowed_frames, unreviewed, cart, prior, strict, "strict", end)
         return await strict_then_shown(
@@ -644,7 +644,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         operation = secrets.token_hex(16)
         world = operation if prior is None else prior.approval_id
         # dlz: what this inspection pins; released on any refusal below.
-        # dlz (Codex B r3 #4): "pending" holds each closure from the moment it exists until it is classified.
+        # dlz: "pending" holds each closure from the moment it exists until it is classified.
         found = {"candidates": [], "anchors": {}, "absence": [], "witnesses": [], "owners": {}, "pending": [], "free": [],
                  "skipped": [], "misplaced": []}
         try:
@@ -666,7 +666,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 documents = _discovery_documents(candidates, merchant, not_reviewed, len(unreviewed_frames), summary,
                                                  tree, found["skipped"], shown=admission != "strict",
                                                  last=admission != "strict" or strict)
-                # dlz (B4): card-free documents on the merchant, a receiving or a wrapper origin stay pinned as absence
+                # dlz: card-free documents on the merchant, a receiving or a wrapper origin stay pinned as absence
                 # witnesses; those on other origins (ads, widgets) are released: they may churn freely.
                 receiving = {merchant, *(d.origin for d in documents),
                              *(r[3] for r in wrapper_frames(tree, [d.frame_id for d in documents]))}
@@ -720,26 +720,26 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             _leave_out(inspection, found["skipped"])
             if inspection.unreviewed_origins and \
                     await self._shown_documents(inspection, admission=True) != {d.frame_id for d in documents}:
-                # v1 §3.2: a card form the user cannot see, over the whole owner chain, by the rule that chose it.
+                # a card form the user cannot see, over the whole owner chain, by the rule that chose it.
                 raise PaymentDestinationError("payment_fields_ambiguous", FIELDS_AMBIGUOUS,
                                               {"receiving_origins": _receiving(candidates, merchant, not_reviewed)})
             if cart is not None:
                 await self._bind_amount_witnesses(inspection, cart, found["witnesses"])
             return inspection
         except BaseException:  # health: allow BLE001 -- released, then re-raised unchanged (cancellation too)
-            # dlz (Codex B r3 #4): one release pass of everything pinned so far, as its own task: a cancellation
-            # (the caller's timeout) cannot cut it short; r10: waited for only until ``end``, then tracked.
-            # dlz (fill-auto): a re-inspection shares the earlier inspection's frame sessions; only its own go.
+            # dlz: one release pass of everything pinned so far, as its own task: a cancellation
+            # (the caller's timeout) cannot cut it short; waited for only until ``end``, then tracked.
+            # dlz: a re-inspection shares the earlier inspection's frame sessions; only its own go.
             # By session, not by frame: a new child frame can share its parent frame's session.
             held = set() if prior is None else set(prior.child_sessions.values())
             own = {k: v for k, v in child_sessions.items() if v not in held}
-            # dlz (Codex B r4 #4): a cancellation while waiting propagates, the release pass goes on; that pass's own
+            # dlz: a cancellation while waiting propagates, the release pass goes on; that pass's own
             # outcome (cancelled after attempting every release) never replaces the original exception.
             await await_cleanup(self, asyncio.ensure_future(self._release_found(found, own)), end)
             raise
 
     async def _release_found(self, found: dict, child_sessions: dict) -> None:
-        """dlz (Codex B r4 #4): every release is attempted, a cancelled one included; a cancellation of this pass is
+        """dlz: every release is attempted, a cancelled one included; a cancellation of this pass is
         re-raised only after the last."""
         objects = ([(fsid, obj) for _, fsid, obj, _, _ in found["candidates"]] + found["pending"]
                    + [a[:2] for a in found["absence"]] + found["witnesses"]
@@ -748,7 +748,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
 
     async def _release_all(self, objects: list, sessions: dict) -> None:
         """Release each ``(session, object)`` and detach each session once, every one attempted even when an earlier
-        one is cancelled; a cancellation is re-raised only after the last (Codex B r4 #4, r5 #3)."""
+        one is cancelled; a cancellation is re-raised only after the last."""
         cancelled = False
         for sid, obj in objects:
             try:
@@ -776,7 +776,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             and t.get("url", "").startswith("https://")
             and normalize_origin(t["url"]) == origin
         ]
-        if len(pages) > 1:  # dlz (build C6): typed, with the one way on (the shop's origin and a count only)
+        if len(pages) > 1:  # dlz: typed, with the one way on (the shop's origin and a count only)
             raise PaymentDestinationError(
                 MERCHANT_TAB_AMBIGUOUS,
                 f"{len(pages)} tabs of this browser are open on {origin}, so Hermes cannot tell which one is the "
@@ -787,7 +787,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             raise PaymentPolicyError("Merchant tab missing or ambiguous")
         try:
             current = (await self._cdp("Target.getTargetInfo", session_id=sid))["result"]["targetInfo"]["targetId"]
-        except Exception:  # health: allow BLE001 -- dlz (Codex r2 P2-5): a page session that does not answer
+        except Exception:  # health: allow BLE001 -- dlz: a page session that does not answer
             # The supervised tab was closed (payment_close, the user): its session is dead ("Session with given id
             # not found"). That is "on another tab": the one tab at ``origin`` is attached below, as from any other.
             current = None
@@ -817,10 +817,10 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         """Whether a frame gets the inspect closure: "reviewed" (admitted by the reviewed rules), "unreviewed"
         (discovery only: ``frame_review``), "misplaced" (reviewed pass only: ``misplaced``, never filled there) or ""
         (skipped). ``strict``: the strict exposure rule (the
-        admission's: ``_inspect_payment``), else the reviewed providers' visibility rule (11-15, D-0094 "b")."""
+        admission's: ``_inspect_payment``), else the reviewed providers' visibility rule."""
         fid, parent = record[0], record[4]
         if unreviewed:
-            # dlz (B2): discovery judges every owner <iframe> up to the page (strict: with the exposure test)
+            # dlz: discovery judges every owner <iframe> up to the page (strict: with the exposure test)
             # before the frame can hold a candidate: a hidden or transparent copy (strict: also clipped or covered)
             # is no candidate and does not count against the bound.
             kind = frame_review(record, by_id, merchant, allowed_frames)
@@ -910,9 +910,9 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         obj = reply.get("result", {}).get("result", {}).get("objectId")
         if not obj:
             raise PaymentPolicyError("Payment document unavailable")
-        # dlz (Codex B r2 #7): object ids are session-scoped; two frame sessions can hand out the same one.
+        # dlz: object ids are session-scoped; two frame sessions can hand out the same one.
         found["anchors"][(fsid, obj)] = anchor
-        # dlz (Codex B r2 #6, r3 #4): the outer cleanup releases it from here on, on any exception or cancellation.
+        # dlz: the outer cleanup releases it from here on, on any exception or cancellation.
         found["pending"].append((fsid, obj))
         return obj, _value(
             await self._cdp(
@@ -935,7 +935,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         rows = _bounded_description(raw) if unreviewed else raw
         classified = _results._classified(rows)  # a reading that is no list raises here, as it always did
         controls = _results._card_of(classified, merchant_doc)
-        # dlz (D-0358 a, 11-18): what the fill will not write here, as counts (inspection summary, result).
+        # dlz: what the fill will not write here, as counts (inspection summary, result).
         stats = found.setdefault("stats", dict.fromkeys(_results._SUMMARY_COUNTS, 0))
         stats["frames_inspected"] += 1
         stats["inputs_unrecognised"] += sum(c is None for _r, c in classified)
@@ -952,7 +952,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             if controls:
                 found["candidates"].append((fid, fsid, obj, frame_origin, controls))
             else:
-                # dlz (B4): a card-free document; it may become an absence witness.
+                # dlz: a card-free document; it may become an absence witness.
                 found["absence"].append((fsid, obj, frame_origin, fid))
                 found["free"].append(fid)
         else:
@@ -961,7 +961,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             found["free"].append(fid)
 
     async def _refresh_blanks(self, i: PaymentInspection) -> None:
-        """dlz (D-0358 a): after a fill that kept every value, read again which of each document's fields the fill
+        """dlz: after a fill that kept every value, read again which of each document's fields the fill
         leaves hold no value: what a page script or the user put there (or took out) since the inspection counts,
         not the inspection's reading. Unreadable: unknown, every such field counts as empty."""
         for d in i.documents:
@@ -969,7 +969,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 d.blank = await self._blanks(d.frame_session, d.object_id)
 
     async def _blanks(self, fsid: str, obj: str) -> frozenset | None:
-        """dlz (D-0358 a): the exposed fields of a pinned document that hold no value (indexes only; a field the user
+        """dlz: the exposed fields of a pinned document that hold no value (indexes only; a field the user
         already typed into is not one Hermes left empty), or None when the document cannot say."""
         try:
             return _results._blank_indexes(_value(await self._cdp("Runtime.callFunctionOn", {
@@ -979,7 +979,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             return None
 
     async def _bind_amount_witnesses(self, inspection: PaymentInspection, cart: tuple, witnesses: list) -> None:
-        """B5: pin an amount witness in the top document, each checkout frame of a third origin holding a card
+        """Pin an amount witness in the top document, each checkout frame of a third origin holding a card
         document (``wrapper_frames``: Pay and the total live there) and each unreviewed receiving document (a
         transcription check only) and record the page-check result shown to the owner."""
         pay = [("merchant page", inspection.tree[0][0], inspection.page_session)] + [
@@ -992,16 +992,16 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             pins.append((place, await self._amount_witness(wfid, wsid, inspection.operation_id, cart, witnesses)))
         inspection.witnesses = tuple(witnesses)
         inspection.page_match = _page_match(pins, cart[0])  # why, in the fill result: payment_consent_prompt.one_tap
-        # dlz (fill-auto): the reading itself, per witnessed document, for a re-inspection's comparison.
+        # dlz: the reading itself, per witnessed document, for a re-inspection's comparison.
         inspection.cart = tuple(cart)
         inspection.cart_pins = tuple(sorted((place, json.dumps(pin, sort_keys=True)) for place, pin in pins))
-        inspection.merchant_match = _page_match(pins[:len(pay)], cart[0])[0]  # approval-qol r4 C6: Pay's documents
+        inspection.merchant_match = _page_match(pins[:len(pay)], cart[0])[0]  # Pay's documents
 
     async def _pin_frame_owners(self, documents: tuple, tree: tuple, page_sid: str, child_sessions: dict,
                                 groups: dict | None = None) -> dict:
         """dlz: pin the owner <iframe> of every frame between a card document and the page, grouped by parent
         document (one isolated world each), into ``groups`` as each is pinned (the caller's cleanup sees them on a
-        cancellation: Codex B r3 #4). Unresolvable: the inspection is refused."""
+        cancellation). Unresolvable: the inspection is refused."""
         by_id = {f[0]: f for f in tree}
         frames: list = []
         for d in documents:
@@ -1038,7 +1038,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         """dlz: frame ids of the card documents the user still sees: every pinned owner <iframe> from the
         document up to the page is connected, laid out, visible and not transparent (ancestors included).
         One call per parent document; any failure counts as not shown. ``admission``: the end of an inspection, by
-        the rule that chose its frames; otherwise (bound frames, after it) by the fill's (11-15, D-0094 "b")."""
+        the rule that chose its frames; otherwise (bound frames, after it) by the fill's."""
         shown: dict = {}
         check = _OWNERS_EXPOSED if (_admission_strict(i) if admission else _strict_exposure(i)) else _OWNERS_SHOWN
         for psid, items in i.frame_owners.values():
@@ -1069,9 +1069,9 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
 
     async def _chain_judged(self, fid: str, by_id: dict, child_sessions: dict, page_sid: str, cache: dict,
                             rule: str) -> bool:
-        """dlz (B2): every owner <iframe> from ``fid`` up to the page passes ``rule`` (``_EXPOSED`` or ``_OWNER_VISIBLE``)
+        """dlz: every owner <iframe> from ``fid`` up to the page passes ``rule`` (``_EXPOSED`` or ``_OWNER_VISIBLE``)
         in its parent document (``cache``: each owner's answer for one pass of one rule). A chain not reaching the top
-        fails; an owner that cannot be read or judged raises ``payment_page_unverifiable`` (Codex B r1 #4)."""
+        fails; an owner that cannot be read or judged raises ``payment_page_unverifiable``."""
         hops = 0
         while fid in by_id and by_id[fid][4]:
             parent = by_id[fid][4]
@@ -1087,8 +1087,8 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         return fid in by_id
 
     async def _amount_witness(self, fid: str, sid: str, operation: str, cart: tuple, pinned: list) -> dict:
-        """dlz (B5): pin an ``_AMOUNT_WITNESS`` in this document's isolated world (added to ``pinned`` as soon as it
-        exists, for the inspection's cleanup: Codex B r3 #4) and return its pin. Only numbers and a state word leave
+        """dlz: pin an ``_AMOUNT_WITNESS`` in this document's isolated world (added to ``pinned`` as soon as it
+        exists, for the inspection's cleanup) and return its pin. Only numbers and a state word leave
         the world; the inputs are digits and three capitals, validated before they get here."""
         cents, currency = cart
         if type(cents) is not int or not 0 <= cents < 10**9 or not (isinstance(currency, str) and len(currency) == 3
@@ -1130,7 +1130,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             }, session_id=parent_sid))
         except Exception as exc:  # health: allow BLE001 -- strict: any failure is unknown; cancellation propagates
             if strict:
-                # dlz (Codex B r2 #5): a CDP error, transport failure or timeout is as unknown as a malformed answer.
+                # dlz: a CDP error, transport failure or timeout is as unknown as a malformed answer.
                 raise _unverifiable() from None
             if not isinstance(exc, (KeyError, TypeError, PaymentPolicyError)):
                 raise
@@ -1148,26 +1148,24 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         for sid in dict.fromkeys(sessions.values()):
             try:
                 await self._cdp("Target.detachFromTarget", {"sessionId": sid})
-            except Exception:
-                # A frame gone from the browser has no live session to detach.
+            except Exception:  # health: allow BLE001 -- a frame gone from the browser has no live session to detach
                 continue
 
     async def _release_payment_object(self, sid: str, obj: str) -> None:
         try:
             await self._cdp("Runtime.releaseObject", {"objectId": obj}, session_id=sid)
-        except Exception:
-            # Navigation/disconnect already destroys the isolated world's object.
+        except Exception:  # health: allow BLE001 -- navigation or a disconnect already destroyed the isolated world's object
             return
 
     def payment_is_current(self, inspected: PaymentInspection) -> bool:
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         return _schedule(self._payment_is_current(inspected), self._loop, timeout=15)
 
     async def _payment_is_current(self, i: PaymentInspection, during_fill: bool = False) -> bool:
-        """The approved page is still the inspected one. dlz (Codex B r1 #1): ``during_fill`` (an unreviewed fill,
+        """The approved page is still the inspected one. dlz: ``during_fill`` (an unreviewed fill,
         between documents and after each focus) runs the same topology, absence and exposure bindings on the
-        consumed inspection. dlz (Codex B r2 #1): and every card document's own ``valid()``, those already written
+        consumed inspection. dlz: and every card document's own ``valid()``, those already written
         included: page code run by a write or a focus can reveal or inject a card field in a document whose commit
         has finished, and no later check of that document would see it."""
         with self._state_lock:
@@ -1181,12 +1179,12 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             i.stale = "inactive"
             return False
         try:
-            # dlz (11-14): ``stale`` names the check under way, so the one that refuses (or raises) is on record.
+            # dlz: ``stale`` names the check under way, so the one that refuses (or raises) is on record.
             i.stale = "tree"
             current = await self._payment_tree(i.page_session, i.child_sessions)
             i.stale = "frames"
             if i.unreviewed_origins:
-                # dlz (B4): the relevant chains, no new admissible frame; frames on other origins may churn.
+                # dlz: the relevant chains, no new admissible frame; frames on other origins may churn.
                 if not await self._relevant_unchanged(i, current):
                     return False
             elif current != i.tree:
@@ -1209,7 +1207,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             return False
 
     async def _document_valid(self, i: PaymentInspection, d: PaymentDocument) -> bool:
-        """The document's pinned state holds (its closure's ``valid()``). dlz (fill-auto): when it does not and the
+        """The document's pinned state holds (its closure's ``valid()``). dlz: when it does not and the
         fill is armed, a label-only change is classified again and, with every role unchanged, accepted
         (``_accept_relabel``); ``valid()`` then decides again."""
         async def valid() -> bool:
@@ -1222,9 +1220,9 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         return i.auto is True and await self._accept_relabel(i, d) and await valid()
 
     async def _relevant_unchanged(self, i: PaymentInspection, current: tuple) -> bool:
-        """dlz (B4): (1) the top frame and every card document's whole chain have their inspected records; (2) no
+        """dlz: (1) the top frame and every card document's whole chain have their inspected records; (2) no
         frame on the merchant or an approved origin (a wrapper's too) is admissible and exposed unless it is bound by
-        a pinned object (a card chain or an absence witness, unchanged): a new or changed frame, and (Codex B r1 #2)
+        a pinned object (a card chain or an absence witness, unchanged): a new or changed frame, and
         one that was present but hidden at inspection and is revealed now, withdraw the approval; (3, in
         ``_absence_holds``) every pinned card-free document stays card-free. Frames on other origins (ads, widgets) may appear,
         navigate or disappear."""
@@ -1240,7 +1238,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         approved = {i.merchant_origin, *i.approval_origins}
         bound = _relevant_frames(i) | set(i.absence_frames)
         cache: dict = {}
-        rule = _EXPOSED if _admission_strict(i) else _OWNER_VISIBLE  # 11-15 r8: by the rule that chose the frames
+        rule = _EXPOSED if _admission_strict(i) else _OWNER_VISIBLE  # by the rule that chose the frames
         for record in current[1:]:
             if (record[0] in bound and old.get(record[0]) == record) or record[3] not in approved:
                 continue
@@ -1250,8 +1248,8 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         return True
 
     async def _absence_holds(self, i: PaymentInspection) -> bool:
-        """dlz (B4): each pinned card-free admissible document still classifies to zero exposed card controls; its
-        reading is validated like the inspection's (Codex B r1 #5): a malformed or unknown one raises."""
+        """dlz: each pinned card-free admissible document still classifies to zero exposed card controls; its
+        reading is validated like the inspection's: a malformed or unknown one raises."""
         for sid, obj in i.absence:
             raw = _value(await self._cdp("Runtime.callFunctionOn", {
                 "objectId": obj, "functionDeclaration": "function(){return this.scan()}", "returnByValue": True},
@@ -1261,12 +1259,12 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         return True
 
     def payment_cart_current(self, inspected: PaymentInspection) -> bool:
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         return _schedule(self._cart_current(inspected), self._loop, timeout=10)
 
     async def _cart_current(self, i: PaymentInspection) -> bool:
-        """dlz (B5): every amount witness still reads the same tuple in the same document at the same URL."""
+        """dlz: every amount witness still reads the same tuple in the same document at the same URL."""
         try:
             for sid, obj in i.witnesses:
                 answer = _value(await self._cdp("Runtime.callFunctionOn", {
@@ -1284,7 +1282,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         before its setter; reviewed provider shapes keep ``False`` so they cannot regress. ``repin`` (config
         ``vault.payment_repin``, off by default; a literal True only): a re-rendered reviewed card document may be
         re-pinned inside this commit; without it any change of the pinned fields stops the commit.
-        dlz (fill-auto): ``refill`` (an armed inspection only, see ``arm_payment_auto``): ``refill(inspection)``
+        dlz: ``refill`` (an armed inspection only, see ``arm_payment_auto``): ``refill(inspection)``
         answers the fills for a re-inspection of this approval; the commit may then continue on re-inspections
         (``_commit_payment_auto``), and ``adopted(inspection)`` is told of each one it continues on; ``ownership(inspection)``
         answers the error type when the browser is no longer this task's to act on (checked before each later
@@ -1292,7 +1290,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         import concurrent.futures
 
         from agent.async_utils import safe_schedule_threadsafe
-        from tools.browser_supervisor import _LoopUnavailable
+        from browser.supervisor import _LoopUnavailable
 
         auto = refill is not None and getattr(inspected, "auto", False) is True
         budget = AUTO_BUDGET_SECONDS if auto else _COMMIT_BUDGET_SECONDS
@@ -1314,7 +1312,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             inspected.consumed = True
             try:
                 self.discard_payment(inspected)
-            except Exception:  # health: allow BLE001 -- a stalled loop or gone browser; the release task keeps going
+            except Exception:  # health: allow BLE001 S110 -- a stalled loop or gone browser; the release task keeps going
                 pass
             return {"success": False, "error_type": "payment_transport_uncertain", "partially_filled": True,
                     "write_uncertain": True}
@@ -1423,9 +1421,9 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         # approved chain is checked again against the pinned state (bounded: no OOPIF rediscovery), and
         # each document written so far must still be the one that received its fields.
         if written and not await self._payment_scope_current(i, [d for d, _f in written] + [document]):
-            state["stage"] = "between_documents"  # dlz (11-14): for fill_reinspect.stopped
+            state["stage"] = "between_documents"  # dlz: for fill_reinspect.stopped
             return {"success": False, "error_type": "payment_page_changed"}
-        # dlz (Codex B r1 #1): an unreviewed fill also re-binds the cart, the absence witnesses, the candidate
+        # dlz: an unreviewed fill also re-binds the cart, the absence witnesses, the candidate
         # topology and the policy before each later document, on the consumed inspection.
         verdict = await self._fill_scope_verdict(i) if written and i.unreviewed_origins else None
         if verdict:
@@ -1434,7 +1432,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         # dlz: strict fills in a frame pause after each focus for the owner-chain check from the parents
         # (a cross-origin parent's blur handler is out of the frame's reach); an unreviewed fill pauses in
         # every document, for the same bindings after the focus handlers ran.
-        # dlz (fill-auto, r1 F4, r3 G2): fields of a reading adopted through a re-inspection (``auto["adopted"]``, the
+        # dlz: fields of a reading adopted through a re-inspection (``auto["adopted"]``, the
         # inspection's own provenance: also the first generation after a re-inspection before the card read) are paced
         # on a reviewed destination too, as re-pinned fields are: the owner-chain hit test from the parents.
         adopted = bool(auto and auto.get("adopted"))
@@ -1444,7 +1442,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         # change, as before, and the document's commit gets no re-pin hook at all.
         repin = None if not state["repin"] or i.unreviewed_origins else \
             (lambda request, d=document, f=document_fills: self._repin(i, d, f, request, stop, state))
-        # dlz (Codex r1 P1-1): a re-pinned field pauses after its focus, whatever ``strict`` is, for the owner-chain
+        # dlz: a re-pinned field pauses after its focus, whatever ``strict`` is, for the owner-chain
         # hit test from the parents (the closure itself requires it fully exposed in its own document).
         exposed = None if repin is None else (lambda point, d=document: self._paced_check(i, d, point))
         state["refused"] = None
@@ -1452,7 +1450,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             document, document_fills, deadline_ms=_renderer_deadline_ms(document, stop), strict=strict,
             paced=paced, **({"repin": repin, "exposed": exposed} if repin else {}),
             **({"resumed": resumed} if resumed is not None else {}),
-            # dlz (fill-auto): the armed commit's mode, and the judge of its label-only pauses.
+            # dlz: the armed commit's mode, and the judge of its label-only pauses.
             **({"auto": auto, "relabel": lambda d=document: self._accept_relabel(i, d)} if auto else {}))
         return located(result, position, total, state["refused"])
 
@@ -1461,7 +1459,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         """dlz (re-pin): the answer to one re-pin request of ``d``'s paused commit: the new pin of each of its
         fill tokens, or None (the closure then stops with its record). Inside the window only; the rule is
         ``repin_pins``'; the frame's loader, URL, origin and owner <iframe>s are re-proved after it accepted, right
-        before the closure resumes (Opus r1 P3-1: a cross-origin parent can hide or move the frame meanwhile)."""
+        before the closure resumes (a cross-origin parent can hide or move the frame meanwhile)."""
         if time.monotonic() >= stop:
             state["refused"] = "too_late"
             return None
@@ -1493,7 +1491,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
           pinned owner <iframe>s are connected and shown (one call per parent, in the parent's pinned world:
           a new parent document destroys that world and the call fails).
         Frames off the card chains (ads) are ignored. Any failure to answer counts as changed.
-        dlz (11-14 r2): each refusal leaves its fixed code in ``i.stale`` (``scope_*``), for fill_reinspect.stopped."""
+        dlz: each refusal leaves its fixed code in ``i.stale`` (``scope_*``), for fill_reinspect.stopped."""
         by_id = {f[0]: f for f in i.tree}
         framed: set = set()
         i.stale = "scope_chain"
@@ -1547,11 +1545,11 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
             return False
 
     async def _fill_scope_verdict(self, i: PaymentInspection) -> str | None:
-        """dlz (Codex B r1 #1): during an unreviewed fill, the error type that stops it, or None: the window, the
-        topology/absence/exposure bindings and every receiving document's ``valid()`` (Codex B r2 #1), the cart
+        """dlz: during an unreviewed fill, the error type that stops it, or None: the window, the
+        topology/absence/exposure bindings and every receiving document's ``valid()``, the cart
         witnesses, and last (after the asynchronous checks) the destination policy."""
         if time.monotonic() >= i.expires_at:
-            i.stale = "expired"  # dlz (11-14 r2): the fixed code of each refusal, for fill_reinspect.stopped
+            i.stale = "expired"  # dlz: the fixed code of each refusal, for fill_reinspect.stopped
             return "payment_consent_expired"
         if not await self._payment_is_current(i, during_fill=True):
             return "payment_page_changed"
@@ -1565,14 +1563,14 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
 
     async def _paced_check(self, i: PaymentInspection, d: PaymentDocument, point) -> bool | str:
         """After a strict fill's focus, before the setter: True, or the error type that stops the document."""
-        # dlz (fill-auto, r4 F3): the scope verdict first. Its ``_document_valid`` may accept a label-only change
+        # dlz: the scope verdict first. Its ``_document_valid`` may accept a label-only change
         # asynchronously, and the merchant can navigate the top document (history.pushState) in that pause; the
         # parent-chain check, which is the last word before the setter, must come after it.
         verdict = await self._fill_scope_verdict(i) if i.unreviewed_origins else None
         if verdict:
-            i.stale = "focus_" + i.stale  # dlz (11-14): for fill_reinspect.stopped: the check after a focus refused
+            i.stale = "focus_" + i.stale  # dlz: for fill_reinspect.stopped: the check after a focus refused
             return verdict
-        # dlz (11-15, D-0094 "b"): an unreviewed fill under the default rule keeps the freshness half above and the
+        # dlz: an unreviewed fill under the default rule keeps the freshness half above and the
         # owner chain's place and visibility (``_OWNER_AT``), without the hit test at the field's centre.
         i.stale = "focus_owner_shown" if i.unreviewed_origins and not _strict_exposure(i) else "focus_owner_hit"
         if _has_parent(i, d) and not await self._owner_chain_current(i, d, point):
@@ -1581,11 +1579,11 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         return True
 
     async def _owner_chain_current(self, i: PaymentInspection, d: PaymentDocument, point) -> bool:
-        """dlz: strict fills, after the focus and before each setter (Codex A2 r3 #1): from the card document up
+        """dlz: strict fills, after the focus and before each setter: from the card document up
         to the page, each parent document is still at its inspected URL and origin, the pinned owner <iframe>
         is connected, shown and not transparent, and the focused field's centre, mapped into the parent, hits
         that <iframe> (nothing of the merchant's covers it). One call per parent; unprovable = False.
-        dlz (11-15, D-0094 "b"): an unreviewed fill under the default rule maps the point without the hit test
+        dlz: an unreviewed fill under the default rule maps the point without the hit test
         (``_OWNER_AT``); a reviewed fill (strict or adopted) and the strict rule keep ``_OWNER_HIT``."""
         by_id = {f[0]: f for f in i.tree}
         probe = _OWNER_AT if i.unreviewed_origins and not _strict_exposure(i) else _OWNER_HIT
@@ -1638,10 +1636,10 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         answer. ``resumed``: the count a suspended document wrote before its deferral; its commit is resumed, not
         started. A deferral answers ``{deferred: True, filled_fields}``. ``exposed`` (with ``repin``): the same kind of
         check as ``paced``, for the pause the closure makes after a re-pinned field's focus when ``paced`` is None.
-        dlz (Codex B r2 #2): the commit call carries the values, and each resume() runs a setter, so from the first
+        dlz: the commit call carries the values, and each resume() runs a setter, so from the first
         call on a lost, failed or malformed reply means a write may have landed: the result then says so
         (``write_uncertain``, ``partially_filled``) with the last acknowledged count of this document's writes,
-        never as if nothing was written. dlz (fill-auto): ``auto`` (``{mode, kept, adopted}``, an armed fill; never with
+        never as if nothing was written. dlz: ``auto`` (``{mode, kept, adopted}``, an armed fill; never with
         ``repin``): the closure's auto commit, whose ``relabel`` pause is answered by the async ``relabel()`` (True:
         the label-only change was classified again with every role unchanged and is now the pinned description)."""
         acknowledged = resumed or 0
@@ -1698,7 +1696,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                     break
                 attempted = result.get("filled_fields")
                 if kind == "pending":
-                    # dlz (Codex B r3 #2): the focus point is checked here for every document, the top one included
+                    # dlz: the focus point is checked here for every document, the top one included
                     # (its paced check reads no point): a finite number each, never a bool or a missing value.
                     if set(result) != {"pending", "filled_fields", "x", "y"} or type(attempted) is not int \
                             or not acknowledged <= attempted < len(fills) \
@@ -1722,7 +1720,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         except Exception:  # health: allow BLE001 -- CDP/transport text can carry values; typed, never retried
             return uncertain("payment_transport_uncertain")
         if not _valid_document_result(result, len(fills), tokens) or result["filled_fields"] < acknowledged:
-            return uncertain("payment_result_invalid")  # dlz (Codex B r3 #1): a count never goes backwards
+            return uncertain("payment_result_invalid")  # dlz: a count never goes backwards
         if result["success"] is not True and (acknowledged or result.get("filled_fields", 0)):
             # An acknowledged write is never reported away by a later answer, nor by its own partial flag.
             result = {**result, "filled_fields": max(result.get("filled_fields", 0), acknowledged),
@@ -1765,11 +1763,11 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         except asyncio.CancelledError:
             if not i.release_task.done():
                 raise  # the caller was cancelled; the pass goes on behind the shield
-            # dlz (Codex B r5 #3): the pass itself ended cancelled after attempting every release; nothing is left
+            # dlz: the pass itself ended cancelled after attempting every release; nothing is left
             # to wait for, and a commit's result is never replaced by that cancellation.
 
     def discard_payment(self, i: PaymentInspection) -> None:
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         i.consumed = True
         _schedule(self._release_once(i), self._loop, timeout=12)
@@ -1806,7 +1804,7 @@ _OWNER_HIT = ("function(href,origin,x,y){" + _PARENT_AT + "const e=this;"
               "py=r.top+e.clientTop+(parseFloat(s.paddingTop)||0)+y;"
               "const n=e.getRootNode&&e.getRootNode(),root=n&&typeof n.elementFromPoint==='function'?n:document;"
               "return root.elementFromPoint(px,py)===e?[px,py]:null}")
-# dlz (11-15, D-0094 "b"): as _OWNER_HIT without the hit test (no pointer-events or elementFromPoint): the parent is at
+# dlz: as _OWNER_HIT without the hit test (no pointer-events or elementFromPoint): the parent is at
 # its URL, the owner is its own and shown (_OWNER_VISIBLE); the point is only mapped for the next parent.
 _OWNER_AT = ("function(href,origin,x,y){" + _PARENT_AT + "const e=this;"
              "if(e.ownerDocument!==document||!(" + _OWNER_VISIBLE + ")(e))return null;"
@@ -1819,7 +1817,7 @@ _OWNER_AT = ("function(href,origin,x,y){" + _PARENT_AT + "const e=this;"
 _OWNER_RENDERED = ("function(){const r=this.getBoundingClientRect();return this.isConnected&&"
                    "this.getClientRects().length>0&&r.width>2&&r.height>2&&"
                    "getComputedStyle(this).visibility!=='hidden'}")
-# dlz (design v2 B2): what the user is actually shown, for a field or an owner <iframe> in its own document:
+# dlz: what the user is actually shown, for a field or an owner <iframe> in its own document:
 # 1. connected, laid out, larger than 2 px each way; 2. checkVisibility (opacity, visibility, content-visibility),
 # own visibility visible and no legacy `clip`, and a non-zero opacity on it and every flat-tree ancestor;
 # 3. its rectangle cut by every ancestor on its containing-block chain that clips by overflow (not the root or
@@ -1827,13 +1825,13 @@ _OWNER_RENDERED = ("function(){const r=this.getBoundingClientRect();return this.
 # (document coordinates inside the scroll size: a fixed-position offscreen copy fails); 5. when its centre is in the
 # viewport, the hit test there returns the element itself (an overlay fails; hit testing honours every clip);
 # a centre outside the viewport is left to the per-setter hit test.
-# dlz (12-16): a field the page draws itself (``_DRAWN``: transparent by its own opacity alone, named by a shown label)
+# dlz: a field the page draws itself (``_DRAWN``: transparent by its own opacity alone, named by a shown label)
 # passes rule 2's opacity on its own box; every ancestor still needs it.
-# dlz (Codex B r1 #4/#7, B r2 #4): true, false or null. null = unknown: a clip-path other than a plain rectangular
+# dlz: true, false or null. null = unknown: a clip-path other than a plain rectangular
 # inset() (a rounded one included) or a legacy clip on an
 # ancestor (it can only hide more, so a rectangle already too small stays false) with the centre outside the
 # viewport, a tree deeper than 256 or any exception. Callers never read null as hidden.
-# dlz (12-16): ``inner`` (only ever the literal true: a map passes an index) lets a descendant take the hit, for the
+# dlz: ``inner`` (only ever the literal true: a map passes an index) lets a descendant take the hit, for the
 # label ``_DRAWN`` asks about.
 _EXPOSED = r"""(function exposed(e, inner) {
   try {
@@ -1847,7 +1845,7 @@ _EXPOSED = r"""(function exposed(e, inner) {
         visibilityProperty: true, contentVisibilityAuto: true})) return false;
     const own = win.getComputedStyle(e);
     if (own.visibility !== 'visible' || (own.clip && own.clip !== 'auto')) return false;
-    // The rectangle a computed `inset(t r b l)` keeps of box a (px or % of the box), or null. dlz (Codex B r2 #4):
+    // The rectangle a computed `inset(t r b l)` keeps of box a (px or % of the box), or null. dlz:
     // a rounded inset (`round`) cuts its corners off that rectangle: unknown, never computed as the rectangle.
     const inset = (path, a) => {
       const m = /^inset\(([^()]*)\)$/.exec(path);
@@ -1959,7 +1957,7 @@ def _repins(result: dict, state: dict) -> dict:
 
 
 def _valid_document_result(result: Any, fills: int, tokens: frozenset = frozenset()) -> bool:
-    """dlz (Codex B r2 #2, r3 #1): one document's final commit answer, exact keys and types. A success is exactly
+    """dlz: one document's final commit answer, exact keys and types. A success is exactly
     ``{success, filled_fields}`` with every one of the ``fills`` written; a failure names its error type and counts
     at most ``fills``."""
     if not isinstance(result, dict) or type(result.get("success")) is not bool:
@@ -1967,7 +1965,7 @@ def _valid_document_result(result: Any, fills: int, tokens: frozenset = frozense
     count = result.get("filled_fields")
     if result["success"]:
         return set(result) == {"success", "filled_fields"} and type(count) is int and count == fills
-    # dlz (Codex B r4 #1): one of the closure's own error types, and always an explicit count (0 before any write).
+    # dlz: one of the closure's own error types, and always an explicit count (0 before any write).
     return (not set(result) - {"success", "filled_fields", "error_type", "partially_filled", "check"}
             and ("check" not in result or valid_check(result["check"], tokens, fills))
             and type(result.get("error_type")) is str and result["error_type"] in _DOCUMENT_ERRORS

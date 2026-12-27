@@ -37,7 +37,9 @@ def test_structured_masks_numeric_credentials_inside_lists_under_a_secret_key():
 def test_structured_masks_number_equal_to_registered_secret_and_keeps_siblings():
     register_vault_redaction_value("123456")
     try:
-        assert redact_structured({"value": 123456, "port": 8080}) == {"value": "***", "port": 8080}
+        # dlz: every number of that length is masked, digit for digit, so the mask never confirms a guess.
+        assert redact_structured({"value": 123456, "guess": 654321, "port": 8080}) == {
+            "value": "••••••", "guess": "••••••", "port": 8080}
     finally:
         clear_vault_redaction_values()
 

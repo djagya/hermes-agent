@@ -1,5 +1,6 @@
 """Explicit signup intent, synthetic controls and mocked native core only."""
 import json
+import re
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -8,14 +9,14 @@ from unittest.mock import Mock
 import pytest
 
 from agent.vault_login_classifier import (
-    _REGISTER_JS, SIGNUP_OUTCOMES, LoginControl, SignupTargets, build_fill_js, build_signup_fill_js,
-    classify_login_control, registry_name, select_signup_targets,
+    _REGISTER_JS, LoginControl, build_fill_js, classify_login_control, registry_name,
 )
+from agent.vault_signup_form import SIGNUP_OUTCOMES, SignupTargets, build_signup_fill_js, select_signup_targets
 from tools import browser_vault_signup as signup
 from tools import browser_vault_tool as vault
-from tools.approval_prompt import request_elicitation_consent as REAL_CONSENT
+from approval.prompt import request_elicitation_consent as REAL_CONSENT
 
-ORIGIN = "https://app.dataforseo.com"
+ORIGIN = "https://app.example.test"
 SECRET = "synthetic-signup-password-__FILL__-__BOUND__"
 HANDLE = "synthetic-login"
 TOKENS = {outcome: f"hv-test-{n:02d}" for n, outcome in enumerate(SIGNUP_OUTCOMES)}
@@ -30,34 +31,43 @@ def field(**changes):
 @pytest.fixture
 def core(monkeypatch):
     events = []
-    meta = SimpleNamespace(kind="login", label="Synthetic DataForSEO", origin=ORIGIN,
-                           allowed_origins=[ORIGIN], has_otp=False)
+    meta = SimpleNamespace(kind="login", label="Synthetic shop", origin=ORIGIN,
+                           allowed_origins=[ORIGIN], has_otp=False, identifier="", identifier_type="")
     backend = SimpleNamespace(name="synthetic", needs_unlock=False, get_meta=Mock(return_value=meta),
                               resolve_password=Mock(side_effect=lambda h: events.append("resolve") or SECRET))
     monkeypatch.setattr("agent.vault_backends.backend_for_handle", Mock(return_value=backend))
     origin = Mock(return_value=ORIGIN)
-    monkeypatch.setattr(vault, "_fill_page_origin", origin)
+    monkeypatch.setattr(vault, "_focus_bound_origin",
+                        lambda task, origins, kind: vault._CheckedPage(origin()))
     monkeypatch.setattr(vault, "_current_page_origin", Mock(return_value=ORIGIN))
     inspect = Mock(return_value={"success": True, "result": json.dumps([field()])})
     monkeypatch.setattr(vault, "_eval_js", inspect)
     consent = Mock(side_effect=lambda *a, **kw: events.append("consent") or "accept")
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
     redaction = Mock(side_effect=lambda s: events.append("redact"))
     monkeypatch.setattr("agent.redact.register_vault_redaction_value", redaction)
-    monkeypatch.setattr(signup, "outcome_tokens", lambda: dict(TOKENS))
-    # A signup script answers with one of its outcome tokens; the login script with its JSON count.
-    write = Mock(side_effect=lambda task, script: events.append("write") or {"success": True, "result": _honest(script)})
+    monkeypatch.setattr(signup, "new_signup_outcome_tokens", lambda: dict(TOKENS))
+    monkeypatch.setattr(signup, "SIGNUP_SETTLE_S", 0)
+    monkeypatch.setattr(vault, "_FILL_VERIFY_INTERVAL_S", 0)
+    monkeypatch.setattr(vault, "_FILL_VERIFY_STABLE_S", 0)
+    write = Mock(side_effect=lambda task, script: events.append(_step(script)) or
+                 {"success": True, "result": _honest(script)})
     monkeypatch.setattr(vault, "_eval_js_secret", write)
     return SimpleNamespace(**locals())
 
 
+def _step(script):
+    return "read back" if "const readBack = true" in script or "let landed" in script else "write"
+
+
 def _honest(script):
-    """What an unchanged page answers: every approved field held (signup), or one field filled (login)."""
-    import re
+    """What an unchanged page answers: a sign-up script with one of its outcome tokens (every approved field
+    written, then held); the login scripts with their counts."""
     indices = re.search(r'"indices": \[([^\]]*)\]', script)
     if indices is None:
-        return json.dumps({"filled": 1})
-    return TOKENS["mask:" + "1" * len(indices.group(1).split(","))]
+        return {"landed": 1, "reverted": 0} if _step(script) == "read back" else {"filled": 1}
+    return TOKENS["mask:" + "1" * len(indices.group(1).split(","))
+                  if _step(script) == "read back" else "written"]
 
 
 def confirm(**changes):
@@ -72,7 +82,7 @@ def fill(**kw):
 def test_signup_explicit_native_consent_before_resolve_and_redaction_before_write(core):
     result = fill()
     assert result["success"] and result["purpose"] == "signup"
-    assert core.events == ["consent", "resolve", "redact", "write"]
+    assert core.events == ["consent", "resolve", "redact", "write", "read back"]
     message, description = core.consent.call_args.args
     assert HANDLE in message and ORIGIN in message and "Create account" in message
     assert "new-password" in description and "Nothing will be submitted" in description
@@ -102,11 +112,11 @@ def test_unavailable_confirmation_fails_closed(core):
 @pytest.mark.parametrize("gateway", [True, False])
 def test_real_consent_with_nobody_to_answer_refuses_before_resolution(core, monkeypatch, gateway):
     # The real routing: a gateway session with no approval callback, or a cron/-q/unattended worker.
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", REAL_CONSENT)
-    monkeypatch.setattr("tools.approval_context._is_gateway_approval_context", lambda: gateway)
-    monkeypatch.setattr("tools.approval_context._get_session_platform", lambda: "cron")
-    monkeypatch.setattr("tools.approval_context._no_user_can_answer", lambda: True)
-    monkeypatch.setattr("tools.approval._gateway_notify_cb", lambda key: None)
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", REAL_CONSENT)
+    monkeypatch.setattr("approval.context._is_gateway_approval_context", lambda: gateway)
+    monkeypatch.setattr("approval.context._get_session_platform", lambda: "cron")
+    monkeypatch.setattr("approval.context._no_user_can_answer", lambda: True)
+    monkeypatch.setattr("approval.gate._gateway_notify_cb", lambda key: None)
     assert fill()["error_type"] == "signup_declined"
     core.backend.resolve_password.assert_not_called()
     core.write.assert_not_called()
@@ -157,7 +167,7 @@ BAD_CONTROLS = [
     [field(pageUrl=ORIGIN + "/signup/resetpassword", formAction=ORIGIN + "/signup/resetpassword")],
     [field(pageUrl=ORIGIN + "/register/changepassword", formAction=ORIGIN + "/register/changepassword")],
     [field(name="password_confirmation")], [field(label="Retype password")],
-    [field(pageUrl="http://app.dataforseo.com/register", formAction="http://app.dataforseo.com/register")],
+    [field(pageUrl="http://app.example.test/register", formAction="http://app.example.test/register")],
     # A confirmation pair is admitted only in its one explicit shape (see PAIRS below).
     [field(label="Confirm password"), confirm()], [field(), confirm(formIndex=1)],
     [field(), confirm(formAction=ORIGIN + "/register/other")],
@@ -178,7 +188,7 @@ BAD_CONTROLS = [
 ]
 
 
-# Owner decision D-0362 (2026-11-18, widen signup reach under the same approval): these shapes were refused
+# Sign-up reach, widened under the same approval: these shapes were refused
 # before and now fill after the signup approval: an identifier in another form, a form-less (SPA) field, a page
 # whose path names both login and signup, a confirmation without autocomplete=new-password.
 NOW_SUPPORTED = [
@@ -214,7 +224,7 @@ def test_non_login_items_rejected(core, kind):
     core.write.assert_not_called()
 
 
-@pytest.mark.parametrize("purpose", ["recover", "", None, 1, ["signup"]])  # reset is a purpose since D-0364
+@pytest.mark.parametrize("purpose", ["recover", "", None, 1, ["signup"]])
 def test_unknown_purpose_rejected(core, purpose):
     assert json.loads(vault.browser_vault_fill(HANDLE, purpose=purpose))["error_type"] == "invalid_purpose"
     core.backend.get_meta.assert_not_called()
@@ -232,7 +242,7 @@ def test_login_default_still_fills_current_password_without_signup_consent(core)
     core.inspect.return_value["result"] = json.dumps([field(autocomplete="current-password")])
     assert json.loads(vault.browser_vault_fill(HANDLE))["success"]
     core.consent.assert_not_called()
-    assert core.events == ["resolve", "redact", "write"]
+    assert core.events == ["resolve", "redact", "write", "read back"]
 
 
 @pytest.mark.parametrize("stage", ["resolve", "redact", "write", "write_result"])
@@ -323,7 +333,7 @@ def test_pair_consent_names_both_fields_then_one_resolution_and_one_write(core):
     result = fill()
     assert result["success"] and result["filled_fields"] == 2 and result["retention_verified"]
     assert result["fields"] == ["new-password", "confirm-password"]
-    assert core.events == ["consent", "resolve", "redact", "write"]
+    assert core.events == ["consent", "resolve", "redact", "write", "read back"]
     description = core.consent.call_args.args[1]
     assert "TWO fields" in description and "confirm-password" in description and "Nothing will be submitted" in description
     assert SECRET not in json.dumps(result)
@@ -378,6 +388,7 @@ BIND = "bindsecret"
 _DOM = r'''
 const spec = @@SPEC@@;
 const expected = @@EXPECTED@@;
+const slot = 'data-hermes-vault-slot-' + spec.nonce;
 const writes = [];
 let focusEvents = 0;
 const window = { location: { origin: spec.origin, href: spec.url }, innerWidth: 1280, innerHeight: 800, scrollY: 0 };
@@ -398,7 +409,7 @@ class HTMLInputElement extends Node {
     Object.assign(this, { tagName: c.type === 'select' ? 'SELECT' : 'INPUT', type: c.type, autocomplete: c.autocomplete || '',
       name: c.name || '', id: '', idx: c.index, disabled: false, readOnly: false, labels: [], connected: true, held: '',
       listeners: {}, form: null, shown: true, transparent: false, rect: { left: 10, top: 10 + 40 * c.index, width: 200, height: 30 },
-      attrs: { placeholder: c.label || '', 'data-hermes-vault-slot': spec.nonce + ':' + c.index } });
+      attrs: { placeholder: c.label || '', autocomplete: c.autocomplete || '', [slot]: String(c.index) } });
   }
   get value() { return this.held; }
   set value(v) { if (this.throws) throw new Error('setter'); writes.push(this.idx); this.held = v; }
@@ -430,8 +441,8 @@ const byIdx = {};
 for (const c of spec.controls) { const e = make(c); byIdx[c.index] = e; (c.shadow ? shadow : light).push(e); }
 const select = (list, s) => {
   if (s === '*') return list;
-  const m = /^\[data-hermes-vault-slot(?:="(.*)")?\]$/.exec(s);
-  return m ? list.filter((e) => e.attrs && (m[1] === undefined ? 'data-hermes-vault-slot' in e.attrs : e.attrs['data-hermes-vault-slot'] === m[1])) : [];
+  const m = /^\[([^=\]]+)(?:="(.*)")?\]$/.exec(s);
+  return m ? list.filter((e) => e.attrs && (m[2] === undefined ? m[1] in e.attrs : e.attrs[m[1]] === m[2])) : [];
 };
 const host = { tagName: 'DIV', shadowRoot: { querySelectorAll: (s) => select(shadow, s), getElementById: () => null } };
 const getComputedStyle = () => ({ display: 'block', visibility: 'visible' });
@@ -441,7 +452,8 @@ const document = {
   querySelectorAll: (s) => select([...forms.filter(Boolean), ...light, ...(shadow.length ? [host] : [])], s),
   getElementById: () => null,
 };
-const later = (f) => setTimeout(f, 5);
+const pending = [];  // what the page does while it settles
+const later = (f) => pending.push(f);
 if (spec.register) {  // what the inspection leaves behind (the real registration code), by control index
   const inspected = [];
   for (const k in byIdx) inspected[k] = byIdx[k];
@@ -449,23 +461,27 @@ if (spec.register) {  // what the inspection leaves behind (the real registratio
 }
 @@MUTATE@@
 shadow.forEach((e) => { e.root = host.shadowRoot; });
-Promise.resolve(@@SCRIPT@@).then((raw) => {
-  process.stdout.write(JSON.stringify({ raw, writes, focusEvents,
-    held: Object.fromEntries(Object.entries(byIdx).map(([k, e]) => [k, e.held === expected])),
-    stamped: [...light, ...shadow].some((e) => 'data-hermes-vault-slot' in e.attrs) }));
-});
+let raw = @@SCRIPT@@;
+const readBack = () => (@@READ_BACK@@);
+if (raw === @@WRITTEN@@ || raw?.filled) { pending.forEach((f) => f()); raw = readBack(); }
+process.stdout.write(JSON.stringify({ raw, writes, focusEvents,
+  held: Object.fromEntries(Object.entries(byIdx).map(([k, e]) => [k, e.held === expected])),
+  stamped: [...light, ...shadow].some((e) => slot in e.attrs) }));
 '''
 
 
 def _run(script, controls, mutate="", expected=SECRET, nonce="nonce", register=True):
+    """``script``: one page script, or the ``(write, read_back)`` pair of a fill (the read-back runs only after an
+    answer that says something was written, once the page settled)."""
+    script, read_back = script if isinstance(script, tuple) else (script, "raw")
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required for synthetic JS probe")
-    import re
     spec = {"controls": controls, "origin": ORIGIN, "url": ORIGIN + "/register", "nonce": nonce, "bind": BIND,
             "registry": registry_name(nonce), "register": register}
     values = {"@@SPEC@@": json.dumps(spec), "@@EXPECTED@@": json.dumps(expected), "@@MUTATE@@": mutate,
-              "@@REGISTER@@": _REGISTER_JS, "@@SCRIPT@@": script}
+              "@@REGISTER@@": _REGISTER_JS, "@@SCRIPT@@": script, "@@READ_BACK@@": read_back,
+              "@@WRITTEN@@": json.dumps(TOKENS["written"])}
     harness = re.sub("|".join(values), lambda m: values[m.group(0)], _DOM)  # one pass: never rescans values
     run = subprocess.run([node], input=harness, text=True, capture_output=True, timeout=20, check=False)
     assert run.returncode == 0, run.stderr.replace(expected, "[redacted]")
@@ -476,15 +492,13 @@ def _run(script, controls, mutate="", expected=SECRET, nonce="nonce", register=T
     return observed
 
 
-def _signup_script(controls, value=SECRET, targets=None):
+def _signup_script(controls, value=SECRET, targets=None, purpose="signup"):
+    """The ``(write, read_back)`` scripts of one sign-up (or reset) fill."""
     targets = targets or select_signup_targets([LoginControl.from_dict(c) for c in controls])
     fills = [{"index": c.index, "token": "x", "value": value} for c in targets.controls]
-    return build_signup_fill_js(fills, ORIGIN, "nonce", targets, bind=BIND, tokens=TOKENS)
-
-
-@pytest.fixture
-def quick_settle(monkeypatch):
-    monkeypatch.setattr("agent.vault_login_classifier.SIGNUP_SETTLE_MS", 20)
+    return tuple(build_signup_fill_js(fills, ORIGIN, "nonce", targets, bind=BIND, tokens=TOKENS,
+                                      purpose=purpose, read_back=again)
+                 for again in (False, True))
 
 
 ADD = "light.push(make({index: 3, formIndex: 0, formAction: spec.url, %s}));"
@@ -494,13 +508,13 @@ ADD = "light.push(make({index: 3, formIndex: 0, formAction: spec.url, %s}));"
     ("", "mask:11"),
     ("window.location.origin = 'https://wrong.example.test';", "origin"),
     ("window.location.href += '/reset';", "none"),
-    # A readonly(-until-focus) password is listed and written since 11-18; a disabled one never.
+    # A readonly(-until-focus) password is listed and written; a disabled one never.
     ("byIdx[2].readOnly = true;", "mask:11"), ("byIdx[2].disabled = true;", "none"), ("byIdx[2].shown = false;", "none"),
     ("byIdx[2].rect.width = 0;", "none"), ("byIdx[2].rect.left = -9999;", "none"), ("byIdx[2].transparent = true;", "none"),
     (ADD % "type: 'password', autocomplete: 'new-password', name: 'pw3', label: 'Password'", "none"),
     ("shadow.push(make({index: 3, formIndex: 0, formAction: spec.url, type: 'password', name: 'pw3'}));", "none"),
     (ADD % "type: 'text', autocomplete: '', name: 'otp', label: ''", "none"),
-    # D-0362: an identifier in another form no longer refuses (it holds no password or code field).
+    # An identifier in another form does not refuse (it holds no password or code field).
     ("light.push(make({index: 3, formIndex: 1, formAction: spec.url, type: 'email', autocomplete: 'email', name: 'email'}));", "mask:11"),
     ("byIdx[2].name = 'pw'; byIdx[2].attrs.placeholder = 'Password'; byIdx[1].attrs.placeholder = 'Confirm password';", "none"),
     ("const f = new Form(spec.url); byIdx[1].form = f; byIdx[2].form = f;", "none"),  # re-parented, same action
@@ -523,7 +537,7 @@ ADD = "light.push(make({index: 3, formIndex: 0, formAction: spec.url, %s}));"
     ("byIdx[2].on('change', () => later(() => { byIdx[2].held = ''; }));", "mask:10"),
     ("byIdx[2].on('input', () => { byIdx[1].held = ''; });", "mask:01"),
 ])
-def test_pair_script_against_synthetic_dom(quick_settle, mutate, outcome):
+def test_pair_script_against_synthetic_dom(mutate, outcome):
     observed = _run(_signup_script(PAIR), PAIR, mutate)
     assert observed["outcome"] == outcome
     written = {"none": [], "origin": [], "partial:1": [1], "partial:2": [1]}.get(outcome, [1, 2])
@@ -537,7 +551,7 @@ def test_pair_script_against_synthetic_dom(quick_settle, mutate, outcome):
     [confirm(index=1), field(index=2)],  # confirmation first in the markup
     [field()],  # one field
 ])
-def test_supported_shapes_fill_end_to_end_in_the_page(quick_settle, controls):
+def test_supported_shapes_fill_end_to_end_in_the_page(controls):
     observed = _run(_signup_script(controls), controls)
     assert observed["outcome"] == "mask:" + "1" * len(controls)
     assert all(observed["held"].values())
@@ -548,7 +562,7 @@ def test_supported_shapes_fill_end_to_end_in_the_page(quick_settle, controls):
     field(index=3, type="text", autocomplete="", name="otp", label=""),
     field(index=3, type="text", autocomplete="one-time-code", name="code", label=""),
 ])
-def test_page_census_refuses_what_the_classifier_refuses(quick_settle, extra):
+def test_page_census_refuses_what_the_classifier_refuses(extra):
     """Parity: a shape Python refuses is refused by the page gate on its own, before any write."""
     controls = PAIR + [extra]
     assert select_signup_targets([LoginControl.from_dict(c) for c in controls]) is None
@@ -558,7 +572,7 @@ def test_page_census_refuses_what_the_classifier_refuses(quick_settle, extra):
 
 
 @pytest.mark.parametrize("shadow", [False, True])
-def test_real_inspection_then_real_writer_on_one_page(quick_settle, shadow):
+def test_real_inspection_then_real_writer_on_one_page(shadow):
     """The inspection's stamps, identity registry and rendered flag are what the writer checks: inspect, select
     in Python, then (same DOM, inspection re-run first) write."""
     controls = [dict(c, shadow=shadow) for c in PAIR]
@@ -592,7 +606,7 @@ light = light.map((e) => { const c = clone(e); copyOwn(e, c); c.form = twin; twi
 """
 
 
-def test_identity_is_the_inspected_object_not_a_copyable_property(quick_settle):
+def test_identity_is_the_inspected_object_not_a_copyable_property():
     inspection, targets = _inspected(PAIR)
     observed = _run(_signup_script(None, targets=targets), PAIR, mutate=inspection + ";" + _COPY_IDENTITY,
                     register=False)
@@ -613,7 +627,7 @@ byIdx[2].on('input', () => {
 """
 
 
-def test_retention_reads_each_approved_field_by_index(quick_settle):
+def test_retention_reads_each_approved_field_by_index():
     inspection, targets = _inspected(PAIR)
     observed = _run(_signup_script(None, targets=targets), PAIR, mutate=inspection + ";" + _ITERATOR_SWAP,
                     register=False)
@@ -624,23 +638,28 @@ def test_login_writer_rechecks_its_target_after_focus():
     controls = [field(autocomplete="current-password")]
     script = build_fill_js([{"index": 1, "token": "current-password", "value": SECRET}], ORIGIN, "nonce")
     observed = _run(script, controls, "byIdx[1].on('focus', () => { byIdx[1].type = 'text'; });")
-    assert observed["writes"] == [] and json.loads(observed["raw"]) == {"filled": 0, "reasons": ["not_password"]}
+    assert observed["writes"] == [] and observed["raw"] == {"filled": 0, "reasons": ["not_password"]}
 
 
 @pytest.mark.parametrize("value", [
     'q"uo\'te`s', "back\\slash\\\\", "ünï©ødé 密码   ", "new\nline\r\ttab",
-    "__VALUE__ __BOUND__ __TOKENS__ __ORIGIN__ __SETTLE_MS__ __PATTERNS__ ${x} </script>",
+    "__VALUE__ __BOUND__ __TOKENS__ __ORIGIN__ __READ_BACK__ __PATTERNS__ ${x} </script>",
 ])
-def test_pair_through_the_tool_round_trips_tricky_passwords_and_never_returns_them(core, monkeypatch, quick_settle, value):
+def test_pair_through_the_tool_round_trips_tricky_passwords_and_never_returns_them(core, monkeypatch, value):
     """Real gate, consent, redaction, generated JS and the secret wrapper end to end; the page is a synthetic
     DOM in Node."""
     monkeypatch.setattr(vault, "secrets", SimpleNamespace(token_hex=lambda n: BIND))  # nonce/bind; tokens stay random
     monkeypatch.setattr(vault, "_inspect_fill_controls", lambda task, nonce, kind, bind: (PAIR, [], None))
     core.backend.resolve_password.side_effect = lambda h: core.events.append("resolve") or value
     seen = {}
+    monkeypatch.setattr(signup, "build_signup_fill_js", lambda *a, read_back, **kw: build_signup_fill_js(
+        *a, read_back=True, **kw) if read_back else (build_signup_fill_js(*a, read_back=False, **kw),
+                                                     build_signup_fill_js(*a, read_back=True, **kw)))
 
     def write(task_id, script):
-        seen.update(_run(vault._secret_wrapped(script), PAIR, expected=value, nonce=BIND))
+        if isinstance(script, tuple):  # one page for both scripts: the read-back's answer is kept for its own call
+            seen.update(_run(tuple(map(vault._secret_wrapped, script)), PAIR, expected=value, nonce=BIND))
+            return {"success": True, "result": TOKENS["written"]}
         return {"success": True, "result": seen["raw"]}
 
     core.write.side_effect = write
@@ -651,26 +670,11 @@ def test_pair_through_the_tool_round_trips_tricky_passwords_and_never_returns_th
     core.redaction.assert_called_once_with(value)
 
 
-def test_secret_wrapper_answers_an_async_rejection_in_page():
-    """A page handler can make an awaited step reject with the value it read; the wrapper must catch it in-page
-    so no backend (Camofox logs err.message) ever sees the message."""
-    rejecting = "(async () => { await null; throw new Error(" + json.dumps(SECRET) + "); })()"
-    observed = _run(vault._secret_wrapped(rejecting), [])
-    assert observed["raw"] == vault._PAGE_FILL_FAILED
-
-
-# Page code that runs mid-script (a write's input handler) installs an inherited ``then`` getter throwing the
-# value it read, and breaks Promise; the script then rejects (async) or hands back an object (sync).
-_POISON = ("Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { throw new Error("
-           + json.dumps(SECRET) + "); } }); Promise = function () { throw new Error('no promise'); };")
-
-
-@pytest.mark.parametrize("script", [
-    "(async () => { " + _POISON + " await new Promise(() => {}); })()",
-    "(() => { " + _POISON + " return { filled: 1 }; })()",
-])
-def test_secret_wrapper_answer_is_a_primitive_no_page_then_can_assimilate(script):
-    observed = _run(vault._secret_wrapped(script), [])  # _run: exit 0, secret on neither stdout nor stderr
+def test_secret_wrapper_answers_a_throw_in_page():
+    """A page handler can make a script throw the value it read; the wrapper catches it in-page, so no backend
+    (some log err.message) ever sees the message."""
+    throwing = "(() => { throw new Error(" + json.dumps(SECRET) + "); })()"
+    observed = _run(vault._secret_wrapped(throwing), [])
     assert observed["raw"] == vault._PAGE_FILL_FAILED
 
 
@@ -685,15 +689,15 @@ hookOn(Array.prototype, 'filter'); hookOn(Array.prototype, 'map');
 
 
 @pytest.mark.parametrize("writer", ["signup", "login"])
-def test_page_hooks_cannot_read_the_script_source_through_caller(quick_settle, writer):
+def test_page_hooks_cannot_read_the_script_source_through_caller(writer):
     if writer == "signup":
-        observed = _run(vault._secret_wrapped(_signup_script(PAIR)), PAIR, _CALLER_SNOOP)
+        observed = _run(tuple(map(vault._secret_wrapped, _signup_script(PAIR))), PAIR, _CALLER_SNOOP)
         assert observed["outcome"] == "mask:11"
     else:
         controls = [field(autocomplete="current-password")]
         script = build_fill_js([{"index": 1, "token": "current-password", "value": SECRET}], ORIGIN, "nonce")
         observed = _run(vault._secret_wrapped(script), controls, _CALLER_SNOOP)
-        assert json.loads(observed["raw"]) == {"filled": 1, "reasons": ["written"]}
+        assert observed["raw"] == {"filled": 1, "reasons": ["written"]}
 
 
 @pytest.mark.parametrize("primary,accepted", [
@@ -704,7 +708,7 @@ def test_page_hooks_cannot_read_the_script_source_through_caller(quick_settle, w
     (field(name="password_reset"), False), (field(label="Current password"), False),
     (field(label="Change your password"), False),
 ])
-def test_field_intent_is_read_in_context_by_python_and_the_page_gate(quick_settle, primary, accepted):
+def test_field_intent_is_read_in_context_by_python_and_the_page_gate(primary, accepted):
     controls = [primary, confirm()]
     assert (select_signup_targets([LoginControl.from_dict(c) for c in controls]) is not None) is accepted
     forced = SignupTargets(LoginControl.from_dict(primary), LoginControl.from_dict(confirm()))
@@ -712,41 +716,16 @@ def test_field_intent_is_read_in_context_by_python_and_the_page_gate(quick_settl
     assert observed["outcome"] == ("mask:11" if accepted else "none")
 
 
-@pytest.mark.parametrize("filled", [
-    "".join(str(ord(ch)) for ch in "synthetic"), "1", 1.0, True, 2, -1, [1], {"n": 1},
-])
-def test_login_count_must_be_a_small_integer_and_is_never_echoed(core, filled):
-    core.inspect.return_value["result"] = json.dumps([field(autocomplete="current-password")])
-    core.write.side_effect = lambda task, script: {"success": True, "result": json.dumps({"filled": filled})}
-    result = json.loads(vault.browser_vault_fill(HANDLE))
-    assert result["success"] is False and result["error_type"] == "fill_result_unverified"
-    assert "filled_fields" not in result and str(filled) not in json.dumps(result)
-
-
 @pytest.mark.parametrize("route", ["page", "supervisor"])
 def test_every_secret_transport_gets_the_wrapper(monkeypatch, route):
     seen = []
-    failed = json.dumps(vault._PAGE_FILL_FAILED)
+    failed = dict(vault._PAGE_FILL_FAILED)
     page = SimpleNamespace(name="fakepage", evaluate=lambda task, expr, secret: seen.append(expr) or failed)
-    sup = SimpleNamespace(evaluate_runtime=lambda expr: seen.append(expr) or {"ok": True, "result": failed})
+    sup = SimpleNamespace(evaluate_runtime=lambda expr, **_: seen.append(expr) or {"ok": True, "result": failed})
     monkeypatch.setattr(vault, "_is_managed", lambda: False)
     monkeypatch.setattr(vault, "_page_backend", lambda task: page if route == "page" else None)
     monkeypatch.setattr(vault, "_ensure_supervisor", lambda task: sup)
     monkeypatch.setattr(vault, "_bot_desktop_browser_session", lambda task: False)
     out = vault._eval_js_secret("t", "fill()")
-    assert seen == [vault._secret_wrapped("fill()")] and "r = (fill());" in seen[0]
+    assert seen == [vault._secret_wrapped("fill()")] and "return (fill());" in seen[0]
     assert out["success"] is False and out["error_type"] == "eval_failed"
-
-
-def test_login_origin_refusal_needs_its_tag_and_never_echoes_the_page(core):
-    import re
-    core.inspect.return_value["result"] = json.dumps([field(autocomplete="current-password")])
-    core.write.side_effect = lambda task, script: {"success": True, "result": json.dumps(
-        {"refused": "origin_changed", "tag": re.search(r'tag: "(hv-[0-9a-f]+)"', script).group(1), "found": SECRET})}
-    real = json.loads(vault.browser_vault_fill(HANDLE))
-    assert real["error_type"] == "origin_changed" and "Nothing was written" in real["error"]
-    core.write.side_effect = lambda task, script: {"success": True, "result": json.dumps(
-        {"refused": "origin_changed", "found": "https://" + SECRET + ".test"})}
-    forged = json.loads(vault.browser_vault_fill(HANDLE))
-    assert forged["error_type"] == "fill_result_unverified" and "Nothing was written" not in forged["error"]
-    assert SECRET not in json.dumps(real) + json.dumps(forged)

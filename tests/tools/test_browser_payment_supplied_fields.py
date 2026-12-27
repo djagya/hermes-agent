@@ -1,8 +1,8 @@
-"""Non-secret card fields Sera supplies (D-0360 a; 2026-11-18).
+"""Non-secret card fields the agent supplies.
 
-Under a managed payment lock Sera cannot type after the fill, so the card fill takes the holder name and the billing
+Under a managed payment lock the agent cannot type after the fill, so the card fill takes the holder name and the billing
 postcode as optional arguments: the saved card wins, a supplied value is used only where the card has none, an unusable
-value refuses the fill before anything is read, the approval card says Sera supplied them (never their values), and the
+value refuses the fill before anything is read, the approval card says the agent supplied them (never their values), and the
 result says per written token where its value came from. Synthetic cards and pages only.
 """
 
@@ -13,7 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import browser_supervisor_payment as sp
 from tools import browser_supervisor_payment_results as rs
 from tools import browser_vault_payment as bvp
 from tools.browser_supervisor_payment import PaymentDocument, PaymentInspection
@@ -75,7 +74,7 @@ class Flow:
         monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: False)
         monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
         monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda task_id, surface=None: None)
-        monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+        monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
         monkeypatch.setattr(bvp, "_register_card_redaction",
                             lambda secret, supervisor=None: self.windows.append(dict(secret)) or ("k", "id"))
         monkeypatch.setattr("tools.browser_payment_card_values.seal_payment_window", lambda *a: None)
@@ -130,7 +129,7 @@ def test_without_arguments_the_fill_is_as_before(flow):
     assert out["success"] is True and "cc-name" not in flow.values() and "postal-code" not in flow.values()
     assert out["skipped_optional"] == ["cc-name", "postal-code"]
     assert set(out["field_sources"].values()) == {"vault"} and "cc-name" not in out["field_sources"]
-    assert "supplied by Sera" not in flow.prompts[0][0]
+    assert "supplied by the agent" not in flow.prompts[0][0]
 
 
 def test_a_supplied_holder_joins_the_cards_payment_window_like_a_saved_one(flow):
@@ -177,19 +176,19 @@ def test_usable_postcodes(value, clean):
     assert bvp._clean_postcode(value) == clean
 
 
-def test_the_owners_card_says_sera_supplied_them_and_never_shows_the_values(flow):
+def test_the_owners_card_says_the_agent_supplied_them_and_never_shows_the_values(flow):
     flow.fill(holder_name=HOLDER, billing_postal_code=POSTCODE)
     description, payment = flow.prompts[0]
-    assert "Holder name and postcode supplied by Sera" in description
+    assert "Holder name and postcode supplied by the agent" in description
     assert HOLDER not in description and POSTCODE not in description and HOLDER not in json.dumps(payment)
     assert payment["supplied_fields"] == ["holder_name", "billing_postal_code"]
 
 
 def test_the_card_names_only_the_field_that_was_supplied(flow):
     flow.fill(billing_postal_code=POSTCODE)
-    assert "Postcode supplied by Sera" in flow.prompts[0][0] and "Holder name" not in flow.prompts[0][0]
+    assert "Postcode supplied by the agent" in flow.prompts[0][0] and "Holder name" not in flow.prompts[0][0]
     flow.fill(holder_name=HOLDER)
-    assert "Holder name supplied by Sera" in flow.prompts[1][0] and "postcode" not in flow.prompts[1][0].lower()
+    assert "Holder name supplied by the agent" in flow.prompts[1][0] and "postcode" not in flow.prompts[1][0].lower()
 
 
 def test_the_telegram_html_card_carries_the_line_and_the_gateways_copy_keeps_it(flow):
@@ -199,7 +198,7 @@ def test_the_telegram_html_card_carries_the_line_and_the_gateways_copy_keeps_it(
     facts = PaymentPromptFacts.from_dict(flow.prompts[0][1])
     assert facts.supplied_fields == ("holder_name",)
     html = render_html(facts, budget_utf16=4096)
-    assert "Holder name supplied by Sera" in html and HOLDER not in html
+    assert "Holder name supplied by the agent" in html and HOLDER not in html
     # an older facts record without the key still reads (nothing supplied)
     older = {k: v for k, v in flow.prompts[0][1].items() if k != "supplied_fields"}
     assert PaymentPromptFacts.from_dict(older).supplied_fields == ()

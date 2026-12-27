@@ -2,7 +2,7 @@
 
 HERMES_E2E_BROWSER=1 scripts/run_tests.sh -m integration this file.
 
-A stand-in for monolith browser-control (lease/token/status/release/take, ``?tok=`` gated
+A stand-in for the operator's repository browser-control (lease/token/status/release/take, ``?tok=`` gated
 discovery and WebSocket splice) fronts two isolated Chromiums: one per slot identity. The
 browser-use CLI subprocess is emulated in-process exactly as far as the route sees it
 (discovery through BU_CDP_URL, then its own new tab), so browser_exec's real route, lease
@@ -127,7 +127,7 @@ def _cdp_session(port: int):
 
 
 class _Gate:
-    """Stand-in for monolith browser-control: one lease per slot, ``?tok=`` on discovery and
+    """Stand-in for the operator's repository browser-control: one lease per slot, ``?tok=`` on discovery and
     WebSocket upgrade, transports revoked on release/take (the human-control fence)."""
 
     def __init__(self, slots):
@@ -266,7 +266,7 @@ class _Gate:
 @pytest.fixture
 def managed(tmp_path, monkeypatch):
     from tools import browser_control_route, browser_use_cli
-    from tools.browser_supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
+    from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
 
     chrome = _chrome_binary()
     fixture = _https_fixture(tmp_path)
@@ -290,7 +290,7 @@ def managed(tmp_path, monkeypatch):
             c.send(json.dumps({"id": 1, "method": "Target.createTarget", "params": {"url": target}}))
             while json.loads(c.recv(10)).get("id") != 1:
                 pass
-        time.sleep(1.0)
+        time.sleep(1.0)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
 
     # A real Chromium refuses ``Hermes.*``: on the supervisor's socket the gate answers them, as control does.
@@ -350,11 +350,11 @@ def _seed_persistent_slot(port, origin):
     with ws:
         blank = [t["targetId"] for t in call("Target.getTargets")["result"]["targetInfos"] if t["type"] == "page"]
         crashed = call("Target.createTarget", {"url": origin + "/other", "background": True})["result"]["targetId"]
-        time.sleep(0.8)
+        time.sleep(0.8)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         sid = call("Target.attachToTarget", {"targetId": crashed, "flatten": True})["result"]["sessionId"]
         call("Page.crash", sid=sid, wait=False)
         call("Target.createTarget", {"url": origin + "/login?stale=1", "background": True})
-        time.sleep(0.8)
+        time.sleep(0.8)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         for tid in blank:
             call("Target.closeTarget", {"targetId": tid})
 
@@ -449,7 +449,7 @@ def test_vault_refusals_are_typed_and_never_reroute(managed, monkeypatch, caplog
 
     # A gate that refuses the vault's WebSocket: exec still runs, the vault reports why, token redacted.
     from tools.browser_control_route import clear_held_leases
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from browser.supervisor import SUPERVISOR_REGISTRY
 
     SUPERVISOR_REGISTRY.stop_all()
     clear_held_leases()

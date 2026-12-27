@@ -230,7 +230,12 @@ class VaultItemMeta:
     # ``origin`` is the first/primary one). Fill matching stays exact-origin against
     # this list — no wildcard or subdomain inference is ever derived from it.
     allowed_origins: tuple = ()
-    revision: int | None = None
+    payment_scope: str = "origin_bound"
+    payment_frame_origins: tuple = ()
+    # Which edit of the item this is: the local store's edit counter, or a manager's own ``key=value`` parts joined
+    # by ";" (1Password ``op.version`` / ``op.updated_at``; never in ``to_dict``). A card fill binds it when the
+    # prompt is shown and re-checks it when the card is read (``LoginBackend.payment_revision``, ``revision_verdict``).
+    revision: int | str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -240,7 +245,7 @@ class VaultItemMeta:
             "origin": self.origin,
             "created_at": self.created_at,
         }
-        if self.revision is not None:
+        if isinstance(self.revision, int):
             out["revision"] = self.revision
         if self.identifier is not None:
             out["identifier"] = self.identifier
@@ -786,6 +791,39 @@ class VaultStore:
             identifier=identifier or None,
             has_otp=bool((rec.get("secret") or {}).get("otp_secret")),
         )
+
+
+def _revision_parts(revision: Optional[str]) -> dict[str, str]:
+    parts: dict[str, str] = {}
+    for part in (revision or "").split(";"):
+        key, sep, value = part.partition("=")
+        if sep and key and value:
+            parts[key] = value
+    return parts
+
+
+def revision_verdict(bound: Optional[str], read: Optional[str]) -> str:
+    """``match`` / ``changed`` / ``unavailable`` for the revision a prompt was shown for and one read later.
+
+    Both sides must carry the SAME parts, and every part must agree. A part only one side has (``op.version`` from the reveal, none in the listing) is not comparable: ``unavailable``, so an
+    item edited within one ``updated_at`` value cannot pass on the timestamp alone. Both sides empty is
+    ``unavailable`` too, never a match."""
+    a, b = _revision_parts(bound), _revision_parts(read)
+    if not a or a.keys() != b.keys():
+        return "unavailable"
+    return "match" if all(a[k] == b[k] for k in a) else "changed"
+
+
+def revision_binding(revision: Optional[str]) -> str:
+    """How strongly a bound revision ties the read card to the approved item, for the fill result (never a
+    value): ``version`` (1Password item version), ``record`` (the local store's edit counter), ``updated_at_only``
+    (1Password reported no version anywhere; an edit within the same timestamp is not seen), ``none``."""
+    parts = _revision_parts(revision)
+    if "op.version" in parts:
+        return "version"
+    if "local" in parts:
+        return "record"
+    return "updated_at_only" if "op.updated_at" in parts else "none"
 
 
 def get_vault_store() -> VaultStore:

@@ -35,7 +35,7 @@ class BackendError(RuntimeError):
     """
 
     error_type = "vault_backend_error"
-    advice = "The password manager call failed. Do not retry in a loop; tell Danil if the task is blocked."
+    advice = "The password manager call failed. Do not retry in a loop; tell the user if the task is blocked."
 
     def __init__(self, backend: str, detail: str = ""):
         self.backend = backend
@@ -59,19 +59,19 @@ class ItemNotFound(BackendError):
 class BackendRateLimited(BackendError):
     error_type = "vault_rate_limited"
     advice = ("the request rate or daily request budget is spent. Stop calling the vault for this task; "
-              "wait at least an hour before one retry, and tell Danil if the task cannot wait.")
+              "wait at least an hour before one retry, and tell the user if the task cannot wait.")
 
 
 class BackendAuthExpired(BackendError):
     error_type = "vault_auth_expired"
-    advice = ("its access token expired or was revoked. Unlocking does not fix this: tell Danil the operator "
+    advice = ("its access token expired or was revoked. Unlocking does not fix this: tell the user the operator "
               "must refresh the password-manager token. Do not retry.")
 
 
 class BackendNetwork(BackendError):
     error_type = "vault_network"
     advice = ("could not reach the password-manager service (network failure or timeout). Retry once in a "
-              "minute; if it fails again, tell Danil.")
+              "minute; if it fails again, tell the user.")
 
 
 class LoginBackend(ABC):
@@ -79,7 +79,7 @@ class LoginBackend(ABC):
     display_name: str        # user-facing
     prefix: str              # handle prefix ("vault_", "op:", "bw:")
     needs_unlock: bool = False
-    # dlz: True when ``VaultItemMeta.revision`` and ``resolve_payment_secret`` name the item revision; a card
+    # True when ``VaultItemMeta.revision`` and ``resolve_payment_secret`` name the item revision; a card
     # fill then refuses an item without one before consent. False (plugins): the in-context re-read only.
     payment_revisions: bool = False
 
@@ -114,7 +114,7 @@ class LoginBackend(ABC):
         handle missed the cache retries once). No-op for backends without a cache."""
 
     def recovery_fields(self, handle: str, reveal: bool = False) -> list:
-        """D-0365: a login item's recovery-code fields as ``(RecoveryField, value)`` pairs, in stored order: the
+        """A login item's recovery-code fields as ``(RecoveryField, value)`` pairs, in stored order: the
         fields that are not the login's password / identifier / TOTP field and whose label passes
         ``agent.vault_recovery_codes.is_recovery_code_label``. ``value`` is "" unless ``reveal`` (the read after
         the approval). Server-side only. A backend that cannot store them returns []."""
@@ -213,10 +213,10 @@ def _browser_profile_enabled() -> bool:
 
 
 def managed_browser_mode() -> bool:
-    """dlz: monolith browser-control owns every browser (``tools.browser_control_route``). The real-profile
+    """The control service owns every browser (``tools.browser_control_route``). The real-profile
     source would launch or attach a local Chromium over direct CDP, outside control leases and handoff
     admission, so it never runs then. ``managed_browser`` fails closed (a broken probe counts as managed)."""
-    from tools.browser_session_cdp import managed_browser
+    from browser.session_cdp import managed_browser
     return managed_browser()
 
 
@@ -231,7 +231,7 @@ def enabled_backends() -> list[LoginBackend]:
         if is_enabled(cls.name):
             section = cfg.get(cls.name) or {}
             out.append(cls(section if isinstance(section, dict) else {}))
-    if _browser_profile_enabled() and not managed_browser_mode():  # dlz: never in managed mode
+    if _browser_profile_enabled() and not managed_browser_mode():  # its browsers belong to the control service
         from agent.vault_backends.browser import BrowserProfileLoginBackend
         out.append(BrowserProfileLoginBackend())
     from agent.vault_backend_registry import enabled_plugin_backends

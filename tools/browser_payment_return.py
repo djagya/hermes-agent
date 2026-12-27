@@ -1,5 +1,5 @@
-"""dlz (D-0878 a, owner 2026-11-24): Sera takes a card payment back after the owner took the tab and pressed
-Return to Sera.
+"""dlz: the agent takes a card payment back after the owner took the tab and pressed
+Return to agent.
 
 A take ends the lease the payment's supervisor dialled with: its redial is refused (403), its thread ends, and the
 payment's lock record (weak-keyed by that supervisor) used to end with it; the task's next supervisor then met
@@ -14,37 +14,37 @@ payment's lock record (weak-keyed by that supervisor) used to end with it; the t
 - **Take back.** The task's next supervisor takes that record on its first dial (:func:`take_back`) and sends
   ``Hermes.adoptPaymentSurface {ticket}``. Control confirmed (this socket is now the lock's native connection) and
   the payment tab attached: the record is live on this socket, marked ``returned``, with no approval and with
-  Sera's presses in the lock still counted. Anything else (no ticket, an older control, a refusal, a timeout,
+  the agent's presses in the lock still counted. Anything else (no ticket, an older control, a refusal, a timeout,
   another reply, a failed attach): the record is lost for good (it stays lost on every later supervisor too), every
   payment action answers ``payment_native_lost`` and nothing is pressed.
-- **Fresh approval** (D-0922 a, D-0942 a, D-0961). The record comes back without its approved total and stays
+- **Fresh approval**. The record comes back without its approved total and stays
   ``returned`` until the lock ends. owner_go does not count on it until a new card fill's approval is bound, and
   until then she accepts no confirm dialog of the shop (:func:`report` gives ``next``). Before that fill's
   approval card is built, the payment tab's top document is read once (:func:`observe`: the value-free wording scan,
   bounded); the card says what it saw ("Order wording seen on the checked page", none seen, or not read), how often
-  Sera already pressed Pay in this lock, and that Approve confirms the owner has not already paid. The read only
-  advises: it never refuses a press and never spends the record. The owner's tap is the answer; after it Sera presses
-  what the checkout needs, as on a lock that was never returned (D-0961: no step is left to the owner). A page past
+  the agent already pressed Pay in this lock, and that Approve confirms the owner has not already paid. The read only
+  advises: it never refuses a press and never spends the record. The owner's tap is the answer; after it the agent presses
+  what the checkout needs, as on a lock that was never returned (no step is left to the owner). A page past
   the card step (the fill's discovery read every shown frame and found no card field; :func:`press_page`: the record's
   merchant shows the stated total and a Pay-like control) gets the same card in its press-only form; the tap binds the total as a fill's would.
-- **Fill-only tap** (D-2156 b, 2026-12-11). A fresh card that covers only the fill (its card page shows no total; the
+- **Fill-only tap**. A fresh card that covers only the fill (its card page shows no total; the
   approval is ``surface.FILL_ONLY``) answers the return, but not Pay, and owner_go still does not count: after a return no
   press goes out on it, not a step, link, checkbox, radio, Pay or shop confirm (``RETURNED_FILL_ONLY``). A page that
   shows the total and a Pay-like control gets the press-only card (as above; his tap binds that total, so every press goes
   through the total check); a card page with no total ends this checkout: payment_close and a new one. Once an order
   was detected or she pressed Pay in the lock taken back (before the take back too), the owner is asked first: every
-  text of that lock says so (``RETURNED_ASKED``, D-0984 a). A later
+  text of that lock says so (``RETURNED_ASKED``). A later
   card he does not approve (declined, unanswered, expired) voids that tap (:func:`void`): the record waits for a fresh
   approval.
-- **New checkout** (D-2320 c, 2026-12-15). The task's next lock after payment_close carries the return (:func:`resume`:
+- **New checkout**. The task's next lock after payment_close carries the return (:func:`resume`:
   ``returned`` and ``carried``, its Pay presses, a detected order), and every press on it is refused until the owner's
   tap on its own card, which says it is a new checkout and that Approve confirms he has not already paid. That tap
   (fill-only too) makes it an ordinary lock (:func:`answered`): owner_go, steps and Pay as on any first purchase. The
   lock that was taken back stays strict.
 - **Any other page** (:func:`way_out`): payment_done for an order confirmation or a bank step, else payment_close and
-  a new checkout and on to its card form (``RETURNED_REFILL``); once the owner is asked, ``RETURNED_ASKED`` (D-0984 a: he is asked whether the
+  a new checkout and on to its card form (``RETURNED_REFILL``); once the owner is asked, ``RETURNED_ASKED`` (he is asked whether the
   order went through, and she buys again only on a new checkout after he says it did not). That the payment came
-  back, Sera's Pay presses and a detected order belong to the task (``_RETURNED``): that card says them.
+  back, the agent's Pay presses and a detected order belong to the task (``_RETURNED``): that card says them.
 - **Restart**. ``_RETURNED`` is memory only. What outlasts a restart is browser control's record of every lock
   (``browser_payment_orphan``): each press, and the accept of a shop's own confirm dialog, is noted there before it goes out
   (:func:`before_press`, :func:`before_accept`), a detected
@@ -67,7 +67,7 @@ from tools import browser_payment_surface as surface
 
 logger = logging.getLogger("tools.browser_payment_surface")
 
-# control-v1 additions (monolith services/browser): an older control answers both ``cdp_method_blocked``.
+# control-v1 additions (the browser service): an older control answers both ``cdp_method_blocked``.
 TICKET_METHOD = "Hermes.paymentSurfaceTicket"
 ADOPT_METHOD = "Hermes.adoptPaymentSurface"
 _TICKET_RE = re.compile(r"[0-9a-f]{64}")
@@ -90,26 +90,26 @@ _RETURNED: dict = {}
 
 _OBSERVE_TIMEOUT_S = 6.0  # the one read of the page before a fresh approval card (unread: the card says so)
 RETURNED_NEXT = (
-    "This payment came back to Hermes on a new browser connection (the owner, Danil, took the tab over and returned "
+    "This payment came back to Hermes on a new browser connection (the owner took the tab over and returned "
     "it, or the connection was replaced). No approval from before counts and owner_go does not count: before any Pay "
     "press or confirm, fill the card again with the current cart (on a page past the card step the same call asks him "
     "only to approve the Pay press). Its approval card tells him what the page shows now and asks him to confirm he "
     "has not already paid; his Approve covers the presses this checkout needs (when the card page shows no "
     "total it covers only the fill: payment_controls' next then says how to go on). If the page shows an order "
     "confirmation, call payment_done instead; a fill this page cannot take says how to go on.")
-RETURNED_NEW = (  # D-2320 c: a new checkout whose lock carries the earlier payment's return until his tap on its card
+RETURNED_NEW = (  # a new checkout whose lock carries the earlier payment's return until his tap on its card
     "This is a new checkout after an earlier payment of this task came back to Hermes. Until the owner approves this "
     "checkout's own card no press goes out (owner_go does not count): fill the card with the current cart (on a page "
     "past the card step the same call asks him only to approve the Pay press). Its card says what the page shows and "
     "asks him to confirm he has not already paid; his Approve makes this an ordinary purchase (steps and Pay as on any "
     "other; a go he gives in chat for Pay counts only when given after that card). If the page shows an order "
     "confirmation, call payment_done instead.")
-# D-2320 c: the way on from a checkout that came back and cannot go on: a new checkout, whose card his tap answers
+# the way on from a checkout that came back and cannot go on: a new checkout, whose card his tap answers
 _NEW_CHECKOUT = ("call browser_vault payment_close (it closes the payment tab and ends the lock), open the checkout "
                  "again, go on to the step where the card form shows (no lock is held then: take the steps with the "
                  "browser tools as usual) and only then fill: on that new checkout his Approve on the card makes it an "
                  "ordinary purchase (steps and Pay as on any other).")
-RETURNED_FILL_ONLY = (  # D-2156 b: after a fresh card that covered only the fill on the checkout taken back
+RETURNED_FILL_ONLY = (  # after a fresh card that covered only the fill on the checkout taken back
     "This payment came back after a return, and the owner's fresh approval on this checkout covered only the card "
     "fill, not Pay. On the checkout that came back nothing goes out on owner_go (his go for this purchase in chat): "
     "no step, checkbox, link, Pay or confirm dialog; every press needs a card that covers Pay. If this page shows the "
@@ -117,10 +117,10 @@ RETURNED_FILL_ONLY = (  # D-2156 b: after a fresh card that covered only the fil
     "him only to approve the Pay press against that total (press_only true); after his Approve press what the "
     "checkout needs. Otherwise, or when this page already refused that fill with the current cart, press nothing more "
     "on this checkout: " + _NEW_CHECKOUT)
-RETURNED_ASKED = (  # D-0984 a: an order was detected or Pay was pressed since the take back: the owner decides
+RETURNED_ASKED = (  # an order was detected or Pay was pressed since the take back: the owner decides
     "An order may already have gone through in this payment (one was detected, or you pressed Pay on this checkout, "
     "before or after it came back). Press nothing on this checkout (owner_go too), do not fill the card again here and do not buy again: ask "
-    "the owner (Danil) in chat whether the order went through. If he says it went through, call browser_vault "
+    "the owner in chat whether the order went through. If he says it went through, call browser_vault "
     "payment_close (it closes the payment tab and ends the lock) and do not buy it again: tell him it is done. "
     "Only if he says it did not, " + _NEW_CHECKOUT)
 RETURNED_REFILL = (  # the one way out of a returned lock on a page that takes no fill and shows no order
@@ -130,9 +130,9 @@ RETURNED_REFILL = (  # the one way out of a returned lock on a page that takes n
     "Approve on it makes the new checkout an ordinary purchase (steps and Pay as on any other).")
 RETURNED_CLOSED = ("The payment tab was closed without a confirmation. Open the checkout again and fill: its approval "
                    "card tells the owner that this payment came back and how often you pressed Pay, and he decides.")
-RETURNED_CLOSED_ASKED = (  # D-0984 a: closed after an order was detected or Pay was pressed: the owner's answer decides
+RETURNED_CLOSED_ASKED = (  # closed after an order was detected or Pay was pressed: the owner's answer decides
     "The payment tab was closed without a confirmation, but an order may already have gone through in this payment. "
-    "Do not buy again until the owner (Danil) has said in chat that it did not (ask him if you have not). Then open "
+    "Do not buy again until the owner has said in chat that it did not (ask him if you have not). Then open "
     "the checkout again and fill: its approval card names your Pay presses and he decides.")
 LOCK_MOVING = (
     "Nothing was read, written or pressed: the owner has this payment's tab, or it is moving to a new browser "
@@ -239,7 +239,7 @@ async def take_back(sup: Any) -> bool:
     presses stay counted (all of them were booked in it). Raises only when cancelled (the record stays with ``sup``,
     on another socket's claim: lost unless a later supervisor's adoption is confirmed)."""
     from tools import browser_payment_done as done
-    from tools.browser_supervisor import PAGE_ATTACH_TIMEOUT_S
+    from browser.supervisor import PAGE_ATTACH_TIMEOUT_S
 
     with surface._LOCK:
         gen, payments = _PARKED.pop(sup.task_id, (None, None))
@@ -325,7 +325,7 @@ def before_accept(sup: Any) -> Optional[dict]:
     except Exception as exc:  # health: allow BLE001 -- not recorded: the dialog stays unanswered
         logger.warning("payment lock dialog accept not noted (%s)", type(exc).__name__)
         return surface._refusal(PRESS_UNRECORDED, _PRESS_UNRECORDED_TEXT)
-    if refused is None:  # booked like a press, so payment_close tells Sera to ask the owner (D-0984 a)
+    if refused is None:  # booked like a press, so payment_close tells the agent to ask the owner
         with surface._LOCK:
             gen.pressed = True
             gen.presses += 1
@@ -335,7 +335,7 @@ def before_accept(sup: Any) -> Optional[dict]:
 def resume(sup: Any, rec: Any) -> None:
     """Must hold ``surface._LOCK``. ``rec``: the record ``sup``'s confirmed claim just started. While the task's
     returned payment has not reached payment_done, ``rec`` is returned too and counts its Pay presses on (unknown stays
-    unknown), also after that lock ended (payment_close, the checkout again): ``carried`` (D-2320 c) until the owner's
+    unknown), also after that lock ended (payment_close, the checkout again): ``carried`` until the owner's
     tap on a new checkout's card (:func:`answered`). A detected order's refusal of Pay ends with its lock; that one
     was detected (``ordered``) does not."""
     old = _carry(sup)
@@ -352,7 +352,7 @@ def settle(sup: Any) -> Optional[float]:
     """payment_done read the order confirmation (tool thread): the task's next lock starts as any other, and browser
     control records the lock settled (``Hermes.notePayment {settled}``: it asks nothing more, until a later press or
     order in it). Unrecorded, the lock keeps asking the owner (fail closed). Returns the lock's ``claimed_at`` once
-    recorded: payment_done answers its row after the release it proved (its result tells Sera the purchase is done;
+    recorded: payment_done answers its row after the release it proved (its result tells the agent the purchase is done;
     until then, a restart leaves the row that says so)."""
     with surface._LOCK:
         gen = surface._GENS.get(sup) if sup in surface._HELD else None
@@ -370,13 +370,13 @@ def settle(sup: Any) -> Optional[float]:
 
 
 def answered(sup: Any, new_checkout: bool, named: tuple = ()) -> None:
-    """D-2320 c: the owner's tap bound an approval (fill-only too) to ``sup``'s lock. When its card was a new
-    checkout's (``new_checkout``, from :func:`observe`: it named the return, Sera's Pay presses and a detected order,
+    """The owner's tap bound an approval (fill-only too) to ``sup``'s lock. When its card was a new
+    checkout's (``new_checkout``, from :func:`observe`: it named the return, the agent's Pay presses and a detected order,
     and his tap confirms he has not already paid) and the lock only carries the task's returned payment
     (``carried``), the lock becomes an ordinary one and the task's next lock starts as any other: owner_go, steps,
     Pay, the total check and the payment detection as on a lock that never came back. Its own detection (``paid``)
     stays. Its Pay-press count stays too: a later take back's card names it (more, never fewer), and only the presses
-    on this checkout (past ``pay_before``) make Sera ask the owner (:func:`_asked`). The lock taken back stays
+    on this checkout (past ``pay_before``) make the agent ask the owner (:func:`_asked`). The lock taken back stays
     strict. The slot's earlier payments that card named (``named``: their locks' ``claimed_at``, :func:`observe`)
     are answered in browser control from this card's own lock (``Hermes.answerPaymentLock``), no other."""
     for claimed_at in named if new_checkout else ():
@@ -393,22 +393,22 @@ def answered(sup: Any, new_checkout: bool, named: tuple = ()) -> None:
 
 
 def _asked(gen: Any) -> bool:
-    """An order was detected in this payment, or Sera pressed Pay in this lock (before the take back too: it clears
-    ``pay_at``, never the count): the owner is asked (D-0984 a). The Pay presses a new checkout's lock carried in from
+    """An order was detected in this payment, or the agent pressed Pay in this lock (before the take back too: it clears
+    ``pay_at``, never the count): the owner is asked. The Pay presses a new checkout's lock carried in from
     earlier locks (``pay_before``) do not ask: its card names them, and his tap answers them."""
     return bool(gen.paid or gen.ordered or gen.pay_at is not None or gen.pay_presses > gen.pay_before)
 
 
 def fill_only_next(gen: Any) -> str:
-    """What a returned record whose approval covers only the fill tells Sera: ``RETURNED_FILL_ONLY``, or
-    ``RETURNED_ASKED`` once the owner is asked (D-0984 a: she never fills or buys again)."""
+    """What a returned record whose approval covers only the fill tells the agent: ``RETURNED_FILL_ONLY``, or
+    ``RETURNED_ASKED`` once the owner is asked (she never fills or buys again)."""
     return RETURNED_ASKED if _asked(gen) else RETURNED_FILL_ONLY
 
 
 def way_on(sup: Any) -> str:
-    """How Sera goes on when ``sup``'s lock came back: once the owner is asked, she asks him and presses and fills
-    nothing more there (``RETURNED_ASKED``, D-0984 a); else after a fill-only tap a press-only card or a new checkout
-    (``RETURNED_FILL_ONLY``, D-2156 b, D-2320 c), else she closes and fills again (``RETURNED_REFILL``). "" for a lock
+    """How the agent goes on when ``sup``'s lock came back: once the owner is asked, she asks him and presses and fills
+    nothing more there (``RETURNED_ASKED``); else after a fill-only tap a press-only card or a new checkout
+    (``RETURNED_FILL_ONLY``), else she closes and fills again (``RETURNED_REFILL``). "" for a lock
     that never came back (the base text holds)."""
     with surface._LOCK:
         gen = _record(sup)
@@ -420,7 +420,7 @@ def way_on(sup: Any) -> str:
 
 def close_note(sup: Any) -> str:
     """payment_close's note when ``sup``'s lock came back or carries the return: ``RETURNED_CLOSED``, or
-    ``RETURNED_CLOSED_ASKED`` once the owner is asked (D-0984 a); "" for a lock that never came back."""
+    ``RETURNED_CLOSED_ASKED`` once the owner is asked; "" for a lock that never came back."""
     with surface._LOCK:
         gen = _record(sup)
         return "" if gen is None else RETURNED_CLOSED_ASKED if _asked(gen) else RETURNED_CLOSED
@@ -446,8 +446,8 @@ def void(sup: Any) -> None:
 
 
 def _next(gen: Any) -> str:
-    """What a returned record with no approval bound tells Sera: ``RETURNED_NEW`` on a new checkout's lock (it only
-    carries the return, D-2320 c), else ``RETURNED_ASKED`` once the owner is asked (D-0984 a), else ``RETURNED_NEXT``
+    """What a returned record with no approval bound tells the agent: ``RETURNED_NEW`` on a new checkout's lock (it only
+    carries the return), else ``RETURNED_ASKED`` once the owner is asked, else ``RETURNED_NEXT``
     (the lock came back)."""
     return RETURNED_NEW if gen.carried else RETURNED_ASKED if _asked(gen) else RETURNED_NEXT
 
@@ -487,7 +487,7 @@ def observe(sup: Any) -> dict:
     ``returned``: the one bounded, value-free read of the payment tab's top document (only booleans leave the page):
     ``"seen"`` (order wording), ``"not_seen"``, or ``"unread"`` (failed or timed out; not read again); ``"ordered"``,
     unread, once an order was detected in this payment (a fresh checkout would read as none).
-    ``pay_presses``: Sera's presses in this lock (None: unknown). ``new_checkout`` (D-2320 c): the fill is not
+    ``pay_presses``: the agent's presses in this lock (None: unknown). ``new_checkout``: the fill is not
     on the lock taken back (none is held, or the held one only carries the return), so his tap on its card makes the
     lock an ordinary one (:func:`answered`). On a managed browser a new checkout's card also names the slot's ended
     locks that ask (browser control's record, ``browser_payment_orphan``: a press, an order, the owner had the slot,
@@ -497,7 +497,7 @@ def observe(sup: Any) -> dict:
     task = getattr(sup, "task_id", None)
     with surface._LOCK:
         gen = _record(sup)
-        # a new checkout after payment_close (its page is not the one Sera pressed Pay on): the card says so
+        # a new checkout after payment_close (its page is not the one the agent pressed Pay on): the card says so
         fresh = gen is None or gen.carried
         gen = gen or _carry(sup)
     rows = []
@@ -542,7 +542,7 @@ async def _press_page(sup: Any, cents: int, currency: str, merchant: str) -> Opt
 
 
 def press_page(sup: Any, cents: int, currency: str) -> Optional[tuple]:
-    """D-0961 (tool thread): the fill found no card fields. ``(record, top document, merchant, where the total
+    """(tool thread) The fill found no card fields. ``(record, top document, merchant, where the total
     was read)`` when ``sup``'s returned record admitted no press under its current approval (none yet, or its bound page loaded again before the first
     press) and the payment tab's top document is on the record's merchant, shows the total (the first press's own
     check) and an enabled Pay-like control; else None (also when the read fails)."""

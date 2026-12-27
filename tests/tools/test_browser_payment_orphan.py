@@ -1,8 +1,8 @@
 """A card-payment lock whose Hermes connection is gone (a restart) is decided by browser control's record of it, the
-one record (approach review 2): Hermes notes every press there before it goes out, a detected order and the
-confirmation. A lock whose record shows no press, no order and no human take is closed by Sera's own payment calls
+one record: Hermes notes every press there before it goes out, a detected order and the
+confirmation. A lock whose record shows no press, no order and no human take is closed by the agent's own payment calls
 with no owner step; a settled one is closed and said to be done; anything else asks the owner whether the order went
-through (D-0984 a). Never an adoption without a ticket, never "ask a person to look". Ended rows that ask are named on
+through. Never an adoption without a ticket, never "ask a person to look". Ended rows that ask are named on
 the slot's next card until his tap on it.
 
 The integration tests run at the controller/native boundary: the real CDPSupervisor, the vault tool's entries and
@@ -26,7 +26,8 @@ from tools import browser_payment_done as done
 from tools import browser_payment_orphan as orphan
 from tools import browser_payment_return as ret
 from tools import browser_payment_surface as surface
-from tools import browser_supervisor as bs
+from browser import supervisor as bs
+from tools import browser_vault_payment_lock as payment_lock
 from tools import browser_vault_tool as vault_tool
 from tools import payment_consent_prompt as prompt
 
@@ -130,7 +131,7 @@ def test_a_key_the_contract_has_and_the_record_lacks_is_no_record():
 
 
 def test_a_key_control_adds_later_is_left_out_and_does_not_make_the_record_an_old_control():
-    """J-4136: a newer control's extra key, on the record or on a row, is not the contract's: it is left out and the
+    """A newer control's extra key, on the record or on a row, is not the contract's: it is left out and the
     rest is read (before, the whole record read as an older control and the owner was asked on every card)."""
     record = {**LOCKED, "task": "t", "answered": False, "ended": [{**ROW, "future": 1}]}
     assert orphan.parse(record) == {**LOCKED, "ended": [ROW]}
@@ -146,7 +147,7 @@ def test_a_key_control_adds_later_is_left_out_and_does_not_make_the_record_an_ol
     ({"ended_by": None}, ROW["claimed_at"]),
 ])
 def test_a_row_hermes_cannot_read_asks_while_the_others_are_read_one_by_one(bad, key):
-    """J-4136: one unreadable ended row no longer makes the whole record unreadable (a slot blocked for good): that
+    """One unreadable ended row no longer makes the whole record unreadable (a slot blocked for good): that
     row asks (fail closed for it), keeping its key when it is a number so his tap can answer it, and the rest reads."""
     other = {**ROW, "claimed_at": 1.6e9}
     rec = orphan.parse({**LOCKED, "ended": [other, {**ROW, **bad}, "not a row", {**ROW, "asks": None}]})
@@ -177,7 +178,7 @@ def test_a_clean_orphaned_lock_is_closed_with_no_owner_step_and_the_fill_goes_on
 @pytest.mark.parametrize("caption", ["JETZT KAUFEN", "Weiter"])
 @pytest.mark.parametrize("same_task", [True, False])
 def test_any_press_before_a_restart_asks_the_owner_never_nothing_was_pressed(env, caption, same_task):
-    """Approach review 2: a press of any button (Pay, or a "Continue" step that may place the order) is in control's
+    """A press of any button (Pay, or a "Continue" step that may place the order) is in control's
     record before it goes out. After the restart nothing is closed and no card is filled until she asked the owner;
     payment_close (after his answer) closes it the same way, and the next checkout's card names the press until his
     tap on it."""
@@ -203,7 +204,7 @@ def test_any_press_before_a_restart_asks_the_owner_never_nothing_was_pressed(env
 
 
 def test_accepting_a_shops_confirm_is_noted_first_so_a_restart_after_it_asks_the_owner(env):
-    """Final review 3 (Codex): the shop's own "Place order?" confirm may place the order. Its accept is noted in
+    """The shop's own "Place order?" confirm may place the order. Its accept is noted in
     control's record like a press before it goes out, so Hermes restarting right after it never leaves "no press":
     the next call asks the owner and closes nothing. Dismissing places nothing and notes nothing."""
     flow = _flow(env)
@@ -220,9 +221,9 @@ def test_accepting_a_shops_confirm_is_noted_first_so_a_restart_after_it_asks_the
     assert "othing was pressed" not in out["error"] and flow.ctl.closes() == [] and flow.ctl.lock == {"TAB"}
 
 
-def test_an_accepted_confirm_counts_as_a_press_when_sera_closes_the_lock(env):
-    """r17 fix check (GLM): the accept is booked like a press in this process too, so payment_close with no order
-    read says a payment control was pressed (Sera asks the owner, D-0984 a), never "Hermes pressed nothing"."""
+def test_an_accepted_confirm_counts_as_a_press_when_the_agent_closes_the_lock(env):
+    """The accept is booked like a press in this process too, so payment_close with no order
+    read says a payment control was pressed (the agent asks the owner), never "Hermes pressed nothing"."""
     from tools import browser_payment_done as done
 
     flow = _flow(env)
@@ -320,7 +321,7 @@ def test_an_unanswered_control_keeps_the_orphaned_lock_and_says_retry_with_no_ow
 
 
 def test_an_unreadable_owner_record_on_an_unlocked_slot_stops_the_card_fill_and_no_other_action(env, monkeypatch):
-    """Final review 3 (Opus-b): control proves the slot unlocked and this process holds no lock record. A payment
+    """Control proves the slot unlocked and this process holds no lock record. A payment
     call that is no fill goes on as it would without a payment (here: no payment is open) even when the owner record
     cannot be read; the card fill stays fail closed (no card without a readable record: retry, no owner step)."""
     monkeypatch.setattr(orphan, "_CALL_TIMEOUT_S", 0.05)
@@ -357,10 +358,10 @@ def test_a_live_native_connection_is_never_closed(env):
 
 @pytest.mark.parametrize("same_task", [True, False])
 def test_after_control_closed_a_lock_with_a_press_every_tasks_card_names_it_until_his_tap(env, same_task):
-    """Sera pressed Pay, Hermes restarted and control closed the orphaned lock itself (its clear after the payment
+    """The agent pressed Pay, Hermes restarted and control closed the orphaned lock itself (its clear after the payment
     hold, an operator, the board). The row never blocks the slot: every task's next card names the press and asks him
     to confirm he has not already paid; a card he declines leaves it for the next one; only his tap on such a card
-    answers it. The slot's first payment call after the clear is the owner question (D-0984 a, J-4154), once."""
+    answers it. The slot's first payment call after the clear is the owner question, once."""
     first = _pressed(env)
     _restart(env, first)
     first.ctl.close_owning()
@@ -408,7 +409,7 @@ def test_a_clean_lock_control_closed_is_answered_and_the_fill_goes_on(env):
 
 
 def test_when_the_owner_says_it_went_through_nothing_is_bought_and_the_next_unrelated_card_names_it(env):
-    """D-0984 a: after either answer Sera calls payment_close; when it went through she buys nothing again. The row
+    """After either answer the agent calls payment_close; when it went through she buys nothing again. The row
     stays, so the slot's next unrelated purchase goes on and its card names the earlier payment (another task's) and
     asks him to confirm he has not already paid; his tap on it answers the row."""
     first = _pressed(env)
@@ -430,7 +431,7 @@ def test_when_the_owner_says_it_went_through_nothing_is_bought_and_the_next_unre
     out, card = later.card_fill()
     assert out["success"] is True and prompt.EARLIER_LINE in card and OTHERS_PRESS in card, (out, card)
     assert prompt.RETURNED_CONFIRMS in card and "came back" not in card, card
-    # final review 3 (Opus, Opus-b): an ended row after his chat answer and an ordinary close is no lost connection
+    # final review 3: an ended row after his chat answer and an ordinary close is no lost connection
     # and no "did that order go through?": the neutral wording, with the row's own facts
     assert "lost its connection" not in card and "did that order go through" not in card, card
     assert later.ctl.ended == [], "his tap answered the earlier payment"
@@ -494,7 +495,7 @@ def _settled(env, monkeypatch):
         raise ConnectionError("the new tab could not be opened")
 
     monkeypatch.setattr(done, "_open_tab", no_tab)
-    out = json.loads(vault_tool._payment_done_action(flow.task, ""))
+    out = json.loads(payment_lock.done_action(flow.task, ""))
     assert out["success"] is True and out["note"] == done._NO_NEW_TAB and flow.ctl.lock == {"TAB"}, out
     assert flow.ctl.facts["settled"] is True and flow.ctl.facts["ordered"] is True
     _restart(env, flow)
@@ -522,8 +523,8 @@ def test_a_settled_orphaned_lock_is_closed_and_says_the_purchase_is_done_never_f
         text = out["note"]
     if same_task:
         assert "purchase is done" in text and "Do not buy it again" in text, text
-    else:  # another session's: it may be the same purchase asked again, so it never says whose it is (review r12)
-        assert "another of Sera's sessions" in text and "that purchase is done" in text, text
+    else:  # another session's: it may be the same purchase asked again, so it never says whose it is
+        assert "another of the agent's sessions" in text and "that purchase is done" in text, text
         assert "If the owner's request may be that same purchase" in text and "do not buy it again" in text, text
         assert "ask him before any new purchase" in text and "retry the call you wanted" in text, text
     assert "Nothing was pressed" not in text and "nothing was pressed" not in text and "fill" not in text, text
@@ -585,7 +586,7 @@ def test_a_record_on_its_way_to_the_tasks_next_supervisor_is_adopted_never_close
 
 
 def test_the_slots_first_payment_call_after_control_cleared_a_lock_with_a_press_is_the_owner_question_once(env):
-    """J-4154 (D-0984 a): Hermes' connection to a pressed-in lock was gone (a restart, a lost socket) and control
+    """Hermes' connection to a pressed-in lock was gone (a restart, a lost socket) and control
     cleared it itself (its auto-clear after the payment hold). The claiming session's next payment call, a fill or
     not, is refused with the question and fills nothing; a row that ends later asks once more. After that the calls go
     on: the card names the presses and asks him to confirm he has not paid, a declined card leaves the rows, only his
@@ -611,7 +612,7 @@ def test_the_slots_first_payment_call_after_control_cleared_a_lock_with_a_press_
 
 
 def test_a_row_that_does_not_read_back_never_blocks_the_slot_and_the_others_are_read(env):
-    """J-4136: control wrote ``claimed_at`` 0 for an ended row that did not read back from its state file (its facts
+    """Control wrote ``claimed_at`` 0 for an ended row that did not read back from its state file (its facts
     unknown). Before, Hermes read the whole record as an older control and every card fill asked the owner for good.
     Now that row asks (the question once, then his card names it and his tap answers it by that key) and a clean row
     beside it is answered and read as usual."""
@@ -632,7 +633,7 @@ def test_a_row_that_does_not_read_back_never_blocks_the_slot_and_the_others_are_
 
 
 def test_a_key_control_adds_later_does_not_make_every_card_fill_ask_the_owner(env):
-    """J-4136: control's reply with a key this Hermes does not know (on the record and on a row) is read as the
+    """Control's reply with a key this Hermes does not know (on the record and on a row) is read as the
     record it is: the clean ended row is answered and the fill goes on, never the older-control question."""
     flow = _flow(env)
     flow.fill()
@@ -646,7 +647,7 @@ def test_a_key_control_adds_later_does_not_make_every_card_fill_ask_the_owner(en
 
 
 def test_no_text_says_hermes_restarted_where_a_lost_socket_is_also_possible():
-    """J-4139: an orphaned lock also comes from a lost socket, so no text Sera reads blames a restart; the two that
+    """An orphaned lock also comes from a lost socket, so no text the agent reads blames a restart; the two that
     said so name only that Hermes' connection was gone."""
     texts = {name: text for name, text in vars(orphan).items() if name.startswith("_") and not name.startswith("__")
              and isinstance(text, str)
@@ -657,13 +658,13 @@ def test_no_text_says_hermes_restarted_where_a_lost_socket_is_also_possible():
 
 
 @pytest.mark.parametrize("control, via, error_type, text_name", [
-    ("refuse", "call", orphan.UNANSWERED, "_REFUSED_CLEAN_TEXT"),  # J-4225: a clean lock has no order to ask about
+    ("refuse", "call", orphan.UNANSWERED, "_REFUSED_CLEAN_TEXT"),  # a clean lock has no order to ask about
     ("refuse", "payment_close", orphan.ORPHANED, "_REFUSED_TEXT"),  # a press: the owner is asked
     ("silent", "call", orphan.UNANSWERED, "_UNANSWERED_TEXT"),
     ("silent", "payment_close", orphan.UNANSWERED, "_UNANSWERED_TEXT")])
 def test_a_refused_close_asks_the_owner_only_when_an_order_may_exist_and_a_close_with_no_answer_says_retry(
         env, monkeypatch, control, via, error_type, text_name):
-    """J-4155, J-4225: control refusing to close the lock (a person has the browser, it is changing hands) is not the
+    """Control refusing to close the lock (a person has the browser, it is changing hands) is not the
     same as control not answering. After a press (payment_close is the owner's answer) a refusal is the owner question
     (nothing is closed from here); on a clean lock there is no order to ask about, so it says retry like no answer; the
     lock stays in all of them, and the retry closes it."""
@@ -688,8 +689,8 @@ def test_a_refused_close_asks_the_owner_only_when_an_order_may_exist_and_a_close
     assert flow.ctl.lock == set()
 
 
-def test_a_row_of_a_lock_sera_closed_herself_is_not_put_to_the_owner_again(env):
-    """J-4154: payment_close's own note already tells Sera to ask the owner about a lock she pressed in; the row it
+def test_a_row_of_a_lock_the_agent_closed_itself_is_not_put_to_the_owner_again(env):
+    """Payment_close's own note already tells the agent to ask the owner about a lock she pressed in; the row it
     leaves is named on the next card and answered by his tap, not asked a second time by the next payment call."""
     flow = _pressed(env)
     assert flow.close()["success"] is True and len(flow.ctl.ended) == 1
@@ -706,7 +707,7 @@ def _rec(**facts):
 @pytest.mark.parametrize("reply, facts, closed", [
     ({"closed": []}, {}, 0),  # nothing closed, none closed before: control refused (a person has the browser)
     ({"closed": []}, {"closes": 1}, None),  # its tabs were closed before: it only waits for its release
-    ({"closed": []}, {"closes": 1, "human_had": True}, 0),  # J-4225: a human-held slot closed before: still a refusal
+    ({"closed": []}, {"closes": 1, "human_had": True}, 0),  # a human-held slot closed before: still a refusal
     ("old", {"closes": 1}, 0),  # an error reply is control's refusal whatever was closed before
     (None, {}, None),  # no answer: retry
 ])
@@ -723,7 +724,7 @@ def test_a_refused_close_asks_the_owner_about_an_order_only_when_one_may_exist(f
 
 
 def test_an_ended_row_asked_on_one_slot_is_still_asked_on_another_with_the_same_lock_key(monkeypatch):
-    """J-4225: the lock key (``claimed_at``) is control's per slot; two slots (or two unreadable rows, key 0) can hold the same
+    """The lock key (``claimed_at``) is control's per slot; two slots (or two unreadable rows, key 0) can hold the same
     number. The question put for one slot's row is not taken as put for another's."""
     slots = {}
     monkeypatch.setattr(orphan, "window_key", lambda sup: slots[sup])

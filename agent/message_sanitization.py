@@ -243,6 +243,11 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
         logger.warning("Sanitized Python-None tool_call arguments for %s", tool_name)
         return "{}"
 
+    from agent.redact_vault import mask_supplied_otps  # the log keeps no one-time code
+
+    def shown(text: str, limit: int = 80) -> str:
+        return mask_supplied_otps(tool_name, text)[:limit]
+
     # Pass 0: strict=False accepts literal control chars inside strings (the most common
     # local-model case) and re-serialises to wire-valid JSON.
     try:
@@ -269,7 +274,7 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
         fixed = fixed[:-1]
 
     if _loads_ok(fixed):
-        logger.warning("Repaired malformed tool_call arguments for %s: %s → %s", tool_name, raw_stripped[:80], fixed[:80])
+        logger.warning("Repaired malformed tool_call arguments for %s: %s → %s", tool_name, shown(raw_stripped), shown(fixed))
         return fixed
 
     # Pass 5: escape control chars inside strings (strict=False alone fails when other
@@ -277,13 +282,13 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     escaped = _escape_invalid_chars_in_json_strings(fixed)
     if escaped != fixed and _loads_ok(escaped):
         logger.warning(
-            "Repaired control-char-laced tool_call arguments for %s: %s → %s", tool_name, raw_stripped[:80], escaped[:80],
+            "Repaired control-char-laced tool_call arguments for %s: %s → %s", tool_name, shown(raw_stripped), shown(escaped),
         )
         return escaped
 
     logger.warning(
         "Unrepairable tool_call arguments for %s — replaced with empty object (was: %s)",
-        tool_name, raw_stripped[:_FULL_ARGS_LOG_BOUND],
+        tool_name, shown(raw_stripped, _FULL_ARGS_LOG_BOUND),
     )
     return "{}"
 
@@ -572,6 +577,20 @@ def _tc_set(tc: Any, key: str, value: Any) -> None:
     tc.__setitem__(key, value) if isinstance(tc, dict) else setattr(tc, key, value)
 
 
+def replayable_blocks(blocks: list, calls: dict, call_id: Callable[[Any], Any]) -> list:
+    """The captured provider blocks to replay next to ``calls``, the turn's stored arguments by call id
+    (``call_id(block)`` is None for a block that is no tool call). A captured block keeps a call's place in the
+    turn, not its arguments, so a block whose call is gone is dropped; a call without a block (ids can change
+    after capture) means none replay, and the caller rebuilds the turn from its other fields."""
+    left, kept = set(calls), []
+    for block in blocks:
+        id_ = call_id(block)
+        if id_ is None or id_ in left:
+            left.discard(id_)
+            kept.append(block)
+    return [] if left else kept
+
+
 # --------------------------------------------------------------------------- call_id policy — single owner
 # (audit F4, incident chain I4) ---------------------------------------------------------------------------
 # Three forked policy sites converged here: * agent/codex_responses_adapter.py `_deterministic_call_id` —
@@ -584,7 +603,8 @@ def _tc_set(tc: Any, key: str, value: Any) -> None:
 # prompt caches. HARD INVARIANT: everything here must stay deterministic (never uuid4) and byte-identical
 # for existing inputs — these ids feed prompt-cache prefixes.
 def deterministic_call_id(fn_name: str, arguments: str, index: int = 0) -> str:
-    """Deterministic call_id fallback when the API omits one (random ids would break caching)."""
+    """Deterministic call_id fallback when the API omits one (random ids would break caching). The id is stored:
+    pass arguments through ``mask_supplied_otps`` first, or it confirms a guessed one-time code."""
     seed = f"{fn_name}:{arguments}:{index}"
     return f"call_{hashlib.sha256(seed.encode('utf-8', errors='replace')).hexdigest()[:12]}"
 

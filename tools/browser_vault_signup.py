@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Callable, Optional
+
+from agent.vault_signup_form import (
+    SIGNUP_SETTLE_S, build_signup_fill_js, new_signup_outcome_tokens, select_signup_targets_detailed,
+)
 
 logger = logging.getLogger(__name__)
 
-# dlz: a consent that was not given has three causes (fault hunt 11-07 B17: a timed-out DataForSEO signup
-# approval was reported as the user's refusal with "Do not retry"). Only a refusal is final.
+# dlz: a consent that was not given has three causes, and only a refusal is final ("Do not retry").
 CONSENT_OUTCOMES = ("refused", "timeout", "unavailable")
 _NOT_GIVEN = {
     "refused": "The user refused.",
@@ -30,7 +34,7 @@ def _refuse(error_type: str, error: str, **extra: Any) -> str:
 
 def ask_consent(message: str, description: str, *, surface: str, title: str) -> str:
     """One native consent: ``accepted``, ``refused``, ``timeout`` or ``unavailable``; one INFO line, no values."""
-    from tools.approval_prompt import request_elicitation_consent
+    from approval.prompt import request_elicitation_consent
 
     detail: dict = {}
     try:
@@ -87,7 +91,7 @@ def confirm_signup_fill(handle: str, label: str, origin: str, paired: bool = Fal
 
 
 def confirm_reset_fill(handle: str, label: str, origin: str, paired: bool = False) -> str:
-    """D-0364: its own native approval for a choose/reset-a-new-password form; returns the outcome."""
+    """Its own native approval for a choose/reset-a-new-password form; returns the outcome."""
     scope = ("into TWO fields: the new password and its confirmation (the same password in both)" if paired
              else "into exactly one new-password field")
     return ask_consent(
@@ -118,14 +122,14 @@ _HINTS = {
 def gate(purpose: str, raw_controls: list[Any], handle: str, label: str, page_origin: str,
          current_origin: Callable[[], str]) -> tuple[Any, Optional[str]]:
     """``(targets, refusal)``. Login: ``(None, None)``. Signup / reset: the approved
-    :class:`~agent.vault_login_classifier.SignupTargets`, or a refusal with a fixed ``reason`` code; the password
+    :class:`~agent.vault_signup_form.SignupTargets`, or a refusal with a fixed ``reason`` code; the password
     has not been resolved either way."""
     if purpose not in WRITER_PURPOSES:
         return None, None
     target, refusal = targets(purpose, raw_controls)
     if refusal:
         return None, refusal
-    ask =confirm_signup_fill if purpose == "signup" else confirm_reset_fill
+    ask = confirm_signup_fill if purpose == "signup" else confirm_reset_fill
     outcome = outcome_of(ask(handle, label, page_origin, paired=target.confirm is not None))
     if outcome != "accepted":
         return None, not_given(f"{purpose}_declined", "Signup password fill" if purpose == "signup"
@@ -138,7 +142,7 @@ def gate(purpose: str, raw_controls: list[Any], handle: str, label: str, page_or
 def targets(purpose: str, raw_controls: list[Any]) -> tuple[Any, Optional[str]]:
     """``(targets, refusal)`` for the new-password writer, before any approval: the page's one new-password input
     (plus its one explicit confirmation), or a refusal with a fixed ``reason`` code."""
-    from agent.vault_login_classifier import LoginControl, select_signup_targets_detailed
+    from agent.vault_login_classifier import LoginControl
 
     target, reason = select_signup_targets_detailed(
         [LoginControl.from_dict(raw) for raw in raw_controls if isinstance(raw, dict)], purpose)
@@ -159,25 +163,6 @@ def password_fills(target: Any, classified: list[Any], password: str) -> list[di
     if target.confirm is not None:
         fills.append({"index": target.confirm.index, "token": "confirm-password", "value": password})
     return fills
-
-
-def fill_expression(fills: list[dict[str, Any]], page_origin: str, nonce: str, target: Any, *, bind: str = "",
-                    tokens: Optional[dict[str, str]] = None, refusal_tag: str = "", settle_ms: int = 0,
-                    purpose: str = "signup") -> str:
-    from agent.vault_login_classifier import build_fill_js, build_signup_fill_js
-
-    if target is None:
-        return build_fill_js(fills, expected_origin=page_origin, nonce=nonce, refusal_tag=refusal_tag,
-                             settle_ms=settle_ms)
-    return build_signup_fill_js(fills, page_origin, nonce, target, bind=bind, tokens=tokens or {},
-                                purpose=purpose)
-
-
-def outcome_tokens() -> dict[str, str]:
-    """Fresh per-fill outcome tokens for the signup writer (see agent.vault_login_classifier.SIGNUP_OUTCOMES)."""
-    from agent.vault_login_classifier import new_signup_outcome_tokens
-
-    return new_signup_outcome_tokens()
 
 
 NO_SUBMIT = "Nothing was submitted. Do not submit the form and do not retry the fill; tell the user."
@@ -207,12 +192,32 @@ def _base(backend_name: str, kind: str, page_origin: str, purpose: str = "signup
     return {"backend": backend_name, "kind": kind, "origin": page_origin, "purpose": purpose}
 
 
-def uncertain(target: Any, backend_name: str, kind: str, page_origin: str, purpose: str = "signup") -> Optional[str]:
-    """For a signup target, the result when the native write failed or never answered: a write may have
-    happened, so never "Nothing was written". None for a login fill (its own handling)."""
-    if target is None:
-        return None
-    return _failure("signup_fill_uncertain", _base(backend_name, kind, page_origin, purpose))
+def write(evaluate: Callable[[str], dict[str, Any]], fills: list[dict[str, Any]], nonce: str, bind: str, target: Any,
+          *, backend_name: str, kind: str, page_origin: str, purpose: str = "signup") -> str:
+    """The approved write, then the read-back once the page settled (:func:`build_signup_fill_js`), as one result.
+    ``evaluate`` runs a secret-bearing script. A script that failed or never answered may have written, so it is
+    reported as uncertain, never as "nothing written"."""
+    tokens = new_signup_outcome_tokens()
+
+    def answer(read_back: bool) -> Any:
+        try:
+            result = evaluate(build_signup_fill_js(fills, page_origin, nonce, target, bind=bind, tokens=tokens,
+                                                   purpose=purpose, read_back=read_back))
+        except Exception:  # health: allow BLE001 -- its text can quote the script, i.e. the secret
+            return None
+        raw = result.get("result") if result.get("success") else None
+        if isinstance(raw, str) and raw.startswith('"'):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                return None
+        return raw
+
+    raw = answer(False)
+    if raw == tokens["written"]:
+        time.sleep(SIGNUP_SETTLE_S)
+        raw = answer(True)
+    return finish(raw, backend_name, kind, page_origin, target, tokens, purpose)
 
 
 def finish(raw: Any, backend_name: str, kind: str, page_origin: str, target: Any,
@@ -222,11 +227,6 @@ def finish(raw: Any, backend_name: str, kind: str, page_origin: str, target: Any
     ``raw`` is the script's answer: one of this fill's outcome tokens, or anything else (garbled or forged by
     the page), which is uncertain. Success only when every approved field was written and still held the
     value after the page settled and the form was revalidated."""
-    if isinstance(raw, str) and raw.startswith('"'):
-        try:
-            raw = json.loads(raw)
-        except ValueError:
-            pass
     outcome = {token: name for name, token in tokens.items()}.get(raw) if isinstance(raw, str) else None
     base = _base(backend_name, kind, page_origin, purpose)
     fields = list(_ROLES[:len(target.controls)])
@@ -254,9 +254,8 @@ def finish(raw: Any, backend_name: str, kind: str, page_origin: str, target: Any
 
 
 def with_challenge(task_id: str, result: str) -> str:
-    """``result`` plus ``challenge`` / ``challenge_next`` when the page shows a captcha after the write (the login
-    fill reads it inside its own script; the signup writer answers one token, so this is one more non-secret
-    read). A failed read adds nothing."""
+    """``result`` plus ``challenge`` / ``challenge_next`` when the page shows a captcha after a write. One
+    non-secret read; a failed read adds nothing."""
     from agent.vault_captcha import CAPTCHA_JS, challenge_fields
     from tools import browser_vault_tool as vault
 

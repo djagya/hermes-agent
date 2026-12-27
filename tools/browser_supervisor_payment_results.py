@@ -1,7 +1,7 @@
-"""What a card fill leaves for the user and what an inspection saw (dlz, D-0358 a, D-0359 a, 11-18): the per-document
+"""What a card fill leaves for the user and what an inspection saw (dlz): the per-document
 field classification, the card controls with their one billing postcode, the fields left for the user, the counts-only
 inspection summary, the closure's blank-field answer and the ambiguous page check's reason codes. Split out of
-``browser_supervisor_payment`` (build B r3: file size); callers and tests import the names from here.
+``browser_supervisor_payment`` (file size); callers and tests import the names from here.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def _card_scope(card: tuple) -> tuple:
 
 
 def _card_of(classified: list, merchant_doc: bool = False) -> tuple:
-    """A document's card controls: its cc-* fields and (dlz, D-0359 a) its billing postcode, which joins them only
+    """A document's card controls: its cc-* fields and (dlz) its billing postcode, which joins them only
     beside card fields, when the document has exactly one postcode field that is not a shipping one, and on the
     merchant's own page only inside the card's form (a shipping address form beside the card form is not the
     card's; with no ``<form>`` around the card fields, the page's formless fields are its form). A postcode that
@@ -69,7 +69,7 @@ def _card_of(classified: list, merchant_doc: bool = False) -> tuple:
 
 
 def _left_for_user(classified: list, card: tuple, merchant_doc: bool) -> tuple:
-    """dlz (D-0358 a): the inspection indexes of a card document's exposed fields the fill does not write: every
+    """dlz: the inspection indexes of a card document's exposed fields the fill does not write: every
     other field of a hosted card document; on the merchant's own page, those in a form that holds a card field (its
     header search or newsletter box is not part of the card form), or, when a card field sits outside every form,
     those outside every form too. Indexes only; the result reports counts."""
@@ -91,7 +91,7 @@ def _left_for_user(classified: list, card: tuple, merchant_doc: bool) -> tuple:
 
 
 def _revealed_left(rows: Any, card: tuple, merchant_doc: bool) -> int:
-    """dlz (B final, Codex P1): how many fields the fill revealed (the closure's ``revealed()`` rows, empty, not
+    """dlz: how many fields the fill revealed (the closure's ``revealed()`` rows, empty, not
     exposed at inspection) belong to the card's form by the inspection's rules (``_left_for_user``: form scope,
     formless page chrome). Unreadable: 0 (unknown is not a field seen empty)."""
     if rows == {"overflow": True}:
@@ -122,7 +122,7 @@ _RECIPIENT = re.compile(r"\b(?:recipient\w*|empfanger\w*|beschenkt\w*|destinatai
 
 
 def _one_postcode(candidates: list) -> list:
-    """dlz (D-0359 a): a postcode field in more than one card document names no billing postcode: all are dropped
+    """dlz: a postcode field in more than one card document names no billing postcode: all are dropped
     from the card controls (left for the user, never a reason to refuse the card form). In place; returns
     ``(frame session, object id, index)`` of each dropped postcode so the caller counts it among the fields left."""
     if sum(any(c.token == "postal-code" for c in cand[4]) for cand in candidates) < 2:
@@ -134,12 +134,12 @@ def _one_postcode(candidates: list) -> list:
     return dropped
 
 
-# dlz (11-18): the counts of an inspection summary (``_summary``), besides frames, documents and tokens.
+# dlz: the counts of an inspection summary (``_summary``), besides frames, documents and tokens.
 _SUMMARY_COUNTS = ("frames_inspected", "frames_cardless", "inputs_unrecognised")
 
 
 def _summary(tree: tuple, candidates: list, found: dict) -> dict:
-    """dlz (11-18): what an inspection saw, counts and card field tokens only (no origin, label, name or value):
+    """dlz: what an inspection saw, counts and card field tokens only (no origin, label, name or value):
     frames in the tree, frames inspected, card documents, the distinct card field tokens found, how many tokens
     appeared more than once, frames on a hosted origin with fields but no card field, and fields that classified as
     nothing."""
@@ -159,7 +159,7 @@ def _blank_indexes(answer: Any, limit: int) -> frozenset | None:
 
 
 def _page_match_reasons(pins: list, cents: int) -> dict:
-    """dlz (11-18): why a page check is ``ambiguous``, fixed reason codes and counts, never an amount: ``unclear``
+    """dlz: why a page check is ``ambiguous``, fixed reason codes and counts, never an amount: ``unclear``
     (a total-labelled text this check does not read clearly), ``unlabelled`` (the stated total appears, but no
     total-labelled amount does), ``other_total`` (a total-labelled amount besides the stated one); with the number of
     distinct labelled amounts, of other ones, of the stated total's occurrences and of documents checked."""
@@ -176,7 +176,7 @@ _RETENTION_STATES = frozenset({"held", "empty", "changed", "replaced"})
 def _retention_result(documents: list) -> dict:
     """Success only when every written field of every document still holds its value after settling.
     ``documents`` pairs each document's fills with its ``retained()`` answer (None: unreadable). The
-    result names tokens, states and lengths only. dlz (D-1152 a): ``fields_invalid`` (only when not empty) maps each
+    result names tokens, states and lengths only. dlz: ``fields_invalid`` (only when not empty) maps each
     written token the payment provider flags to the signal that fired, the closure's fixed code: ``aria`` (the
     field's aria-invalid) or ``class`` (a provider invalid class); any other code is not invalid."""
     states: dict = {}

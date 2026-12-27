@@ -1,4 +1,4 @@
-"""/bg seals credential letters before vision (B3): the secret never reaches the model prompt."""
+"""/bg seals credential letters before vision: the secret never reaches the model prompt."""
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch

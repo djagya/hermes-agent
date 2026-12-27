@@ -1,4 +1,4 @@
-"""The site rules the pay gate tells a bank's own step apart by after an admitted press (build C r4, 2026-11-18;
+"""The site rules the pay gate tells a bank's own step apart by after an admitted press (2026-11-18;
 ``cross_site``, a provider's site) and the pressed control's node id. Read by ``browser_payment_surface``
 (``_pay_gate``), ``browser_payment_press_kind`` (``pay_node``) and ``browser_payment_detect`` (a shop page). Build G1
 removed the one-press budget and with it the bank-step and confirmation-dialog exemptions that lived here.
@@ -46,7 +46,7 @@ async def _backend_id(sup: Any, sid: str, obj: str) -> Optional[int]:
     return value if type(value) is int else None
 
 
-# r4 C4: public suffixes with two labels, so ``shop.co.uk`` is one site and ``bank.co.uk`` another. A suffix not
+# public suffixes with two labels, so ``shop.co.uk`` is one site and ``bank.co.uk`` another. A suffix not
 # listed makes two shops under it one site: their pages are read for the total (fails closed), never exempt.
 _TWO_LABEL_SUFFIXES = frozenset("""
 ac.uk co.uk gov.uk ltd.uk me.uk net.uk org.uk plc.uk sch.uk

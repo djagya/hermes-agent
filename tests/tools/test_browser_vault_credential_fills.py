@@ -1,9 +1,8 @@
-"""Credential fills that work (fault hunt 2026-11-18, batch E): login result honesty, field choice, the lone
-confirm-password step-up (D-0361), signup reach (D-0362/D-0363), purpose=reset (D-0364), stored recovery codes
-(D-0365), multilingual one-time codes, vault list skips and re-list, frames, records. Synthetic pages only."""
+"""Credential fills that work: login result honesty, field choice, the lone confirm-password step-up, signup reach,
+purpose=reset, stored recovery codes, multilingual one-time codes, vault list skips and re-list, frames, records.
+Synthetic pages only."""
 import json
 import logging
-import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -12,13 +11,13 @@ import pytest
 from agent.vault_login_classifier import (
     LoginControl, build_fill_js, build_inspection_js, build_otp_fills, classify_login_control,
     classify_login_controls, classify_otp_controls_detailed, select_password_fill_detailed,
-    select_signup_targets_detailed,
 )
-from tests.tools.test_browser_vault_signup import BIND, TOKENS, _run, _signup_script
+from agent.vault_signup_form import select_signup_targets_detailed
+from tests.tools.test_browser_vault_signup import TOKENS, _honest, _run, _signup_script, _step
 from tools import browser_vault_signup as signup
 from tools import browser_vault_tool as vault
 
-ORIGIN = "https://app.dataforseo.com"
+ORIGIN = "https://app.example.test"
 SECRET = "synthetic-cred-password"
 HANDLE = "synthetic-login"
 
@@ -47,14 +46,14 @@ def L(*raw):
 def core(monkeypatch):
     events = []
     meta = SimpleNamespace(kind="login", label="Synthetic", origin=ORIGIN, allowed_origins=[ORIGIN], has_otp=False,
-                           identifier="", id=HANDLE)
+                           identifier="", identifier_type="", id=HANDLE)
     backend = SimpleNamespace(name="synthetic", display_name="Synthetic", needs_unlock=False,
                               get_meta=Mock(return_value=meta),
                               resolve_password=Mock(side_effect=lambda h: events.append("resolve") or SECRET))
     monkeypatch.setattr("agent.vault_backends.backend_for_handle", Mock(return_value=backend))
-    monkeypatch.setattr(vault, "_fill_page_origin", Mock(return_value=ORIGIN))
+    monkeypatch.setattr(vault, "_focus_bound_origin", lambda task, origins, kind: vault._CheckedPage(ORIGIN))
+    monkeypatch.setattr(vault, "_ensure_supervisor", lambda task: None)
     monkeypatch.setattr(vault, "_current_page_origin", Mock(return_value=ORIGIN))
-    monkeypatch.setattr(vault, "_page_backend", Mock(return_value=None))  # the CDP supervisor transport
     page = {"controls": [pw()], "frames": []}
 
     def _inspect(task, expr):
@@ -65,17 +64,19 @@ def core(monkeypatch):
     inspect = Mock(side_effect=_inspect)
     monkeypatch.setattr(vault, "_eval_js", inspect)
     consent = Mock(side_effect=lambda *a, **kw: events.append("consent:" + kw.get("surface", "")) or "accept")
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", consent)
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
     monkeypatch.setattr("agent.redact.register_vault_redaction_value", Mock())
-    monkeypatch.setattr(signup, "outcome_tokens", lambda: dict(TOKENS))
-    answer = {"login": {"filled": 1, "reasons": ["written"], "retained": 1}}
+    monkeypatch.setattr(signup, "new_signup_outcome_tokens", lambda: dict(TOKENS))
+    monkeypatch.setattr(signup, "SIGNUP_SETTLE_S", 0)
+    for name in ("_FILL_VERIFY_INTERVAL_S", "_FILL_VERIFY_CEILING_S", "_FILL_VERIFY_STABLE_S"):
+        monkeypatch.setattr(vault, name, 0)
+    # what the page answers to the login write and to its read-back
+    answer = {"write": {"filled": 1, "reasons": ["written"]}, "read back": {"landed": 1, "reverted": 0}}
 
     def _write(task, script):
-        events.append("write")
-        indices = re.search(r'"indices": \[([^\]]*)\]', script)
-        if indices is not None:
-            return {"success": True, "result": TOKENS["mask:" + "1" * len(indices.group(1).split(","))]}
-        return {"success": True, "result": json.dumps(answer["login"])}
+        events.append(_step(script))
+        signup_script = '"indices": [' in script
+        return {"success": True, "result": _honest(script) if signup_script else answer[_step(script)]}
 
     write = Mock(side_effect=_write)
     monkeypatch.setattr(vault, "_eval_js_secret", write)
@@ -90,66 +91,21 @@ def fill(**kw):
 
 @pytest.mark.parametrize("reason", ["field_missing", "not_password", "detached", "value_rejected"])
 def test_a_login_write_that_did_not_land_is_typed_with_its_reason_and_never_says_submit(core, reason):
-    core.answer["login"] = {"filled": 0, "reasons": [reason]}
+    core.answer["write"] = {"filled": 0, "reasons": [reason]}
     out = fill()
-    assert out["success"] is False and out["error_type"] == "login_fill_not_written" and out["reason"] == reason
+    assert out["success"] is False and out["error_type"] == "fill_not_written" and out["reason"] == reason
     assert "Submit" not in out.get("next", "") and SECRET not in json.dumps(out)
 
 
-def test_a_password_the_page_clears_after_the_settle_is_not_retained(core):
-    core.answer["login"] = {"filled": 1, "reasons": ["written"], "retained": 0}
+def test_a_password_the_page_clears_after_the_write_is_a_typed_failure(core):
+    core.answer["read back"] = {"landed": 0, "reverted": 1}
     out = fill()
-    assert out["success"] is False and out["error_type"] == "password_not_retained"
-    assert out["partially_filled"] is True and "Do not submit" in out["error"]
+    assert out["success"] is False and out["error_type"] == "fill_reverted" and SECRET not in json.dumps(out)
 
 
-def test_a_page_that_navigates_during_the_settle_is_a_success_with_retention_unknown(core):
-    # Review E (L5): the site auto-submitted after the write landed.
-    core.answer["login"] = {"filled": 1, "reasons": ["written"], "navigated": True}
-    out = fill()
-    assert out["success"] is True and out["navigated_after_write"] is True and out["retention_verified"] is None
-    assert "moved on" in out["next"]
-
-
-_UNLOAD = ("const ls = {}; window.addEventListener = (t, f) => { (ls[t] = ls[t] || []).push(f); };"
-           "later(() => (ls.pagehide || []).forEach((f) => f({ isTrusted: %s })));")
-
-
-def test_the_real_login_writer_answers_when_the_page_unloads_during_the_settle():
-    controls = [dict(pw(), index=1)]
-    script = build_fill_js([{"index": 1, "token": "current-password", "value": SECRET}], ORIGIN, "nonce",
-                           settle_ms=300)
-    gone = _run(script, controls, _UNLOAD % "true", expected=SECRET)
-    assert json.loads(gone["raw"]) == {"filled": 1, "reasons": ["written"], "navigated": True}
-    forged = _run(script, controls, _UNLOAD % "false", expected=SECRET)  # a page-dispatched event is ignored
-    assert json.loads(forged["raw"]) == {"filled": 1, "reasons": ["written"], "retained": 1}
-
-
-def test_a_retained_login_fill_succeeds_and_the_writer_settles(core):
-    out = fill()
-    assert out["success"] is True and out["retention_verified"] is True
-    script = core.write.call_args.args[1]
-    assert "retained" in script and "settleMs = 1000" in script
-
-
-def test_a_plugin_page_backend_login_write_stays_synchronous(core):
-    # BrowserPageBackend.evaluate need not await a promise: no settle there, retention reported unverified.
-    core.monkeypatch.setattr(vault, "_page_backend", Mock(return_value=object()))
-    core.answer["login"] = {"filled": 1, "reasons": ["written"]}
-    out = fill()
-    assert out["success"] is True and out.get("retention_verified") is None
-    assert "settleMs = 0" in core.write.call_args.args[1]
-
-
-def test_the_real_login_writer_reads_back_after_the_settle():
-    controls = [dict(pw(), index=1)]
-    script = build_fill_js([{"index": 1, "token": "current-password", "value": SECRET}], ORIGIN, "nonce",
-                           settle_ms=20)
-    kept = _run(script, controls, expected=SECRET)
-    assert json.loads(kept["raw"]) == {"filled": 1, "reasons": ["written"], "retained": 1}
-    cleared = _run(script, controls, "byIdx[1].on('change', () => later(() => { byIdx[1].held = ''; }));",
-                   expected=SECRET)
-    assert json.loads(cleared["raw"]) == {"filled": 1, "reasons": ["written"], "retained": 0}
+def test_a_retained_login_fill_succeeds_after_the_read_back(core):
+    assert fill()["success"] is True
+    assert core.events == ["resolve", "write", "read back"]
 
 
 # ── 2. field choice ────────────────────────────────────────────────────────────────────────────────────────
@@ -178,7 +134,7 @@ def test_a_dialog_whose_password_field_is_not_a_login_writes_nothing_behind_it()
 
 
 def test_a_newsletter_dialog_without_a_password_field_does_not_block_the_login_form(core):
-    # Review E (L3): only a dialog that holds a password input restricts the choice.
+    # Only a dialog that holds a password input restricts the choice.
     core.page["controls"] = [ctl(index=0, name="email", type="email"), pw(index=1),
                              ctl(index=2, formIndex=1, name="newsletter_email", type="email", modal=True)]
     out = fill()
@@ -192,7 +148,7 @@ def test_the_field_on_top_wins_over_a_covered_one():
 
 
 def test_equal_password_fields_in_two_forms_fill_the_first_like_before(core):
-    # Review E (L4), owner direction: a header quick-login and the main form; the first shown one is filled.
+    # A header quick-login and the main form; the first shown one is filled.
     core.page["controls"] = [ctl(index=0, name="username"), pw(index=1, formIndex=0),
                              ctl(index=2, formIndex=1, name="username"), pw(index=3, formIndex=1)]
     out = fill()
@@ -214,7 +170,7 @@ def test_a_readonly_until_focus_password_is_listed_by_the_real_inspection():
     assert listed[0]["modal"] is False and listed[0]["search"] is False
 
 
-# ── 3. D-0361 lone confirm-password ────────────────────────────────────────────────────────────────────────
+# ── 3. lone confirm-password ───────────────────────────────────────────────────────────────────────────────
 
 def test_a_lone_confirm_password_is_a_current_password_target():
     lone = L(ctl(index=4, formIndex=3, name="confirm_password", type="password", autocomplete="off"))
@@ -237,7 +193,7 @@ def test_new_or_repeat_wording_is_never_a_lone_confirm(name):
     assert classify_login_controls(L(ctl(index=4, name=name, type="password"))) == []
 
 
-# ── 4. signup reach (D-0362, D-0363) ───────────────────────────────────────────────────────────────────────
+# ── 4. signup reach ────────────────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("controls", [
     [new_pw()],  # no autocomplete at all
@@ -278,7 +234,7 @@ def test_every_signup_refusal_names_a_fixed_reason(core, controls, reason):
 
 
 def test_purpose_login_on_a_registration_page_fills_without_a_signup_approval(core):
-    core.page["controls"] = [new_pw(autocomplete="")]  # D-0363 b: allowed
+    core.page["controls"] = [new_pw(autocomplete="")]
     out = fill()
     assert out["success"] is True and "purpose" not in out
     core.consent.assert_not_called()
@@ -294,7 +250,7 @@ def test_mobile_is_a_phone_only_next_to_number_and_search_boxes_are_never_identi
     assert (got.token if got else None) == token
 
 
-# ── 5. purpose=reset (D-0364) ──────────────────────────────────────────────────────────────────────────────
+# ── 5. purpose=reset ───────────────────────────────────────────────────────────────────────────────────────
 
 RESET = "/u/password-reset/0123abcd"
 
@@ -303,7 +259,7 @@ def test_reset_has_its_own_approval_then_writes_the_saved_password(core):
     core.page["controls"] = [new_pw(RESET, name="new-account-password", label="New password")]
     out = fill(purpose="reset")
     assert out["success"] is True and out["purpose"] == "reset"
-    assert core.events == ["consent:vault-reset", "resolve", "write"]
+    assert core.events == ["consent:vault-reset", "resolve", "write", "read back"]
     message, description = core.consent.call_args.args
     assert ORIGIN in message and "reset" in description and "updated first" in description
 
@@ -328,27 +284,20 @@ def test_a_declined_reset_resolves_nothing(core):
     core.backend.resolve_password.assert_not_called()
 
 
-def test_the_page_writer_in_reset_mode_accepts_reset_names_signup_refuses_them(monkeypatch):
-    monkeypatch.setattr("agent.vault_login_classifier.SIGNUP_SETTLE_MS", 20)
+def test_the_page_writer_in_reset_mode_accepts_reset_names_signup_refuses_them():
     # The harness page is ORIGIN/register; the reset evidence is the "New password" label.
     controls = [new_pw(name="password_reset", label="New password")]
     targets, _ = select_signup_targets_detailed(L(*controls), "reset")
-    from agent.vault_login_classifier import build_signup_fill_js
-
-    fills = [{"index": 1, "token": "x", "value": SECRET}]
-    reset_js = build_signup_fill_js(fills, ORIGIN, "nonce", targets, bind=BIND, tokens=TOKENS, purpose="reset")
-    signup_js = build_signup_fill_js(fills, ORIGIN, "nonce", targets, bind=BIND, tokens=TOKENS)
-    assert _run(reset_js, controls)["outcome"] == "mask:1"
-    assert _run(signup_js, controls)["outcome"] == "none"
+    assert _run(_signup_script(controls, targets=targets, purpose="reset"), controls)["outcome"] == "mask:1"
+    assert _run(_signup_script(controls, targets=targets), controls)["outcome"] == "none"
 
 
-def test_a_form_less_spa_signup_writes_end_to_end_in_the_page(monkeypatch):
-    monkeypatch.setattr("agent.vault_login_classifier.SIGNUP_SETTLE_MS", 20)
+def test_a_form_less_spa_signup_writes_end_to_end_in_the_page():
     controls = [new_pw(formIndex=None, formAction="")]
     assert _run(_signup_script(controls), controls)["outcome"] == "mask:1"
 
 
-# ── 6. stored recovery codes (D-0365) ──────────────────────────────────────────────────────────────────────
+# ── 6. stored recovery codes ───────────────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
 def recovery(core, monkeypatch, tmp_path):
@@ -363,8 +312,6 @@ def recovery(core, monkeypatch, tmp_path):
     core.page["controls"] = [ctl(index=2, name="recovery_code_value recovery_code_value",
                                  label="Enter recovery code (required)")]
     monkeypatch.setattr(vault, "_saved_login", lambda handle: (core.backend, core.meta))
-    monkeypatch.setattr(vault, "_bound_page_origin", lambda task, meta, kind: ORIGIN)
-    core.answer["login"] = {"filled": 1, "reasons": ["written"]}
     return core
 
 
@@ -423,7 +370,7 @@ def test_code_like_boxes_that_do_not_classify_are_reported_with_counts_only(core
 # ── 8. vault list skips and re-list ────────────────────────────────────────────────────────────────────────
 
 def test_a_website_without_scheme_is_https_and_only_unreadable_ones_are_skipped(monkeypatch):
-    # Owner (build-E open question): "pypi.org" reads as https://pypi.org, as 1Password does.
+    # "pypi.org" reads as https://pypi.org, as 1Password does.
     from agent.vault_backends import onepassword
 
     onepassword.clear_list_cache()
@@ -484,19 +431,19 @@ def test_a_same_origin_frame_is_inspected_and_filled_like_the_page():
     assert [c["index"] for c in listed] == [0] and listed[0]["type"] == "password"
     script = build_fill_js([{"index": 7, "token": "current-password", "value": SECRET}], ORIGIN, "nonce")
     observed = _run(script, [], _SAME_ORIGIN_FRAME)
-    assert json.loads(observed["raw"]) == {"filled": 1, "reasons": ["written"]}
+    assert observed["raw"] == {"filled": 1, "reasons": ["written"]}
 
 
 # ── 10. records ────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_one_info_line_per_fill_with_codes_and_counts_only(core, caplog, monkeypatch):
     monkeypatch.setattr(vault, "_fenced_page_op", lambda tid, fn: fn())
-    core.answer["login"] = {"filled": 0, "reasons": ["detached"]}
+    core.answer["write"] = {"filled": 0, "reasons": ["detached"]}
     with caplog.at_level(logging.INFO, logger="tools.browser_vault_tool"):
         vault._handle_vault({"action": "fill", "handle": HANDLE})
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("browser_vault fill")]
     assert len(lines) == 1
-    assert "error_type=login_fill_not_written" in lines[0] and "reason=detached" in lines[0]
+    assert "error_type=fill_not_written" in lines[0] and "reason=detached" in lines[0]
     assert SECRET not in lines[0] and ORIGIN not in lines[0] and HANDLE not in lines[0]
 
 
@@ -510,8 +457,8 @@ def test_a_chat_session_is_not_told_it_is_headless(core, monkeypatch):
     monkeypatch.setattr(vault, "_saved_login", lambda handle: (None, None))
     monkeypatch.setattr(vault, "_focus_bound_origin", lambda *a, **k: None)
     monkeypatch.setattr("agent.vault_backends.unlock.get_code_prompt_callback", lambda: None)
-    monkeypatch.setattr("tools.approval_context._get_session_platform", lambda: "telegram")
-    monkeypatch.setattr("tools.approval_context._is_cron_approval_context", lambda: False)
+    monkeypatch.setattr("approval.context._get_session_platform", lambda: "telegram")
+    monkeypatch.setattr("approval.context._is_cron_approval_context", lambda: False)
     out = json.loads(vault.browser_vault_enter_code(task_id="t"))
     assert out["error_type"] == "prompt_unavailable" and "headless" not in out["error"]
     assert "send the code in chat" in out["error"]

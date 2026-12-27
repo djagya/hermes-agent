@@ -38,10 +38,9 @@ from agent.redact_pattern_shape import _pattern_structure
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redact_spaced_cfg import redact_spaced_cfg_assignments
 from agent.redact_zhipu import _ZHIPU_API_KEY_RE
-from agent.redact_vault_values import (  # re-exported: callers import these from agent.redact
-    clear_vault_redaction_values,
-    redact_registered_vault_values,
-    register_vault_redaction_value,
+from agent.redact_vault import (  # re-exported: callers import these from agent.redact
+    clear_vault_redaction_values, log_source, redact_authenticator_links, redact_json_text, redact_number,
+    redact_registered_vault_values, register_vault_redaction_value,
 )
 from agent.file_safety import HOME_CREDENTIAL_FILES
 
@@ -61,7 +60,7 @@ _SENSITIVE_QUERY_PARAMS = frozenset({
     "access_token", "refresh_token", "id_token", "token", "api_key", "apikey",
     "client_secret", "password", "auth", "jwt", "session", "secret", "key",
     "code", "signature", "x-amz-signature",
-    "x-goog-signature", "sig",  # GCS V4 signed URLs, Azure SAS tokens
+    "x-goog-signature", "sig", "tok",  # GCS V4 signed URLs, Azure SAS tokens, managed-browser CDP URLs
     "usertoken",  # Penpot MCP: the key can only travel as ``?userToken=`` (#133713)
 })
 
@@ -1486,10 +1485,10 @@ def _redact_phone(m):
     return phone[:keep] + "****" + phone[-keep:]
 
 
-def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
-                          file_read: bool = False, secret_file: bool = False,
-                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
-    """Apply all redaction patterns to a block of text.
+def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False, file_read: bool = False,
+                          secret_file: bool = False, redact_url_credentials: bool = False,
+                          keep_phone_numbers: bool = False, vault: str = "model") -> str:
+    """Apply all redaction patterns to a block of text (``vault``: who reads it, an ``agent.redact_vault`` audience).
 
     Safe on any string. Enabled by default (``security.redact_secrets: false``
     disables); ``force=True`` is for safety boundaries that must never return
@@ -1532,7 +1531,7 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     if not text:
         return text
     # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
-    text = redact_secret_source_values(redact_registered_vault_values(text))
+    text = redact_authenticator_links(redact_secret_source_values(redact_registered_vault_values(text, audience=vault)))
     if not (force or _redact_enabled()):
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
@@ -1978,9 +1977,12 @@ class RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         # Other handlers must receive the original message and exception cache.
         safe_record = copy.copy(record)
-        safe_record.msg = _LOG_UNSAFE_CHARS.sub(" ", redact_sensitive_text(record.getMessage()))
-        safe_record.args = None
-        formatted = redact_log_urls(redact_sensitive_text(super().format(safe_record)))
+        with log_source(record.name, getattr(record, "hermes_payment_log", False)):
+            safe_record.msg = _LOG_UNSAFE_CHARS.sub(" ", redact_sensitive_text(record.getMessage(), vault="log"))
+            safe_record.args = None
+            line = super().format(safe_record)
+            stamp = safe_record.asctime if self.usesTime() and line.startswith(safe_record.asctime) else ""  # no PIN
+            formatted = redact_log_urls(stamp + redact_sensitive_text(line[len(stamp):], vault="log"))
         # aiohttp's access line carries the raw request target, and webhook platforms that cannot
         # send headers authenticate in the query string (BlueBubbles ``?password=``). An adapter's
         # own ``access_log=None`` does not reach the shared listener that serves multiplexed

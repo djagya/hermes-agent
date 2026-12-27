@@ -29,11 +29,11 @@ ROWS = [
     {"i": 1, "role": "link", "text": "Terms", "disabled": False},
     {"i": 2, "role": "checkbox", "text": "Save this card", "disabled": True},
 ]
-# build C r2 (P1): ROWS[0] is a Pay press (one per approval); ROWS[1], a link without a pay word, is preparatory
+# ROWS[0] is a Pay press (one per approval); ROWS[1], a link without a pay word, is preparatory
 PREP = 1
 
 
-# B1: the approved total _claimed binds (EUR 100.00) and the page check that matches it
+# the approved total _claimed binds (EUR 100.00) and the page check that matches it
 APPROVED = (10000, "EUR", ("PAGE", "LP"), "https://shop.test")
 MATCHED_PIN = {"state": "matched", "labelled": [10000], "stated": 1, "unclear": False}
 
@@ -90,9 +90,9 @@ class FakeSup:
         self.on = on or self.default
         self.delays = {}  # method -> seconds before its reply (a slow Chrome)
         self.tree = TREE  # what Page.getFrameTree answers (the document check before a listing and a press)
-        # B1: the merchant page's amount check at Pay; page_text (when set) runs the real _AMOUNT_WITNESS in node
+        # the merchant page's amount check at Pay; page_text (when set) runs the real _AMOUNT_WITNESS in node
         self.pin, self.page_text = dict(MATCHED_PIN), None
-        self.caption = None  # r4 C1: the pressed control's caption, checked by the real _CAPTION_CHECK in node when set
+        self.caption = None  # the pressed control's caption, checked by the real _CAPTION_CHECK in node when set
 
     def default(self, method, params, session):
         if method == "Hermes.claimPaymentSurface":
@@ -158,16 +158,16 @@ class FakeSup:
         return {"cssVisualViewport": {"pageX": 0, "pageY": self.scrolls.pop(0) if len(self.scrolls) > 1 else self.scrolls[0]}}
 
     async def _cdp(self, method, params=None, *, session_id=None, timeout=10.0):
-        if method in getattr(self, "pre_delays", {}):  # r4 C2: a slow send (the call reaches Chrome late)
+        if method in getattr(self, "pre_delays", {}):  # a slow send (the call reaches Chrome late)
             await asyncio.sleep(self.pre_delays[method])  # health: allow HX013 -- the slow send IS the behaviour under test
         self.calls.append((method, params or {}, session_id))
         if method in self.delays:
-            await asyncio.sleep(self.delays[method])
+            await asyncio.sleep(self.delays[method])  # health: allow HX013 -- the slow reply IS the behaviour under test
         return {"id": len(self.calls), "result": self.on(method, params or {}, session_id)}
 
     async def _payment_tree(self, sid, child_sessions):
         child_sessions["CARD"] = "S-card"
-        return getattr(self, "listed", None) or TREE  # r4 C5: what the listing sees, when a test sets it
+        return getattr(self, "listed", None) or TREE  # what the listing sees, when a test sets it
 
     async def _release_payment_object(self, sid, obj):
         pass
@@ -199,11 +199,11 @@ def _bump(sup):
 def _unmanaged(monkeypatch):
     # unknown status means locked only on a managed browser; these fakes run as a browser without control
     monkeypatch.setattr(surface, "_managed", lambda: False)
-    monkeypatch.setattr(surface, "_SETTLE_S", 0.02)  # build C3: the post-click settle (bounded; its own tests)
+    monkeypatch.setattr(surface, "_SETTLE_S", 0.02)  # the post-click settle (bounded; its own tests)
 
 
 def _claimed(sup=None, approved=APPROVED):
-    """A claim, then (``approved``) the successful fill of a card that stated EUR 100.00 and matched it (B1)."""
+    """A claim, then (``approved``) the successful fill of a card that stated EUR 100.00 and matched it."""
     sup = sup or FakeSup()
     assert surface.claim_payment_surface(sup, _inspected()) is None
     if approved:
@@ -339,7 +339,7 @@ def fill(monkeypatch):
     monkeypatch.setattr("tools.browser_vault_tool._managed_supervisor", lambda task_id, admit=False: sup)
     monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: "accept")
     monkeypatch.setattr(browser_use_cli, "vault_route", lambda task_id: {"lease": "l", "token": "t"})
     monkeypatch.setattr(bvp, "validate_card", lambda secret: secret)
     monkeypatch.setattr(bvp, "effective_frame_origins", lambda origins: origins)
@@ -368,7 +368,7 @@ def test_fill_refuses_without_a_confirmed_claim_and_resolves_nothing(fill):
 
 
 def test_consent_expiring_during_the_claim_resolves_nothing(fill):
-    # Codex A3 r1 #7: a slow claim verification can outlast the approval window; expiry is checked again
+    # a slow claim verification can outlast the approval window; expiry is checked again
     # right after the claim, before anything is resolved.
     run, events, monkeypatch = fill
 
@@ -382,7 +382,7 @@ def test_consent_expiring_during_the_claim_resolves_nothing(fill):
 
 
 def test_consent_expiring_during_the_final_readmission_resolves_nothing(fill):
-    # Codex A3 r2 #2: the re-admission after the claim waits on control's status; expiry is checked again
+    # the re-admission after the claim waits on control's status; expiry is checked again
     # after it, immediately before the card is read.
     run, events, monkeypatch = fill
     monkeypatch.setattr("tools.browser_payment_surface.claim_payment_surface",
@@ -406,7 +406,7 @@ def routed(monkeypatch):
               {"frame_id": "ADS", "session_id": "S-ads"}]
     sup.snapshot = lambda: SimpleNamespace(frame_tree={"top": frames[0], "children": frames[1:]})
     sup._frames = {f["frame_id"]: SimpleNamespace(cdp_session_id=f.get("session_id")) for f in frames}
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
 
     def call(method, frame_id="ADS", params=None):
         before = len(sup.calls)
@@ -492,21 +492,21 @@ def test_a_claim_between_the_lock_check_and_the_send_stops_the_send(routed, monk
 
 def test_dialogs_and_vault_page_ops_refused_while_locked(monkeypatch):
     from tools import browser_dialog_tool, browser_exec_dialogs
-    from tools import browser_vault_tool as vault
+    from tools import browser_vault_payment_lock as payment_lock
 
     sup = _claimed()
     sup.respond_to_dialog = lambda *a, **k: pytest.fail("a dialog answer reached the locked slot")
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
     assert json.loads(browser_dialog_tool.browser_dialog("accept"))["error_type"] == "payment_surface_locked"
     assert browser_exec_dialogs.respond("t", action="accept")["error_type"] == "payment_surface_locked"
-    assert json.loads(vault._payment_lock_refusal("t"))["error_type"] == "payment_surface_locked"
+    assert json.loads(payment_lock.lock_refusal("t"))["error_type"] == "payment_surface_locked"
     dialog = SimpleNamespace(to_dict=lambda: {"id": "d1", "type": "confirm", "message": "Order 4242 total"},
                              url="https://shop.test/x", top_url="https://shop.test/")
     sup.snapshot = lambda: SimpleNamespace(pending_dialogs=[dialog], recent_dialogs=[])
     found = browser_exec_dialogs.collect("t", 0)
     assert found["pending"] == [{"id": "d1", "type": "confirm", "withheld": "payment_surface_locked"}]
     sup.status = dict(UNLOCKED)
-    assert vault._payment_lock_refusal("t") is None
+    assert payment_lock.lock_refusal("t") is None
 
 
 def test_payment_controls_mask_digit_runs_and_each_listing_issues_new_refs():
@@ -553,7 +553,7 @@ def test_a_ref_is_single_use_once_a_press_started(outcome):
 
 @pytest.mark.parametrize("outcome", ["pressed", "uncertain"])
 def test_presses_in_lock_counts_every_press_including_an_uncertain_one(outcome):
-    """Codex r1 P2-3 / GLM Q4: the listing shows how many presses this lock saw, so a second Pay is visible."""
+    """The listing shows how many presses this lock saw, so a second Pay is visible."""
     sup = _claimed()
     listing = surface.payment_controls(sup)
     assert listing["presses_in_lock"] == 0
@@ -569,10 +569,10 @@ def test_presses_in_lock_counts_every_press_including_an_uncertain_one(outcome):
     surface.payment_click(sup, listing["controls"][0]["ref"])
     again = surface.payment_controls(sup)
     assert again["presses_in_lock"] == 1  # a fresh listing hands out fresh refs, but the count stays
-    surface.payment_click(sup, again["controls"][PREP]["ref"])  # r2 P1: a preparatory press after Pay
+    surface.payment_click(sup, again["controls"][PREP]["ref"])  # a preparatory press after Pay
     listing = surface.payment_controls(sup)
     assert listing["presses_in_lock"] == 2
-    # G1 (owner 2026-11-19): no press budget: a second Pay press with no payment detected goes too, and is counted
+    # no press budget: a second Pay press with no payment detected goes too, and is counted
     surface.payment_click(sup, listing["controls"][0]["ref"])
     assert surface.payment_controls(sup)["presses_in_lock"] == 3
 
@@ -581,18 +581,19 @@ def test_payment_done_reports_the_presses_read_before_it_ends_the_lock(monkeypat
     import json
 
     from tools import browser_payment_done, browser_vault_tool
+    from tools import browser_vault_payment_lock as payment_lock
 
     sup = _claimed()
     surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"])
     monkeypatch.setattr(browser_vault_tool, "_is_managed", lambda: True)
-    monkeypatch.setattr(browser_vault_tool, "_managed_supervisor", lambda _task: sup)
+    monkeypatch.setattr(browser_vault_tool, "_managed_supervisor", lambda _task, admit=False: sup)
 
     def done(supervisor, expected_origin=""):  # the real one ends the lock, which forgets the count
         surface._GENS.pop(supervisor, None)
         return {"success": True}
 
     monkeypatch.setattr(browser_payment_done, "payment_done", done)
-    assert json.loads(browser_vault_tool._payment_done_action("t", "")) == {"success": True, "presses_in_lock": 1}
+    assert json.loads(payment_lock.done_action("t", "")) == {"success": True, "presses_in_lock": 1}
 
 
 def test_presses_in_lock_is_null_for_a_lock_this_process_did_not_see():
@@ -610,7 +611,7 @@ def test_a_ref_survives_a_click_refused_before_any_press():
 
 @pytest.mark.parametrize("when", ["listing", "press"])
 def test_refs_never_act_on_a_replacement_document(when):
-    # Codex P1: navigating while the isolated world is created (or before the press) must not let a ref of the
+    # navigating while the isolated world is created (or before the press) must not let a ref of the
     # old document act on the new one.
     sup = _claimed()
     replaced = (("PAGE", "LP", "https://shop.test/", "https://shop.test", ""),
@@ -643,7 +644,7 @@ def test_refs_never_act_on_a_replacement_document(when):
 
 @pytest.mark.parametrize("change", ["document", "moved", "covered"])
 def test_a_change_during_the_move_never_gets_the_press(change):
-    # Codex r2 P1: the hover move can re-render or navigate; everything is read again after it, no press on change
+    # the hover move can re-render or navigate; everything is read again after it, no press on change
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
     base = sup.on
@@ -668,7 +669,7 @@ def test_a_change_during_the_move_never_gets_the_press(change):
 
 
 def test_payment_control_captions_never_carry_card_values():
-    # r7 P1: _DESCRIBE folds aria-label / value / innerText / title into one caption, so one redaction
+    # _DESCRIBE folds aria-label / value / innerText / title into one caption, so one redaction
     # point covers them all. A page echoing the card into a caption must not pass it on through
     # payment_controls or payment_click, and the ref binds the masked text, never the raw echo.
     from tools import browser_payment_done as done
@@ -700,9 +701,9 @@ def test_payment_click_is_one_trusted_click_at_the_hit_tested_centre():
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
     out = surface.payment_click(sup, ref)
-    effect = out.pop("effect")  # build C3: the structural effect (its own tests: test_browser_payment_surface_honesty)
-    assert out.pop("pay_pressed") is True and out.pop("next") == surface.PAY_PRESSED_NEXT  # r2 P3: a Pay press
-    assert out.pop("payment_detected") is False  # G1: the fake page shows no order evidence
+    effect = out.pop("effect")  # the structural effect (its own tests: test_browser_payment_surface_honesty)
+    assert out.pop("pay_pressed") is True and out.pop("next") == surface.PAY_PRESSED_NEXT  # a Pay press
+    assert out.pop("payment_detected") is False  # the fake page shows no order evidence
     assert out == {"success": True, "clicked": ref, "role": "button", "text": "Pay with card •••• •••• •••• ••••"}
     assert effect is None or set(effect) >= {"navigated", "control_listed", "control_hit", "unchanged"}
     clicks = sup.sent("Input.dispatchMouseEvent")
@@ -734,9 +735,9 @@ def test_payment_click_reports_uncertain_after_dispatch_starts():
     (1.0, 0.7, 0.5),  # the press deadline passes while the caller still waits: no press either
 ])
 def test_a_late_click_never_presses_after_reporting_nothing_clicked(monkeypatch, timeout, margin, delay):
-    # Codex A3 r1 #5: slow (successful) CDP replies push the geometry past the action's budget before the
+    # slow (successful) CDP replies push the geometry past the action's budget before the
     # press. The action reports nothing was clicked, so mousePressed must never be sent, now or later.
-    from tools import browser_supervisor
+    from browser import supervisor as browser_supervisor
 
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
@@ -747,7 +748,7 @@ def test_a_late_click_never_presses_after_reporting_nothing_clicked(monkeypatch,
     sup.delays = {"DOM.getContentQuads": delay}
     out = surface.payment_click(sup, ref)
     assert out["error_type"] == "payment_surface_unavailable" and "nothing was clicked" in out["error"]
-    time.sleep(delay + 0.3)
+    time.sleep(delay + 0.3)  # health: allow HX013 -- a late press would come after the slow reply; nothing signals that none came
     assert not [c for c in sup.sent("Input.dispatchMouseEvent") if c[1]["type"] == "mousePressed"]
 
 
@@ -774,7 +775,7 @@ def test_payment_click_refuses(change, error_type):
     assert not sup.sent("Input.dispatchMouseEvent")
 
 
-# ---------------------------------------------- B1 (Codex r2 P1, owner 2026-11-13): the approved total at Pay
+# ---------------------------------------------- the approved total at Pay
 
 
 def _presses(sup):
@@ -803,7 +804,7 @@ def test_pay_is_admitted_only_while_the_merchant_page_shows_the_approved_total(p
         assert out["success"] is True and len(_presses(sup)) == 1
         return
     assert out == {"success": False, "error_type": "payment_total_changed", "error": surface._TOTAL_CHANGED_TEXT}
-    assert "nothing was pressed" in out["error"] and "tell the owner (Danil)" in out["error"]
+    assert "nothing was pressed" in out["error"] and "tell the owner" in out["error"]
     assert not _presses(sup) and surface.locally_locked(sup)  # nothing pressed, the lock kept
     assert surface.presses_in_lock(sup) == 0
 
@@ -899,7 +900,7 @@ def test_a_later_merchant_page_after_an_admitted_press_is_checked_like_the_check
     admitted press ("Continue"): the final "Place order" there reads the approved total in that page too."""
     sup = _claimed()
     sup.page_text = "Gesamtsumme 100,00 €"
-    # r2 P1: the first press is the preparatory "Continue" (a press checked against the approval, not its Pay)
+    # the first press is the preparatory "Continue" (a press checked against the approval, not its Pay)
     assert surface.payment_click(sup, surface.payment_controls(sup)["controls"][PREP]["ref"])["success"] is True
     sup.tree = (("PAGE", "LR", "https://shop.test/review", "https://shop.test", ""), TREE[1])
     sup.page_text = page
@@ -911,7 +912,7 @@ def test_a_later_merchant_page_after_an_admitted_press_is_checked_like_the_check
         assert out["error_type"] == "payment_total_changed" and len(_presses(sup)) == 1
 
 
-# ---------------------------------------------- r4 (Codex r3 P1-1..3, P2; peer r3 P2-1..3, P3-1..3)
+# ---------------------------------------------- r4
 
 
 @pytest.mark.parametrize("page", [
@@ -925,7 +926,7 @@ def test_a_later_merchant_page_after_an_admitted_press_is_checked_like_the_check
     "Total 100.00 EUR\n120.00 EUR order total",                           # amount before its label
 ])
 def test_pay_refuses_a_total_the_fill_check_reads_as_matched_but_cannot_reconcile(page):
-    """r4 C1: every page here passes the fill's own check (matched), yet shows another amount as what is charged.
+    """Every page here passes the fill's own check (matched), yet shows another amount as what is charged.
     The fill's check reads a label on its own line too, so the first two no longer pass it (ambiguous); the
     Pay check refuses them all the same."""
     from tools.browser_supervisor_payment import _AMOUNT_WITNESS
@@ -951,7 +952,7 @@ def test_pay_is_admitted_on_a_summary_whose_every_amount_reconciles(page):
                                                ("Continue", True), ("Pay 120.00 EUR", False),
                                                ("Pay CHF 100.00", False), ("Jetzt 120,00 € zahlen", False)])
 def test_a_control_whose_caption_shows_another_amount_is_never_pressed(caption, admitted):
-    """r4 C1: the cheapest strong check: the pressed control's own caption holds no amount but the approved total."""
+    """The cheapest strong check: the pressed control's own caption holds no amount but the approved total."""
     sup = _claimed()
     sup.page_text, sup.caption = "Order total 100.00 EUR", caption
     out = surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"])
@@ -982,7 +983,7 @@ def _claim_during(sup, method, *, delay=("Page.getFrameTree", 0.4), match=None):
 
 
 def test_a_new_fill_during_the_total_read_revokes_the_click():
-    """r4 C2 (Codex r3 P1-2): a claim (a new fill: a new approval) while the click reads the total; the click saved the
+    """A claim (a new fill: a new approval) while the click reads the total; the click saved the
     old approval, but the press must not go out on it."""
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
@@ -994,7 +995,7 @@ def test_a_new_fill_during_the_total_read_revokes_the_click():
 
 
 def test_a_claim_waits_until_a_press_in_flight_is_dispatched():
-    """r4 C2: claims are fenced against the final check and the dispatch: one that starts at mousePressed reaches
+    """Claims are fenced against the final check and the dispatch: one that starts at mousePressed reaches
     the browser only after mouseReleased."""
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]
@@ -1008,7 +1009,7 @@ def test_a_claim_waits_until_a_press_in_flight_is_dispatched():
 
 @pytest.mark.parametrize("change", ["frame", "covered", "owner"])
 def test_a_change_during_the_total_read_never_gets_the_press(change):
-    """r4 C3 (Codex r3 P1-3, peer P3-2): the clicked card frame navigates, its control is covered, or its iframe owner
+    """The clicked card frame navigates, its control is covered, or its iframe owner
     is no longer at the point while the gate reads the merchant total: no press."""
     sup = _claimed()
     ref = surface.payment_controls(sup)["controls"][0]["ref"]  # a control in the CARD frame
@@ -1041,7 +1042,7 @@ def _admitted(sup):
     (("PAGE", "LB", "https://acs.bank.test/challenge", "https://acs.bank.test", ""), False),      # another site
 ])
 def test_only_a_page_on_another_site_skips_the_total_after_an_admitted_press(top, read):
-    """r4 C4 (peer r3 P2-1): the bank exemption needs another registrable domain; a same-site subdomain review page
+    """The bank exemption needs another registrable domain; a same-site subdomain review page
     with a changed total is refused."""
     sup = _claimed()
     _admitted(sup)
@@ -1052,7 +1053,7 @@ def test_only_a_page_on_another_site_skips_the_total_after_an_admitted_press(top
 
 
 def test_a_bank_page_in_another_tab_is_never_exempt():
-    """r4 C4: the exemption holds only in the payment tab the fill bound (same top frame)."""
+    """The exemption holds only in the payment tab the fill bound (same top frame)."""
     sup = _claimed()
     _admitted(sup)
     sup.tree = (("OTHER", "LB", "https://acs.bank.test/challenge", "https://acs.bank.test", ""),
@@ -1076,7 +1077,7 @@ BANK_IN_CARD = ("CARD", "L9", "https://acs.bank.test/challenge", "https://acs.ba
 
 @pytest.mark.parametrize("case", ["admitted", "first", "same_site", "provider"])
 def test_a_bank_challenge_that_replaced_a_card_frame_is_pressed_after_an_admitted_pay(case):
-    """r4 C5 (Codex r3 P2): after the admitted Pay, a bank challenge replaces the card frame and the merchant hides its
+    """After the admitted Pay, a bank challenge replaces the card frame and the merchant hides its
     summary: the challenge's control is pressed with no merchant total. Not before an admitted press, and not when the
     frame's new document is the merchant's own site or the payment provider's (the total is read, and missing)."""
     sup = _claimed()
@@ -1096,7 +1097,7 @@ def test_a_bank_challenge_that_replaced_a_card_frame_is_pressed_after_an_admitte
 
 
 def test_an_owner_go_press_or_one_before_a_new_fill_never_admits_a_bank_page():
-    """r4 C7 (peer r3 P3-1): only a press checked against the current approval admits the bank step; an owner_go press,
+    """Only a press checked against the current approval admits the bank step; an owner_go press,
     and a checked press of an earlier fill in the same lock, do not."""
     sup = _claimed(approved=None)
     assert surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"], owner_go=True)["success"]
@@ -1112,7 +1113,7 @@ def test_an_owner_go_press_or_one_before_a_new_fill_never_admits_a_bank_page():
 
 @pytest.mark.parametrize("failure", ["malformed", "raises"])
 def test_a_card_that_covered_pay_but_was_not_bound_refuses_even_with_owner_go(failure, monkeypatch):
-    """r4 C8 (peer r3 P3-3): the binding of a Pay-once card failed: every press is refused with its own code, never
+    """The binding of a Pay-once card failed: every press is refused with its own code, never
     the owner_go path (which would press with no total read)."""
     sup = _claimed(approved=None)
     stated = bvp._stated_cart({"items": [{"description": "Ticket", "quantity": 1}], "total": "100.00",
@@ -1135,7 +1136,7 @@ def test_a_card_that_covered_pay_but_was_not_bound_refuses_even_with_owner_go(fa
 
 
 def test_the_go_required_text_never_claims_the_card_said_fill_only():
-    """r4 C8: payment_go_required also comes after a restart or with Pay-once switched off: the text names every case."""
+    """Payment_go_required also comes after a restart or with Pay-once switched off: the text names every case."""
     sup = _claimed(approved=None)
     out = surface.payment_click(sup, surface.payment_controls(sup)["controls"][0]["ref"])
     assert out["error_type"] == "payment_go_required"
@@ -1146,7 +1147,7 @@ def test_the_go_required_text_never_claims_the_card_said_fill_only():
 @pytest.mark.parametrize("merchant, card", [("not_found", "ambiguous"), ("ambiguous", "ambiguous"),
                                             ("matched", "matched")])
 def test_pay_once_rests_on_the_merchant_page_alone(merchant, card):
-    """r4 C6 (peer r3 P2-3): the page check matched across the merchant page and an unreviewed payment form, but Pay
+    """The page check matched across the merchant page and an unreviewed payment form, but Pay
     is gated on the merchant page only: unless that page alone matched, the card is fill-only (ambiguous)."""
     from tools.payment_consent_prompt import (
         CartItem,
@@ -1165,7 +1166,7 @@ def test_pay_once_rests_on_the_merchant_page_alone(merchant, card):
 
 
 def test_the_inspection_keeps_the_merchant_pages_own_check():
-    """r4 C6: the inspection records the merchant page's own result beside the result over every witnessed document."""
+    """The inspection records the merchant page's own result beside the result over every witnessed document."""
     from tools.browser_supervisor_payment import PaymentSupervisionMixin
 
     pins = {"PAGE": {"state": "not_found", "labelled": [], "stated": 0, "unclear": False},
@@ -1200,7 +1201,7 @@ def test_a_fill_binds_the_total_only_when_its_card_covered_pay(state, bound):
 
 @pytest.mark.parametrize("made, now", [(False, False), (True, False), (False, True)])
 def test_with_the_pay_once_switch_off_nothing_is_bound_and_pay_needs_the_owners_go(made, now, monkeypatch):
-    """r4 S (owner fallback): ``vault.payment_pay_once`` off (when the card's facts were made, or now) binds no total,
+    """``vault.payment_pay_once`` off (when the card's facts were made, or now) binds no total,
     so every press needs ``owner_go`` exactly as for a fill-only card."""
     from tools.payment_consent_prompt import (
         CartItem,
@@ -1341,7 +1342,7 @@ def test_a_box_without_its_own_caption_reads_its_label_and_reports_checked_and_r
 
 
 def test_claims_are_serialized_and_a_refusal_never_clears_another_claims_hold():
-    # Codex P1: a second claim must never run beside the first, and a refused claim must not reopen the gate
+    # a second claim must never run beside the first, and a refused claim must not reopen the gate
     # while another claim is still outstanding.
     sup = FakeSup()
     sup.delays = {"Hermes.claimPaymentSurface": 0.1}  # a slow claim on the wire (awaited: the loop stays free)
@@ -1385,7 +1386,7 @@ def test_claims_are_serialized_and_a_refusal_never_clears_another_claims_hold():
 
 
 def test_a_status_read_straddling_a_claim_is_never_a_release(monkeypatch):
-    # Codex P2: an "unlocked" answer to a read that a claim overlapped proves nothing.
+    # an "unlocked" answer to a read that a claim overlapped proves nothing.
     from tools import browser_payment_done as done
 
     sup = FakeSup()
@@ -1409,7 +1410,7 @@ def test_dialog_answers_wait_for_claims_and_withhold_across_one(monkeypatch):
     from tools import browser_dialog_tool, browser_exec_dialogs
 
     sup = FakeSup()
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
     order = []
 
     def respond(*a, **k):
@@ -1438,24 +1439,24 @@ def test_dialog_answers_wait_for_claims_and_withhold_across_one(monkeypatch):
 
 
 def test_vault_page_ops_withhold_their_payload_across_a_claim(monkeypatch):
-    from tools import browser_vault_tool as vault
+    from tools import browser_vault_payment_lock as payment_lock
 
     sup = FakeSup()
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
 
     def op():
         _bump(sup)
         return json.dumps({"success": True, "page": "Order 4242"})
 
-    out = json.loads(vault._outside_payment_lock("t", op))
+    out = json.loads(payment_lock.outside_payment_lock("t", op))
     assert out["error_type"] == "payment_surface_locked" and "4242" not in json.dumps(out)
-    assert json.loads(vault._outside_payment_lock("t", lambda: json.dumps({"success": True})))["success"] is True
+    assert json.loads(payment_lock.outside_payment_lock("t", lambda: json.dumps({"success": True})))["success"] is True
 
 
 def test_dialog_automation_stands_down_while_locked(monkeypatch):
     from tools import browser_exec_dialogs
-    from tools import browser_supervisor as bs
-    from tools.browser_supervisor_dialogs import DIALOG_POLICY_AUTO_ACCEPT
+    from browser import supervisor as bs
+    from browser.supervisor_dialogs import DIALOG_POLICY_AUTO_ACCEPT
 
     sup = bs.CDPSupervisor(task_id="locked-dialogs", cdp_url="ws://127.0.0.1:9222", dialog_policy=DIALOG_POLICY_AUTO_ACCEPT)
     sent = []
@@ -1513,7 +1514,7 @@ def test_dialog_automation_stands_down_while_locked(monkeypatch):
     # browser_exec installs no policy and watches no tab while locked
     locked = FakeSup()
     locked.watch_dialog_tabs = lambda: pytest.fail("tabs watched on a locked slot")
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: locked)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: locked)
     assert surface.claim_payment_surface(locked, _inspected()) is None
     browser_exec_dialogs.arm("t", {}, on_dialog="accept", identity="")
     browser_exec_dialogs.disarm("t", {}, identity="")
@@ -1529,7 +1530,7 @@ def test_locked_recovery_lists_sites_and_closes_only_this_slots_tabs(monkeypatch
              {"targetId": "CARD", "type": "iframe", "url": "https://psp.test/f", "title": ""}]
     base = sup.on
     sup.on = lambda m, p, s: {"targetInfos": pages} if m == "Target.getTargets" else base(m, p, s)
-    monkeypatch.setattr("tools.browser_session_cdp.managed_browser", lambda: True)
+    monkeypatch.setattr("browser.session_cdp.managed_browser", lambda: True)
     monkeypatch.setattr(vault, "_managed_supervisor", lambda task_id, admit=False: sup)
     listed = json.loads(cdp_tool.browser_cdp("Target.getTargets"))
     assert listed["result"]["targetInfos"] == [
@@ -1549,7 +1550,7 @@ def test_locked_recovery_lists_sites_and_closes_only_this_slots_tabs(monkeypatch
 
 
 def test_a_beforeunload_is_accepted_only_during_a_handover_close():
-    from tools import browser_supervisor as bs
+    from browser import supervisor as bs
 
     sup = bs.CDPSupervisor(task_id="locked-unload", cdp_url="ws://127.0.0.1:9222")
     sent = []
@@ -1594,7 +1595,7 @@ def test_recovery_close_forgets_the_recorded_payment_tab(monkeypatch):
 
 
 def test_another_tasks_claim_never_withholds_this_tasks_result(routed):
-    # peer r2 P3a: the epoch is per supervisor
+    # the epoch is per supervisor
     sup, call = routed
     sup.delays = {"Runtime.evaluate": 0.4}
     got = {}
@@ -1609,27 +1610,27 @@ def test_another_tasks_claim_never_withholds_this_tasks_result(routed):
 
 
 def test_vault_dispatches_are_fenced_one_by_one_and_human_waits_hold_no_lock(monkeypatch):
-    # Codex r2 P1: a claim during a user prompt (enter_code waits for the code) stops the write that follows
-    from tools import browser_vault_tool as vault
+    # a claim during a user prompt (enter_code waits for the code) stops the write that follows
+    from tools import browser_vault_payment_lock as payment_lock
 
     sup = FakeSup()
-    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
+    monkeypatch.setattr("browser.supervisor.SUPERVISOR_REGISTRY.get", lambda task_id: sup)
     dispatched = []
 
     def op():
-        assert vault._native(sup, lambda: dispatched.append("read") or {"ok": True})["ok"] is True
+        assert payment_lock.native(sup, lambda: dispatched.append("read") or {"ok": True})["ok"] is True
         assert not surface._claim_lock(sup).locked()  # the "user prompt": no claim lock held
         assert surface.claim_payment_surface(sup, _inspected()) is None  # a card fill claims meanwhile
-        out = vault._native(sup, lambda: dispatched.append("write") or {"ok": True})
+        out = payment_lock.native(sup, lambda: dispatched.append("write") or {"ok": True})
         assert out == {"ok": False, "error": "payment_surface_locked"}
         return json.dumps({"success": False, "error": "write failed"})
 
-    out = json.loads(vault._outside_payment_lock("t", op))
+    out = json.loads(payment_lock.outside_payment_lock("t", op))
     assert dispatched == ["read"] and out["error_type"] == "payment_surface_locked"
 
 
 def test_a_claim_outwaits_a_fenced_dialog_answer(monkeypatch):
-    # peer r2 P3e: a card fill is never refused only because a dialog answer held the claim lock
+    # a card fill is never refused only because a dialog answer held the claim lock
     monkeypatch.setattr(surface, "_FENCE_WAIT_S", 0.1)
     monkeypatch.setattr(surface, "_CLAIM_WAIT_S", 2.0)
     sup = FakeSup()
@@ -1657,8 +1658,8 @@ def test_a_claim_outwaits_a_fenced_dialog_answer(monkeypatch):
 
 
 def test_a_claim_during_a_dialog_tab_attach_stops_the_session_work():
-    # Codex r2 P2: continuations after an await are gated at dispatch
-    from tools import browser_supervisor as bs
+    # continuations after an await are gated at dispatch
+    from browser import supervisor as bs
 
     sup = bs.CDPSupervisor(task_id="attach-race", cdp_url="ws://127.0.0.1:9222")
     sent = []
@@ -1677,7 +1678,7 @@ def test_a_claim_during_a_dialog_tab_attach_stops_the_session_work():
 
 
 def _dialog_sup(task_id, fail=None):
-    from tools import browser_supervisor as bs
+    from browser import supervisor as bs
 
     sup = bs.CDPSupervisor(task_id=task_id, cdp_url="ws://127.0.0.1:9222")
     sup.sent, sup.gate = [], None
@@ -1792,7 +1793,7 @@ def _plain_dialog(monkeypatch, task, message, card=None):
 
 
 def test_ordinary_dialog_text_keeps_its_numbers_and_dates_without_payment_exposure(monkeypatch):
-    # r7 P2 (owner decision): the digit/date/amount mask rides on payment exposure, not on every dialog.
+    # the digit/date/amount mask rides on payment exposure, not on every dialog.
     # A fresh supervisor's confirm stays verifiable, and a capture-guard mark on ANOTHER slot does not
     # reach into this one.
     from tools import browser_use_cli
@@ -1805,7 +1806,7 @@ def test_ordinary_dialog_text_keeps_its_numbers_and_dates_without_payment_exposu
 
 
 def test_a_dialog_on_a_slot_that_filled_a_card_is_masked_as_today(monkeypatch):
-    # the other half of the owner decision: a registered card keeps the blanket mask on that slot
+    # a registered card keeps the blanket mask on that slot
     _sup, out = _plain_dialog(monkeypatch, "card-dialogs", "Delete invoice 2024-118 dated 12/2025?",
                               card={"card_number": "4000056655665556", "cvc": "737", "exp_month": "03",
                                     "exp_year": "2031", "cardholder_name": "Ada Testperson"})
@@ -1815,7 +1816,7 @@ def test_a_dialog_on_a_slot_that_filled_a_card_is_masked_as_today(monkeypatch):
 def test_a_capture_guard_mark_on_this_slot_masks_its_dialogs_and_a_fresh_supervisor_keeps_the_holder(
         monkeypatch):
     # the persistent mark outlives the payment: the slot's dialogs stay masked until an operator clears it.
-    # r8 (Codex P2): the holder values live per slot, so a replacement supervisor still scrubs them; with
+    # the holder values live per slot, so a replacement supervisor still scrubs them; with
     # none in memory (a restart) the text is withheld, since the holder could not be scrubbed.
     from tools import browser_payment_card_values as card_values
     from tools import browser_use_cli
@@ -1837,7 +1838,7 @@ def test_a_capture_guard_mark_on_this_slot_masks_its_dialogs_and_a_fresh_supervi
 
 @pytest.mark.parametrize("probe", ["Delete invoice 737 or 738?", "Pick 736 737 738"])
 def test_card_digits_leave_no_oracle_in_tool_output_or_another_slots_dialogs(monkeypatch, probe):
-    # r8 (Codex P1, peer P2): a profile-wide exact scrub of the CVC answered "is it 737?" in any output
+    # a profile-wide exact scrub of the CVC answered "is it 737?" in any output
     # and in an ordinary dialog on an unmarked slot. Registered 737 and 738 now give the same text.
     from agent import redact
     from tools import browser_use_cli
@@ -1860,7 +1861,7 @@ def test_card_digits_leave_no_oracle_in_tool_output_or_another_slots_dialogs(mon
 
 
 def test_a_short_holder_is_scrubbed_from_captions_and_dialogs():
-    # r8 (Codex P2): a two-letter holder ("Li") was never registered, so "Pay with Li" reached the model
+    # a two-letter holder ("Li") was never registered, so "Pay with Li" reached the model
     from tools import browser_payment_done as done
 
     sup = _dialog_sup("short-holder")
@@ -1870,7 +1871,7 @@ def test_a_short_holder_is_scrubbed_from_captions_and_dialogs():
 
 
 def test_a_caption_is_withheld_when_the_redactor_cannot_run(monkeypatch):
-    # r8 (peer P3-2): the old fallback masked only runs of 4+ digits, so a CVC, expiry and holder passed
+    # the old fallback masked only runs of 4+ digits, so a CVC, expiry and holder passed
     from tools import browser_payment_done as done
 
     def boom(text, sup=None):
@@ -1881,7 +1882,7 @@ def test_a_caption_is_withheld_when_the_redactor_cannot_run(monkeypatch):
 
 
 def test_a_supervisor_without_a_slot_is_exposed_only_while_a_payment_mark_exists(monkeypatch):
-    # r8 (Codex P2, peer P3-3): an empty route made every dialog look exposed even with no mark at all
+    # an empty route made every dialog look exposed even with no mark at all
     from tools import browser_use_cli
     from tools.browser_payment_done import payment_text_exposed
     from tools.browser_payment_privacy import mark_payment_session
@@ -1894,7 +1895,7 @@ def test_a_supervisor_without_a_slot_is_exposed_only_while_a_payment_mark_exists
 
 
 def test_timed_out_supervisor_work_is_cancelled_and_drained_before_the_caller_moves_on():
-    from tools import browser_supervisor as bs
+    from browser import supervisor as bs
 
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, daemon=True).start()
@@ -1950,7 +1951,7 @@ def test_focus_page_sends_nothing_more_once_the_slot_locks():
 
 
 def test_the_dialog_bridge_intercepts_first_and_falls_back_to_native_dialogs():
-    from tools import browser_supervisor_dialogs as bsd
+    from browser import supervisor_dialogs as bsd
 
     # interception first; without it no override is installed
     for fail in (False, True):

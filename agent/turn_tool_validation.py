@@ -24,6 +24,7 @@ from agent.message_sanitization import (
     deterministic_call_id,
     normalize_provider_tool_call_ids,
 )
+from agent.redact_vault import mask_supplied_otps
 from tools.results import tool_may_have_side_effect
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_failure_copy import site_copy, stamp_failure
@@ -133,7 +134,8 @@ def _fill_missing_call_ids(tool_calls: Any) -> None:
     uniquification, validation error results, staging, or dispatch."""
     for index, tc in enumerate(tool_calls):
         if not coalesce_tool_call_id(tc):
-            tc.id = deterministic_call_id(tc.function.name, _normalize_tool_args(tc.function.arguments), index)
+            args = mask_supplied_otps(tc.function.name, _normalize_tool_args(tc.function.arguments))
+            tc.id = deterministic_call_id(tc.function.name, args, index)
 
 
 def _nonce_delegate_ids(tool_calls: Any) -> None:

@@ -1355,7 +1355,7 @@ class TestBrowserVaultTools:
         out = json.loads(raw)
         assert out["success"] is True
         assert typed == ["user@example.com"]
-        assert any("s3cret-pw" in e and "filled }" in e for e in secret_exprs)
+        assert any("s3cret-pw" in e and "filled, reasons }" in e for e in secret_exprs)
         assert out["filled_fields"] == 2
         assert "s3cret-pw" not in raw
 
@@ -1530,56 +1530,44 @@ class TestBrowserVaultTools:
         finally:
             redact.clear_vault_redaction_values()
 
-    def test_payment_fill_requires_confirmation_then_fills_card_fields(self, store):
-        """A card is written only after the user confirms (a prompt injection reaching a checkout must not be
-        able to spend); the secret eval then targets the classified card controls and the result carries
-        the field tokens but never a value."""
+    def test_payment_never_uses_secret_eval_fallback(self, store):
+        """Native cards require a supervisor; generic eval cannot carry card values.
+
+        Actual consent, resolution and hosted-field writes are covered by the
+        real Chromium integration file, rather than a green fake eval response.
+        """
         from tools import browser_vault_tool
+        meta = store.add_item(kind="payment", label="Visa", origin="https://shop.test", secret=_CARD)
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_ensure_supervisor", return_value=None), \
+             patch.object(browser_vault_tool, "_eval_js_secret") as generic_eval, \
+             patch.object(store, "resolve_secret") as resolve:
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
+        assert out["error_type"] == "supervisor_required"
+        assert not generic_eval.called and not resolve.called
+
+    @pytest.mark.parametrize("number, groups", [
+        ("4111111111111111", ("4111", "1111", "1111", "1111")),
+        ("378282246310005", ("3782", "822463", "10005")),
+        ("36227206271667", ("3622", "720627", "1667")),
+    ])
+    def test_payment_fill_registers_only_card_secrets_for_redaction(self, number, groups):
+        """Every later tool result is scrubbed until the release: a payment fill opens a window that masks
+        every digit run as long as the number (as typed, spaced or dashed) or the CVC, and scrubs the holder
+        as a whole word in browser and log output, never in model output; the expiry
+        and postcode, common strings elsewhere, stay readable."""
+        from tools.browser_vault_payment import _register_card_redaction
         from agent import redact
 
-        meta = store.add_item(kind="payment", label="Visa", origin="https://shop.test", secret=_CARD)
-        controls = [
-            {"autocomplete": "cc-number", "index": 0, "type": "text"},
-            {"label": "Expiry (MM/YY)", "index": 1, "type": "text"},
-            {"label": "CVC", "index": 2, "type": "text"},
-            {"autocomplete": "email", "index": 3, "type": "email"},
-        ]
-
-        def fake_eval(task_id, expression):
-            if "location.href" in expression:
-                return {"success": True, "result": "https://shop.test/checkout"}
-            return {"success": True, "result": json.dumps(controls)}
-
-        secret_exprs = []
-
-        def fake_eval_secret(task_id, expression):
-            secret_exprs.append(expression)
-            if "reverted" in expression:  # read-back pass
-                return {"success": True, "result": json.dumps({"landed": 3, "reverted": 0, "missing": []})}
-            return {"success": True, "result": json.dumps({"filled": 3})}
-
         try:
-            with patch("agent.vault_store.get_vault_store", return_value=store), \
-                 patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
-                 patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
-                 patch("approval.prompt.request_elicitation_consent", return_value="decline"):
-                declined = json.loads(browser_vault_tool.browser_vault_fill(meta.id))
-            assert declined["success"] is False and declined["error_type"] == "payment_declined"
-            assert secret_exprs == []
-
-            with patch("agent.vault_store.get_vault_store", return_value=store), \
-                 patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval), \
-                 patch.object(browser_vault_tool, "_eval_js_secret", side_effect=fake_eval_secret), \
-                 patch("approval.prompt.request_elicitation_consent", return_value="accept"):
-                raw = browser_vault_tool.browser_vault_fill(meta.id)
-            out = json.loads(raw)
-            assert out["success"] is True and out["fields"] == ["cc-csc", "cc-exp", "cc-number"]
-            assert _CARD["card_number"] not in raw and _CARD["cvc"] not in raw
-            # the fill, then the read-back that proves the page kept it
-            assert _CARD["card_number"] in secret_exprs[0] and "07/29" in secret_exprs[0]
-            assert secret_exprs[1:] and all("reverted" in e for e in secret_exprs[1:])
-            assert '"index": 3' not in secret_exprs[0]  # the email box is never a card target
-            assert _CARD["card_number"] not in redact.redact_sensitive_text(f"dom says {_CARD['card_number']}")
+            _register_card_redaction({**_CARD, "card_number": number})
+            text = "A User, 94110, renews 2029, month 7, build 1.27.3, date 07/29, blog /2025/07/29/, Users"
+            assert redact.redact_sensitive_text(text) == text
+            assert redact.redact_sensitive_text(text, vault="browser") == text.replace("A User,", "«redacted-card»,", 1)
+            assert redact.redact_sensitive_text("ratio 107/290") == "ratio •••/•••"
+            for secret in (number, " ".join(groups), "-".join(groups)):
+                assert secret not in redact.redact_sensitive_text(f"page says {secret}."), secret
+            assert "cvc 123." not in redact.redact_sensitive_text("cvc 123.")
         finally:
             redact.clear_vault_redaction_values()
 
@@ -1821,7 +1809,7 @@ class TestTwoFactor:
                 return {"success": True, "result": {"unstamped": True}}
             if "location.href" in expression:
                 return {"success": True, "result": "https://example.com/login"}
-            if "filled }" in expression:
+            if "filled, reasons }" in expression:
                 return {"success": True, "result": {"filled": 1 if path == "enter_code" else 0}}
             return {"success": True, "result": False}
 
@@ -1970,11 +1958,11 @@ class TestTwoFactor:
 
         scattered = [ctl(0), ctl(3), ctl(7), ctl(9, form=1), ctl(12, score=100)]
         assert build_otp_fills(scattered, "246810") == [{"index": 12, "token": "one-time-code", "value": "246810"}]
-        # maxlength=1 but different forms / non-adjacent: still one field
-        assert len(build_otp_fills([ctl(i, form=i % 2, maxlen=1) for i in range(6)], "246810")) == 1
-        assert len(build_otp_fills([ctl(i * 2, maxlen=1) for i in range(6)], "246810")) == 1
-        # five boxes for a six-digit code: one field
-        assert len(build_otp_fills([ctl(i, maxlen=1) for i in range(5)], "246810")) == 1
+        # maxlength=1 but different forms / non-adjacent / five boxes for a six-digit code: never the whole code
+        # into a one-digit box, so nothing is written (refusal)
+        assert build_otp_fills([ctl(i, form=i % 2, maxlen=1) for i in range(6)], "246810") == []
+        assert build_otp_fills([ctl(i * 2, maxlen=1) for i in range(6)], "246810") == []
+        assert build_otp_fills([ctl(i, maxlen=1) for i in range(5)], "246810") == []
         # the real widget
         assert [f["value"] for f in build_otp_fills([ctl(i + 4, maxlen=1) for i in range(6)], "246810")] == list("246810")
 

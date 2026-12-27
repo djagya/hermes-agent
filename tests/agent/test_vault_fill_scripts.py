@@ -57,7 +57,7 @@ function __byValue(v) {
 class Node {
   constructor(tag, props) {
     Object.assign(this, { tagName: tag.toUpperCase(), attrs: {}, children: [], shadowRoot: null,
-                          value: "", type: "", parent: null, root: null }, props || {});
+                          value: "", type: "", parent: null, root: null, isConnected: true }, props || {});
     this.listeners = [];
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -249,6 +249,19 @@ class TestReadBack:
         setup = f'stamp(add(document, "input", {{ type: "text", value: {json.dumps(shown)} }}), 0);'
         js = build_fill_verify_js([{"index": 0, "token": token, "value": value}], nonce=NONCE, expected_origin=ORIGIN)
         assert _run(setup, js)["landed"] == 1
+
+    @pytest.mark.parametrize(("value", "shown", "landed"), [
+        ("12345678901", "12 345 678 901", 1),
+        ("abcd-efgh-2345", "ABCDEFGH2345", 1),
+        ("12345678901", "12 345 678 90", 0),       # a character lost
+        ("abcd-efgh-2345", "ABCD-EFGH-2346", 0),
+        ("abcd-efgh-2345", "", 0),
+    ])
+    def test_a_letters_code_is_held_when_the_portal_groups_or_upper_cases_it(self, value, shown, landed):
+        setup = f'stamp(add(document, "input", {{ type: "text", value: {json.dumps(shown)} }}), 0);'
+        js = build_fill_verify_js([{"index": 0, "token": "letter-secret", "value": value, "retain": "text"}],
+                                  nonce=NONCE, expected_origin=ORIGIN)
+        assert _run(setup, js)["landed"] == landed
 
     @pytest.mark.parametrize(("token", "value", "shown"), [
         ("cc-number", "4111111111111111", "4111 1111 1111 111"),   # a digit lost
@@ -448,7 +461,7 @@ _OWN_VERDICTS = {
     "origin-check": (_GUARDED_SCRIPTS["origin-check"], {"ok": True}),
     "focus": (_GUARDED_SCRIPTS["focus"], {"focused": 1}),
     "clear": (_GUARDED_SCRIPTS["clear"], {"cleared": 1}),
-    "fill": (_GUARDED_SCRIPTS["fill"], {"filled": 1}),
+    "fill": (_GUARDED_SCRIPTS["fill"], {"filled": 1, "reasons": ["written"]}),
     "read-back": (_GUARDED_SCRIPTS["read-back"], {"landed": 1, "reverted": 0, "missing": []}),
     "unstamp": (lambda: build_unstamp_js(NONCE), {"unstamped": True}),
 }

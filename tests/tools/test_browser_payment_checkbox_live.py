@@ -38,7 +38,7 @@ REVIEW = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</titl
         style="display:inline-block;width:16px;height:16px"></span></p>
 <p><label>Gutschein <input type="checkbox" id="gc"> <input type="text" value="SECRET-CODE"></label></p>
 <button type="submit">JETZT KAUFEN</button>"""
-# D-2371 a: the live review's shape. The terms box has no label text and a hidden input (a styled label box is what
+# the live review's shape. The terms box has no label text and a hidden input (a styled label box is what
 # shows); the shop renders its review again ("wieder") unless the terms box is ticked and the newsletter box is not.
 REVIEW_TICK = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
 <form onsubmit="event.preventDefault(); document.title = this.agb.checked && !this.nl.checked ? 'bestellt' : 'wieder'">
@@ -58,7 +58,7 @@ REVIEW_LINK = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen<
 <button type="submit">JETZT KAUFEN</button></form>"""
 
 
-# Naming text from several sources (final review): the caption is all of it, so a consent word in a second fragment or in
+# Naming text from several sources: the caption is all of it, so a consent word in a second fragment or in
 # the visible label next to an aria-label keeps the box from reading as the shop's terms.
 REVIEW_SPLIT = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
 <form onsubmit="event.preventDefault()">
@@ -189,7 +189,7 @@ def test_the_review_lists_each_box_with_its_label_and_state(page):
 
 
 def test_the_terms_box_without_a_label_is_ticked_through_its_shown_label_and_buy_then_orders(page):
-    """D-2371 a: the hidden terms input is listed through its label box with its row's text; one trusted click there
+    """The hidden terms input is listed through its label box with its row's text; one trusted click there
     ticks it (read back), the newsletter box stays unticked, and Buy then orders instead of showing the review again."""
     arr, rows = _listed(page, REVIEW_TICK)
     assert [(r["role"], r["text"], r.get("checked")) for r in rows] == [
@@ -314,7 +314,7 @@ def _frame_button(page, html):
 
 
 def test_a_pay_button_in_a_scaled_same_process_frame_is_clicked_where_the_frame_puts_it(page):
-    """J-4297: the aim point is mapped through the frame's scale, not only its offset (the click went to (420, 255), outside
+    """The aim point is mapped through the frame's scale, not only its offset (the click went to (420, 255), outside
     the scaled button, instead of its centre)."""
     el = _frame_button(page, REVIEW_SCALED)
     x, y = asyncio.run(point.aim_point(_Page(page), "page", el))
@@ -325,7 +325,7 @@ def test_a_pay_button_in_a_scaled_same_process_frame_is_clicked_where_the_frame_
 
 
 def test_a_top_page_element_over_the_frame_point_of_a_pay_button_refuses_the_aim(page):
-    """J-4297: the frame's own hit test passes (the button is at its centre in the frame), but a top-page element covers
+    """The frame's own hit test passes (the button is at its centre in the frame), but a top-page element covers
     that point on the page: nothing may be pressed there."""
     covered = REVIEW_FRAME.replace("a{position:absolute;left:0;top:0;width:290px;height:190px;display:block}",
                                    "a{position:absolute;left:340px;top:200px;width:200px;height:150px;display:block;z-index:5}")
@@ -341,14 +341,14 @@ for (let i = 0; i < 200; i++) document.write(`<input type=checkbox id=c${i} styl
 
 
 def test_checkbox_rows_never_push_buy_out_of_the_listing(page):
-    """J-4249: hidden checkboxes listed through their labels counted toward the top document's 150 controls, so 150 of them
+    """Hidden checkboxes listed through their labels counted toward the top document's 150 controls, so 150 of them
     in front of Buy left Buy unlisted; boxes have a cap of their own."""
     _arr, rows = _listed(page, REVIEW_CROWDED)
     assert [r["text"] for r in rows if r["role"] == "button"] == ["JETZT KAUFEN"]
     assert len([r for r in rows if r["role"] == "checkbox"]) == surface._MAX_TOP_CONTROLS
 
 
-# J-4288: a Buy in no form beside a footer newsletter form with a required box; a Buy that names a form id the page
+# a Buy in no form beside a footer newsletter form with a required box; a Buy that names a form id the page
 # does not have (the browser gives it no form, whatever it sits in); a role=checkbox inside a form (its ancestor form).
 REVIEW_FORMLESS = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title>
 <label><input type="checkbox" required> AGB akzeptieren</label>
@@ -372,7 +372,7 @@ def test_a_buy_in_no_form_keeps_every_box_of_the_page(page):
         "AGB akzeptieren", "Newsletter Datenschutz", "Rolle im Formular"]
 
 
-# J-4251: a label that holds a text field is dropped from the caption, and the box is then no terms box whatever its other
+# a label that holds a text field is dropped from the caption, and the box is then no terms box whatever its other
 # sources say; a description is part of the caption.
 REVIEW_DROPPED = """<!doctype html><meta charset="utf-8"><title>Bestellung prüfen</title><form onsubmit="return false">
 <p><input type="checkbox" id="c1" aria-labelledby="t f"><span id="t">AGB akzeptieren</span>

@@ -19,6 +19,8 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
     before it is persisted; never rewrite an earlier conversation message.
     Connector-only batches keep their existing dispatcher and wire shape.
     """
+    from agent.redact_vault import mask_supplied_otps
+
     expanded, replacements = [], {}
     for call in tool_calls:
         if call.function.name != TOOL_CALL_NAME:
@@ -46,8 +48,9 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
                 # A new entry must not inherit the parent's Responses item id or
                 # provider signature, only its response-local output position.
                 # IDs are deterministic for stable replay.
+                stored = mask_supplied_otps(TOOL_CALL_NAME, arguments)
                 child = ToolCall(
-                    id=deterministic_call_id(TOOL_CALL_NAME, parent_id + arguments, index),
+                    id=deterministic_call_id(TOOL_CALL_NAME, parent_id + stored, index),
                     name=TOOL_CALL_NAME, arguments=arguments,
                     provider_data={"_codex_output_index": output_index} if type(output_index) is int else None,
                 )
@@ -133,8 +136,7 @@ def _anthropic_children(block, replacements):
     children = replacements.get(block.get("id")) if block.get("type") == "tool_use" else None
     if children is None:
         return [block]
-    return [{**block, "id": coalesce_tool_call_id(child), "name": child.function.name,
-             "input": json.loads(child.function.arguments)} for child in children]
+    return [{**block, "id": coalesce_tool_call_id(child), "name": child.function.name} for child in children]
 
 
 def _bedrock_children(block, replacements):
@@ -142,5 +144,5 @@ def _bedrock_children(block, replacements):
     children = replacements.get(tool.get("toolUseId")) if isinstance(tool, dict) else None
     if children is None:
         return [block]
-    return [{**block, "toolUse": {**tool, "toolUseId": coalesce_tool_call_id(child), "name": child.function.name,
-                                 "input": json.loads(child.function.arguments)}} for child in children]
+    return [{**block, "toolUse": {**tool, "toolUseId": coalesce_tool_call_id(child), "name": child.function.name}}
+            for child in children]

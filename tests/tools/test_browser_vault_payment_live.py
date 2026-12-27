@@ -77,7 +77,7 @@ def _shopify_page(path, origins):
     return None
 
 
-# Structures observed on real provider sandboxes (website/docs/developer-guide/payment-providers.md),
+# Structures observed on real provider sandboxes (apps/docs/content/en/developer-guide/payment-providers.md),
 # reduced to the behaviour that broke the native fill.
 _RESHAPE_RELAY = "<script>addEventListener('message',e=>{if(e.data==='brand')for(const f of frames)f.postMessage('brand','*')})</script>"
 _PROVIDER_PAGES = {
@@ -136,7 +136,7 @@ _PP_VARIANTS = {
     # The page hides the written number FRAME and shows a fresh, empty one beside it at the same path with another
     # query (the old one keeps its value; only the first document swaps itself).
     "frameswap": {"number": "if(!location.search)el.addEventListener('input',()=>setTimeout(()=>parent.postMessage('swap','*'),200))"},
-    # ... and the same swap to a frame at ANOTHER path of the provider's origin (r1 F8: the approval binds the paths)
+    # ... and the same swap to a frame at ANOTHER path of the provider's origin (the approval binds the paths)
     "pathswap": {"number": "el.addEventListener('input',()=>setTimeout(()=>parent.postMessage('swap','*'),200))"},
     # A reset that lands later than one second after the last write.
     "late": {"number": "el.addEventListener('input',()=>setTimeout(()=>{el.value=''},1500))"},
@@ -208,7 +208,7 @@ def _payone_page(path, origins):
     return None
 
 
-# dlz (Track B): a KPS-like unreviewed hosted form (secure.kps-payment.de/customer/wallet/pc/WalletInput.jsp shape,
+# dlz: a KPS-like unreviewed hosted form (secure.kps-payment.de/customer/wallet/pc/WalletInput.jsp shape,
 # field names ASSUMED: the real KPS DOM was not captured). Merchant total text, the real form in one OOPIF, and
 # three copies of the same form the user cannot see: display:none, clipped to nothing, covered by an overlay.
 _KPS_FORM = (
@@ -227,7 +227,7 @@ _KPS_FORM = (
 
 
 def _kps_page(path, origins):
-    path = path.split("?")[0]  # every form frame carries a ?ref= query (r8: it used to miss and serve the FIELDS page)
+    path = path.split("?")[0]  # every form frame carries a ?ref= query (it used to miss and serve the FIELDS page)
     if path == "/customer/wallet/pc/WalletInput.jsp":
         return _KPS_FORM
     if path == "/kps-merchant":
@@ -242,7 +242,7 @@ def _kps_page(path, origins):
     return None
 
 
-# dlz (re-pin): a Datatrans-shaped hosted card form (pay.datatrans.com redirect/lightbox page, 11-12 SBB incident;
+# dlz (re-pin): a Datatrans-shaped hosted card form (pay.datatrans.com redirect/lightbox page;
 # its real DOM was not captured, so the re-render behaviours below are ASSUMED shapes of the class). The merchant
 # page holds the lightbox frame; the lightbox page holds the brand chooser (Mastercard already chosen) and the
 # expiry, with the card number and the CVC each in a Secure Fields frame on the same origin. ``single`` puts every
@@ -251,13 +251,13 @@ def _kps_page(path, origins):
 # - replace: the next field is replaced by a fresh, identical input (a re-mounted component);
 # - relabel: the next field's placeholder changes (validation hint);
 # - defer: the next field is hidden until the card number is in (brand detection), then shown again;
-# - defer_ahead (round 2, Opus P2-2; single only, a card with a holder name): as defer, but the holder's write (the
+# - defer_ahead (round 2, single only, a card with a holder name): as defer, but the holder's write (the
 #   first) hides the expiry while the CVC is next: the hidden field is not the next one in the queue. (A focus
 #   listener cannot stand in: Chrome holds focus events back in a tab without window focus.)
 # - duplicate / swap_role / navigate: what must still stop (a second visible CVC; the old CVC input re-described as
 #   a promo code beside a new CVC; the field's frame changes its URL);
-# - cover (round 2, Codex P1-1): the next field replaced by a fresh input under an overlay of the same document;
-# - holder_swap (round 2, Codex P1-2; single only): the number input removed and the unfilled holder input (the
+# - cover (round 2): the next field replaced by a fresh input under an overlay of the same document;
+# - holder_swap (round 2, single only): the number input removed and the unfilled holder input (the
 #   synthetic card has no holder name) relabelled as the card number.
 _DTX_BRANDS = ('<div role="group" aria-label="Payment method"><button type="button" aria-pressed="true">Mastercard'
                '</button><button type="button" aria-pressed="false">Visa</button></div>')
@@ -328,7 +328,7 @@ def _datatrans_page(path, origins):
     return None
 
 
-# dlz (fill-auto, 11-13): the three real stops of 11-12/13 as synthetic shapes (the real DOMs were not captured; each
+# dlz: the three real stops of 11-12/13 as synthetic shapes (the real DOMs were not captured; each
 # is the behaviour its stop record describes) and the changes that must still stop.
 _FA_FIELDS = ('<label for="num">Card number</label><input id="num" autocomplete="cc-number">'
               '<label for="exp">Expiry date (MM/YY)</label><input id="exp" autocomplete="cc-exp" placeholder="MM/YY">'
@@ -339,7 +339,7 @@ _FA_LOG = ("<script>window.log=[];const was=new WeakMap();document.addEventListe
            "if(e.target.value!==(was.get(e.target)||''))log.push(e.target.id);was.set(e.target,e.target.value)},true);"
            "const $=id=>document.getElementById(id),lab=id=>document.querySelector('label[for='+id+']');</script>")
 _FA_SCRIPTS = {
-    # SBB / pay.datatrans.com: every write re-labels the other fields (validation text), on the same elements;
+    # pay.datatrans.com: every write re-labels the other fields (validation text), on the same elements;
     # relabelNow() does it once more while the approval is open.
     "relabel": "let n=0;document.addEventListener('input',()=>{n++;for(const id of ['num','exp','c3'])"
                "lab(id).textContent=lab(id).textContent.split(' - ')[0]+($(id).value?'':' - required ('+n+')')});"
@@ -350,12 +350,12 @@ _FA_SCRIPTS = {
     # A re-mounted component: the first write replaces the (still empty) CVC input by a fresh, identical one.
     "replace": "let d=0;document.addEventListener('input',()=>{if(d++)return;const n=$('c3').cloneNode(true);"
                "$('c3').replaceWith(n)});",
-    # Eurowings: brand detection after the card number clears the CVC a moment later (once).
+    # Brand detection after the card number clears the CVC a moment later (once).
     "retain": "let d=0;$('num').addEventListener('input',()=>{if(d++)return;setTimeout(()=>{$('c3').value='';was.set($('c3'),'')},300)});",
     # ... or re-mounts it empty.
     "retain_remount": "let d=0;$('num').addEventListener('input',()=>{if(d++)return;setTimeout(()=>{"
                       "const n=$('c3').cloneNode(true);n.value='';$('c3').replaceWith(n)},300)});",
-    # r3 G3: the clear follows EVERY card number input event (30 ms / 300 ms later), a repeated no-op event included.
+    # the clear follows EVERY card number input event (30 ms / 300 ms later), a repeated no-op event included.
     "retain_every30": "$('num').addEventListener('input',()=>{setTimeout(()=>{$('c3').value='';was.set($('c3'),'')},30)});",
     "retain_every": "$('num').addEventListener('input',()=>{setTimeout(()=>{$('c3').value='';was.set($('c3'),'')},300)});",
     # A CVC that never keeps its value.
@@ -365,7 +365,7 @@ _FA_SCRIPTS = {
     "navigate": "let d=0;document.addEventListener('input',()=>{if(d++)return;history.pushState({},'',location.pathname+'?step=2')});",
     "plain": "",
 }
-# FlixBus / assets.payrails.io: an unreviewed hosted form that re-renders while the approval is open. On 'rerender'
+# assets.payrails.io: an unreviewed hosted form that re-renders while the approval is open. On 'rerender'
 # from the merchant page the form is removed and, `delay` ms later, built again from fresh elements.
 _FA_PAYRAILS = ('<meta charset="utf-8"><div>Total 22,66 EUR</div><div id="root">' + _FA_FIELDS.replace(
     'name="f3"', 'autocomplete="cc-csc"') + "</div>" + _FA_LOG + "<script>addEventListener('message',e=>{"
@@ -388,7 +388,7 @@ def _fill_auto_page(path, origins):
     return None
 
 
-# dlz (12-05 OTTO incident): the Adyen hosted card shape (checkoutshopper-live.adyen.com, read on the box: field
+# dlz: the Adyen hosted card shape (checkoutshopper-live.adyen.com: field
 # metadata and geometry only). Each card field is its own frame whose viewport is the input's size; the input is
 # position:absolute inside a static DIV of height 0 with overflow hidden, BODY/HTML overflow hidden; the number frame
 # also carries Adyen's transparent cc-exp/cc-name autofill traps; every frame has its tabindex=-1 shift-tab catcher.
@@ -446,7 +446,7 @@ _CLIP_CASES = {
     "svg_fo": ('<svg width="300" height="2000"><foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml">',
                "", "</div></foreignObject></svg>", False),
 }
-# The live OTTO/Adyen frame, from the box's computed styles: HTML and BODY position:absolute, overflow:hidden, sized
+# The live Adyen frame, from its computed styles: HTML and BODY position:absolute, overflow:hidden, sized
 # to the field (HTML keeps the UA view-transition-name: root), the input's parent DIV static, zero height, hidden.
 _ADYEN_LIVE = "<style>html,body{position:absolute;width:100%;height:40px}</style>"
 # name -> (frame body, what the strict exposure rule must answer in a real layout). Every negative is otherwise the
@@ -484,7 +484,7 @@ def _adyen_page(path, origins):
     if route == "/adyen-field" and query[2:] in _ADYEN_SIZES:
         return _adyen_field(query[2:])
     if route == "/adyen-merchant":
-        return ('<meta charset="utf-8"><p>OTTO Payments GmbH</p><p>Gesamtbetrag 22,66 €</p>'
+        return ('<meta charset="utf-8"><p>Shop Payments GmbH</p><p>Gesamtbetrag 22,66 €</p>'
                 '<label for="holder">Name auf der Karte</label><input id="holder" name="holderName" autocomplete="cc-name">'
                 + "".join(f'<iframe title="{label}" src="{psp}/adyen-field?f={kind}" '
                           f'style="width:{width}px;height:40px;border:0;display:block"></iframe>'
@@ -523,7 +523,7 @@ def payment_browser(tmp_path, record_property):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from browser.supervisor import SUPERVISOR_REGISTRY
 
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
@@ -655,7 +655,7 @@ def payment_browser(tmp_path, record_property):
 
 
 def navigate(sup, url):
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     _schedule(
         sup._cdp("Page.navigate", {"url": url}, session_id=sup._page_session_id),
@@ -692,7 +692,7 @@ def test_native_encrypted_vault_fill_and_refusals(
     listed = json.loads(browser_vault_list())
     assert any(i["handle"] == card.id and i["available"] for i in listed["items"])
     with patch(
-        "tools.approval_prompt.request_elicitation_consent", return_value="accept"
+        "approval.prompt.request_elicitation_consent", return_value="accept"
     ):
         raw = registry.dispatch(
             "browser_vault", {"action": "fill", "handle": card.id}, task_id="payment-live"
@@ -792,13 +792,13 @@ def test_native_encrypted_vault_fill_and_refusals(
     for path in ("/ambiguous", "/split-merchant"):
         navigate(sup, origins["merchant"] + path)
         with patch(
-            "tools.approval_prompt.request_elicitation_consent", return_value="accept"
+            "approval.prompt.request_elicitation_consent", return_value="accept"
         ) as consent:
             out = json.loads(browser_vault_fill(card.id, task_id="payment-live"))
         assert not out["success"] and not consent.called
     navigate(sup, origins["merchant"] + "/checkout")
     with patch(
-        "tools.approval_prompt.request_elicitation_consent", return_value="decline"
+        "approval.prompt.request_elicitation_consent", return_value="decline"
     ):
         out = json.loads(browser_vault_fill(card.id, task_id="payment-live"))
     assert out["error_type"] == "payment_declined"
@@ -811,7 +811,7 @@ def test_native_encrypted_vault_fill_and_refusals(
     wrong = store.add_item(
         "payment", "Wrong binding", CARD, origin="https://other.test"
     )
-    with patch("tools.approval_prompt.request_elicitation_consent") as consent:
+    with patch("approval.prompt.request_elicitation_consent") as consent:
         assert not json.loads(browser_vault_fill(wrong.id, task_id="payment-live"))[
             "success"
         ]
@@ -826,7 +826,7 @@ def test_preloaded_second_tab_hosted_native_fill(
 ):
     from agent.vault_store import VaultStore
     from tools.browser_vault_tool import browser_vault_fill
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     sup, origins = payment_browser
     _schedule(
@@ -834,7 +834,7 @@ def test_preloaded_second_tab_hosted_native_fill(
         sup._loop,
         timeout=10,
     )
-    time.sleep(1)
+    time.sleep(1)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
     with sup._state_lock:
         sup._frames.clear()  # Existing frames must be discovered without historical events.
     store = VaultStore(base_dir=tmp_path / "vault")
@@ -857,7 +857,7 @@ def test_preloaded_second_tab_hosted_native_fill(
     # The synthetic PSP joins the REVIEWED list; card metadata alone may only narrow it.
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
     with patch(
-        "tools.approval_prompt.request_elicitation_consent", return_value="accept"
+        "approval.prompt.request_elicitation_consent", return_value="accept"
     ):
         out = json.loads(
             browser_vault_fill(
@@ -914,7 +914,7 @@ def test_hosted_oopif_identity_races_and_single_use(payment_browser):
         assert i.frame_origin == origins["psp"] and i.frame_session != i.page_session
         fills = select_checkout_fills(list(i.controls), CARD, PAYMENT_FIELDS)
         if mutation == "replace":
-            from tools.browser_supervisor import _schedule
+            from browser.supervisor import _schedule
 
             _schedule(
                 sup._cdp(
@@ -934,7 +934,7 @@ def test_hosted_oopif_identity_races_and_single_use(payment_browser):
                 "reembed": "const e=document.querySelector('iframe');e.replaceWith(e.cloneNode())",
             }[mutation]
             sup.evaluate_runtime(expression)
-            time.sleep(0.3)
+            time.sleep(0.3)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         elif mutation in {"expire", "stale_session"}:
             if mutation == "expire":
                 i.expires_at = time.monotonic() - 1
@@ -957,7 +957,7 @@ def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, 
     from dataclasses import replace
 
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -971,12 +971,12 @@ def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, 
     monkeypatch.setattr("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", (origins["psp"],))
 
     navigate(sup, origins["merchant"] + "/dt-duplicate")
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
         out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
     assert not out["success"] and not consent.called
 
     navigate(sup, origins["merchant"] + "/dt-merchant")
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
         out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
     assert out["success"] and out["filled_fields"] == 4 and out["submitted"] is False, out
     assert out["target_origins"] == [origins["merchant"], origins["psp"]]
@@ -1011,7 +1011,7 @@ def test_split_hosted_fields_fill_each_document_once(payment_browser, tmp_path, 
             "remove_cvc_frame": "document.querySelectorAll('iframe')[1].remove()",
             "navigate_number_frame": "document.querySelector('iframe').src += '?swapped'",
         }[mutation])
-        time.sleep(0.3)
+        time.sleep(0.3)  # health: allow HX013 -- a real browser settles on the wall clock; no event marks it
         out = sup.commit_payment(i, fills)
         assert not out["success"] and "partially_filled" not in out, (mutation, out)
         assert sup.evaluate_runtime("Array.from(document.querySelectorAll('input'), e => e.value)")["result"] == ["", ""]
@@ -1024,7 +1024,7 @@ def test_shopify_card_fields_skip_honeypots_and_hidden_issue_frames(payment_brow
     from dataclasses import replace
 
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1040,7 +1040,7 @@ def test_shopify_card_fields_skip_honeypots_and_hidden_issue_frames(payment_brow
 
     for path in ("/shopify-checkout", "/shopify-checkout-maestro"):
         navigate(sup, origins["merchant"] + path)
-        with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
             out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert out["success"] and out["filled_fields"] == 4 and out["target_origins"] == [origins["psp"]], (path, out)
         targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
@@ -1086,13 +1086,13 @@ def test_provider_shapes_fill_once_without_submit(payment_browser, tmp_path, mon
 
     def fill(path):
         navigate(sup, origins["merchant"] + path)
-        with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
             out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert out["success"] and out["submitted"] is False and CARD["card_number"] not in json.dumps(out), (path, out)
         return out
 
     def frame_values(fragment):
-        from tools.browser_supervisor import _schedule
+        from browser.supervisor import _schedule
 
         targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
         return [t for t in targets if t["type"] == "iframe" and fragment in t["url"]]
@@ -1112,7 +1112,7 @@ def test_paypal_shaped_fields_report_settled_retention_truthfully(payment_browse
     """Four hosted card-field frames on one provider origin. A value the provider drops after the
     per-document check (delayed reset, brand detection in another frame, reset on blur, a replaced
     node) must not come back as success; a stable fill and a re-formatted expiry must.
-    dlz (11-13): ``auto`` (vault.payment_fill_auto): a value lost once (brand detection, a re-mounted or swapped
+    dlz: ``auto`` (vault.payment_fill_auto): a value lost once (brand detection, a re-mounted or swapped
     field or frame) is written once more on a fresh inspection and then holds; a field that drops every write still
     ends as not retained after that one repair, and success is still only what every field holds after settling."""
     from dataclasses import replace
@@ -1120,7 +1120,7 @@ def test_paypal_shaped_fields_report_settled_retention_truthfully(payment_browse
     from agent import vault_payment_policy as policy
     from agent.vault_store import VaultStore
     from tools.browser_cdp_tool import browser_cdp
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1153,7 +1153,7 @@ def test_paypal_shaped_fields_report_settled_retention_truthfully(payment_browse
     outcomes = {}
     for variant in _PP_VARIANTS:
         navigate(sup, origins["merchant"] + f"/pp-{variant}")
-        with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
             raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
         # No extra wait: the fill itself settles 2.0 s after the last write, past every scripted
         # reset (the latest fires at 1.5 s), so the frames are final when it returns.
@@ -1203,7 +1203,7 @@ def test_paypal_shaped_fields_report_settled_retention_truthfully(payment_browse
                 (variant, out)
             del expected[variant]
         expected["sync"] = {"cc-number": "empty"}
-        # r1 F8: the fresh frame is at another path of the origin than any approved document: never adopted
+        # the fresh frame is at another path of the origin than any approved document: never adopted
         assert outcomes["pathswap"][0]["fill_reinspect"]["refused"] == "documents_changed", outcomes["pathswap"][0]
         assert outcomes["pathswap"][0]["fill_reinspect"]["count"] == 0
         del expected["pathswap"]
@@ -1236,7 +1236,7 @@ def test_payone_shaped_select_expiry_fills_once_or_refuses_without_writes(paymen
 
     from agent import vault_payment_policy as policy
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1269,7 +1269,7 @@ def test_payone_shaped_select_expiry_fills_once_or_refuses_without_writes(paymen
         return sup.evaluate_runtime("[cardtype.value, cardholder.value]")["result"]
 
     navigate(sup, origins["merchant"] + "/payone-ok")
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
         raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
     out = json.loads(raw)
     assert out["success"] and out["retention_verified"] is True and out["filled_fields"] == 5, out
@@ -1285,7 +1285,7 @@ def test_payone_shaped_select_expiry_fills_once_or_refuses_without_writes(paymen
     print("RECEIPT payone_shape select_expiry=PASS retention=PASS no_submit=PASS")
 
     navigate(sup, origins["merchant"] + "/payone-noyear")
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
         raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
     out = json.loads(raw)
     assert out["success"] is False and out["error_type"] == "payment_expiry_option_unmatched", out
@@ -1306,7 +1306,7 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
 
     from agent import vault_payment_policy as policy
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1320,7 +1320,7 @@ def test_paypal_guest_card_form_inside_buttons_fills_once(payment_browser, tmp_p
     def fill(provider):
         monkeypatch.setattr(policy, "PAYMENT_PROVIDERS", policy.DEFAULT_PROVIDERS + (provider,))
         navigate(sup, origins["merchant"] + "/pp-guest")
-        with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
             return json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"]))
 
     def form_values():
@@ -1366,7 +1366,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
     result, second result, consent kwargs, frame state by the last query value of each frame whose URL holds
     ``frames``, the supervisor, control's record). ``approve``: the origins (by role) the owner approves."""
     from agent.vault_store import VaultStore
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
     from tools.browser_vault_tool import browser_vault_fill
 
     sup, origins = payment_browser
@@ -1386,7 +1386,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
         return "accept"
 
     navigate(sup, origins["merchant"] + page)
-    with patch("tools.approval_prompt.request_elicitation_consent", side_effect=consent):
+    with patch("approval.prompt.request_elicitation_consent", side_effect=consent):
         first = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"])
         second = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"],
                                     cart={"items": [{"description": "Adult ticket", "quantity": 2}],
@@ -1410,7 +1410,7 @@ def _kps_fill(payment_browser, tmp_path, monkeypatch, on_consent=None, auto=True
 
 
 def test_kps_like_unreviewed_form_fills_once_after_owner_approval(payment_browser, tmp_path, monkeypatch, caplog):
-    """v1 §9 test 7 with the v2 cart: the first call names the unreviewed origin and reads nothing; the second shows
+    """The first call names the unreviewed origin and reads nothing; the second shows
     one owner card and fills only the visible form, each select once, without submit; hidden, clipped and covered
     copies stay empty."""
     first, raw, asked, state, sup, control = _kps_fill(payment_browser, tmp_path, monkeypatch)
@@ -1439,11 +1439,11 @@ def test_kps_like_unreviewed_form_fills_once_after_owner_approval(payment_browse
 
 
 def test_kps_like_form_navigated_during_consent_writes_nothing(payment_browser, tmp_path, monkeypatch):
-    """v1 §9 test 8: the approved iframe navigates while the owner's card is open: payment_page_changed, nothing
-    written anywhere. dlz (11-13): this is the fill with vault.payment_fill_auto off; armed, a frame loaded again on
+    """The approved iframe navigates while the owner's card is open: payment_page_changed, nothing
+    written anywhere. dlz: this is the fill with vault.payment_fill_auto off; armed, a frame loaded again on
     the approved origin is inspected again and filled (test_fill_auto_unreviewed_form_re_rendered_during_the_approval,
     variant reload)."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     def swap(sup, origins):
         _schedule(sup._cdp("Runtime.evaluate", {
@@ -1467,7 +1467,7 @@ def test_kps_like_form_navigated_during_consent_writes_nothing(payment_browser, 
 
 
 def test_strict_exposure_follows_containing_block_clipping_in_a_real_layout(payment_browser):
-    """dlz (12-05 OTTO/Adyen): the strict exposure rule on real Chromium layouts. An input that escapes a static
+    """dlz: the strict exposure rule on real Chromium layouts. An input that escapes a static
     overflow-hidden ancestor (its containing block is above it) is shown and accepted; a clipping box that is, or
     holds, the input's containing block (positioned, transformed, filtered, contained, will-change; for a fixed input
     only the transform-like ones) still hides it, and every other check of the rule still rejects."""
@@ -1484,7 +1484,7 @@ def test_strict_exposure_follows_containing_block_clipping_in_a_real_layout(paym
 
 
 def test_adyen_split_frames_fill_once_after_owner_approval(payment_browser, tmp_path, monkeypatch, caplog):
-    """dlz (12-05 OTTO/Adyen): the Adyen split card frames (each input escaping a zero-height static clip) and the
+    """dlz: the Adyen split card frames (each input escaping a zero-height static clip) and the
     pay-by-link page's own holder-name field are found by discovery and filled once each after the owner's approval;
     the transparent autofill traps stay empty; no submit."""
     first, raw, asked, state, sup, _control = _kps_fill(payment_browser, tmp_path, monkeypatch, page="/adyen-merchant",
@@ -1514,7 +1514,7 @@ def _pay_link_probe(payment_browser, monkeypatch, landing):
     from types import SimpleNamespace
 
     from tools import browser_payment_done as done
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     sup, origins = payment_browser
     shop, link = origins["merchant"], origins["psp"]
@@ -1536,7 +1536,7 @@ def _pay_link_probe(payment_browser, monkeypatch, landing):
 
 
 def test_pay_link_return_to_the_sending_shop_with_a_thank_you_is_done(payment_browser, monkeypatch):
-    """payment-done-paylink (OTTO 12-06): real Chromium history after the shop's checkout sent the tab to the
+    """A pay-by-link page: real Chromium history after the shop's checkout sent the tab to the
     pay-by-link page; the strong sentence on the shop's next page is the confirmation."""
     state, page, _key = _pay_link_probe(payment_browser, monkeypatch, "/shop-thanks")
     assert state == "ready" and page["order_evidence"] == "new_document", (state, page)
@@ -1550,7 +1550,7 @@ def test_pay_link_return_to_the_shops_checkout_with_service_text_is_not_done(pay
 
 def _dtx_values(sup):
     """id -> value of every input in the Datatrans-shaped lightbox document and its same-origin field frames."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
     lightbox = [t for t in targets if t["type"] == "iframe" and "/dtx/" in t["url"]]
@@ -1571,7 +1571,7 @@ def _dtx_values(sup):
 @pytest.mark.parametrize("layout", ["split", "single"])
 def test_datatrans_shaped_re_render_is_re_pinned_inside_one_approval(payment_browser, tmp_path, monkeypatch, caplog,
                                                                       layout):
-    """dlz (11-12 SBB/Datatrans), with re-pin switched on (vault.payment_repin; off by default, see the next test):
+    """dlz: with re-pin switched on (vault.payment_repin; off by default, see the next test):
     a field the hosted form re-renders after the first write (replaced, re-described, or hidden until the card number
     is in) is re-pinned and written inside the same approval; what must still stop stops with nothing more written,
     and the stop names its check. Never submitted."""
@@ -1600,7 +1600,7 @@ def test_datatrans_shaped_re_render_is_re_pinned_inside_one_approval(payment_bro
         navigate(sup, origins["merchant"] + prefix + variant)
         caplog.clear()
         with caplog.at_level(logging.INFO), \
-                patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+                patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
             out = json.loads(browser_vault_fill(item.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert consent.call_count == 1 and out["submitted"] is False, (variant, out)
         for secret in (CARD["card_number"], CARD["cvc"], "07/35"):
@@ -1683,7 +1683,7 @@ def test_datatrans_shaped_re_render_stops_the_fill_while_re_pin_is_switched_off(
         navigate(sup, origins["merchant"] + ("/dtx-" if layout == "split" else "/dtx1-") + variant)
         caplog.clear()
         with caplog.at_level(logging.INFO), \
-                patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+                patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
             item = holder if variant == "defer_ahead" else card
             out = json.loads(browser_vault_fill(item.id, task_id="payment-live", merchant_origin=origins["merchant"]))
         assert consent.call_count == 1 and out["submitted"] is False, (variant, out)
@@ -1708,7 +1708,7 @@ def test_datatrans_shaped_re_render_stops_the_fill_while_re_pin_is_switched_off(
         print("RECORD datatrans-off", layout, variant, json.dumps(check, sort_keys=True))
 
 
-# --- dlz (fill-auto, 11-13): one approval, several inspections -------------------------------------------------------
+# --- dlz: one approval, several inspections -------------------------------------------------------
 
 _FA_FULL = {"num": CARD["card_number"], "exp": "07/35", "c3": CARD["cvc"]}
 
@@ -1746,7 +1746,7 @@ def _fa_fill(sup, origins, card, caplog, on_consent=None, **arguments):
 
     caplog.clear()
     with caplog.at_level(logging.INFO), \
-            patch("tools.approval_prompt.request_elicitation_consent", side_effect=consent) as asked:
+            patch("approval.prompt.request_elicitation_consent", side_effect=consent) as asked:
         raw = browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"], **arguments)
     out = json.loads(raw)
     leaked = [n for n, secret in enumerate((CARD["card_number"], CARD["cvc"], "07/35")) if secret in raw
@@ -1769,7 +1769,7 @@ def _fa_top(sup):
 
 def _fa_frame(sup):
     """The same reading from the one hosted /fa/ frame (None when there is none)."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
     frames = [t for t in targets if t["type"] == "iframe" and "/fa/" in t["url"]]
@@ -1791,7 +1791,7 @@ _HELD = {"num": "held", "exp": "held", "c3": "held", "c4": "empty"}
 
 @pytest.mark.parametrize("auto", [True, False])
 def test_fill_auto_label_only_changes_never_stop_the_fill(payment_browser, tmp_path, monkeypatch, caplog, auto):
-    """SBB / pay.datatrans.com (11-12, 11-13): every write re-labels the other fields with validation text, on the
+    """pay.datatrans.com: every write re-labels the other fields with validation text, on the
     same elements, and one label changes while the approval is open. Armed: every field is written exactly once and no
     re-inspection is used (a label-only change is classified again in place). Switched off (the fill before 11-13):
     the label change during the approval refuses the fill, and without it the first write stops it."""
@@ -1816,7 +1816,7 @@ def test_fill_auto_label_only_changes_never_stop_the_fill(payment_browser, tmp_p
 @pytest.mark.parametrize("auto", [True, False])
 def test_fill_auto_a_field_that_lost_its_value_is_written_once_more(payment_browser, tmp_path, monkeypatch, caplog,
                                                                      auto):
-    """Eurowings (11-13): the CVC is empty after the page settled (cleared, or re-mounted, a moment after the card
+    """The CVC is empty after the page settled (cleared, or re-mounted, a moment after the card
     number went in). Armed: one repair pass on a fresh inspection writes it again, the fields that kept their value
     are not written twice, and a CVC that never keeps its value still stops after that one pass. Switched off: the
     fill stops as payment_fields_not_retained."""
@@ -1850,7 +1850,7 @@ def test_fill_auto_continues_on_a_re_mounted_field_and_keeps_its_stops(payment_b
     out = _fa_fill(sup, origins, card, caplog)
     states, writes = _fa_top(sup)
     assert out["success"] and out["fill_reinspect"] == {"count": 1, "repairs": 0}, out
-    # c3: the write on the old input, then (r1 F14) the no-op input event on its re-mounted clone, which Chromium
+    # c3: the write on the old input, then the no-op input event on its re-mounted clone, which Chromium
     # clones WITH the value: it is kept, not written again. The page log counts events that changed a value.
     assert states == _HELD and writes == {"num": 1, "exp": 1, "c3": 2, "c4": 0}, (states, writes)
     for variant, refused in (("relabel_swap", "role_changed"), ("hide", "incomplete"), ("navigate", "navigated")):
@@ -1863,8 +1863,8 @@ def test_fill_auto_continues_on_a_re_mounted_field_and_keeps_its_stops(payment_b
         again = out["fill_reinspect"]  # `seen`: the card field tokens per origin of the refused reading, when it got one
         assert out["filled_fields"] == 1 and (again["count"], again["repairs"], again["refused"]) == (0, 0, refused), \
             (variant, out)
-        # dlz (11-14): `window`: how the re-inspection that gave up spent its window (counts and fixed codes)
-        # dlz (11-18): `found`: what an incomplete reading held (card field tokens, counts per drop reason)
+        # dlz: `window`: how the re-inspection that gave up spent its window (counts and fixed codes)
+        # dlz: `found`: what an incomplete reading held (card field tokens, counts per drop reason)
         assert set(again) <= {"count", "repairs", "refused", "seen", "window", "found"} and set(again.get("seen", {})) <= {origins["merchant"]}
         assert set(again.get("found", {"tokens": ()})) >= {"tokens"} and isinstance(again.get("found", {}).get("tokens", []), list)
         assert "http" not in json.dumps(again.get("window", {})) and again["window"]["polls"] >= 1, (variant, again)
@@ -1884,9 +1884,9 @@ def test_fill_auto_card_fields_on_another_origin_after_the_approval_stop(payment
     moved = "document.getElementById('slot').innerHTML=" + json.dumps(_FA_FIELDS.replace('name="f3"', 'autocomplete="cc-csc"'))
     out = _fa_fill(sup, origins, card, caplog, on_consent=lambda: sup.evaluate_runtime(moved))
     assert out["error_type"] == "payment_page_changed" and not out.get("partially_filled"), out
-    # r1 F1: the origin the card fields moved to is page-chosen and not in the approval: only counted, never named
+    # the origin the card fields moved to is page-chosen and not in the approval: only counted, never named
     again = dict(out["fill_reinspect"])
-    # dlz (11-14): where the stop fell and how the window was spent, in counts and fixed codes (no origin in either)
+    # dlz: where the stop fell and how the window was spent, in counts and fixed codes (no origin in either)
     assert again.pop("stopped") == {"stage": "after_approval", "reason": "frames"} and again.pop("window")["polls"] == 1, out
     assert again == {"count": 0, "repairs": 0, "refused": "origin_changed", "seen": {"other": 1}}, out
     assert origins["merchant"] not in json.dumps(out) and "it saw other 1" in caplog.text
@@ -1900,11 +1900,11 @@ def test_fill_auto_card_fields_on_another_origin_after_the_approval_stop(payment
 @pytest.mark.parametrize("variant", ["rerender", "slow", "reload", "off"])
 def test_fill_auto_unreviewed_form_re_rendered_during_the_approval(payment_browser, tmp_path, monkeypatch, caplog,
                                                                    variant):
-    """FlixBus / assets.payrails.io (11-13): an owner-approved unreviewed hosted form re-renders while the approval is
+    """assets.payrails.io: an owner-approved unreviewed hosted form re-renders while the approval is
     open (fresh elements in the same document, at once or 1.5 s later, or the frame's document loaded again). Armed:
     the form is inspected again after the approval, by the discovery inspection, and filled once, strict checks
     included. Switched off: payment_page_changed, nothing written."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     sup, origins, card = _fa_setup(payment_browser, tmp_path, monkeypatch, auto=variant != "off", wait=10.0)
     control = managed_seams(sup, monkeypatch)
@@ -1983,7 +1983,7 @@ def test_fill_auto_datatrans_shaped_re_renders(payment_browser, tmp_path, monkey
             assert all(states[k] == "held" for k in ("exp", "num", "cvv")), (variant, states)
             continue
         if outcome == "covered":
-            # r1 F4: a field the first inspection never saw (re-mounted during the approval) must be exposed, on a
+            # a field the first inspection never saw (re-mounted during the approval) must be exposed, on a
             # reviewed destination too: the re-mounted expiry under the overlay is never written, nor the number after it
             assert not out["success"] and out["error_type"] == "payment_fields_changed", (variant, out)
             assert out["fill_check"]["reason"] == detail and out["fill_check"]["token"] in ("cc-exp", "cc-csc"), (variant, out)

@@ -1,18 +1,18 @@
 """dlz: browser control's record of each card-payment lock is the one record of what happened in it. Hermes reports
-to it and decides by it; it keeps no copy of its own (control-v1 ``cdp_methods``, monolith ``services/browser``).
+to it and decides by it; it keeps no copy of its own (control-v1 ``cdp_methods``, the browser service).
 
 - **Report.** The claim says ``notes: true``. Before every press (Pay-like or not) Hermes notes it on the lock's
   native connection (:func:`note` ``press``, ``browser_payment_return.before_press``): no acknowledgement, no press.
   A detected order notes ``ordered``, payment_done's confirmation ``settled``.
 - **Decide** (:func:`verdict`, the one rule): a lock (or an ended lock's row) whose order confirmation was read is
   ``settled``; one with no press, presses known, no order and no human take of the slot asks nothing (``clean``);
-  anything else asks the owner whether the order went through (D-0984 a).
+  anything else asks the owner whether the order went through.
 - **An orphaned lock** (locked, no native connection: a restart or a lost socket ended Hermes' socket and its adoption
   ticket with it; never adopted without a ticket): clean or settled, Hermes closes its owning tabs (``Hermes.closePaymentSurface``),
   waits, bounded, for control's watcher to release the slot and answers the ended row (``Hermes.answerPaymentLock``):
-  clean, Sera fills again; settled, the answer says that purchase is done (``payment_lock_settled``: the same task
+  clean, the agent fills again; settled, the answer says that purchase is done (``payment_lock_settled``: the same task
   never buys it again; another session's may be the owner's same request, so she asks him before any new purchase).
-  Otherwise nothing is closed: Sera asks the owner and, after either answer, calls payment_close (:func:`close`),
+  Otherwise nothing is closed: the agent asks the owner and, after either answer, calls payment_close (:func:`close`),
   which closes it the same way whatever was pressed.
 - **Ended rows** (control's watcher, its own clear after the payment hold, an operator, the board): the slot's next
   payment call answers those that ask nothing and goes on (a settled one: once, with the purchase-done text). One
@@ -20,7 +20,7 @@ to it and decides by it; it keeps no copy of its own (control-v1 ``cdp_methods``
   :func:`asked` also holds an orphaned lock's own question and payment_close's note), then never blocks: the slot's
   next card names it (``browser_payment_return.observe``) and the owner's tap answers exactly the rows that card
   named (``browser_payment_return.answered``). Rows are read one by one: one Hermes cannot read asks, the rest is read.
-- **Fail closed.** Control does not answer: nothing is closed or pressed, Sera retries (no owner step). Control
+- **Fail closed.** Control does not answer: nothing is closed or pressed, the agent retries (no owner step). Control
   refuses to close the lock, an older control (the method refused) or a record Hermes cannot read: the owner is
   asked, never "go on as before"."""
 
@@ -63,7 +63,7 @@ _SETTLED = (
     "This browser held a card-payment lock of yours whose order confirmation was already read: that purchase is done. "
     "Hermes closed that payment tab. Do not buy it again; tell the owner it is done if you have not.")
 _SETTLED_OTHER = (  # another session's settled lock: it may be the same purchase asked again in a new session
-    "This browser held the card-payment lock of an earlier purchase by another of Sera's sessions, whose order "
+    "This browser held the card-payment lock of an earlier purchase by another of the agent's sessions, whose order "
     "confirmation was already read, so that purchase is done. Hermes closed that payment tab. If the owner's request "
     "may be that same purchase (he asked for it before, or its result never reached him), do not buy it again: tell "
     "him it is done and ask him before any new purchase. Only a different purchase goes on.")
@@ -73,7 +73,7 @@ _SETTLED_NOTE = ("The payment tab of a lock of yours whose Hermes connection was
                  "confirmation was already read, so that purchase is done. Do not buy it again; tell the owner it is "
                  "done if you have not.")
 _SETTLED_OTHER_NOTE = _SETTLED_OTHER + " For a different purchase, retry the call you wanted."
-_ON_ANSWER = (  # D-0984 a: either answer ends the earlier payment; only "it did not" leads to a new purchase
+_ON_ANSWER = (  # either answer ends the earlier payment; only "it did not" leads to a new purchase
     "If he says it went through, do not buy it again: tell him it is done. If he says it did not, open the checkout "
     "again, go on to the step where the card form shows and fill.")
 _ASK_TEXT = (
@@ -96,7 +96,7 @@ _REFUSED_CLEAN_TEXT = (  # the same refusal on a lock with no press and no order
     "Browser control refused to close this browser's card-payment lock (the owner may have the browser, or it is "
     "changing hands), so nothing was closed, filled or pressed. Nothing was pressed in that lock and no order was "
     "detected in it (or its purchase is done), so there is no order to ask the owner about. Retry this call in a "
-    "moment; if control keeps refusing, tell the owner (Danil) the browser's lock could not be closed.")
+    "moment; if control keeps refusing, tell the owner the browser's lock could not be closed.")
 _OLD_TEXT = (  # an older browser control or a record Hermes cannot read: nothing says an earlier payment is answered
     "Browser control did not give Hermes a record it can read of the card payments on this browser (it may be an "
     "older browser control), so Hermes cannot tell whether an earlier payment here was pressed or went through. Press "
@@ -165,7 +165,7 @@ def parse(result: Any) -> Optional[dict]:
 
 def verdict(rec: dict) -> str:
     """The one rule over a lock's facts (the current lock's or an ended row's): ``"settled"`` (its confirmation was
-    read), ``"clean"`` (no press, presses known, no order, no human take: it asks nothing) or ``"ask"`` (D-0984 a).
+    read), ``"clean"`` (no press, presses known, no order, no human take: it asks nothing) or ``"ask"``.
     Control's own ``asks`` counts too: either one asking asks."""
     if rec["settled"]:
         return "settled"
@@ -277,7 +277,7 @@ def _ended(sup: Any, rec: Any, ask: bool = False) -> Optional[dict]:
     are answered, and the call goes on (None), unless one was settled: then once ``payment_lock_settled`` (the row is
     answered only after it was read here, so a call that never returned leaves it for the next). Rows that ask stay
     for the slot's next card; with ``ask`` (the call that would go on to a fill) one this process has not put to the
-    owner yet is: once ``payment_lock_orphaned`` with the question (D-0984 a), and a later call goes on."""
+    owner yet is: once ``payment_lock_orphaned`` with the question, and a later call goes on."""
     if not isinstance(rec, dict):
         return None
     settled, unasked = [], []

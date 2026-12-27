@@ -1,4 +1,4 @@
-"""Stored recovery codes (review E round 2, 2026-11-18; label redesign J-0141, 2026-11-23): the backend picks the
+"""Stored recovery codes: the backend picks the
 item's one field whose label says recovery/backup codes, the approval names that exact label, and only that
 field is read after it, at the same item revision (never the password, username, TOTP seed or any other field).
 The code's pixels are masked before it lands, handle aliases share one spent-code record, two processes never
@@ -32,7 +32,7 @@ def item(*fields, version=7):
     """A 1Password Login item as ``op item get --format json`` prints it: the login's own fields, then
     ``fields`` as ``(label, value)`` or ``(label, value, section)``."""
     own = [
-        {"id": "username", "type": "STRING", "purpose": "USERNAME", "label": "username", "value": "danil@example.test"},
+        {"id": "username", "type": "STRING", "purpose": "USERNAME", "label": "username", "value": "jane@example.test"},
         {"id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "label": "password", "value": PW},
         {"id": "TOTP_x", "type": "OTP", "label": "one-time password", "value": SEED, "totp": "123456"},
         {"id": "notesPlain", "type": "STRING", "purpose": "NOTES", "label": "notesPlain", "value": "pin 4711 safe"}]
@@ -84,8 +84,8 @@ def typed(recovery) -> str:
 
 # ── 1. which field is read: the backend picks, the approval names it, the read is bound to it ──────────────────
 
-# Labels that must never be read as recovery codes, as (label, section). Rows 1-13 are the final reviews' and the
-# approach verdict's cases (J-0141): each was typed by the old "code word minus a deny list" rule.
+# Labels that must never be read as recovery codes, as (label, section). Rows 1-13 were each typed by an older
+# "code word minus a deny list" rule.
 NOT_RECOVERY_CODES = [
     ("Code (TOTP)", ""), ("Code (PIN)", ""), ("Pincode", ""), ("Security code", ""), ("Code word", ""),
     ("Codice fiscale", ""), ("Code confidentiel", ""), ("Access code", ""), ("Sort code", ""), ("CVV code", ""),
@@ -266,10 +266,11 @@ def test_the_read_before_the_approval_keeps_no_value_and_a_decline_reveals_nothi
 @pytest.fixture
 def local(recovery, monkeypatch):
     """The local vault backend behind the tool, over a stub store holding one record."""
-    record = {"secret": {"username": "danil", "password": PW, "otp_secret": SEED, "security_code": OTHER,
-                         "code": OTHER, "recovery_codes": STORED}, "revision": "local=r1"}
+    record = {"secret": {"username": "jane", "password": PW, "otp_secret": SEED, "security_code": OTHER,
+                         "code": OTHER, "recovery_codes": STORED}, "revision": 1}
     store = SimpleNamespace(resolve_secret=lambda handle: dict(record["secret"]),
-                            resolve_secret_with_revision=lambda handle: (dict(record["secret"]), record["revision"]))
+                            snapshot=lambda: {cred.HANDLE: (SimpleNamespace(**vars(recovery.meta), revision=record["revision"]),
+                                                          dict(record["secret"]))})
     monkeypatch.setattr(local_mod, "_store", lambda: store)
     backend = local_mod.LocalLoginBackend.__new__(local_mod.LocalLoginBackend)
     monkeypatch.setattr(vault, "_saved_login", lambda handle: (backend, recovery.meta))
@@ -285,7 +286,7 @@ def test_the_local_vault_reads_only_its_recovery_codes_key(local, recovery, fiel
 
 
 def test_the_local_vault_without_a_recovery_codes_key_or_edited_after_the_approval_refuses(local, recovery):
-    recovery.consent.side_effect = lambda *a, **kw: local.update(revision="local=r2") or "accept"
+    recovery.consent.side_effect = lambda *a, **kw: local.update(revision=2) or "accept"
     assert enter()["error_type"] == "recovery_item_changed"
     del local["secret"]["recovery_codes"]
     out = enter()
@@ -313,7 +314,7 @@ def test_the_writer_masks_the_field_before_the_code_lands(mutate, writes, reason
     script = build_fill_js([{"index": 2, "token": "one-time-code", "value": CODE, "mask": True}], ORIGIN, "nonce")
     observed = _run(script, [ctl(index=2, name="recovery_code")], mutate, expected=CODE)
     assert observed["writes"] == writes
-    assert json.loads(observed["raw"])["reasons"] == [reason]
+    assert observed["raw"]["reasons"] == [reason]
 
 
 def test_the_recovery_write_asks_for_the_mask(recovery):

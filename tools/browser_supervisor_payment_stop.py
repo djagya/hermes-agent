@@ -1,6 +1,6 @@
-"""Where a refused card-fill re-inspection stopped, and how its window was spent (dlz, 11-14).
+"""Where a refused card-fill re-inspection stopped, and how its window was spent (dlz).
 
-A card fill that stops on "the form is not there" used to say only that: FlixBus / Payrails stopped like that twice on
+A card fill that stops on "the form is not there" used to say only that: Payrails stopped like that twice on
 11-14 and the result could not tell a page that changed on its own clock from one that changed when the fill touched
 it. ``fill_reinspect.stopped`` (``{stage, reason}``) and ``fill_reinspect.window`` (polls, milliseconds, how often each
 refusal code came, how long after the inspection the window ended) say so.
@@ -33,8 +33,8 @@ _ERRORS = frozenset({"timeouterror", "cancellederror", "runtimeerror", "connecti
                      "connectionclosederror", "oserror", "keyerror", "typeerror", "valueerror", "attributeerror",
                      "indexerror", "other"})
 
-# dlz (11-15, D-0094 "b"): the visibility rule an unreviewed fill's frames were judged by (reviewed fills: no key),
-# and (r8) the rule that chose them: the strict one, or the shown one when the strict one found no complete card form.
+# dlz: the visibility rule an unreviewed fill's frames were judged by (reviewed fills: no key),
+# and the rule that chose them: the strict one, or the shown one when the strict one found no complete card form.
 _EXPOSURES = frozenset({"shown", "strict"})
 _ADMISSIONS = frozenset({"strict", "shown_fallback"})
 STOPPED_SCHEMA = {"stage": _STAGES, "reason": _REASONS, "exposure": _EXPOSURES, "admission": _ADMISSIONS}
@@ -106,13 +106,13 @@ def clean_window(value: Any) -> dict | None:
 
 
 def strict_exposure(i: Any) -> bool:
-    """dlz (11-15, D-0094 "b"): whether a fill's frames are judged with the strict exposure rule: an unreviewed fill with
+    """dlz: whether a fill's frames are judged with the strict exposure rule: an unreviewed fill with
     vault.payment_consent_strict_exposure on at its discovery. A reviewed fill never is (its rules are unchanged)."""
     return bool(getattr(i, "unreviewed_origins", ())) and getattr(i, "strict_exposure", False) is True
 
 
 def admission_strict(i: Any) -> bool:
-    """dlz (11-15 r8, Opus P2-1): whether an unreviewed inspection's frames were chosen, and its new frames are judged,
+    """dlz: whether an unreviewed inspection's frames were chosen, and its new frames are judged,
     by the strict exposure rule: anything but a recorded ``shown_fallback`` is (the strict rule is the safe default)."""
     return bool(getattr(i, "unreviewed_origins", ())) and (
         strict_exposure(i) or getattr(i, "admission", "strict") != "shown_fallback")
@@ -162,7 +162,7 @@ def _stopped(result: dict, inspection: Any, st: dict) -> dict | None:
 
 
 async def strict_then_shown(run: Callable[[str], Awaitable], budget: float | None, reserve: float) -> Any:
-    """r9 (Codex r8 P2): an unreviewed inspection's two passes under one deadline. ``run(admission)`` is one full
+    """An unreviewed inspection's two passes under one deadline. ``run(admission)`` is one full
     pass. The strict pass goes first; only its typed ``payment_fields_unsupported`` starts the shown-rule fallback, and
     only when ``budget`` seconds (the caller's own wrapper, counted from now; None: unbounded) still leave more than
     ``reserve`` (the bound the cleanup of a cancelled pass needs, as ``discard_payment``'s) after the strict pass. A
@@ -188,7 +188,7 @@ async def strict_then_shown(run: Callable[[str], Awaitable], budget: float | Non
 
 
 def track_cleanup(sup: Any, task: asyncio.Future) -> asyncio.Future:
-    """r10: keep a release task referenced on its supervisor (``_payment_cleanups``) until it ends: the loop holds
+    """Keep a release task referenced on its supervisor (``_payment_cleanups``) until it ends: the loop holds
     tasks only weakly. Supervisor shutdown cancels it with every other pending task (``_thread_main``)."""
     tasks = sup.__dict__.setdefault("_payment_cleanups", set())
     tasks.add(task)
@@ -197,7 +197,7 @@ def track_cleanup(sup: Any, task: asyncio.Future) -> asyncio.Future:
 
 
 async def await_cleanup(sup: Any, cleanup: asyncio.Future, end: float | None) -> None:
-    """r10 (Codex, Kimi r9 P2): wait for a refused or cancelled pass's release task until ``end`` (monotonic; None:
+    """Wait for a refused or cancelled pass's release task until ``end`` (monotonic; None:
     to its end). Its releases run one after another, each up to the CDP timeout, so a few stalled ones outlast any
     reserve; past ``end`` it goes on in the background (tracked) and the pass's own exception (a typed refusal, the
     fallback deadline's cancellation) reaches the caller before the wrapper does. A cancellation of the waiting pass
@@ -207,7 +207,7 @@ async def await_cleanup(sup: Any, cleanup: asyncio.Future, end: float | None) ->
 
 
 async def release_object(sup: Any, sid: str, obj: str) -> None:
-    """r10: one pinned object's release from a ``finally``: awaited, except while the pass is being cancelled (the
+    """One pinned object's release from a ``finally``: awaited, except while the pass is being cancelled (the
     fallback deadline, the wrapper), when it goes on in the background (tracked) instead of holding that up."""
     task = asyncio.current_task()
     if task is not None and task.cancelling():

@@ -35,6 +35,7 @@ from agent.display import (
 from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
+from agent.redact_vault import register_call_otps
 from agent import plugin_live_notes, session_worktrees
 from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
@@ -680,6 +681,8 @@ def _dispatch_authorized_once(
         _advance_start_order()
         state.blocked = True
         return _blocked_tool_result(agent, ref, block_body=body, block_error_type=error_type, guardrail_decision=decision)
+
+    register_call_otps(ref.name, ref.args)
 
     # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context

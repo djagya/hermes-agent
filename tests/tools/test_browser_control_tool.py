@@ -74,10 +74,17 @@ def test_a_login_handoff_needs_a_sign_in_try_in_the_same_task(handed_off):
 @pytest.mark.parametrize("args, counts", [
     ({"action": "fill", "handle": "login:shop"}, True), ({"action": "reset_password", "handle": "login:shop"}, True),
     ({"action": "fill", "handle": "card:main"}, False), ({"action": "list"}, False)])
-def test_the_vault_tool_records_a_sign_in_try(handed_off, args, counts):
+def test_the_vault_tool_records_a_sign_in_try(handed_off, monkeypatch, args, counts):
     """browser_vault notes a login fill or a password reset, whatever came of it; a card fill is no sign-in."""
+    from types import SimpleNamespace
+
     from tools import browser_vault_tool as vault
 
+    kinds = {"login:shop": "login", "card:main": "payment"}
+    backend = SimpleNamespace(name="fake", needs_unlock=False, get_meta=lambda handle: SimpleNamespace(
+        id=handle, kind=kinds[handle], label="Shop", origin="https://shop.example.test", allowed_origins=()))
+    monkeypatch.setattr("agent.vault_backends.backend_for_handle", lambda handle: backend)
+    monkeypatch.delenv("HERMES_BROWSER_CONTROL_URL")  # no managed slot to open first
     vault._handle_vault(args, task_id="t1")
     assert ("t1" in tool._sign_in_tries) is counts
 

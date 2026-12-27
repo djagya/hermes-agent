@@ -1,4 +1,4 @@
-"""Card fill results that say what the form still needs (D-0358 a, D-0359 a, D-0360 a, D-0367 b; 2026-11-18).
+"""Card fill results that say what the form still needs.
 
 A fill writes every card field it recognises and then reports the fields of the card form it left empty, the
 billing postcode comes from the saved card, the provider's own invalid marks are reported as fixed codes, refusals
@@ -39,7 +39,7 @@ def _inspection(*documents, cardless=0):
     return PaymentInspection("op", "page", "target", MERCHANT, tuple(documents), (), 1e12, cardless_frames=cardless)
 
 
-# --- D-0359 a: the billing postcode -------------------------------------------------------------------------------
+# --- the billing postcode -------------------------------------------------------------------------------
 
 
 def test_the_billing_postcode_passes_card_validation_and_a_malformed_one_is_left_out():
@@ -126,7 +126,7 @@ def test_the_re_pin_reads_the_postcode_the_inspection_made_a_card_field():
     assert refused is None and pins == {"postal-code": 3}
 
 
-# --- D-0358 a / D-0360 a: fields left for the user ---------------------------------------------------------------
+# --- fields left for the user ---------------------------------------------------------------
 
 
 def _document(rows, origin=MERCHANT, blank=None):
@@ -188,7 +188,7 @@ def test_a_cardless_frame_of_the_card_origin_makes_the_form_incomplete():
 
 
 def test_a_locked_browser_gets_the_close_and_type_first_text():
-    # D-0360 a: a missing holder name or postcode is first answered by filling again with the argument (see
+    # a missing holder name or postcode is first answered by filling again with the argument (see
     # test_browser_payment_supplied_fields); a field the fill cannot take at all still gets the close-reopen-type path.
     rows = _FORM + [_row(3, "x9", "Kontoinhaber Vorname")]
     out = _report(_document(rows), CARD, locked=True)
@@ -281,7 +281,7 @@ def _node(case):
 @pytest.mark.parametrize("attrs, invalid, ancestors, code", [
     ({}, False, [], "valid"),
     ({"aria-invalid": "true"}, False, [], "aria"),
-    ({}, True, [], "valid"),  # D-1152 a: the browser's :invalid alone is not the provider's verdict
+    ({}, True, [], "valid"),  # the browser's :invalid alone is not the provider's verdict
     ({}, False, [["StripeElement--invalid"]], "class"),
 ])
 def test_the_closure_reports_blank_fields_by_index_and_a_fixed_validity_code(attrs, invalid, ancestors, code):
@@ -313,7 +313,7 @@ def _validity_of(**field):
     return _retained(**field)[0]["validity"]
 
 
-# D-1152 a (11-27): only the payment provider's own flags count. A written field whose only signal is the browser's
+# only the payment provider's own flags count. A written field whose only signal is the browser's
 # HTML constraint state (here the Axepta shape: pattern="\d*" and a display-formatted value) is valid, whether its
 # form skips native validation, validates natively, or is missing.
 _PATTERN_ONLY = {"attrs": {"pattern": r"\d*"}, "flags": {"patternMismatch": True}}
@@ -426,7 +426,7 @@ def _pin(state, labelled=(), stated=0, unclear=False):
 
 
 @pytest.mark.parametrize("pins, merchant, switch, expected", [
-    # D-1825 a: the first rule of pays_once that decided, with the page check's counts (never an amount)
+    # the first rule of pays_once that decided, with the page check's counts (never an amount)
     (None, "matched", True, {"covered": False, "why": ["no_total"]}),
     ({"merchant page": _pin("matched", [39500], 1)}, "matched", True,
      {"covered": True, "why": ["matched"], "labelled": 1, "other": 0, "stated": 1, "documents": 1}),
@@ -441,7 +441,7 @@ def _pin(state, labelled=(), stated=0, unclear=False):
      {"covered": False, "why": ["other_total"], "labelled": 2, "other": 1, "stated": 1, "documents": 1}),
     ({"merchant page": _pin("ambiguous", [39500], 1, unclear=True)}, "ambiguous", True,
      {"covered": False, "why": ["unclear"], "labelled": 1, "other": 0, "stated": 1, "documents": 1}),
-    # matched only with the payment form's text: Pay rests on the merchant page alone (r4 C6)
+    # matched only with the payment form's text: Pay rests on the merchant page alone
     ({"merchant page": _pin("not_found"), "payment form": _pin("matched", [39500], 1)}, "not_found", True,
      {"covered": False, "why": ["merchant_page"], "labelled": 1, "other": 0, "stated": 1, "documents": 2}),
 ])
@@ -504,7 +504,7 @@ def test_an_expired_saved_card_is_refused_with_its_code(monkeypatch):
     monkeypatch.setattr("tools.browser_vault_tool._ensure_supervisor", lambda task_id: Supervisor())
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
     monkeypatch.setattr("tools.browser_payment_privacy.mark_payment_session", lambda task_id, surface=None: None)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *args, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *args, **k: "accept")
     meta = SimpleNamespace(id="h", kind="payment", label="Card", allowed_origins=(), origin=None,
                            payment_scope="confirmed_page", payment_frame_origins=())
     backend = SimpleNamespace(name="local", resolve_secret=lambda handle: {**CARD, "exp_year": "2001"},
@@ -515,7 +515,7 @@ def test_an_expired_saved_card_is_refused_with_its_code(monkeypatch):
                    "one_tap": {"covered": False, "why": ["no_total"]}}
 
 
-# --- D-0367 b: a released window masks only its slot's own browser results ----------------------------------------
+# --- a released window masks only its slot's own browser results ----------------------------------------
 
 
 @pytest.fixture
@@ -553,7 +553,7 @@ def test_a_released_window_masks_its_own_slot_and_leaves_amounts_readable(releas
     with released.log_source("tools.browser_payment_surface"):
         logged = released.redact_registered_vault_values(_PAGE, audience="log")
     assert "837" not in logged and "327" not in logged and "Ada Lovelace" not in logged
-    # D-2426 a: every other log line reads as the model's output does after the release
+    # every other log line reads as the model's output does after the release
     with released.log_source("cron.scheduler"):
         assert released.redact_registered_vault_values(_PAGE, audience="log") == _PAGE
     assert released.redact_registered_vault_values(_PAGE, audience="log") == _PAGE

@@ -277,7 +277,7 @@ def _top_pay(sup):
 
 
 def test_a_top_page_pay_is_not_pressed_once_the_checked_checkout_frame_was_replaced():
-    """Kimi r1: the total gate read the merchant page and the checkout frame; the frame loaded again after that read
+    """The total gate read the merchant page and the checkout frame; the frame loaded again after that read
     and before the press, so the total that was checked is no longer on the page: nothing is dispatched."""
     sup = _wrapped(pins={"S-page": MATCHED_PIN, "S-wrap": MATCHED_PIN})
     ref = _top_pay(sup)
@@ -299,7 +299,7 @@ def test_a_top_page_pay_goes_when_the_checked_checkout_frame_is_unchanged():
     assert surface.payment_click(sup, _top_pay(sup))["success"] is True and len(_presses(sup)) == 1
 
 
-# ---------------------------------------------- the return path (D-0961): a returned Kustom checkout
+# ---------------------------------------------- the return path: a returned Kustom checkout
 
 def _past_the_card_step(sup):
     """What a returned checkout shows: no card form, the top page only a terms link, and the Pay button in the
@@ -330,7 +330,7 @@ def _press_page(sup):
     ({"S-page": MATCHED_PIN, "S-wrap": None}, False),  # the checkout frame unreadable
 ])
 def test_a_returned_checkout_frame_with_pay_offers_the_press_only_card_on_its_total(pins, offered):
-    """D-0961: past the card step, Pay in the reviewed checkout frame counts as the merchant page's Pay does, and
+    """Past the card step, Pay in the reviewed checkout frame counts as the merchant page's Pay does, and
     the total is read in the top page and the checkout frame together (the fill's and the press's rule)."""
     sup = _past_the_card_step(_wrapped(pins=pins))
     got = _press_page(sup)
@@ -431,7 +431,7 @@ def _after_the_terms_press(pin):
     (MATCHED_PIN, True),  # the approved total: the press goes as on any returned page
 ])
 def test_a_full_page_checkout_wrapper_after_an_admitted_press_is_held_to_the_total(pin, pressed):
-    """Kimi r1: a wrapper of the payment's provider is no bank's page, so its own top page keeps the total check."""
+    """A wrapper of the payment's provider is no bank's page, so its own top page keeps the total check."""
     sup = _after_the_terms_press(pin)
     before, out = len(_presses(sup)), surface.payment_click(sup, _pay_order(sup))
     assert (out["success"] is True) is pressed and len(_presses(sup)) == before + pressed
@@ -497,7 +497,7 @@ def test_a_returned_checkout_with_the_card_frames_gone_still_offers_the_press_on
     assert _press_page(sup) is not None and not _presses(sup)
 
 
-# Fix check r4: a harmless reload of the checkout frame after the claim must not stop the payment and hand it to the
+# A harmless reload of the checkout frame after the claim must not stop the payment and hand it to the
 # owner; its total is read again in the new document, and the press fence pins that document.
 def test_a_checkout_frame_that_loaded_again_since_the_claim_is_read_again_once_the_card_frames_are_gone():
     sup = _card_frames_gone(_wrapped())

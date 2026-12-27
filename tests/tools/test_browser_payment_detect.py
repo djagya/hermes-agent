@@ -1,7 +1,7 @@
-"""Build G1 (owner direction 2026-11-19, after the Sunday live retry of 2026-11-18, Unzer UI v1): no press budget. An
+"""No press budget. An
 approval allows any presses; after a Pay-like press Hermes looks for order evidence, and a detected payment spends the
 approval (later Pay-like presses refused, payment_done succeeds). One guard: a Pay-like press while the last one's
-navigation is still loading. Build F (kept): payment_done needs order evidence, rejects failure wording and tells the
+navigation is still loading. payment_done needs order evidence, rejects failure wording and tells the
 pressed Pay control by identity. Fake supervisor and fake CDP only; synthetic data."""
 
 import json
@@ -18,7 +18,7 @@ from tools import browser_payment_surface as surface
 from tests.tools import test_browser_payment_done as done_tests
 from tests.tools.test_browser_payment_surface_honesty import _mouse_presses, _row
 from tools import browser_payment_detect as detect
-from tools.browser_supervisor_frames import FrameTrackingMixin
+from browser.supervisor_frames import FrameTrackingMixin
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +52,7 @@ def _node(script):
     ("confirm order", True, False), ("confirmer le paiement", True, False), ("confirmar pago", True, False),
     ("Kauf abschließen", True, False), ("JETZT KAUFEN", True, False), ("Pay 22.66 EUR", True, False),
     ("Zahlungspflichtig bestellen", True, False), ("Continue", False, False), (surface.CAPTION_WITHHELD, False, False),
-    # build F r2 (reviews): reservations, checkouts, registrations, subscriptions, donations and tickets are purchases
+    # reservations, checkouts, registrations, subscriptions, donations and tickets are purchases
     ("Confirm reservation", True, False), ("Complete reservation", True, False), ("Complete checkout", True, False),
     ("Reservierung bestätigen", True, False), ("Confirm subscription", True, False), ("Abo bestätigen", True, False),
     ("Complete registration", True, False), ("Anmeldung abschließen", True, False), ("Confirm donation", True, False),
@@ -81,7 +81,7 @@ def test_only_an_enabled_non_wallet_purchase_button_counts(control, purchase):
 # ------------------------------------------------------------------ payment_done needs order evidence
 
 SHOP = done_tests.SHOP
-CHECKOUT = done_tests.CHECKOUT  # TOP (L0) at /checkout with the card frame
+CHECKOUT = done_tests.CHECKOUT  # TOP at /checkout with the card frame
 SAME_DOC = (("TOP", "L0", SHOP + "/checkout/", SHOP, ""),)  # the card frames gone, the same document
 CART = {"title": "Zur Kasse", "url": SHOP + "/checkout/", "text": "Warenkorb 16 Pakete Summe 22,66 EUR Jetzt kaufen"}
 THANKS = {"title": "Bestellbestätigung", "url": SHOP + "/checkout/", "text": "Vielen Dank für Ihre Bestellung!"}
@@ -106,7 +106,7 @@ class PaySup(done_tests._Unlocking):
 
 
 def _pressed(pay="JETZT KAUFEN", node=None):
-    """The Sunday checkout claimed with EUR 22.66 bound, and its purchase control pressed once (the Pay press)."""
+    """The two-step checkout claimed with EUR 22.66 bound, and its purchase control pressed once (the Pay press)."""
     sup = done_tests._claimed(PaySup([CHECKOUT], status=dict(done_tests.LOCKED_TAB)))
     sup.node = node
     surface.record_approved_total(sup, 2266, "EUR", ("TOP", "L0"), SHOP)
@@ -126,8 +126,8 @@ def _not_reached(out, reason):
     (CART, [_row("JETZT KAUFEN")], "no_order_wording"),  # the live failure: the checkout, its Pay still there
     (THANKS, [_row("JETZT KAUFEN")], "purchase_button_shown"),  # order wording, an enabled purchase button listed
     (CART, [_row("Weiter einkaufen", role="link")], "no_order_wording"),
-    # Opus probe: "Danke" in the checkout's footer with JETZT KAUFEN listed is no order wording
-    ({**CART, "text": CART["text"] + " Danke, dass du sunday vertraust"}, [_row("JETZT KAUFEN")], "no_order_wording"),
+    # "Danke" in the checkout's footer with JETZT KAUFEN listed is no order wording
+    ({**CART, "text": CART["text"] + " Danke, dass du uns vertraust"}, [_row("JETZT KAUFEN")], "no_order_wording"),
 ])
 def test_the_checkout_document_is_no_confirmation_without_order_evidence(page, rows, reason):
     sup = _pressed()
@@ -149,7 +149,7 @@ def test_the_checkout_document_with_order_wording_and_no_pay_control_is_the_conf
 
 @pytest.mark.parametrize("url", [SHOP + "/checkout/", SHOP + "/checkout/finish"])
 def test_failure_wording_is_never_a_confirmation(url):
-    """Codex P1: "Zahlung fehlgeschlagen / Es wurde keine Bestellung aufgegeben" with Retry in place of Pay returned
+    """"Zahlung fehlgeschlagen / Es wurde keine Bestellung aufgegeben" with Retry in place of Pay returned
     success (the order regex matched the negated "Bestellung aufgegeben"); a new error document did too."""
     sup = _pressed()
     loader = "L0" if url.endswith("/checkout/") else "L7"
@@ -160,7 +160,7 @@ def test_failure_wording_is_never_a_confirmation(url):
 
 
 def test_a_thank_you_page_with_a_recommended_jetzt_kaufen_is_the_confirmation():
-    """Codex P1: a real confirmation listing "Jetzt kaufen" on recommended products stranded the lock."""
+    """A real confirmation listing "Jetzt kaufen" on recommended products stranded the lock."""
     sup = _pressed()
     url = SHOP + "/checkout/finish"
     sup.trees, sup.rows = [(("TOP", "L7", url, SHOP, ""),)], [_row("Jetzt kaufen")]
@@ -194,7 +194,7 @@ def test_the_pressed_pay_control_is_told_by_identity(shown, reached):
 def test_a_new_document_is_judged_by_its_url(url, evidence_kind):
     sup = _pressed()
     sup.trees, sup.rows = [(("TOP", "L7", url, SHOP, ""),)], [_row("Weiter einkaufen", role="link")]
-    sup.page.update(url=url, title="Sunday", text="Ihr Konto")
+    sup.page.update(url=url, title="Shop", text="Ihr Konto")
     out = done.payment_done(sup)
     if evidence_kind:
         assert out["success"] is True and out["order_evidence"] == evidence_kind
@@ -203,10 +203,10 @@ def test_a_new_document_is_judged_by_its_url(url, evidence_kind):
 
 
 def test_order_wording_past_the_excerpt_still_counts():
-    """Codex P2: wording after the snapshot's first 20,000 characters stranded the lock; the scan reads it all."""
+    """Wording after the snapshot's first 20,000 characters stranded the lock; the scan reads it all."""
     sup = _pressed()
     sup.trees, sup.rows = [SAME_DOC], [_row("Weiter einkaufen", role="link")]
-    sup.page.update(title="Sunday", text="x" * done.MAX_TEXT)
+    sup.page.update(title="Shop", text="x" * done.MAX_TEXT)
     sup.full_text = "x" * 30_000 + " Ihre Bestellung ist bei uns eingegangen."
     out = done.payment_done(sup)
     assert out["success"] is True and out["order_evidence"] == "confirmation_text"
@@ -264,7 +264,7 @@ def _on_review(box, approved=True, sup=None, rows=None):
     return sup, refs, {c["ref"]: c for c in out["controls"]}
 
 
-# A required box that names no shop terms: Hermes never ticks it (D-2371 a ticks only the terms box).
+# A required box that names no shop terms: Hermes never ticks it (it ticks only the terms box).
 ADULT = "Ich bestätige, dass ich volljährig bin."
 PRESS_BOXES = {**BOXES, "required, unticked": ((ADULT, False, True), [ADULT])}
 
@@ -280,7 +280,7 @@ def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
     if blocking:
         assert out["error_type"] == boxes.REQUIRED_UNCHECKED and "nothing was pressed" in out["error"], out
         assert out["required_unchecked"] == [{"ref": refs[BOX], "text": ADULT}]
-        assert "only if he asks you to in chat" in out["error"]  # D-2381 a: no enforcement, her own tick only on his word
+        assert "only if he asks you to in chat" in out["error"]  # no enforcement, her own tick only on his word
         assert not _mouse_presses(sup) and surface.presses_in_lock(sup) == 0
     else:
         assert out["success"] is True and out["pay_pressed"] is True and len(_mouse_presses(sup)) == 1, out
@@ -288,7 +288,7 @@ def test_buy_is_refused_before_the_press_while_a_required_box_is_unticked(case):
 
 def test_a_required_box_blocks_an_owner_go_press_too_and_never_a_preparatory_one():
     """A fill-only card's owner_go press meets the same check, a terms box included: no card covered Pay, so none
-    named the tick (D-2371 a) and nothing is ticked; a link or the box itself is no Pay-like press."""
+    named the tick and nothing is ticked; a link or the box itself is no Pay-like press."""
     sup, refs, _controls = _on_review(REQUIRED_AGB, approved=False)
     out = surface.payment_click(sup, refs[BUY], owner_go=True)
     assert out["error_type"] == boxes.REQUIRED_UNCHECKED and out["required_unchecked"][0]["text"] == AGB, out
@@ -324,7 +324,7 @@ def test_the_unknown_order_names_only_the_required_boxes_of_buys_own_form(box_fo
 
 
 def test_the_unknown_order_reads_the_form_of_the_button_that_was_pressed_not_the_first_purchase_button():
-    """J-4288: a header's "Jetzt kaufen" (in no form) comes before the pressed "Zahlungspflichtig bestellen" in the
+    """A header's "Jetzt kaufen" (in no form) comes before the pressed "Zahlungspflichtig bestellen" in the
     checkout's form: the required box of that form is the one named."""
     sup = _pressed(pay="Zahlungspflichtig bestellen")
     rows = [_row("Jetzt kaufen", i=0), {**_row(AGB, role="checkbox", i=1), "checked": False, "required": True, "form": 0},
@@ -361,7 +361,7 @@ def test_the_order_is_unknown_only_when_an_enabled_buy_is_back_with_no_failure_w
 
 
 @pytest.mark.parametrize("tree", [
-    SAME_DOC,  # J-4248: an AJAX checkout answered in place (a refusal beside the form): the same document, Buy still listed
+    SAME_DOC,  # an AJAX checkout answered in place (a refusal beside the form): the same document, Buy still listed
     (REVIEW_AGAIN[0], ("CARD", "L8", done_tests.CARD_URL, done_tests.STRIPE, "TOP")),  # the returned review keeps its card frame
 ], ids=["same_document", "returned_review_with_card_frame"])
 def test_the_order_is_unknown_when_buy_is_back_in_the_same_document_or_beside_its_card_frame(tree):
@@ -376,7 +376,7 @@ def test_the_order_is_unknown_when_buy_is_back_in_the_same_document_or_beside_it
 
 
 def test_a_bank_frame_open_over_the_review_in_place_keeps_the_wait_for_the_bank_not_an_unknown_order():
-    """J-4248 read an AJAX checkout that answered in place as an unknown order; with a bank's 3-D Secure frame open over
+    """An AJAX checkout that answered in place was read as an unknown order; with a bank's 3-D Secure frame open over
     that page the bank's approval is still awaited: payment_done says so (call it again), as #241 did."""
     sup = _pressed()
     bank = ("BANK", "LB", "https://acs.bank.test/challenge", "https://acs.bank.test", "TOP")
@@ -397,19 +397,19 @@ ORDER_PHRASES = [
     "Vielen Dank für Ihre Bestellung!", "Thank you for your order", "Votre commande a bien été enregistrée",
     "Pedido confirmado", "Ordine confermato", "Bestelling geplaatst", "Réservation confirmée",
 ]
-# build G2: the strong classes (a thank-you-for-your-order sentence, an order number); the rest is order wording that
+# the strong classes (a thank-you-for-your-order sentence, an order number); the rest is order wording that
 # a checkout's own service text can also carry
 STRONG_PHRASES = {
     "Bestellnummer: 4711", "Your order number is 77", "Numéro de commande : 77", "Número de pedido 77",
     "Numero d'ordine 77", "Bestelnummer 77", "Vielen Dank für Ihre Bestellung!", "Thank you for your order",
 }
 THANKS_PHRASES = {"Vielen Dank für Ihre Bestellung!", "Thank you for your order"}  # the sentence alone, no number
-SERVICE_TEXT = [  # Opus HIGH 1: ordinary checkout text that reads as order wording but is no confirmation
+SERVICE_TEXT = [  # ordinary checkout text that reads as order wording but is no confirmation
     "Nach Absenden der Bestellung erhalten Sie eine Bestellbestätigung per E-Mail.",
     "Your payment is processed securely by Stripe.", "Once your order has been placed you will receive an email.",
     "Nach erfolgreicher Zahlung erhalten Sie eine E-Mail.", "ORDER COMPLETE",
 ]
-NOT_ORDER = ["Danke", "Danke, dass du sunday vertraust", "Thank you!", "Merci", "Your order will be placed once you pay",
+NOT_ORDER = ["Danke", "Danke, dass du uns vertraust", "Thank you!", "Merci", "Your order will be placed once you pay",
              "Ihre Bestellung wird bestätigt", "Jetzt kaufen", "Bestellung abschließen", "Zahlung bestätigen",
              "Warenkorb 16 Pakete Summe 22,66 EUR"]
 FAILURE_PHRASES = [
@@ -417,7 +417,7 @@ FAILURE_PHRASES = [
     "Es wurde keine Bestellung aufgegeben", "Payment failed", "Your card was declined", "Order not placed",
     "Your order has not been completed", "No order was created", "An error occurred", "Le paiement a échoué",
     "Paiement refusé", "Pago fallido", "Pago rechazado", "Pagamento non riuscito", "Betaling mislukt",
-    # G1 (Opus L2): German payment errors
+    # German payment errors
     "Es ist ein Fehler aufgetreten", "Bei der Zahlung ist ein Fehler aufgetreten", "Fehler bei der Zahlung",
     "Zahlung nicht autorisiert", "Ihre Zahlung wurde nicht akzeptiert", "Zahlung konnte nicht verarbeitet werden",
 ]
@@ -442,7 +442,7 @@ def test_bare_thanks_and_checkout_words_are_no_order_wording(text):
 @pytest.mark.parametrize("text", ["Die Zahlung ist nicht möglich.", "Payment not successful", "Order not confirmed",
                                   "Your payment was not successful. Please try again."])
 def test_payment_qualified_negatives_are_failure(text):
-    """F r3 (Codex P1): the narrowed wording still catches these real failure pages."""
+    """The narrowed wording still catches these real failure pages."""
     assert evidence.wording("", text)["failure"] is True
 
 
@@ -455,13 +455,13 @@ def test_failure_phrases(text):
     "Vielen Dank für Ihre Bestellung! Bestellnummer 10023. Eine Änderung der Bestellung ist leider nicht mehr möglich.",
     "Thank you for your order! If you notice an error in your order, please contact us.",
     "Thank you for your order. No order confirmation email? Check your spam folder.",
-    # G1 (Opus L3): service text that read as failure before
+    # service text that read as failure before
     "Vielen Dank für Ihre Bestellung! Ihre E-Mail-Adresse ist noch nicht bestätigt.",
     "Vielen Dank für Ihre Bestellung! Änderungen können nicht mehr bearbeitet werden.",
     "Thank you for your order! Your account has not been completed yet.",
 ])
 def test_service_text_on_a_real_thank_you_page_is_no_failure(text):
-    """F r3 (Opus final M2): ordinary service text is not failure wording; the order wording still counts."""
+    """Ordinary service text is not failure wording; the order wording still counts."""
     assert evidence.wording("", text) == {"order": True, "failure": False, "strong": True, "thanks": True}
 
 
@@ -484,7 +484,7 @@ def test_the_page_script_scans_all_visible_text_and_no_form_value():
         "accented": "[E('P', [T('Le paiement a échoué')])]",
     }
     script = _SCAN_DOM.replace("SCAN", evidence.SCAN_JS) + "process.stdout.write(JSON.stringify({" + ", ".join(
-        f"{json.dumps(k)}: scan('Sunday', {v})" for k, v in cases.items()) + "}));"
+        f"{json.dumps(k)}: scan('Shop', {v})" for k, v in cases.items()) + "}));"
     out = _node(script)
     assert out["past the excerpt"] == {"order": True, "failure": False, "strong": False, "thanks": False}
     for key in ("in a textarea", "hidden", "editable"):
@@ -495,15 +495,15 @@ def test_the_page_script_scans_all_visible_text_and_no_form_value():
     assert phrases == [evidence.wording("", t) for t in ORDER_PHRASES + SERVICE_TEXT + NOT_ORDER + FAILURE_PHRASES]
 
 
-# ------------------------------------------------------------------ G1: detect the payment, no press budget
+# ------------------------------------------------------------------ detect the payment, no press budget
 
-SUNDAY_ROWS = [_row("BESTÄTIGEN"), _row("JETZT KAUFEN", i=1)]
+TWO_STEP_ROWS = [_row("BESTÄTIGEN"), _row("JETZT KAUFEN", i=1)]
 DECLINED = {**CART, "text": CART["text"] + " Zahlung fehlgeschlagen. Bitte versuche es erneut."}
 SAME_DOC_CARD = (("TOP", "L0", SHOP + "/checkout/", SHOP, ""), done_tests.CHECKOUT[1])  # card frame still in the tree
 
 
 class ShopSup(PaySup):
-    """The Sunday checkout as the payment tab shows it: ``after`` (applied when a press is released) changes what the
+    """The two-step checkout as the payment tab shows it: ``after`` (applied when a press is released) changes what the
     page shows (``page``, ``rows``, ``tree``); navigation start and stop events go through the real
     ``FrameTrackingMixin`` handlers (``loading_since``)."""
 
@@ -514,7 +514,7 @@ class ShopSup(PaySup):
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
-        self.after, self.rows, self.tree = {}, list(SUNDAY_ROWS), CHECKOUT
+        self.after, self.rows, self.tree = {}, list(TWO_STEP_ROWS), CHECKOUT
 
     async def _payment_tree(self, sid, child_sessions):
         return self.tree  # the page changes only through ``after`` (or the test)
@@ -530,7 +530,7 @@ class ShopSup(PaySup):
         return super().answer(method, params, session_id)
 
 
-def _sunday():
+def _two_step():
     sup = done_tests._claimed(ShopSup([CHECKOUT], status=dict(done_tests.LOCKED_TAB)))
     surface.record_approved_total(sup, 2266, "EUR", ("TOP", "L0"), SHOP)
     sup.page.update(CART)
@@ -548,11 +548,11 @@ def _press(sup, caption, after=None):
     return surface.payment_click(sup, ref)
 
 
-def test_sunday_the_method_confirm_and_the_purchase_both_go_and_the_thank_you_spends_the_approval():
-    """The live failure (2026-11-18): BESTÄTIGEN in the method modal, then JETZT KAUFEN. Both are pressed (no budget);
+def test_the_method_confirm_and_the_purchase_both_go_and_the_thank_you_spends_the_approval():
+    """The live failure: BESTÄTIGEN in the method modal, then JETZT KAUFEN. Both are pressed (no budget);
     the thank-you page is detected after the purchase press; a later Pay-like press is refused as detected; payment_done
     succeeds with order evidence."""
-    sup = _sunday()
+    sup = _two_step()
     first = _press(sup, "BESTÄTIGEN")  # no navigation, the checkout still shows the cart and JETZT KAUFEN
     assert first["success"] is True and first["pay_pressed"] is True and first["payment_detected"] is False
     assert first["next"] == surface.PAY_PRESSED_NEXT and "never" not in first["next"]
@@ -578,7 +578,7 @@ def test_a_retry_after_a_decline_on_the_same_document_goes_through():
     pressed (its total read again), and nothing is detected."""
     from tests.tools.test_browser_payment_surface import _total_reads
 
-    sup = _sunday()
+    sup = _two_step()
     assert _press(sup, "JETZT KAUFEN", after={"page": DECLINED})["payment_detected"] is False
     reads = len(_total_reads(sup))
     again = _press(sup, "JETZT KAUFEN")
@@ -588,7 +588,7 @@ def test_a_retry_after_a_decline_on_the_same_document_goes_through():
 
 
 def test_a_changed_total_still_refuses_a_second_pay_press():
-    sup = _sunday()
+    sup = _two_step()
     assert _press(sup, "JETZT KAUFEN", after={"page": DECLINED})["success"] is True
     sup.pin = {"state": "matched", "labelled": [2999], "stated": 1, "unclear": False}  # the cart now asks 29.99
     out = _press(sup, "JETZT KAUFEN")
@@ -599,7 +599,7 @@ def test_a_pay_press_while_the_last_ones_navigation_loads_is_refused_until_the_n
     """The in-flight guard: Chrome reported a navigation of the top frame that started after the Pay press and has
     not finished loading; the next Pay-like press is refused with nothing pressed (the ref stays), and goes once the
     load stopped. A same-document navigation never holds it."""
-    sup = _sunday()
+    sup = _two_step()
     assert _press(sup, "JETZT KAUFEN", after={"page": DECLINED})["success"] is True
     sup._on_frame_loading({"frameId": "TOP", "navigationType": "differentDocument"})
     surface.payment_controls(sup)
@@ -618,7 +618,7 @@ def test_a_pay_press_while_the_last_ones_navigation_loads_is_refused_until_the_n
 
 
 def test_the_in_flight_guard_is_bounded(monkeypatch):
-    sup = _sunday()
+    sup = _two_step()
     assert _press(sup, "JETZT KAUFEN", after={"page": DECLINED})["success"] is True
     sup._on_frame_loading({"frameId": "TOP", "navigationType": "differentDocument"})
     monkeypatch.setattr(detect, "_INFLIGHT_S", 0.0)
@@ -645,7 +645,7 @@ def test_a_bank_step_and_a_confirm_dialog_after_pay_still_go():
     page (another site: no merchant total, never order evidence) with its "Bestätigen", are pressed."""
     from tests.tools.test_browser_payment_surface import _total_reads
 
-    sup = _sunday()
+    sup = _two_step()
     assert _press(sup, "JETZT KAUFEN", after={"rows": [_row("Bestellung bestätigen")]})["success"] is True
     assert _press(sup, "Bestellung bestätigen", after={"tree": done_tests.ACS, "rows": [_row("Bestätigen")]})[
         "payment_detected"] is False
@@ -659,13 +659,13 @@ def test_a_bank_step_and_a_confirm_dialog_after_pay_still_go():
 def test_payment_done_succeeds_on_the_detected_document_with_the_card_frames_still_in_it():
     """A single-page shop whose thank-you keeps the provider's (cross-origin) card frame in its tree: payment_done's
     own shop-page rule refuses that document, but the detection already spent the approval on it."""
-    sup = _sunday()
+    sup = _two_step()
     out = _press(sup, "JETZT KAUFEN", after={"tree": SAME_DOC_CARD, "page": THANKS,
                                              "rows": [_row("Weiter einkaufen", role="link")]})
     assert out["payment_detected"] is True
     done_out = done.payment_done(sup)
     assert done_out["success"] is True and done_out["order_evidence"] == "confirmation_text"
-    fresh = _sunday()  # no detection in this process: the same page stays refused
+    fresh = _two_step()  # no detection in this process: the same page stays refused
     fresh.tree = SAME_DOC_CARD
     fresh.page.update(THANKS)
     fresh.rows = [_row("Weiter einkaufen", role="link")]
@@ -673,7 +673,7 @@ def test_payment_done_succeeds_on_the_detected_document_with_the_card_frames_sti
 
 
 def test_a_confirmation_in_a_tab_the_pay_press_opened_is_detected():
-    sup = _sunday()
+    sup = _two_step()
     real = sup.answer
 
     def answer(method, params, session_id=None):
@@ -695,9 +695,9 @@ def test_a_confirmation_in_a_tab_the_pay_press_opened_is_detected():
 
 
 def test_a_confirmation_tab_that_loads_late_is_looked_at_again_before_the_next_pay_press():
-    """G3 (Opus RG3): the tab the purchase opened was still blank at the look after the press; before the next
+    """The tab the purchase opened was still blank at the look after the press; before the next
     Pay-like press it shows the thank-you page: the approval is spent and nothing more is pressed."""
-    sup = _sunday()
+    sup = _two_step()
     real = sup.answer
     text = {"now": ""}
 
@@ -722,9 +722,9 @@ def test_a_confirmation_tab_that_loads_late_is_looked_at_again_before_the_next_p
 
 
 def test_a_confirmation_tab_opened_during_the_look_after_the_press_is_recorded():
-    """G3 (Opus RG6 M1): the purchase opens its confirmation tab while the checkout is being read after the press;
+    """The purchase opens its confirmation tab while the checkout is being read after the press;
     the tab is blank then and shows the thank-you page later: the next purchase press is refused."""
-    sup = _sunday()
+    sup = _two_step()
     real = sup.answer
     text = {"now": ""}
 
@@ -750,9 +750,9 @@ def test_a_confirmation_tab_opened_during_the_look_after_the_press_is_recorded()
 
 
 def test_a_shop_tab_opened_between_the_presses_is_not_read_as_the_order():
-    """G3 (Opus RG4 M3): a help/AGB tab the checkout opened after BESTÄTIGEN (not by a press) mentions an order number:
+    """A help/AGB tab the checkout opened after BESTÄTIGEN (not by a press) mentions an order number:
     it is never read as the confirmation, and JETZT KAUFEN goes through."""
-    sup = _sunday()
+    sup = _two_step()
     real = sup.answer
 
     def answer(method, params, session_id=None):
@@ -776,13 +776,13 @@ def test_a_shop_tab_opened_between_the_presses_is_not_read_as_the_order():
 
 def test_detection_never_reads_a_page_value():
     """The detection's page reads are the value-free scan, the identity read and the controls listing only."""
-    sup = _sunday()
+    sup = _two_step()
     _press(sup, "JETZT KAUFEN", after={"page": THANKS, "rows": [_row("Weiter einkaufen", role="link")]})
     evaluated = {c[1].get("expression") for c in sup.sent("Runtime.evaluate")}
     assert evidence.SCAN_JS in evaluated and done.SNAPSHOT_JS not in evaluated
 
 
-# ------------------------------------------------------------------ G2: ordinary checkout text is no payment (fix round)
+# ------------------------------------------------------------------ ordinary checkout text is no payment (fix round)
 
 MICRO = " Nach Absenden der Bestellung erhalten Sie eine Bestellbestätigung per E-Mail."  # reads as order wording
 THANKS_WEAK = {"title": "Danke", "url": SHOP + "/danke", "text": "Ihre Bestellung ist bei uns eingegangen."}
@@ -791,10 +791,10 @@ THANKS_NEW_DOC_CARD = THANKS_NEW_DOC + (done_tests.CHECKOUT[1],)  # the provider
 
 
 def test_spinner_over_a_3ds_frame_on_a_checkout_with_service_text_is_no_payment():
-    """Opus HIGH 1: a single-page checkout, card frames still in the tree, JETZT KAUFEN replaced by a spinner while a 3-D
+    """A single-page checkout, card frames still in the tree, JETZT KAUFEN replaced by a spinner while a 3-D
     Secure challenge runs; the checkout carries ordinary microcopy that reads as order wording. Nothing is spent, the
     bank's Bestätigen goes, and payment_done neither succeeds nor closes the tab."""
-    sup = _sunday()
+    sup = _two_step()
     sup.page.update({**CART, "text": CART["text"] + MICRO})
     out = _press(sup, "JETZT KAUFEN", after={"rows": [_row("Hilfe", role="link")]})
     assert out["success"] is True and out["payment_detected"] is False and detect.detected(sup) is None
@@ -806,9 +806,9 @@ def test_spinner_over_a_3ds_frame_on_a_checkout_with_service_text_is_no_payment(
 
 
 def test_a_method_confirm_while_the_purchase_button_is_busy_spends_nothing():
-    """Opus MEDIUM 2: Sunday's BESTÄTIGEN closes the method modal while JETZT KAUFEN is briefly disabled; the checkout
+    """The BESTÄTIGEN button closes the method modal while JETZT KAUFEN is briefly disabled; the checkout
     carries order-like microcopy. No spend, and JETZT KAUFEN then goes through."""
-    sup = _sunday()
+    sup = _two_step()
     sup.page.update({**CART, "text": CART["text"] + MICRO})
     busy = {**_row("JETZT KAUFEN", i=1), "disabled": True}
     first = _press(sup, "BESTÄTIGEN", after={"rows": [busy]})
@@ -819,7 +819,7 @@ def test_a_method_confirm_while_the_purchase_button_is_busy_spends_nothing():
 
 
 def test_strong_wording_that_was_on_the_checkout_before_the_press_does_not_count():
-    sup = _sunday()
+    sup = _two_step()
     sup.page.update({**CART, "text": CART["text"] + " Ihre Bestellnummer erhalten Sie per E-Mail."})
     out = _press(sup, "JETZT KAUFEN", after={"rows": [_row("Hilfe", role="link")]})  # a spinner: no purchase button
     assert out["payment_detected"] is False and detect.detected(sup) is None
@@ -828,7 +828,7 @@ def test_strong_wording_that_was_on_the_checkout_before_the_press_does_not_count
 def test_a_thank_you_that_loaded_after_the_last_answer_refuses_the_next_press_without_a_new_document():
     """The before-press look compares with the last press's booleans: strong wording that is new on the same document
     spends the approval and nothing is pressed."""
-    sup = _sunday()
+    sup = _two_step()
     assert _press(sup, "JETZT KAUFEN")["payment_detected"] is False
     sup.page.update(THANKS)
     sup.rows = [_row("Jetzt kaufen", role="link")]
@@ -838,19 +838,19 @@ def test_a_thank_you_that_loaded_after_the_last_answer_refuses_the_next_press_wi
 
 
 def test_a_different_document_keeps_the_full_rules_and_a_weak_one_does_not_lift_payment_done_s_card_frame_rule():
-    sup = _sunday()
+    sup = _two_step()
     out = _press(sup, "JETZT KAUFEN", after={"tree": THANKS_NEW_DOC_CARD, "page": THANKS_WEAK,
                                              "rows": [_row("Weiter einkaufen", role="link")]})
     assert out["payment_detected"] is True and detect.detected(sup)["strong"] is False  # a new loader: order wording
     _not_reached(done.payment_done(sup), "not_shop_page")  # no strong wording: the card frame still refuses
-    strong = _sunday()
+    strong = _two_step()
     out = _press(strong, "JETZT KAUFEN", after={"tree": THANKS_NEW_DOC_CARD, "page": {**THANKS, "url": SHOP + "/danke"},
                                                 "rows": [_row("Weiter einkaufen", role="link")]})
     assert out["payment_detected"] is True and detect.detected(strong)["strong"] is True
     assert done.payment_done(strong)["success"] is True
 
 
-def test_the_sunday_owner_go_path_detects_on_the_purchase_press_only():
+def test_the_two_step_owner_go_path_detects_on_the_purchase_press_only():
     sup = done_tests._claimed(ShopSup([done_tests.CHECKOUT], status=dict(done_tests.LOCKED_TAB)))
     sup.page.update(CART)
 
@@ -870,7 +870,7 @@ def test_the_sunday_owner_go_path_detects_on_the_purchase_press_only():
     assert done.payment_done(sup)["success"] is True
 
 
-# build G2 (Codex P1-2, Opus LOW 3): the shop page is a positive match
+# the shop page is a positive match
 
 
 class _Gate:
@@ -896,20 +896,20 @@ def test_a_shop_page_is_a_positive_match_with_the_merchant(url, merchant, shop):
 def test_a_provider_origin_is_the_shop_page_only_as_the_approved_checkouts_own():
     """A checkout on a provider's own top page: a confirmation there is read, as ``top_document`` lists it. Another
     provider origin of that site still is no shop page."""
-    sup = _sunday()
+    sup = _two_step()
     assert detect._shop_page(sup, _Gate("https://js.stripe.com"), "https://js.stripe.com/hosted/pay") is True
     assert detect._shop_page(sup, _Gate("https://hooks.stripe.com"), "https://js.stripe.com/hosted/pay") is False
 
 
 def test_an_unrecorded_page_on_an_ip_address_never_spends_the_approval():
-    sup = _sunday()
+    sup = _two_step()
     ip_doc = (("TOP", "L8", "https://203.0.113.5/ok", "https://203.0.113.5", ""),)
     out = _press(sup, "JETZT KAUFEN", after={"tree": ip_doc, "page": {**THANKS, "url": "https://203.0.113.5/ok"},
                                              "rows": [_row("Weiter", role="link")]})
     assert out["success"] is True and out["payment_detected"] is False and detect.detected(sup) is None
 
 
-# build G2 (Codex P1-3, Opus LOW 4): the evidence is bound to the document that was scanned
+# the evidence is bound to the document that was scanned
 
 
 def _swap_when_scanned(sup, tree):
@@ -933,14 +933,14 @@ def _swap_when_scanned(sup, tree):
 def test_a_document_replaced_during_the_scan_spends_nothing(after):
     """The scan read the shop's thank-you, then the frame went to a bank page: the evidence belongs to a document that is
     gone, and the approval stays open."""
-    sup = _sunday()
+    sup = _two_step()
     _swap_when_scanned(sup, done_tests.ACS)
     out = _press(sup, "JETZT KAUFEN", after={**after, "armed": True})
     assert out["success"] is True and out["payment_detected"] is False and detect.detected(sup) is None
 
 
 def test_a_new_tab_replaced_during_the_scan_spends_nothing():
-    sup = _sunday()
+    sup = _two_step()
     real = sup.answer
     seen = {"scan": False}
 
@@ -964,7 +964,7 @@ def test_a_new_tab_replaced_during_the_scan_spends_nothing():
 
 
 def test_payment_done_does_not_succeed_on_a_document_that_changed_after_its_evidence_read():
-    sup = _sunday()
+    sup = _two_step()
     out = _press(sup, "JETZT KAUFEN", after={"tree": THANKS_NEW_DOC, "page": THANKS_WEAK,
                                              "rows": [_row("Weiter", role="link")]})
     assert out["payment_detected"] is True
@@ -974,20 +974,20 @@ def test_payment_done_does_not_succeed_on_a_document_that_changed_after_its_evid
     assert res["success"] is False and not sup.sent("Target.closeTarget")
 
 
-# build G2 (Codex P1-1): a Pay-like press on a provider's page keeps the approved-total check
+# a Pay-like press on a provider's page keeps the approved-total check
 
 
 PSP_TOP = (("TOP", "L2", done_tests.STRIPE + "/hosted/pay", done_tests.STRIPE, ""),)
 
 
 def test_a_confirm_on_a_providers_page_after_pay_is_held_to_the_approved_total():
-    """Codex's scenario: Pay moved the top frame to the provider's own page asking another amount; its plain Confirm must
+    """Pay moved the top frame to the provider's own page asking another amount; its plain Confirm must
     not go. The bank's own page (another site) stays without a merchant total."""
     from tests.tools.test_browser_payment_surface import _total_reads
 
     import dataclasses
 
-    sup = _sunday()
+    sup = _two_step()
     with done._LOCK:  # the card fields were typed into the merchant's own top document: its frame id stays "a card frame"
         payment = done._PAYMENTS[sup]["TAB"]
         done._PAYMENTS[sup]["TAB"] = dataclasses.replace(payment, documents=payment.documents | {("TOP", "L0")},
@@ -1001,7 +1001,7 @@ def test_a_confirm_on_a_providers_page_after_pay_is_held_to_the_approved_total()
     assert _press(sup, "Confirm")["success"] is True and len(_total_reads(sup)) > reads
 
 
-# build G2 (Opus LOW 5): a same-document event does not end the in-flight hold of a cross-document navigation
+# a same-document event does not end the in-flight hold of a cross-document navigation
 
 
 class _Frames(FrameTrackingMixin):
@@ -1033,7 +1033,7 @@ def test_a_same_document_event_does_not_end_a_cross_document_navigation_hold():
 
 
 def test_a_second_pay_press_during_a_pending_order_post_is_refused_despite_a_hash_change(monkeypatch):
-    sup = _sunday()
+    sup = _two_step()
     assert _press(sup, "JETZT KAUFEN")["success"] is True
     FrameTrackingMixin.EVENT_HANDLERS["Page.frameStartedNavigating"](
         sup, {"frameId": "TOP", "navigationType": "differentDocument"})
@@ -1044,7 +1044,7 @@ def test_a_second_pay_press_during_a_pending_order_post_is_refused_despite_a_has
 
 def test_a_pay_press_that_opens_a_window_keeps_the_payment_done_guidance_and_names_the_window():
     """A PayPal or 3-D Secure popup opens from Pay and the order confirmation later shows on this page: the answer
-    still tells Sera to call payment_done, and adds the window line (its origin; do not press again)."""
+    still tells the agent to call payment_done, and adds the window line (its origin; do not press again)."""
     out = surface._clicked_answer(object(), {"role": "button", "text": "Pay"}, None, True, False,
                                   ["https://wallet.example"])
     assert out["opened_windows"] == ["https://wallet.example"]

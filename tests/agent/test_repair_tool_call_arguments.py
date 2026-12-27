@@ -94,3 +94,12 @@ class TestRepairToolCallArguments:
     # -- Stage 4: control-char escape fallback --
 
 
+@pytest.mark.parametrize("raw", [
+    '{"action": "enter_code", "code": "482913"',           # closed by the repair
+    '{"action": "enter\tcode", "code": "482913"',          # a raw control character too
+    '{"action": enter_code, "code": "482913"}',            # beyond repair
+])
+def test_the_repair_log_holds_no_one_time_code(raw, caplog):
+    with caplog.at_level("WARNING"):
+        _repair_tool_call_arguments(raw, "browser_vault")
+    assert "browser_vault" in caplog.text and "482913" not in caplog.text

@@ -1,5 +1,5 @@
-"""Which presses through the pay gate are Pay-like (build C r2, moved here from ``browser_payment_surface``), and
-which listed controls are purchase buttons (build F). Build G1 (owner direction 2026-11-19: detect the payment instead
+"""Which presses through the pay gate are Pay-like (moved here from ``browser_payment_surface``), and
+which listed controls are purchase buttons. Build G1 (detect the payment instead
 of limiting presses): a Pay-like press is never refused for being another press; it only makes Hermes look for order
 evidence afterwards (``browser_payment_detect``) and answers ``pay_pressed``. ``purchase_button`` is read by
 ``browser_payment_order_evidence`` (a checkout that still offers its purchase button is no confirmation).
@@ -21,7 +21,7 @@ _STRONG = (r"pay|payer|pagar|paga|pague|buy|purchase|order now|place (?:your )?o
 # Words that only confirm or finish a step (the card's method, a form, the purchase): Pay only by context.
 _CONFIRM = (r"submit|confirm|complete|finish|bestätigen|abschließen|absenden|valider|confirmer|confirmar|"
             r"conferma")
-# build C r2 (P1), G1: which presses through the pay gate are Pay-like (answered pay_pressed, followed by the payment
+# which presses through the pay gate are Pay-like (answered pay_pressed, followed by the payment
 # detection). A checkbox or radio never is; a button whose caption names a preparatory step (and no pay word) is not,
 # nor is a link without a pay word. Everything else is, an unknown or withheld caption included (fails closed: an
 # icon-only Pay is still followed by the detection).
@@ -29,7 +29,7 @@ _PAY_WORDS = re.compile(rf"\b({_STRONG}|{_CONFIRM})\b", re.IGNORECASE)
 _STRONG_WORDS = re.compile(rf"\b({_STRONG})\b", re.IGNORECASE)
 _CONFIRM_WORDS = re.compile(rf"\b({_CONFIRM})\b", re.IGNORECASE)
 # A confirm word next to one of these names the purchase ("Zahlung bestätigen", "confirm order", "Kauf abschließen").
-# build F r2: reservations, registrations, subscriptions, checkouts, donations and tickets are purchases too
+# reservations, registrations, subscriptions, checkouts, donations and tickets are purchases too
 # ("Confirm reservation", "Complete checkout", "Reservierung bestätigen", "Confirm subscription").
 _PAY_NOUNS = re.compile(
     r"\b(payment|zahlung|paiement|pago|pagamento|order|bestellung|commande|pedido|ordine|bestelling|purchase|kauf|"
@@ -50,7 +50,7 @@ _PREP_WORDS = re.compile(
 
 
 def _pay_press(role: str, caption: str) -> bool:
-    """build C r2 (P1): whether a press through the pay gate is Pay-like (see ``_PAY_WORDS``)."""
+    """Whether a press through the pay gate is Pay-like (see ``_PAY_WORDS``)."""
     if role in {"checkbox", "radio"}:
         return False
     text = caption if isinstance(caption, str) else ""
@@ -62,7 +62,7 @@ def _pay_press(role: str, caption: str) -> bool:
 
 
 def strong_pay(caption: Any) -> bool:
-    """build F: the caption names the purchase: a strong word, or a confirm word with a purchase noun."""
+    """The caption names the purchase: a strong word, or a confirm word with a purchase noun."""
     if not isinstance(caption, str) or caption == CAPTION_WITHHELD:
         return False
     if _STRONG_WORDS.search(caption):
@@ -70,7 +70,7 @@ def strong_pay(caption: Any) -> bool:
     return bool(_CONFIRM_WORDS.search(caption) and _PAY_NOUNS.search(_METHOD_PHRASE.sub(" ", caption)))
 
 
-# build F r2: wallet, pay-later and gift-card buttons name a purchase but never the checkout's own order button
+# wallet, pay-later and gift-card buttons name a purchase but never the checkout's own order button
 # ("Buy with Apple Pay" above a card form is no reason to read the form's "Submit" as a step).
 _WALLET = re.compile(
     r"apple\s*pay|google\s*pay|\bg\s*pay\b|amazon\s*pay|samsung\s*pay|pay\s*pal|\bshop\s*pay\b|klarna|"
@@ -80,7 +80,7 @@ _WALLET = re.compile(
 
 
 def purchase_button(control: dict) -> bool:
-    """build F r2: a listed control that places the checkout's order: a button (not a link, checkbox or radio),
+    """A listed control that places the checkout's order: a button (not a link, checkbox or radio),
     enabled, whose caption names the purchase (``strong_pay``) and no wallet, pay-later or gift card."""
     text = control.get("text")
     return (control.get("role") == "button" and not control.get("disabled") and strong_pay(text)
@@ -88,7 +88,7 @@ def purchase_button(control: dict) -> bool:
 
 
 async def pay_node(sup: Any, sid: str, element: str, clicked: tuple) -> tuple:
-    """build F r2: ``(frame id, loader, backendNodeId or None, origin + path)`` of the control a Pay-like press goes
+    """``(frame id, loader, backendNodeId or None, origin + path)`` of the control a Pay-like press goes
     to, kept on the lock record for payment_done and the payment detection (the identity veto)."""
     from tools.browser_payment_done import _checkout_key
     from tools.browser_payment_surface_after_pay import _backend_id

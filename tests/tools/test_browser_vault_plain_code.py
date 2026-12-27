@@ -222,7 +222,7 @@ def test_enter_code_refuses_a_code_longer_than_the_fields_maxlength_and_writes_n
 def test_enter_code_reports_a_field_that_stopped_being_visible_before_the_write():
     out, raw, _ = run_enter_code([ctl(name="code")], fill_answer={"refused": "field_not_visible"},
                                     code="042172", expected_origin=ORIGIN)
-    assert out["success"] is False and out["error_type"] == "code_field_not_visible" and "042172" not in raw
+    assert out["success"] is False and out["error_type"] == "field_not_visible" and "042172" not in raw
 
 
 def test_origin_gate_unchanged_for_a_plain_code_field():
@@ -242,7 +242,8 @@ class El {
   constructor(tag, p = {}, kids = []) {
     this.tagName = tag; this.parentElement = null; this.children = []; this.text = p.text || "";
     this.attrs = {}; this.type = p.type || ""; this.name = p.name || ""; this.id = p.id || "";
-    this.autocomplete = p.autocomplete || ""; this.unreadable = !!p.unreadable; this.disabled = false; this.readOnly = false; this.labels = [];
+    if (p.autocomplete) this.attrs.autocomplete = p.autocomplete;
+    this.unreadable = !!p.unreadable; this.disabled = false; this.readOnly = false; this.labels = [];
     this.maxLength = (p.maxLength ?? -1); this.value = p.value || ""; this.isConnected = true; this.action = p.action || "";
     this.style = Object.assign({ display: "block", visibility: "visible", opacity: "1" }, p.style || {});
     this.rect = p.rect || { left: 10, top: 10, width: 200, height: 30, right: 210 };
@@ -296,7 +297,7 @@ const document = { URL: "https://accounts.example.test/verify", title: "Verify y
 const inspected = @@INSPECT@@;
 @@BETWEEN@@
 const fillAnswer = @@FILL@@;
-console.log(JSON.stringify({ rows: JSON.parse(inspected), fill: fillAnswer === null ? null : JSON.parse(fillAnswer),
+console.log(JSON.stringify({ rows: JSON.parse(inspected), fill: fillAnswer,
   values: Object.fromEntries(Object.entries(refs).map(([k, v]) => [k, v.value])) }));
 '''
 
@@ -515,6 +516,6 @@ def test_probe_a_readable_chain_within_the_cap_still_qualifies():
 
 
 def test_probe_a_zero_maxlength_code_field_is_refused_and_nothing_written():
-    # Codex r3 P2: maxlength=0 was serialized as "no limit", so the whole code was written into it.
+    # maxlength=0 was serialized as "no limit", so the whole code was written into it.
     res = probe(page(form(p("Verify your email address"), p("Enter the code we sent to a@b.test"), field(maxLength=0))))
     assert res["otp"] == [] and res["written"] == {}

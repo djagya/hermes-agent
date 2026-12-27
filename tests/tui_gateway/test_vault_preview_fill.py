@@ -57,6 +57,8 @@ def window(monkeypatch):
             result = json.dumps({"landed": expr.count('"index"'), "reverted": 0, "missing": []})
         elif "unstamped" in expr:
             result = json.dumps({"unstamped": True})
+        elif "captcha_puzzle" in expr:  # the page shows no challenge
+            result = ""
         else:
             state["fill"] = expr
             result = json.dumps({"filled": sum(json.dumps(v) in expr for v in (PASSWORD, "me@example.test"))})

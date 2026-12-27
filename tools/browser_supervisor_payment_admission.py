@@ -11,9 +11,9 @@ from agent.vault_payment_policy import (
     provider_for_origin,
 )
 
-# dlz (design v2 B3): nesting depth below the top document (both paths).
+# dlz: nesting depth below the top document (both paths).
 _MAX_FRAME_DEPTH = 8
-# dlz (v1 §3.3, v2 B1-B4): nesting below the top for an unreviewed frame.
+# dlz: nesting below the top for an unreviewed frame.
 _MAX_UNREVIEWED_DEPTH = 3
 
 
@@ -93,7 +93,7 @@ def _https_origin_of(row: tuple) -> str:
 
 
 def _unreviewed_admitted(record: tuple, by_id: dict) -> bool:
-    """dlz (v1 §3.2, v2 B1): whether a document that is not reviewed is a STRUCTURAL candidate for the discovery: it
+    """dlz: whether a document that is not reviewed is a STRUCTURAL candidate for the discovery: it
     is an HTTPS page (no about:blank, srcdoc, data: or blob:), every document above it has a canonical HTTPS security
     origin (blank or not; an opaque one refuses), at most ``_MAX_UNREVIEWED_DEPTH`` levels below the top. Which origins
     are above it does not matter here: an unknown checkout's frame around the form can do no more to it than the

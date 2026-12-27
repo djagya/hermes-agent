@@ -65,7 +65,9 @@ class _FakeCDP:
                 self.attached.append(params["targetId"])
                 result = {"sessionId": f"S-{params['targetId']}"}
             elif method == "Runtime.evaluate":
-                result = {"result": {"type": "boolean", "value": msg.get("sessionId") not in self.formless}}
+                asks_for_a_form = "querySelector" in params["expression"]
+                passed = not (asks_for_a_form and msg.get("sessionId") in self.formless)
+                result = {"result": {"type": "object", "value": [passed, True]}}  # the form probe, and shown
             await ws.send(json.dumps({"id": msg["id"], "result": result}))
 
 
@@ -232,8 +234,8 @@ def test_a_call_the_bot_desktop_fence_refuses_leaves_the_driven_tab_alone(tmp_pa
 
     route = bu_cli._route_exec_current
 
-    def bot_desktop_route(env, *a):
-        env, err, sidecar, generation = route(env, *a)
+    def bot_desktop_route(env, *a, **kw):
+        env, err, sidecar, generation = route(env, *a, **kw)
         env[bu_cli._BOT_DESKTOP_BROWSER_SENTINEL] = "local"
         return env, err, sidecar, generation
 
