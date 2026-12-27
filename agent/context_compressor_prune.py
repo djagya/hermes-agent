@@ -91,7 +91,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
         return
     cc = _cc()
     calls = cc._tool_calls_by_id(rows)
-    protected = cc._collect_protected_skill_names(rows, 0)
+    protected = cc._collect_protected_skill_names(rows, 0, 0)
     from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
 
     # A full unread stub per call can itself overflow a wide parallel round.
