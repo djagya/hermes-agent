@@ -88,6 +88,7 @@ def _fixed_notify_targets(
             else {}
         )
     except Exception:
+        _log.warning("kanban.fixed_notify_target could not be read; no fixed route is bound", exc_info=True)
         return []
     if not isinstance(raw, Mapping) or not raw.get("enabled"):
         return []

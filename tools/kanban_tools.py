@@ -1203,7 +1203,7 @@ def _handle_create(args: dict, **kw) -> str:
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
-        from hermes_cli.kanban_db_notify import list_notify_subs
+        from hermes_cli.kanban_db_notify import list_notify_subs  # health: allow PLC0415 -- the board modules load with the first kanban call, as in _board
 
         subs = list_notify_subs(conn, new_tid)
         source_subscribed = any(
