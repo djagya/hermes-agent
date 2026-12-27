@@ -25,7 +25,7 @@ def store():
     conn.close()
 
 
-def _launch(monkeypatch, db, toolsets=None, coding=None):
+def _launch(monkeypatch, db, toolsets=None, coding=None, required_skills=None):
     """``_build_cli_from_args`` then the session's gateway create; HermesCLI is the real toolset init on a
     bare host. Returns the CLI and the lines its startup printed."""
     import cli as cli_mod
@@ -42,10 +42,11 @@ def _launch(monkeypatch, db, toolsets=None, coding=None):
             self.model, self.requested_provider, self._resumed = "m1", "auto", False
             self.session_id, self._session_db, self.ignore_rules = "20261012_000000_abcdef", db, False
             self._console_print = printed.append
+            self._preload_skills_requested = []
             self._init_toolsets(toolsets)
     monkeypatch.setattr(cli_mod, "HermesCLI", Host)
     host = cli_mod._build_cli_from_args(None, toolsets, None, None, None, None, None, None, None, False, None,
-                                        False, False, False, None)
+                                        False, False, False, None, required_skills=required_skills)
     host._ensure_gateway_session()
     return host, printed
 
@@ -102,3 +103,10 @@ def test_coding_posture_is_left_to_the_gateway(store, monkeypatch):
     host, _printed = _launch(monkeypatch, db, coding=["terminal"])
     assert host.enabled_toolsets == ["terminal"]  # the local display still shows the posture
     assert "toolsets" not in _created(client)
+
+
+def test_required_skills_ride_the_launch(store, monkeypatch):
+    """A kanban worker's ``--required-skills a,b`` without ``-s`` still loads both skills."""
+    db, client = store
+    host, _printed = _launch(monkeypatch, db, required_skills="a,b")
+    assert _created(client)["skills"] == ["a", "b"]
