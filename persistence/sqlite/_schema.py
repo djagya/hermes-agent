@@ -1120,7 +1120,11 @@ def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
     # Messages before the index: a peer that opened the same new store writes only after its own DDL is
     # complete, so messages seen here beside an incomplete index were stored without it.
     has_messages = cursor.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None
-    if not holder._fts_stale and has_messages and _fts_incomplete(cursor, "messages_fts", _FTS_BASE_TRIGGERS):
+    if not holder._fts_stale and has_messages and (
+            _fts_incomplete(cursor, "messages_fts", _FTS_BASE_TRIGGERS)
+            # Without the trigram tokenizer there is no trigram index to miss anything.
+            or (_fts_incomplete(cursor, "messages_fts_trigram", _FTS_TRIGRAM_TRIGGERS)
+                and _trigram_tokenizer_available(holder, cursor))):
         _detach_fts(holder, cursor)
         holder._fts_stale = True
     if holder._fts_stale:
@@ -1132,10 +1136,8 @@ def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
     holder._fts_enabled = _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
     if not holder._fts_enabled:
         return
-    # Trigram is optional; without it CJK search falls back to LIKE. An index that missed messages stays off.
-    holder._trigram_available = (
-        not (has_messages and _fts_incomplete(cursor, "messages_fts_trigram", _FTS_TRIGRAM_TRIGGERS))
-        and _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql))
+    # Trigram is optional; without it CJK search falls back to LIKE.
+    holder._trigram_available = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
     if not legacy_fts and _fts_index_is_misaligned_source(cursor):
         logger.warning("state.db keeps its older word index; it is not rebuilt while the store is open.")
     # IF NOT EXISTS cannot rewrite pre-existing broad AFTER UPDATE triggers.

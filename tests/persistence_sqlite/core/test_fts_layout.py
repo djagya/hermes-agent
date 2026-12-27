@@ -26,6 +26,11 @@ from persistence.sqlite.conversation._store.sessions import create_session
 class _NoTrigramCursor(sqlite3.Cursor):
     """Simulate a SQLite build with FTS5 but without the trigram tokenizer."""
 
+    def execute(self, sql, *args):
+        if "tokenize='trigram'" in sql:
+            raise sqlite3.OperationalError("no such tokenizer: trigram")
+        return super().execute(sql, *args)
+
     def executescript(self, sql_script):
         if "tokenize='trigram'" in sql_script:
             raise sqlite3.OperationalError("no such tokenizer: trigram")
@@ -213,6 +218,7 @@ class TestFtsRebuildLoopWithoutTrigram:
             db = StoreHolder(db_path=db_path)
             try:
                 assert db._trigram_available is False
+                assert db._fts_stale is False  # no tokenizer, so no trigram index to miss anything
                 assert self._rebuilds(statements) == []
                 # The narrowed gate must not have cost us a working index.
                 assert len(search_messages(db, "zebra")) == 5
@@ -278,6 +284,43 @@ class TestFtsRebuildLoopWithoutTrigram:
         try:
             assert db.get_meta("fts_rebuild_high_water") == "30"
             assert db.get_meta("fts_rebuild_progress") == "10"
+        finally:
+            db.close()
+
+
+    def test_missing_trigram_trigger_still_detaches_where_the_tokenizer_exists(
+        self, tmp_path, monkeypatch
+    ):
+        """Control: on a capable host a missing trigram trigger is real damage.
+
+        The index missed rows, so it is detached until ``optimize-storage`` rebuilds it.
+        """
+        db_path = tmp_path / "state.db"
+        statements = []
+        self._trace(monkeypatch, statements, trigram=True)
+
+        self._seed(db_path)
+
+        db = StoreHolder(db_path=db_path)
+        try:
+            if not db._trigram_available:
+                pytest.skip("this SQLite build has no trigram tokenizer")
+            db._conn.execute("DROP TRIGGER messages_fts_trigram_insert")
+            db._conn.commit()
+        finally:
+            db.close()
+
+        statements.clear()
+        db = StoreHolder(db_path=db_path)
+        try:
+            assert db._fts_stale is True
+            assert self._rebuilds(statements) == []
+            assert len(search_messages(db, "zebra")) == 5
+            assert _FtsStorageOptimizer(db).optimize_fts_storage(vacuum=False)["ok"] is True
+            assert db._trigram_available is True
+            assert db._conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_fts_trigram_insert'"
+            ).fetchone()[0] == 1
         finally:
             db.close()
 

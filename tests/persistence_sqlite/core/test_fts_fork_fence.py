@@ -14,6 +14,7 @@ from persistence.sqlite._schema_ddl import FTS_STALE_KEY
 from persistence.sqlite._state import holders
 from persistence.sqlite._state.repair import repair_state_db_schema
 from persistence.sqlite.admin import SQLiteStoreAdmin
+from persistence.sqlite.admin import _maintenance
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import rebuild_fts, search_messages
@@ -117,17 +118,61 @@ def test_messages_stored_without_the_index_detach_it(path, caplog):
     assert _triggers(path) == set()
 
 
-def test_a_missing_trigram_index_on_a_used_store_stays_off(path):
+def test_a_missing_trigram_index_on_a_used_store_detaches_both(path):
+    """One rule for both indexes: reinstalling one that missed messages would publish a hole."""
     for name in _FTS_TRIGGERS:
         if "trigram" in name:
             _query(path, f"DROP TRIGGER {name}")
     _query(path, "DROP TABLE messages_fts_trigram")
     with closing(StoreHolder(path)) as holder:
         append_message(holder, "s1", "user", "部署计划已完成")
-        assert holder._fts_enabled is True and holder._trigram_available is False
-        assert _found(holder, "TKtx12")
+        assert holder._fts_stale is True
+        assert _found(holder, "TKtx12") == ["TKtx12 turn"]
         assert len(search_messages(holder, "部署计划")) == 1
     assert _query(path, "SELECT 1 FROM sqlite_master WHERE name = 'messages_fts_trigram'") == []
+    assert _triggers(path) == set()
+
+
+def test_a_missing_trigram_trigger_detaches_for_every_handle(path):
+    _query(path, "DROP TRIGGER messages_fts_trigram_insert")
+    _query(path, "INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s1', 'user', '部署计划已完成', 9)")
+    before = _index_blocks(path)
+    with closing(StoreHolder(path)) as writer, closing(StoreHolder(path, read_only=True)) as reader:
+        assert writer._fts_stale is True
+        assert len(search_messages(writer, "部署计划")) == len(search_messages(reader, "部署计划")) == 1
+    assert _index_blocks(path) == before
+    assert _triggers(path) == set()
+
+
+def test_optimize_killed_between_the_two_indexes_leaves_no_hole(path, monkeypatch):
+    """The word index and the trigram index are created by separate commits."""
+    _detach(path)
+    ensure = _maintenance._ensure_fts_schema
+
+    def killed_before_the_trigram_index(holder, cursor, table_name, ddl):
+        if table_name == "messages_fts_trigram":
+            raise RuntimeError("process killed")
+        return ensure(holder, cursor, table_name, ddl)
+
+    monkeypatch.setattr(_maintenance, "_ensure_fts_schema", killed_before_the_trigram_index)
+    with pytest.raises(RuntimeError):
+        SQLiteStoreAdmin(path, read_only=False).optimize_fts_storage()
+    monkeypatch.setattr(_maintenance, "_ensure_fts_schema", ensure)
+    assert _query(path, "SELECT 1 FROM sqlite_master WHERE name = 'messages_fts_trigram'") == []
+
+    # More than the 1,000 ids the final boundary sweep re-reads above the old high-water mark.
+    with closing(StoreHolder(path)) as holder:
+        for i in range(1200):
+            append_message(holder, "s1", "user", f"部署计划 {i:04d}")
+
+    assert SQLiteStoreAdmin(path, read_only=False).optimize_fts_storage()["ok"] is True
+
+    assert SQLiteStoreAdmin(path).integrity_check() == "ok"
+    for table, match, expected in (("messages_fts_trigram", "部署计划", 1200), ("messages_fts_trigram", "turn", 3),
+                                   ("messages_fts", "turn", 3)):
+        assert _query(path, f"SELECT count(*) FROM {table} WHERE {table} MATCH ?", match) == [(expected,)]
+    with closing(StoreHolder(path)) as holder:
+        assert len(search_messages(holder, "部署计划", limit=2000)) == 1200
 
 
 def test_display_indexes_exist(path):
