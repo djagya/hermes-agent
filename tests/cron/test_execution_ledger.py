@@ -597,3 +597,33 @@ def test_cap_is_pinned_and_missed_rows_age_out(monkeypatch, tmp_path):
     executions.record_missed_occurrences(  # this write runs the prune
         "later", count=1, first_instant=clock["now"].isoformat(), detail="skipped")
     assert [r["job_id"] for r in executions.list_executions(limit=100)] == ["later"]
+
+
+def test_a_failed_delivery_write_back_is_settled_on_the_next_drain_tick(monkeypatch, tmp_path):
+    """The send ended but the job file could not be written: the next tick settles the job and the
+    ledger row from the queue, and nothing is sent again."""
+    from cron import delivery_outcome, delivery_queue, jobs, scheduler
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(delivery_queue, "DELIVERY_DB", tmp_path / "cron" / "deliveries.db")
+    job_id = jobs.create_job(prompt="p", schedule="every 1h", deliver="telegram:fixture")["id"]
+    run = executions.create_execution(job_id, source="builtin")["id"]
+    delivery_queue.enqueue(run, {"id": job_id}, "text")
+    executions.finish_execution(run, success=True, delivery_outcome="queued")
+    jobs.update_job(job_id, {"last_status": "delivery_queued", "canonical_completions": [run]})
+    with delivery_queue._transaction() as conn:
+        conn.execute("UPDATE deliveries SET status='delivered' WHERE execution_id=?", (run,))
+
+    with monkeypatch.context() as broken:
+        broken.setattr(jobs, "save_jobs", lambda *a, **kw: (_ for _ in ()).throw(TimeoutError("jobs store busy")))
+        delivery_outcome.settle_quietly(job_id, run)
+    assert jobs.get_job(job_id)["last_status"] == "delivery_queued"
+    assert executions.get_execution(run)["delivery_outcome"] == "queued"
+
+    sent = []
+    monkeypatch.setattr(scheduler, "_deliver_result", lambda *a, **kw: sent.append(a))
+    scheduler.drain_delivery_queue({}, None)
+    assert jobs.get_job(job_id)["last_status"] == "ok"
+    assert executions.get_execution(run)["delivery_outcome"] == "delivered"
+    assert sent == []

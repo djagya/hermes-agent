@@ -515,6 +515,14 @@ def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
     return cur.rowcount == 1
 
 
+def queued_execution_ids() -> list[tuple[str, str]]:
+    """``(execution_id, job_id)`` of the ended runs whose delivery outcome is still ``queued``."""
+    with _transaction() as conn:
+        return [(row[0], row[1]) for row in conn.execute(
+            "SELECT id, job_id FROM executions WHERE delivery_outcome='queued' "
+            "AND status IN ('completed','failed','unknown')")]
+
+
 _OWNER_GONE_REASON = (
     "Scheduler restarted after this execution's owner exited before a durable "
     "terminal state; whether side effects ran is unknown."

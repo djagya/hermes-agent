@@ -327,8 +327,10 @@ def settle_queued_delivery(job_id: Optional[str], execution_id: Optional[str]) -
         return False
     from cron.executions import settle_delivery_outcome
 
-    settle_delivery_outcome(str(execution_id), terminal[0])
+    # The job record first: the ledger row stays ``queued`` until both are written, so
+    # ``reconcile_queued_deliveries`` finds a run whose job write failed.
     _settle_job_record(str(job_id), str(execution_id), terminal[1])
+    settle_delivery_outcome(str(execution_id), terminal[0])
     return True
 
 
@@ -338,3 +340,11 @@ def settle_quietly(job_id: Optional[str], execution_id: Optional[str]) -> None:
         settle_queued_delivery(job_id, execution_id)
     except Exception:
         logger.warning("Cron delivery %s: outcome write-back failed", execution_id, exc_info=True)
+
+
+def reconcile_queued_deliveries() -> None:
+    """Settle the runs whose send ended but whose write-back failed or was cut off. Never resends."""
+    from cron.executions import queued_execution_ids
+
+    for execution_id, job_id in queued_execution_ids():
+        settle_quietly(job_id, execution_id)
