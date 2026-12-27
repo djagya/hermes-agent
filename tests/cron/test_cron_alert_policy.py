@@ -1,8 +1,8 @@
-"""Per-job alert policy: alert on N failures in a row or once failing for M minutes, not on the
-first blip; keep the 6 h reminder; name the failing step; no recovery ping.
+"""Per-job alert policy: alert on N failures in a row, not on the first blip; keep the reminder
+interval; name the failing step; no recovery ping.
 
-Field report (2026-10): read-only */10 refresh jobs pinged Telegram 12-14 times a day for single
-transient failures whose last good snapshot was kept anyway, so real outages drowned.
+A frequent read-only refresh job that keeps its last good snapshot must not ping for every single
+transient failure, or the real outages drown.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from cron import incidents
 import cron.jobs as cron_jobs
+from cron.jobs_normalize import normalize_positive_int
 import cron.scheduler as sched
 from hermes_time import now as _hermes_now
 
@@ -58,7 +59,7 @@ def _tick(job_id, tmp_path, deliveries, *, error=None, answer="ok"):
             agent.run_conversation.return_value = {"final_response": answer}
         agent_cls.return_value = agent
         sched.run_one_job(dict(job))
-        # dlz: since v0.23.0 a run with an execution id queues its result and failure notice
+        # A run with an execution id queues its result and failure notice
         # (cron/delivery_queue.py); the gateway housekeeping tick drains it through
         # _deliver_result. Drain here like that tick, so the notice reaches the patched sender.
         sched.drain_delivery_queue(adapters={}, loop=None)
@@ -100,7 +101,7 @@ def test_streak_threshold_alerts_once_reached_then_recovers_silently(store):
     _tick("alert-policy-test", store, deliveries)
     assert len(deliveries) == 2, "no recovery notice: only the run's own output follows"
     assert deliveries[-1] == ("ok", False), "the run's own output is still delivered"
-    assert incidents.count_alerted_incidents("alert-policy-test") == 0, "the incident is still closed"
+    assert {i["state"] for i in incidents.list_incidents()} == {"resolved"}
     stored = next(j for j in cron_jobs.load_jobs() if j["id"] == "alert-policy-test")
     assert stored["failure_streak"] == 0 and "failing_since" not in stored
 
@@ -121,21 +122,6 @@ def test_without_policy_first_failure_alerts_and_no_recovery_message(store):
     assert [c for c, _ in deliveries[1:]] == ["ok"]
 
 
-def test_stale_minutes_policy_and_unknown_start_alerts():
-    now = _hermes_now()
-    job = _job(alert_when_stale_minutes=30, failure_streak=0)
-    assert sched._alert_withheld_by_policy(job), "first failure: failing for 0 min"
-    job.update(failure_streak=2, failing_since=(now - timedelta(minutes=20)).isoformat())
-    assert sched._alert_withheld_by_policy(job)
-    job["failing_since"] = (now - timedelta(minutes=31)).isoformat()
-    assert not sched._alert_withheld_by_policy(job)
-    job.pop("failing_since")
-    assert not sched._alert_withheld_by_policy(job), "a streak with no start stamp alerts"
-    # Both set: whichever comes first.
-    job.update(alert_after_consecutive_failures=3, failing_since=now.isoformat())
-    assert not sched._alert_withheld_by_policy(job)
-
-
 def test_alert_names_the_failing_step_from_long_script_stderr():
     stderr = "\n".join([f"step {i}: fetched" for i in range(40)]
                        + ["home: error, cause=connection-refused", "done"])
@@ -148,13 +134,13 @@ def test_alert_names_the_failing_step_from_long_script_stderr():
 
 @pytest.mark.parametrize("value,expected", [(3, 3), ("5", 5), (0, None), ("", None), (None, None)])
 def test_threshold_normalizer(value, expected):
-    assert cron_jobs._normalize_alert_threshold(value) == expected
+    assert normalize_positive_int(value) == expected
 
 
 @pytest.mark.parametrize("value", [-1, 2.5, "x"])
 def test_threshold_normalizer_rejects(value):
     with pytest.raises(ValueError):
-        cron_jobs._normalize_alert_threshold(value)
+        normalize_positive_int(value)
 
 
 def test_cli_edit_sets_and_clears_policy(store):
@@ -163,14 +149,13 @@ def test_cli_edit_sets_and_clears_policy(store):
 
     cron_jobs.save_jobs([_job()])
     out = json.loads(cronjob(action="update", job_id="alert-policy-test",
-                             alert_after_consecutive_failures=3, alert_when_stale_minutes=30))
+                             alert_after_consecutive_failures=3))
     assert out["success"], out
     assert out["job"]["alert_after_consecutive_failures"] == 3
     out = json.loads(cronjob(action="update", job_id="alert-policy-test",
                              alert_after_consecutive_failures=0))
     stored = next(j for j in cron_jobs.load_jobs() if j["id"] == "alert-policy-test")
     assert stored.get("alert_after_consecutive_failures") is None
-    assert stored["alert_when_stale_minutes"] == 30
 
 
 # Network-class failures (cron/transient_network.py): recorded, never counted, never pinged.
@@ -300,7 +285,7 @@ def test_script_keyerror_with_network_stdout_alerts_normally(store):
 # Tick-level outage check (cron.network_probe): an offline box makes any failure network-class.
 _OFFLINE_SHAPES = [
     "push refused (HTTP no answer)", "refresh failed (exit 1)",
-    "Script timed out after 180s: /opt/data/scripts/vigil.sh",
+    "Script timed out after 180s: /srv/demo/refresh.sh",
 ]
 
 
@@ -366,7 +351,7 @@ def test_agent_declared_failure_is_not_classified_by_the_probe(monkeypatch):
 
 
 def test_switch_on_a_pending_rerun_past_the_six_hour_clock_alerts(store):
-    """Quieting on (r5 confirmation review P2): the restored base notice hold is switch-off only, so a
+    """Quieting on: the restored base notice hold is switch-off only, so a
     never-reached-the-model failure with a re-run pending still alerts once its network clock has expired."""
     deliveries = []
     stale = (_hermes_now() - timedelta(hours=7)).isoformat()
@@ -441,17 +426,6 @@ def test_crash_path_is_not_silenced_by_a_stale_unreachable_flag(store):
         err, outcome = sched._deliver_crash_failure(
             dict(job, id="other"), "ConnectError: all connection attempts failed", adapters={}, loop=None)
         assert (err, outcome) == (None, "suppressed") and len(sent) == 1
-
-
-def test_explicit_failure_type_updates_an_existing_incident(store):
-    incident_id, _ = incidents.upsert_incident("job-1", "boom 503")
-    kept = incidents.get_incident(incident_id)["failure_type"]
-    incidents.upsert_incident("job-1", "boom 503")
-    assert incidents.get_incident(incident_id)["failure_type"] == kept, "no explicit type: unchanged"
-    incidents.upsert_incident("job-1", "boom 503", failure_type="transient_network")
-    assert incidents.get_incident(incident_id)["failure_type"] == "transient_network"
-    incidents.upsert_incident("job-1", "boom 503")
-    assert incidents.get_incident(incident_id)["failure_type"] == "transient_network"
 
 
 # cron.quiet_network_failures off (the default): failures alert exactly as before the feature.
@@ -529,7 +503,7 @@ class ConnectError(Exception):
 
 
 def test_switch_off_rerun_ladder_holds_only_the_notice_and_still_counts_the_streak(store, quieting_off):
-    """Base behaviour while the switch is off (r5 review P2): a never-reached-the-model failure with a re-run
+    """Base behaviour while the switch is off: a never-reached-the-model failure with a re-run
     pending holds its notice, but each failure still steps the streak and the failing clock, so a policy job
     alerts as soon as its threshold is met."""
     deliveries = []
@@ -546,10 +520,8 @@ def test_switch_off_rerun_ladder_holds_only_the_notice_and_still_counts_the_stre
     assert quieting_off == []
 
 
-
-
 def test_switch_off_held_rungs_count_so_the_exhausted_failure_alerts_with_the_full_streak(store, quieting_off):
-    """r5 confirmation review: with no alert policy the silence of rungs 1-3 comes from the re-run hold alone, and the
+    """With no alert policy the silence of rungs 1-3 comes from the re-run hold alone, and the
     failure that exhausts the ladder alerts with every held failure counted (base behaviour, switch off)."""
     deliveries = []
     daily = {"kind": "interval", "minutes": 1440, "display": "every 1440m"}

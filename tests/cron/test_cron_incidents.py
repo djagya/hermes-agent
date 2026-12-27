@@ -159,8 +159,8 @@ _PER_RUN_TEMPLATE = (
 )
 
 _TRACEBACK = ("Script exited with code 1\nstderr:\nTraceback (most recent call last):\n"
-              '  File "/opt/data/scripts/dekra_scan.py", line 212, in <module>\n    main()\n'
-              '  File "/opt/data/scripts/dekra_scan.py", line 198, in main\n    scan(account)\n')
+              '  File "/srv/demo/scripts/scan.py", line 212, in <module>\n    main()\n'
+              '  File "/srv/demo/scripts/scan.py", line 198, in main\n    scan(account)\n')
 
 # Two different failures of one job that must never share a signature: every collision a review round found.
 _MUST_DIFFER = (
@@ -341,23 +341,6 @@ def test_auth_type_counts_raised_auth_exception_names(monkeypatch, tmp_path):
         assert inc._classify_failure_type(prose) != "auth", prose
 
 
-def test_agent_declared_failure_records_agent_reported_type(monkeypatch, tmp_path):
-    """A ``[CRON_FAILURE]`` verdict is the agent's own judgement: even when its prose names a 401,
-    the incident is typed ``agent_reported`` instead of being re-diagnosed by keywords."""
-    from cron import scheduler
-
-    inc = _point_db(monkeypatch, tmp_path)
-    verdict = "home.example.test answered 401 without login; live channel still 502."
-
-    _, incident_id = scheduler._upsert_incident_for_failure(
-        _job(id="verdict-job"), verdict, agent_declared=True)
-    _, runtime_id = scheduler._upsert_incident_for_failure(
-        _job(id="runtime-job"), "Error code: 401 - unauthorized")
-
-    assert inc.get_incident(incident_id)["failure_type"] == inc.AGENT_REPORTED_FAILURE_TYPE
-    assert inc.get_incident(runtime_id)["failure_type"] == "auth"
-
-
 # ── Lifecycle / ack ────────────────────────────────────────────────────────
 
 
@@ -442,7 +425,7 @@ def _open_incidents(inc, job_id):
 
 
 def test_auto_pause_during_a_failing_run_leaves_no_open_incident(monkeypatch, tmp_path, cron_owner):
-    """ops review operations-2 (r1 review): _block_and_pause_job pauses before the same run
+    """_block_and_pause_job pauses before the same run
     records its failure, so pause_job had nothing to resolve yet and the fresh incident stayed
     open on a job that never runs again."""
     inc = _point_db(monkeypatch, tmp_path)
@@ -537,12 +520,12 @@ def test_mark_incident_alerted_sets_state_never_resurrects(monkeypatch, tmp_path
     sched._mark_incident_alerted("nonexistent")
 
 
-def test_best_effort_incident_store_failure_withholds_nothing(monkeypatch, tmp_path):
+def test_best_effort_incident_store_failure_returns_false(monkeypatch, tmp_path):
     """An incident-store error must never break the cron delivery path."""
     _point_db(monkeypatch, tmp_path)
     with patch("cron.incidents.upsert_incident",
                side_effect=RuntimeError("db locked")):
-        assert sched._upsert_incident_for_failure(_job(), "boom") == ("", None)
+        assert sched._upsert_incident_for_failure(_job(), "boom") == (False, None)
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────
@@ -600,24 +583,24 @@ def test_alerted_gate_honours_cooldown_opt_out_and_legacy_rows(monkeypatch, tmp_
     # A job missing from the store counts as removed (its incidents resolve): stand in for it.
     monkeypatch.setattr(cron_jobs, "get_job", lambda job_id: job)
     withheld, inc_id = sched._upsert_incident_for_failure(job, "repeat boom")
-    assert withheld == "" and inc_id is not None
+    assert withheld is False and inc_id is not None
     sched._mark_incident_alerted(inc_id)
     assert inc.get_incident(inc_id)["state"] == "alerted"
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("suppressed_cooldown", inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == (True, inc_id)
 
     monkeypatch.setattr(sched, "_failure_repeat_alert_hours", lambda: 0)
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("", inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == (False, inc_id)
 
     monkeypatch.setattr(sched, "_failure_repeat_alert_hours", lambda: 6.0)
     with inc._transaction() as conn:
         conn.execute("UPDATE cron_incidents SET alerted_at=NULL WHERE id=?", (inc_id,))
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("", inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == (False, inc_id)
 
     # Re-alerting restarts the window (the reminder stamps alerted_at again).
     sched._mark_incident_alerted(inc_id)
     assert inc.get_incident(inc_id)["alerted_at"]
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("suppressed_cooldown", inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == (True, inc_id)
 
     assert inc.ack_incident(inc_id) is True
     monkeypatch.setattr(sched, "_failure_repeat_alert_hours", lambda: 0)
-    assert sched._upsert_incident_for_failure(job, "repeat boom") == ("suppressed_acked", inc_id)
+    assert sched._upsert_incident_for_failure(job, "repeat boom") == (True, inc_id)

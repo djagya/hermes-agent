@@ -225,7 +225,7 @@ class TestMissingProviderKeyBlocks:
 class TestHealthyJobUnaffected:
 
     def test_blocked_job_realerts_after_reminder_interval(self, tmp_path):
-        """2026-10-24 (nightly-learnings): a daily blocked job alerted once, then went
+        """A daily blocked job alerted once, then went
         silent while it never ran. Past the reminder interval it must alert again."""
         from datetime import timedelta
 
@@ -279,9 +279,9 @@ class TestHealthyJobUnaffected:
             assert not stored.get("preflight_alerted_at")
 
     def test_mcp_block_after_passing_preflight_alerts_once_per_interval(self, tmp_path):
-        """Review F3: the config check passes, then the empty-MCP-toolset gate blocks. The
+        """The config check passes, then the empty-MCP-toolset gate blocks. The
         passing check must not clear the marker, or every tick re-alerts."""
-        # dlz: a real target; a "local" job's notice is never queued for a send since v0.23.0.
+        # A real target; a "local" job's notice is never queued for a send since v0.23.0.
         job = _job(deliver="telegram:123")
         deliveries = []
         with cron_jobs.use_cron_store(tmp_path):
@@ -309,7 +309,7 @@ def _tick_one(job_id, tmp_path, deliveries, *, resolve=None, mcp_reason=None):
         patch("cron.scheduler_delivery._resolve_origin", return_value=None),
         patch("hermes_cli.env_loader.load_hermes_dotenv"),
         patch("hermes_cli.env_loader.reset_secret_source_cache"),
-        # dlz: a run that passes preflight reaches the owner seam; run it in-process (as the
+        # A run that passes preflight reaches the owner seam; run it in-process (as the
         # cron_owner fixture does) instead of dialling a real gateway with a stub store.
         patch("cron.scheduler_authority.run_canonical_job", owner_execution_runner()),
         patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]),
@@ -327,7 +327,7 @@ def _tick_one(job_id, tmp_path, deliveries, *, resolve=None, mcp_reason=None):
         for p in patches:
             stack.enter_context(p)
         sched.run_one_job(fresh)
-        # dlz: queued results/notices leave through the gateway's drain (cron/delivery_queue.py).
+        # Queued results/notices leave through the gateway's drain (cron/delivery_queue.py).
         sched.drain_delivery_queue(adapters={}, loop=None)
         return mock_agent_cls.called
 
