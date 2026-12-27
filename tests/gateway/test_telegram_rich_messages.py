@@ -86,6 +86,27 @@ def _rich_api_kwargs(adapter):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["send", "edit"])
+@pytest.mark.parametrize("content, rich", [
+    ("word " * 819 + "a", False),    # 4,096 characters: one ordinary message
+    ("word " * 819 + "ab", True),    # 4,097
+    ("one. " * 700, True),           # 3,500 raw, 4,200 with every full stop escaped
+    ("\U0001f600" * 2049, True),      # 4,098 UTF-16 units in 2,049 characters
+], ids=["fits", "one-over", "escaped-over", "emoji-over"])
+async def test_a_long_prose_answer_stays_one_message(operation, content, rich):
+    """dlz: prose MarkdownV2 could only send in pieces goes out as one rich message."""
+    adapter = _make_adapter()
+    if operation == "send":
+        result = await adapter.send("12345", content)
+    else:
+        result = await adapter.edit_message("12345", "7", content, finalize=True)
+    assert result.success is True
+    assert adapter._bot.do_api_request.await_count == (1 if rich else 0)
+    assert adapter._bot.send_message.await_count == (1 if operation == "send" and not rich else 0)
+    assert adapter._bot.edit_message_text.await_count == (1 if operation == "edit" and not rich else 0)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["send", "edit", "draft"])
 async def test_rich_delivery_keeps_literal_hash_references(operation):
     adapter = _make_adapter({"rich_drafts": True})
