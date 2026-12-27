@@ -34,6 +34,7 @@ from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
+from agent.context_compressor_skill_recency import recent_skill_token_budget, volume_recent_start
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
     _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix,
@@ -899,10 +900,9 @@ def _build_anchor_index(turns: list[dict[str, Any]]) -> str:
     return build_anchor_index(text)
 
 
-# Message-count window (distinct from the token-based tail boundary) in which a
-# just-loaded skill_view body must survive the Phase-1 prune.
 # A skill_view call within this many trailing messages counts as "just loaded": its full instruction body
 # must survive the Phase-1 prune even when the token-budget boundary would otherwise demote it (#32106).
+# agent/context_compressor_skill_recency.py extends that recency by context volume.
 _SKILL_PRUNE_RECENT_WINDOW = 10
 
 
@@ -923,14 +923,14 @@ def _skill_view_call_sites(messages: list[dict[str, Any]]) -> list[tuple[int, st
     return sites
 
 
-def _collect_protected_skill_names(messages: list[dict[str, Any]], prune_boundary: int) -> set[str]:
+def _collect_protected_skill_names(messages: list[dict[str, Any]], prune_boundary: int, recent_token_budget: int) -> set[str]:
     """Skill names (lower-cased) whose skill_view bodies must survive Phase-1 demotion.
     Recently loaded, loaded inside the protected tail, or named by a tail user message. Applies to
     Phase-1/2 only; the Pass-4 pressure demotion ignores it."""
     total = len(messages)
     if not total:
         return set()
-    recent_start = max(0, total - _SKILL_PRUNE_RECENT_WINDOW)
+    recent_start = volume_recent_start(messages, max(0, total - _SKILL_PRUNE_RECENT_WINDOW), recent_token_budget, _estimate_msg_budget_tokens)
     tail_start = max(0, prune_boundary)
     tail_user_texts = [
         m["content"].lower() for m in messages[tail_start:]
@@ -2943,11 +2943,11 @@ class ContextCompressor(
 
     def _prune_old_tool_results(
         self, messages: list[dict[str, Any]], protect_tail_count: int,
-        protect_tail_tokens: int | None = None, min_prune_chars: int = _PRUNE_MIN_CHARS,
+        protect_tail_tokens: int | None = None, min_prune_chars: int = _PRUNE_MIN_CHARS, keep_skill_bodies: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """Project old tool-result bodies to bounded summaries without rewriting tool-call arguments.
         Returns ``(messages, count)``; token budget (when given) takes priority over the
-        message-count floor."""
+        message-count floor. ``keep_skill_bodies`` (the proactive prune) spares every skill_view body."""
         if not messages:
             return messages, 0
         result = [m.copy() for m in messages]
@@ -2960,10 +2960,10 @@ class ContextCompressor(
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
         pruned = self._dedupe_tool_results(result)
-        # Just-loaded / tail-referenced skills keep full skill_view bodies through the ordinary passes.
-        # Without this, a skill loaded moments before a compaction can be demoted to metadata while the
-        # model still believes its instructions are in context. See #32106.
-        protected_skills = _collect_protected_skill_names(result, prune_boundary)
+        # Skills the model still follows keep full skill_view bodies through the ordinary passes (#32106): every one
+        # in the proactive prune (keep_skill_bodies), else the just-loaded / tail-referenced ones.
+        protected_skills = ({skill.lower() for _idx, skill in _skill_view_call_sites(result)} if keep_skill_bodies
+                            else _collect_protected_skill_names(result, prune_boundary, recent_skill_token_budget(self, TAIL_MAX_CONTEXT_FRACTION)))
         # Pass 2: summarize old tool results. Tool-call arguments are canonical execution
         # records and are never rewritten; summary input is bounded separately by
         # _render_tool_call_for_summary(). An unread round too big to spare can straddle the boundary: its
@@ -4221,11 +4221,14 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         last_visible_role = _last_template_visible_role(compressed)
         from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
+        from agent.voice_provenance import fold_inflight_voice, restate_inflight_voice
         from session_rules.turns import message_uid_or_none, record_absorbed_message, submission_fields
-        if self._has_merged_inflight_replay(inflight):
+        inflight_is_carrier = self._has_merged_inflight_replay(inflight)
+        if inflight_is_carrier:
             # Never copy a summary carrier (its metadata marks it synthetic): a user row with its ask stamp and send ids.
             replay = {"role": "user", "content": task_text, "display_metadata": {
                 **(typed_ask_fields(inflight) or {}), **submission_fields(inflight)} or None}
+            restate_inflight_voice(replay, inflight)  # the absorbed voice binding
         else:
             replay = _fresh_compaction_message_copy(inflight)
         replay.pop(_COMPACTION_TAIL_MARKER, None)
@@ -4300,6 +4303,8 @@ Write only the summary body. Do not include any preamble or prefix."""
             carry_summary_into_replay_sidecars(carrier, suffix=restated)
             # The carrier absorbed a durable user turn: record its uid (merge witness).
             record_absorbed_message(carrier, inflight)
+            # And its voice binding, so a later restatement restores it.
+            fold_inflight_voice(carrier, inflight, inflight_is_carrier=inflight_is_carrier)
             return compressed
 
         compressed.append(replay)

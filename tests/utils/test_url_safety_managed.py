@@ -2,7 +2,8 @@
 
 An operator behind a fake-ip TUN proxy declares ``security.fake_ip_ranges`` in
 ``/etc/hermes/config.yaml``; the profile's own config.yaml never names it. url_safety must read
-the managed value, and a managed value must win over the profile's.
+the managed value. A profile's own list wins over the managed seed; ``allow_private_urls`` is the
+exception, where a managed value wins.
 """
 
 import socket
@@ -49,9 +50,9 @@ def test_managed_fake_ip_ranges_unblock_the_proxy_sentinel(managed):
             assert is_safe_url("https://internal.example/") is False
 
 
-def test_managed_fake_ip_ranges_replace_the_profile_list(managed):
-    profile = {"security": {"fake_ip_ranges": ["198.18.0.0/15"]}}
-    _write_managed(managed, "security:\n  fake_ip_ranges: []\n")
+def test_the_profiles_own_fake_ip_ranges_replace_the_managed_list(managed):
+    profile = {"security": {"fake_ip_ranges": []}}
+    _write_managed(managed, "security:\n  fake_ip_ranges:\n    - 198.18.0.0/15\n")
     with patch("hermes_cli.config.read_raw_config", return_value=profile), _resolves_to("198.18.5.86"):
         assert is_safe_url("https://seranking.com/") is False
 

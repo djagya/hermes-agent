@@ -6,10 +6,10 @@ cron model pinning) — so nine surfaces used to hand-roll raw-read → overlay 
 differing orders and none of them replayed the model-key canonicalization or the last-known-good
 recovery ``load_config()`` gained. This module is that one primitive.
 
-Order matches ``_load_config_impl``: the user layer is expanded BEFORE the managed overlay so a
+Order matches ``_load_config_impl``: the user layer is expanded BEFORE the managed seeds so a
 managed ``${VAR}`` resolves against the process environment only (``apply_managed_overlay``
-expands it) and can never be re-resolved through a profile's secret scope
-(docs/design/managed-scope.md §4.1). ``read_user_config_raw`` stays the write-back primitive.
+expands it) and can never be re-resolved through a profile's secret scope. A leaf the user set
+wins; an omitted one takes the seed. ``read_user_config_raw`` stays the write-back primitive.
 ``load_user_config_raw_last_good()`` is the raw sibling for read-only callers that expand values
 themselves: the user file as written, with the same last-good recovery.
 

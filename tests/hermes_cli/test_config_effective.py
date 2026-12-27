@@ -64,9 +64,9 @@ MANAGED_YAML = """
 
 def test_effective_is_user_plus_managed_plus_env_with_no_defaults(homes):
     """Contract as a fixture: given user config.yaml X, managed overlay Y and env Z, the effective
-    dict is exactly this literal — ``${VAR}`` expanded on both layers, managed keys winning,
-    root ``provider`` migrated under ``model``, and no DEFAULT_CONFIG key introduced (a missing
-    key stays missing). Per-message gateway reads (and the system prompt built from them) are
+    dict is exactly this literal — ``${VAR}`` expanded on both layers, managed keys filling only
+    what the user left out, root ``provider`` migrated under ``model``, and no DEFAULT_CONFIG key
+    introduced (a missing key stays missing). Per-message gateway reads (and the system prompt built from them) are
     pinned by this shape, not by re-running the implementation's primitives."""
     from hermes_cli.config_effective import load_user_config_effective
 
@@ -83,7 +83,7 @@ def test_effective_is_user_plus_managed_plus_env_with_no_defaults(homes):
             "api_key": "user-secret",
             "base_url": "https://managed.example",
         },
-        "display": {"skin": "managed-skin"},
+        "display": {"skin": "user-skin"},
     }
 
 

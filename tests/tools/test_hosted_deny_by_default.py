@@ -292,11 +292,11 @@ def test_web_extract_never_spills_to_host(provider, monkeypatch):
     from tools.registry import registry
 
     async def safe(url):
-        return True
+        return None
 
     async def extract(*args):
         return [{"url": "https://example.org/round2-private", "content": "WEB-TENANT-CONTENT\n" * 1000}]
-    monkeypatch.setattr(web, "async_is_safe_url", safe)
+    monkeypatch.setattr(web, "async_url_block_reason", safe)
     monkeypatch.setattr(web, "_get_extract_backend", lambda: "stub")
     monkeypatch.setattr(web, "_ensure_web_plugins_loaded", lambda: None)
     monkeypatch.setattr(web, "_resolve_extract_provider", lambda backend: (object(), None))

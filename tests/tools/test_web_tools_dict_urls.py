@@ -7,7 +7,8 @@ import pytest
 
 from agent import web_search_registry
 from agent.web_search_provider import WebSearchProvider
-from tools import url_safety, web_tools
+from tools import web_tools
+from utils import url_safety
 
 
 class _FakeExtractProvider(WebSearchProvider):

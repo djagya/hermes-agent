@@ -6,7 +6,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -95,6 +95,12 @@ def test_terminal_child_observes_declared_policy(child_env, monkeypatch):
     assert observed == {**dict.fromkeys(blocked), **{k: "fake-" + k for k in OPERATOR_ALLOWED},
                         "MY_CUSTOM_VAR": "caller-value"}
     assert dict(os.environ) == before
+
+
+def test_terminal_child_reads_1password_from_the_cache_only(child_env):
+    from agent.secret_sources.onepassword import CACHE_ONLY_ENV
+    assert local._make_run_env({})[CACHE_ONLY_ENV] == "1"
+    assert local._make_run_env({CACHE_ONLY_ENV: "0"})[CACHE_ONLY_ENV] == "0"  # an explicit live read stays one
 
 
 # Secrets adapters read straight from the environment (webhook signing secrets, access tokens,

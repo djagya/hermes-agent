@@ -1248,7 +1248,7 @@ def test_managed_config_cannot_override_shared_metrics_consent(
     try:
         assert (
             config.load_config_readonly()["telemetry"]["shared_metrics"]["enabled"]
-            is managed_enabled
+            is (managed_enabled if profile_enabled is None else profile_enabled)
         )
         assert relay_shared_metrics.enabled() is (profile_enabled is True)
     finally:

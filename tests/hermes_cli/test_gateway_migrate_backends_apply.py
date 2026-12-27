@@ -725,13 +725,14 @@ def test_the_webapp_settings_are_the_gateways_after_var_expansion(home, capsys, 
     assert "from 127.0.0.1:9200" in str(out["plan"]["notices"])
 
 
-def test_the_webapp_settings_include_the_managed_overlay(home, capsys, monkeypatch):
+def test_the_webapp_settings_include_the_managed_seed(home, capsys, monkeypatch):
+    """The move writes the user's own ``webapp.*``, which a managed seed does not override."""
     managed = {"webapp": {"enabled": True, "host": "127.0.0.1", "port": 9300}}
 
     code, out = _webapp_conflict(home, capsys, monkeypatch, "", managed=managed)
 
-    assert code == engine.EXIT_BLOCKED
-    assert any("managed config" in b for b in out["plan"]["blockers"])
+    assert code == engine.EXIT_OK and out["plan"]["new_address"] == "127.0.0.1:9119"
+    assert "from 127.0.0.1:9300" in str(out["plan"]["notices"])
 
 
 def test_unit_environment_follows_systemd_precedence(tmp_path, monkeypatch):

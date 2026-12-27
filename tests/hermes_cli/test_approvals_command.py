@@ -2,32 +2,11 @@
 from types import SimpleNamespace
 
 import pytest
-
-
-def test_shared_command_refuses_managed_mode_override(tmp_path, monkeypatch):
-    from hermes_cli import managed_scope
-    from hermes_cli.approval_mode import run_approval_mode_command
-
-    home = tmp_path / "home"
-    managed = tmp_path / "managed"
-    home.mkdir()
-    managed.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
-    (managed / "config.yaml").write_text("approvals:\n  mode: manual\n", encoding="utf-8")
-    managed_scope.invalidate_managed_cache()
-
-    result = run_approval_mode_command("off")
-
-    assert result.ok is False
-    assert result.mode == "manual"
-    assert result.changed is False
-    assert "managed" in result.message.lower()
-    assert not (home / "config.yaml").exists()
+import hermes_yaml as yaml
 
 
 def test_managed_seed_does_not_lock_approval_mode(tmp_path, monkeypatch):
-    """dlz: the managed file seeds the leaves a user omits; it does not stop ``/approvals`` from writing the mode."""
+    """The managed file only seeds what the user omits: ``/approvals`` writes the mode over a managed one."""
     from hermes_cli import managed_scope
     from hermes_cli.approval_mode import run_approval_mode_command
     from hermes_cli.config import cfg_get, load_config
@@ -37,19 +16,22 @@ def test_managed_seed_does_not_lock_approval_mode(tmp_path, monkeypatch):
     managed.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
-    (managed / "config.yaml").write_text("approvals:\n  cron_mode: deny\n", encoding="utf-8")
+    (managed / "config.yaml").write_text("approvals:\n  mode: manual\n  cron_mode: deny\n", encoding="utf-8")
     managed_scope.invalidate_managed_cache()
     try:
+        assert cfg_get(load_config(), "approvals", "mode") == "manual"
         result = run_approval_mode_command("off")
-        assert result.ok and result.mode == "off" and (home / "config.yaml").exists()
+        assert result.ok and result.changed and result.mode == "off"
+        written = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+        assert written["approvals"] == {"mode": "off"}, "the write pinned a sibling seed"
+        assert cfg_get(load_config(), "approvals", "mode") == "off"
         assert cfg_get(load_config(), "approvals", "cron_mode") == "deny"
     finally:
         managed_scope.invalidate_managed_cache()
 
 
 def test_managed_profile_leaves_preapproved_only_without_a_profile_write(tmp_path, monkeypatch):
-    """A locked profile can enter the chat-local mode, so it must be able to leave it: choosing the mode the
-    profile already enforces ends it with no write, while a real change stays refused by the managed scope."""
+    """Choosing the mode the managed file already seeds ends the chat-local mode with no profile write."""
     from approval import gate, preapproved
     from hermes_cli import managed_scope
     from hermes_cli.approval_mode import run_approval_mode_command
@@ -65,9 +47,6 @@ def test_managed_profile_leaves_preapproved_only_without_a_profile_write(tmp_pat
     try:
         assert run_approval_mode_command("preapproved", session_key=key).ok
         preapproved.refuse(key, kind="command", target="git push --force origin main")
-
-        refused = run_approval_mode_command("manual", session_key=key)
-        assert not refused.ok and preapproved.is_active(key), "a refused profile change must not end the mode"
 
         left = run_approval_mode_command("smart", session_key=key)
         assert left.ok and left.mode == "smart" and not preapproved.is_active(key)

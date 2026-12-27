@@ -665,7 +665,7 @@ def provider_declaration_source(entry: dict[str, Any]) -> dict[str, Any] | None:
     if config._worker_config_snapshot() is not None:
         return None
     user = {} if user_config_ignored() else ConfigStore.active().read("raw", on_error="raise", backup=False)
-    # Managed leaves override user leaves. Keep their templates intact until
+    # Managed leaves fill what the user left out. Keep their templates intact until
     # the same provider normalizer has handled both maps and legacy lists.
     raw = managed_scope.apply_managed_overlay(user, strict=True, expand=False)
     # Match on route identity only: neither a reused key nor a coincidentally

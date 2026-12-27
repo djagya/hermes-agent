@@ -1317,20 +1317,6 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
-def _strip_dotted_keys(cfg: dict, dotted_keys: set) -> tuple[dict, set]:
-    """Remove dotted leaf keys from *cfg* in place -> ``(cfg, keys_actually_present)``.
-    ``save_config`` drops managed-scope leaves this way so a bulk write never persists a user
-    value that would lose to the managed layer on the next load."""
-    stripped: set = set()
-    for dotted in dotted_keys:
-        *parents, leaf = dotted.split(".")
-        node = cfg_get(cfg, *parents)
-        if isinstance(node, dict) and leaf in node:
-            del node[leaf]
-            stripped.add(dotted)
-    return cfg, stripped
-
-
 _ENV_REF_RE = re.compile(r"\${([^}]+)}")
 
 
@@ -1892,7 +1878,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
             expanded_good: dict[str, Any] = _expand_env_vars(normalized)  # type: ignore[assignment]
-            lkg, _ = _merge_managed_overlay(expanded_good)
+            lkg, _ = _merge_managed_overlay(expanded_good, raw_good)
             fallback = "last-known-good-backup"
     _warn_config_parse_failure(
         config_path, exc, fallback=fallback if lkg is not None else "defaults")
@@ -1909,19 +1895,12 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
     return lkg_copy
 
 
-def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], Any]:
-    """Apply the managed-scope overlay; returns ``(merged, managed_config_or_falsy)``.
-    Managed wins at the leaf and is applied AFTER user expansion so a user ``${VAR}`` cannot shadow
-    a managed literal: managed values expand only against the process environment. This
-    deliberately inverts the usual env-over-config precedence for the keys the managed layer pins
-    (docs/design/managed-scope.md §4.1)."""
-    managed_config = managed_scope.load_managed_config()
-    if not managed_config:
-        return expanded, managed_config
-    # The same bare-model rule as managed_scope.apply_managed_overlay.
-    expanded, managed_normalized = managed_scope.promote_bare_models(
-        expanded, _normalize_root_model_keys(managed_config))
-    return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
+def _merge_managed_overlay(expanded: dict[str, Any], user_raw: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """Fill the leaves *user_raw* (the user's own document) does not set with the managed seeds; returns
+    ``(merged, managed_config_or_falsy)``. *expanded* already holds the schema defaults, which must not
+    pass for the user's values."""
+    return (managed_scope.apply_managed_overlay(expanded, user_raw=user_raw),
+            managed_scope.load_managed_config())
 
 
 def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
@@ -1992,12 +1971,12 @@ def _load_config_impl(
                 if lkg is not None:
                     return copy.deepcopy(lkg) if want_deepcopy else lkg
                 fb = FailedConfigRead(
-                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
+                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)), {})[0], error=e, fallback="defaults")
                 if cache_sig is not None and backup:
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
-        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
+        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized), user_config)
         has_user = bool(user_sig is not None and user_config)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
@@ -2050,20 +2029,6 @@ _FALLBACK_COMMENT = """
 """
 
 
-def _strip_managed_keys_for_save(config: dict[str, Any]) -> dict[str, Any]:
-    """Drop every leaf the managed layer pins (bulk safety net; single-key ``config set``
-    hard-rejects) and tell the user what was not saved."""
-    managed_keys = managed_scope.managed_config_keys()
-    if not managed_keys:
-        return config
-    config, _stripped = _strip_dotted_keys(copy.deepcopy(config), managed_keys)
-    if _stripped:
-        print(
-            f"Note: {len(_stripped)} managed setting(s) were not saved "
-            f"(managed by your administrator): {', '.join(sorted(_stripped))}", file=sys.stderr)
-    return config
-
-
 def _commented_sections_for_save(normalized: dict[str, Any]) -> Optional[str]:
     """Commented-out example blocks for features that are off/unconfigured."""
     parts = []
@@ -2093,14 +2058,13 @@ def save_config(
         file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
         with file_lock:
             _refuse_failed_read(config_path, config)
-            config = _strip_managed_keys_for_save(config)
-
             ensure_hermes_home()
             # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
             from hermes_cli.config_backend import keeping_read_base
             _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
             from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
             config = rebase_for_save(config, _raw_for_paths, merge_existing, edit_base)
+            config = managed_scope.drop_unwritten_seeds(config, _raw_for_paths, set(preserve_keys or ()))
             normalized = current_normalized = _canonicalize_config(config)
             canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
             if _raw_for_paths:
@@ -2873,9 +2837,9 @@ def _legacy_gateway_platforms_key(requested_key: str) -> Optional[str]:
 
 
 def _exit_if_key_managed(key: str, action: str) -> None:
-    """A key pinned by the managed layer cannot be set/unset (the next load would reinstate it):
-    hard-reject and name the source. Distinct from ``is_managed()``; env-shaped keys route to the
-    .env writers, which carry their own guard."""
+    """A key locked by a remote config backend cannot be set/unset: hard-reject and name the source.
+    A managed-scope key is only a seed and stays writable. Distinct from ``is_managed()``; env-shaped
+    keys route to the .env writers, which carry their own guard."""
     from hermes_cli.config_backend import ConfigLockedError
     from hermes_cli.config_store import check_key_write_locks
 

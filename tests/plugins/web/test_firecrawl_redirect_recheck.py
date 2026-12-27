@@ -13,7 +13,8 @@ import socket
 import pytest
 
 from plugins.web.firecrawl import provider as firecrawl_provider
-from tools import url_safety, web_tools, web_tools_extract, website_policy
+from tools import web_tools, web_tools_extract, website_policy
+from utils import url_safety
 
 REQUESTED = "https://redirector.example/go"
 

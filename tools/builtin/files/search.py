@@ -429,6 +429,12 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
     return "\n" in pattern or bool(_REGEX_NEWLINE_ESCAPE_RE.search(pattern))
 
 
+def _smart_case_ignores(pattern: str) -> bool:
+    """ripgrep's ``--smart-case`` rule, for the grep fallback: ignore case when the pattern's
+    literal letters are all lowercase. Escapes (``\\S``) and POSIX classes are no literals."""
+    return re.sub(r"\\.|\[:\w+:\]", "", pattern).islower()
+
+
 def _is_line_oriented_newline_error(error: Optional[str]) -> bool:
     """Return True for rg's hard error when multiline mode is required."""
     return bool(error) and "literal \"\\n\" is not allowed" in error and "--multiline" in error
@@ -1007,7 +1013,8 @@ class Searcher:
                 glob_expr_probe = f"{glob_expr} {self._search_prune_glob_args()}"
             else:
                 glob_expr_probe = glob_expr
-            probe_words = [rg, flags, "--count-matches", glob_expr_probe,
+            # Before ``flags``: rg's last case flag wins, and the ``-i`` probe must stay ``-i``.
+            probe_words = [rg, "--smart-case", flags, "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
             total, per_file = 0, []
@@ -1032,7 +1039,7 @@ class Searcher:
             return None
         path = self.shell.expand_path(path)  # the same backend root the primary search used (~ included)
         glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
-        words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
+        words = [self._quote_executable(rg_executable), "--smart-case --hidden --no-ignore --count --with-filename",
                  f"{glob_expr} {self._search_prune_glob_args()}",
                  "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
         bound = 1000
@@ -1471,7 +1478,8 @@ class Searcher:
         rg_executable = rg_executable or self.shell.resolve_command("rg")
         if not rg_executable:
             return SearchResult(error="Content search requires ripgrep (rg).")
-        cmd_parts = [self._quote_executable(rg_executable), "--line-number", "--no-heading", "--with-filename"]
+        cmd_parts = [self._quote_executable(rg_executable), "--line-number", "--no-heading", "--with-filename",
+                     "--smart-case"]
         # Giant-single-line containment (cline#13525): a match inside a multi-MB
         # single-line dump makes rg emit the ENTIRE line (``head -n`` counts lines).
         # --max-columns bounds each printed line at the rg layer; --max-columns-preview
@@ -1506,7 +1514,7 @@ class Searcher:
     def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
         """A long matched line previewed its first 500 characters, which in a minified bundle or a
         JSON dump rarely include the match. One fenced shell call re-reads only a byte window per
-        row: rg (``-n -o -b -E none``, the caller's pattern unchanged, columns capped) reports the first
+        row: rg (``-n -o -b -E none``, the caller's pattern and case rule unchanged, columns capped) reports the first
         match's absolute byte offset on that line in the file's RAW bytes (no BOM transcoding, so
         the offset is the one ``tail -c`` seeks), and ``tail -c | head -c`` streams the bytes
         around it, base64-wrapped so a cut multibyte character is trimmed here instead of turning
@@ -1522,7 +1530,7 @@ class Searcher:
         for m in long_rows:
             path, rg_path = self.shell.quote(m.path), self.shell.quote_native(m.path)  # rg is native
             reads.append(
-                f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f"o=$({rg} --smart-case -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self.shell.fenced_read(*reads)
@@ -1533,13 +1541,19 @@ class Searcher:
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:
-        """``head`` + context/include/mode flags + quoted pattern (argument order is fixed)."""
+        """``head`` + case/context/include/mode flags + quoted pattern (argument order is fixed)."""
         parts = list(head)
+        ignore_case = _smart_case_ignores(pattern)
         # rg honours an inline ``(?i)``; POSIX ERE has no inline flags (grep warns and
         # matches nothing), so the documented case-insensitive prefix becomes ``-i``.
         if pattern.startswith("(?i)"):
             pattern = pattern[len("(?i)"):]
+            ignore_case = True
+        if ignore_case:
             parts.append("-i")
+            if not pattern.isascii():
+                # GNU grep folds non-ASCII case only in a UTF-8 locale; set for this command alone.
+                parts[:0] = ["env", "LC_ALL=C.UTF-8"]
         if context > 0:
             parts.extend(["-C", str(context)])
         if file_glob:

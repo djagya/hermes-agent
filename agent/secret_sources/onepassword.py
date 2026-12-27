@@ -84,7 +84,7 @@ _CACHE = _STORE.memory  # tests flush L1 directly
 _BACKOFF_BASENAME = "op_rate_limit.json"
 # Last value read per (identity, op:// reference), at the top of the home at 0600 (beside
 # op_cache.json: it holds secret values, so it lives where a sandbox can hide it by path and an old
-# ``cache/`` copy, which the agent could have written, is deleted unread — dlz). Filled
+# ``cache/`` copy, which the agent could have written, is deleted unread). Filled
 # per NAME, so a changed mapping keeps every other secret; pruned on complete pulls so a
 # removed reference does not linger; never consulted after an auth failure.
 _LAST_GOOD_BASENAME = "op_last_good.json"

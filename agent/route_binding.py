@@ -1,7 +1,7 @@
 """Bind a provider route onto a live agent in place, and put the primary route back.
 
 ``bind_route_entry`` is the fallback chain's swap (client, pool, compressor, reasoning,
-extra_body) shared with per-turn routes such as the voice-chat model; ``reinstall_primary_runtime``
+route-owned request overrides) shared with per-turn routes such as the voice-chat model; ``reinstall_primary_runtime``
 is the inverse that ``restore_primary_runtime`` runs once its gates pass.
 """
 
@@ -136,6 +136,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent._ensure_lmstudio_runtime_loaded()  # LM Studio: preload before probing context length
     _update_fallback_context_compressor(agent)
     _reresolve_fallback_reasoning_config(agent)
+    from agent.fallback_request_overrides import rescope_fast_fields
+    rescope_fast_fields(agent)  # before the merge below: a tier the new provider configures stays
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
     if commit_pool_choice and choice is not None:
         choice.commit()

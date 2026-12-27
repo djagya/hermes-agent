@@ -91,7 +91,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
         return
     cc = _cc()
     calls = cc._tool_calls_by_id(rows)
-    protected = cc._collect_protected_skill_names(rows, 0)
+    protected = cc._collect_protected_skill_names(rows, 0, 0)
     from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
 
     # A full unread stub per call can itself overflow a wide parallel round.
@@ -333,7 +333,8 @@ class ProactivePruneMixin:
         image-bearing tool results, except a pending round that fits the hard share (#92699). Only pass (2)'s floor is
         raised by ``proactive_prune_min_result_chars``; passes (1) and (3) keep their own fixed floors. The
         recent-tail protection applies to passes (2) and (3); pass (1) is tail-agnostic by design because
-        dedup is lossless.
+        dedup is lossless. Skill bodies are never demoted here: a demoted body makes the model reload the
+        skill on its next turn; full compaction and pressure demotion still may.
         """
         # The cold path needs no trigger: an already-expired cache has no prefix left to break.
         if not (cold_cache or self.would_proactively_prune(current_tokens)):
@@ -361,6 +362,7 @@ class ProactivePruneMixin:
         protect_tail = len(messages) - boundary
         pruned_msgs, pruned_count = self._prune_old_tool_results(
             messages, protect_tail_count=protect_tail, protect_tail_tokens=None, min_prune_chars=self.proactive_prune_min_result_chars,
+            keep_skill_bodies=True,
         )
         kept = _keep_running_turn(messages, pruned_msgs, turn_start)
         if kept is None:
@@ -383,9 +385,7 @@ class ProactivePruneMixin:
         # No information loss: every shortened result's original goes to disk first and its stub names the
         # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
         from tools.results import archive_pruned_originals, discard_archives
-        from agent.context_compressor_tail import with_pruned_row_skill_safety_rule
         pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, session_id)
-        pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
         pruned_count -= unarchived
         after = sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs)
         reclaimed = max(0, before - after)

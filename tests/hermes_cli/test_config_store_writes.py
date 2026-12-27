@@ -11,7 +11,6 @@ from hermes_cli import config as cfg
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import (
     ConfigIgnoredError,
-    ConfigLockedError,
     ConfigValueError,
     ConfigVersionConflictError,
 )
@@ -168,28 +167,21 @@ def test_patch_keys_rejects_overlap_between_set_and_unset(isolated_home, set_key
         )
 
 
-def test_patch_keys_refuses_managed_keys_atomically(isolated_home, tmp_path, monkeypatch):
-    """If ANY key in a multi-key batch is managed, nothing is written."""
+def test_patch_keys_writes_over_managed_seeds(isolated_home, tmp_path, monkeypatch):
+    """A managed key is a seed: a batch that names one writes it, and the user's value wins afterwards."""
     managed = tmp_path / "managed"
     managed.mkdir()
-    (managed / "config.yaml").write_text("display:\n  skin: corp\n", encoding="utf-8")
+    (managed / "config.yaml").write_text("display:\n  skin: corp\n  compact: true\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     managed_scope.invalidate_managed_cache()
 
     config_path = isolated_home / "config.yaml"
     config_path.write_text("display:\n  theme: dark\n", encoding="utf-8")
-    before = config_path.read_text(encoding="utf-8")
 
-    with pytest.raises(ConfigLockedError) as exc_info:
-        ConfigStore.active().patch_keys(
-            set_keys={"display.theme": "light", "display.skin": "noir"},
-        )
-    assert exc_info.value.path == "display.skin"
-    assert config_path.read_text(encoding="utf-8") == before
-
-    # Unpinned sibling keys still write cleanly.
-    ConfigStore.active().set_key("display.theme", "light")
-    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["display"]["theme"] == "light"
+    ConfigStore.active().patch_keys(set_keys={"display.theme": "light", "display.skin": "noir"})
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["display"] == {"theme": "light", "skin": "noir"}
+    effective = ConfigStore.active().read(ConfigLayer.EFFECTIVE)["display"]
+    assert (effective["skin"], effective["compact"]) == ("noir", True)
 
 
 def test_patch_keys_allows_package_manager_install_and_preserves_lkg_and_0600(isolated_home, monkeypatch):

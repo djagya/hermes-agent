@@ -110,23 +110,17 @@ def managed(home, tmp_path, monkeypatch):
     managed_scope.invalidate_managed_cache()
 
 
-@pytest.mark.parametrize(("body", "key"), [("webapp:\n  enabled: false\n", "webapp.enabled"),
-                                           ("webapp:\n  port: 8000\n", "webapp.port")])
-def test_a_managed_webapp_setting_that_overrides_the_move_is_refused_before_any_change(
-        home, managed, capsys, body, key):
-    folder, write = managed
+@pytest.mark.parametrize("body", ["webapp:\n  enabled: false\n", "webapp:\n  port: 8000\n"])
+def test_a_managed_webapp_setting_does_not_override_the_move(home, managed, body):
+    """A managed value only seeds what the config omits, and the move writes these settings itself."""
+    _folder, write = managed
     write(body)
     host = FakeHost(home)
-    before = {n: (home / n).read_bytes() for n in ("config.yaml", ".env")}
 
-    code = engine.cmd_apply(host, _args())
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
 
-    out = capsys.readouterr().out
-    assert "old_stop" not in host.calls and host.old == {"enabled": True, "active": True}
-    assert code == engine.EXIT_BLOCKED, out
-    assert host.calls == [] and not engine.manifest_path(home).exists()
-    assert {n: (home / n).read_bytes() for n in ("config.yaml", ".env")} == before
-    assert key in out and str(folder / "config.yaml") in out, out
+    settings = host.migrated_webapp_settings({})
+    assert (settings.enabled, settings.port) == (True, 9119)
 
 
 def test_a_managed_webapp_block_that_agrees_with_the_move_does_not_block(home, managed):

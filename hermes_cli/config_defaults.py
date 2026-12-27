@@ -429,6 +429,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Cloud provider: LAN/localhost URLs open in a local Chromium (ignores allow_private_urls; False refuses)
         "auto_local_for_private_urls": True,
         "cdp_url": "",  # persistent CDP endpoint for attaching to an existing Chromium/Chrome
+        # An external browser-control service; HERMES_BROWSER_CONTROL_URL wins when set. Empty = Hermes
+        # runs its own browser. disabled:// = managed, no browser at all. http(s):// = managed by that service.
+        "control_url": "",
         # Consent to browse with the user's REAL logins locally: runs on a Hermes-managed SNAPSHOT
         # of the ACTIVE default-Chromium profile (Local State -> profile.last_used; cookies, logins,
         # prefs copied and re-synced per fresh session) driven by Hermes' packaged Chromium. The
@@ -1253,10 +1256,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # true = foreground writes prompt inline; background writes are staged (/memory
         # pending|approve <id>|reject <id>). To disable memory: memory_enabled.
         "write_approval": False,
+        "pending_ttl_days": 14,  # Unapproved background-review proposals expire after N days (0 = never).
         "memory_char_limit": 2200,   # ~800 tokens at 2.75 chars/token
         "user_char_limit": 1375,     # ~500 tokens at 2.75 chars/token
         # Periodic built-in memory review; 0 when an external provider auto-extracts.
         "nudge_interval": 10,
+        "background_add_ceiling": 1.0,  # Unattended review adds stop at this fraction of a char limit.
         # One catalog-installed external provider (honcho, hindsight, supermemory, mem0,
         # openviking, holographic). Empty = built-in only.
         "provider": "",
@@ -1629,6 +1634,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "mcp_reload_confirm": True,
         # /clear, /new, /reset, /undo confirm before discarding state (approval.slash_confirm). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
         "destructive_slash_confirm": True,
+        # The one principal whose own Telegram button approves a card fill: "telegram:<numeric user id>", also
+        # in TELEGRAM_ALLOWED_USERS. Every other surface can only deny. Unset (default) = no card-fill approvals.
+        "payment_approver": "",
     },
     # Permanently allowed dangerous command patterns (added via "always" approval).
     "command_allowlist": [],
@@ -1786,9 +1794,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max due jobs run in parallel per tick. None/0 = unbounded (thread count only); 1 = serial.
         # Env override: HERMES_CRON_MAX_PARALLEL.
         "max_parallel_jobs": None,
-        # save_job_output keeps the N most recent .md files per job; 0 or negative disables pruning
-        # (for externally managed cleanup).
-        "output_retention": 50,
+        # Bounded 48h evidence: count <= 0 disables pruning; age <= 0 disables age pruning only.
+        "output_retention": 3000,
+        "output_retention_hours": 48,
         # Timeout (seconds) for a no-agent cron script. Env: HERMES_CRON_SCRIPT_TIMEOUT. Keep in
         # sync with cron.scheduler._DEFAULT_SCRIPT_TIMEOUT.
         "script_timeout_seconds": 3600,
@@ -1810,6 +1818,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # silences a signature for good. 0 = re-alert on every failing run. Keep in sync with
         # cron.scheduler.DEFAULT_FAILURE_REPEAT_ALERT_HOURS.
         "failure_repeat_alert_hours": 6,
+        # Hours finished runs stay in cron/executions.db (`hermes cron runs`); below 48 or non-finite
+        # is ignored, above ten years capped, 100k rows max. Sync: cron.executions.TERMINAL_RETENTION_HOURS.
+        "executions_retention_hours": 48,
     },
     # Kanban multi-agent coordination. The dispatcher ticks every N seconds, reclaims stale claims,
     # promotes dependency-satisfied todos to ready, and fires `hermes -p <assignee> chat -q ...` per
@@ -2390,6 +2401,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "enabled": True,        # `bw` CLI (Password Manager, not Secrets Manager); run `bw login` once first.
             "binary_path": "",      # absolute path to bw; empty = PATH.
         },
+        "payment_destination_consent": False,  # owner-approved card fills on unreviewed hosted payment forms (literal true only; each fill = one owner approval card)
     },
     "secrets": {
         # Optional ordering of enabled sources (e.g. [onepassword, bitwarden]); default registration

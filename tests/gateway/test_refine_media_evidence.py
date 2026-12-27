@@ -46,6 +46,21 @@ def test_check_passes_native_media_and_ignores_documents(monkeypatch):
     br.check_review_media(SimpleNamespace(), [("/x/b.pdf", "application/pdf")])
 
 
+def test_media_is_checked_against_the_main_model_not_the_review_route(tmp_path, monkeypatch):
+    """/refine runs on the main model, so a text-only automatic review route must not refuse its evidence."""
+    image = tmp_path / "a.png"
+    image.write_bytes(_PNG)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {
+        "auxiliary": {"background_review": {"provider": "openai-codex", "model": "text-only"}}})
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider",
+                        lambda **_k: {"provider": "openai-codex", "model": "text-only"})
+    monkeypatch.setattr(br, "_review_media_modes", lambda _provider, model, *_a: _modes(image=model == "main")())
+    agent = SimpleNamespace(provider="openrouter", model="main", _current_main_runtime=dict)
+    media = [(str(image), "image/png")]
+    br.check_review_media(agent, media)
+    assert br.prepare_review_media(agent, media).parts
+
+
 def test_fork_message_carries_the_image_natively(tmp_path, monkeypatch):
     monkeypatch.setattr(br, "_review_media_modes", _modes(image=True))
     image = tmp_path / "shot.png"

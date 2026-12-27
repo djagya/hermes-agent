@@ -52,7 +52,7 @@ def _reset_website_policy_cache():
 
 
 @pytest.mark.parametrize("profile_config", [False, True])
-def test_managed_blocklist_applies_with_or_without_profile_config(tmp_path, monkeypatch, profile_config):
+def test_managed_blocklist_applies_where_the_profile_sets_none(tmp_path, monkeypatch, profile_config):
     managed = tmp_path / "managed"
     _write_policy(managed, enabled=True, domains=["managed.test"])
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
@@ -60,13 +60,12 @@ def test_managed_blocklist_applies_with_or_without_profile_config(tmp_path, monk
     home.mkdir()
     if profile_config:
         (home / "blocked.txt").write_text("shared.test\n", encoding="utf-8")
-        _write_policy(home, enabled=False, domains=["profile.test"], shared_files=["blocked.txt"])
+        _write_policy(home, enabled=True, domains=["profile.test"], shared_files=["blocked.txt"])
 
     with _profile(home):
-        assert website_policy.check_website_access("https://managed.test") is not None
-        assert website_policy.check_website_access("https://profile.test") is None
-        if profile_config:
-            assert website_policy.check_website_access("https://shared.test") is not None
+        blocked = {host for host in ("managed.test", "profile.test", "shared.test")
+                   if website_policy.check_website_access(f"https://{host}") is not None}
+    assert blocked == ({"profile.test", "shared.test"} if profile_config else {"managed.test"})
 
 
 def test_disabled_fast_path_does_not_cross_profile_boundary(tmp_path):

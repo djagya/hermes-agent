@@ -736,8 +736,8 @@ async def test_blocklisted_url_reference_explains_policy_refusal(tmp_path: Path,
         encoding="utf-8",
     )
 
-    async def allow_public(_url: str) -> bool:
-        return True
+    async def allow_public(_url: str) -> None:
+        return None
 
     class Provider:
         name = "test"
@@ -745,7 +745,7 @@ async def test_blocklisted_url_reference_explains_policy_refusal(tmp_path: Path,
     async def forbid_provider_dispatch(*_args, **_kwargs):
         pytest.fail("Blocklisted @url reference reached the extraction provider")
 
-    monkeypatch.setattr(web_tools, "async_is_safe_url", allow_public)
+    monkeypatch.setattr(web_tools, "async_url_block_reason", allow_public)
     monkeypatch.setattr(web_tools, "_get_extract_backend", lambda: "test")
     monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
     monkeypatch.setattr(web_tools, "_resolve_extract_provider", lambda _backend: (Provider(), None))
@@ -769,11 +769,12 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     """An SSRF or secret-URL refusal must reach the warning, not read as an empty page."""
     from agent.context_references import preprocess_context_references_async
     from tools import web_tools
+    from utils.url_safety import BLOCKED_URL_REASON
 
-    async def private(_url: str) -> bool:
-        return False
+    async def private(_url: str) -> str:
+        return BLOCKED_URL_REASON
 
-    monkeypatch.setattr(web_tools, "async_is_safe_url", private)
+    monkeypatch.setattr(web_tools, "async_url_block_reason", private)
     result = await preprocess_context_references_async(
         "Inspect @url:http://10.0.0.1/admin @url:https://example.com/?api_key=sk-abcdefghijklmnopqrstuvwxyz0123",
         cwd=tmp_path,
@@ -781,6 +782,6 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     )
 
     assert len(result.warnings) == 2
-    assert "private or internal network address" in result.warnings[0]
+    assert "private or internal address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message

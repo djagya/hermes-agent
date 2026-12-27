@@ -328,7 +328,10 @@ KANBAN_GUIDANCE = (
     "progress.\n"
     "4. **Block on genuine ambiguity.** If you need a human decision you cannot infer (missing credentials, UX choice, "
     "paywalled source, peer output you need first), call `kanban_block(reason=\"...\")` and stop. Don't guess. The "
-    "user will unblock with context and the dispatcher will respawn you.\n"
+    "user will unblock with context and the dispatcher will respawn you. Supply the actual `kind` and, when "
+    "the installed tool schema supports it, a stable non-secret `blocker_key` (1–128 characters) identifying "
+    "the obstacle, not its wording or broad category. Reuse it for the same cause; never rotate keys to evade "
+    "escalation. Different causes within capability are not the same blocker.\n"
     "5. **Finish with the review model encoded by the task graph.** Always include the structured handoff (`summary`, "
     "`metadata`) on the lifecycle transition itself; never put secrets, tokens, or raw PII in these durable fields. If "
     "`kanban_show()` lists child IDs, inspect those cards with `kanban_show(task_id=...)` before choosing the terminal "
@@ -1766,6 +1769,30 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
                                  context_length=context_length, read_path=str(soul_path))
     except Exception as e:
         logger.debug("Could not read SOUL.md from %s: %s", soul_path, e)
+        return None
+
+
+def load_architecture_md(context_length: Optional[int] = None, home_override: Path | None = None) -> Optional[str]:
+    """ARCHITECTURE.md from HERMES_HOME (the profile's operating contract, after the identity), or None.
+
+    Loaded wherever SOUL.md is, cron runs without project context included. The agent edits this file
+    itself, so unlike the user's own SOUL.md a scanner hit blocks it."""
+    from agent.safe_worker_policy import safe_worker_enabled
+    from tools.context import host_feature_enabled
+
+    if safe_worker_enabled() or not host_feature_enabled("context_files"):
+        return None
+    path = (Path(home_override) if home_override is not None else get_hermes_home()) / "ARCHITECTURE.md"
+    if not path.exists():
+        return None
+    try:
+        content = (_read_text_with_timeout(path) or "").strip()
+        if not content:
+            return None
+        return _truncate_content(_scan_context_content(content, path.name), path.name,
+                                 context_length=context_length, read_path=str(path))
+    except Exception as e:
+        logger.debug("Could not read ARCHITECTURE.md from %s: %s", path, e)
         return None
 
 
