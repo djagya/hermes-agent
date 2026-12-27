@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from persistence.sqlite._state import darwinfds
 from persistence.sqlite._state.holders import canonical_sqlite_path, read_only_db_uri
 from persistence.sqlite._state.common import (
-    FTS_REBUILD_DEFERRAL_KEY, path_is_under, stat_db_file_identity as _stat_db_file_identity
+    path_is_under, stat_db_file_identity as _stat_db_file_identity
 )
 from persistence.sqlite._state.lockguard import own_descriptors
 from sqlite_support import is_zeroed_sqlite_file
@@ -724,12 +724,12 @@ def collect_state_db_stats(db_path: Path) -> dict[str, Any]:
     collected independently (a failed pragma/SELECT yields ``None`` for it); never raises.
     Deliberately does NOT open a store holder: its open runs DDL.
     ``wal_size_bytes`` is 0 when the sidecar is absent; ``fts_storage_version`` None means the
-    legacy inline layout; ``fts_rebuild_deferral`` is the durable blocked-repair diagnostic."""
+    legacy inline layout; ``fts_stale`` is True when the search index is detached."""
     stats: dict[str, Any] = dict.fromkeys((
         "page_count", "page_size", "freelist_count", "logical_size_bytes", "wal_size_bytes", "journal_mode",
         "messages", "sessions", "fts_tables", "fts_storage_version", "fts_storage_upgrade_needed",
         "fts_teardown_pending", "fts_rebuild_pending",
-        "fts_rebuild_high_water", "fts_rebuild_progress", "fts_rebuild_deferral"))
+        "fts_rebuild_high_water", "fts_rebuild_progress", "fts_stale"))
     # WAL sidecar size needs no connection at all.
     with contextlib.suppress(OSError):
         wal_path = Path(str(db_path) + "-wal")
@@ -788,11 +788,9 @@ def collect_state_db_stats(db_path: Path) -> dict[str, Any]:
         stats["fts_rebuild_progress"] = progress = _meta_int("fts_rebuild_progress")
         stats["fts_rebuild_pending"] = False if high_water is None else (progress or 0) < high_water
         with contextlib.suppress(Exception):
-            row = conn.execute("SELECT value FROM state_meta WHERE key = ? LIMIT 1",
-                               (FTS_REBUILD_DEFERRAL_KEY,)).fetchone()
-            parsed = json.loads(row[0]) if row else None
-            if isinstance(parsed, dict):
-                stats["fts_rebuild_deferral"] = parsed
+            from persistence.sqlite._schema_ddl import FTS_STALE_KEY
+            stats["fts_stale"] = conn.execute(
+                "SELECT 1 FROM state_meta WHERE key = ? LIMIT 1", (FTS_STALE_KEY,)).fetchone() is not None
     finally:
         with contextlib.suppress(Exception):
             conn.close()

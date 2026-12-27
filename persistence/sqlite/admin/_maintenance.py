@@ -852,7 +852,8 @@ class MaintenanceAdmin(AdminFile):
     def fts_storage_notice(self) -> dict[str, Any]:
         """What the search-index storage notice reads, on one ``mode=ro`` connection that never creates, migrates or
         repairs the file: ``drift`` (as :meth:`fts_layout_drift`), ``legacy_inline`` (``messages_fts`` in a pre-v23
-        shape) and ``interrupted`` (an ``optimize_fts_storage`` run left its backfill markers or trash tables)."""
+        shape), ``interrupted`` (an ``optimize_fts_storage`` run left its backfill markers or trash tables) and
+        ``detached`` (no index is used until ``optimize_fts_storage`` rebuilds it)."""
         with translated():
             holder = StoreHolder(self.db_path, read_only=True)
             try:
@@ -861,6 +862,7 @@ class MaintenanceAdmin(AdminFile):
                     raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
                 cursor = conn.cursor()
                 drift = fts_layout_drift(cursor)
+                detached = _meta_row(cursor, FTS_STALE_KEY) is not None
                 legacy_inline = _db_has_legacy_inline_fts(cursor)
                 interrupted = bool(
                     conn.execute(
@@ -874,7 +876,7 @@ class MaintenanceAdmin(AdminFile):
                 )
             finally:
                 holder.close()
-        return {"drift": drift, "legacy_inline": legacy_inline, "interrupted": interrupted}
+        return {"drift": drift, "legacy_inline": legacy_inline, "interrupted": interrupted, "detached": detached}
 
     def schema_drift_reason(self) -> Optional[str]:
         with translated():

@@ -164,7 +164,7 @@ class StoreAdmin(Protocol):
         ...
 
     def fts_storage_notice(self) -> dict[str, Any]:
-        """What the optimize-storage notice reads, on one read-only connection that never creates or migrates the file: ``drift`` (as :meth:`fts_layout_drift`), ``legacy_inline`` (whether the index still stores message text inline) and ``interrupted`` (whether an optimize or its trash tables were left unfinished). Read errors raise the typed store errors."""
+        """What the optimize-storage notice reads, on one read-only connection that never creates or migrates the file: ``drift`` (as :meth:`fts_layout_drift`), ``legacy_inline`` (whether the index still stores message text inline), ``interrupted`` (whether an optimize or its trash tables were left unfinished) and ``detached`` (whether the index is out of use until ``optimize_fts_storage`` rebuilds it). Read errors raise the typed store errors."""
         ...
 
     def vacuum(self) -> int:

@@ -144,10 +144,6 @@ def _id_chunks(ids, size: int = _SQL_IN_CHUNK):
         yield ids[start:start + size]
 
 
-# Durable diagnostic for stale FTS recovery blocked across process restarts.
-FTS_REBUILD_DEFERRAL_KEY = "fts_rebuild_deferral"
-
-
 # Cross-process full-FTS-rebuild admission (single authority).  Several processes share one state.db and a
 # structural rebuild must run in ONE at a time — concurrent rebuilds corrupted state.db in production.  Gates
 # the admin's `optimize_fts_storage()` and `rebuild_fts_indexes()`; an open store never rebuilds on its own.

@@ -32,8 +32,16 @@ def _require_trigram(db: StoreHolder) -> None:
         pytest.skip("trigram tokenizer unavailable in this SQLite build")
 
 
+def _sync_triggers(db: StoreHolder, prefix: str) -> list[str]:
+    """The stored DDL of one index's sync triggers: an older layout on a real store has them too."""
+    return [r[0] for r in db._conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name IN (?, ?, ?)",
+        [f"{prefix}_{event}" for event in ("insert", "delete", "update")])]
+
+
 def _install_v1_trigram(db: StoreHolder) -> None:
     """The trigram layout `optimize-storage` produced between #65798 and #101729 (projects ``tool_calls``)."""
+    triggers = _sync_triggers(db, "messages_fts_trigram")
     db._conn.executescript(
         """
         DROP TRIGGER messages_fts_trigram_insert;
@@ -50,16 +58,18 @@ def _install_v1_trigram(db: StoreHolder) -> None:
         INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild');
         """
     )
+    for sql in triggers:
+        db._conn.execute(sql)
 
 
 def _install_raw_messages_base(db: StoreHolder) -> None:
     """The pre-v3 base index: external-content over raw ``messages``."""
-    names = [r[0] for r in db._conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='trigger' AND name IN "
-        "('messages_fts_insert','messages_fts_delete','messages_fts_update')")]
+    triggers = _sync_triggers(db, "messages_fts")
     db._conn.executescript(
-        "".join(f"DROP TRIGGER {n};" for n in names)
-        + """
+        """
+        DROP TRIGGER messages_fts_insert;
+        DROP TRIGGER messages_fts_delete;
+        DROP TRIGGER messages_fts_update;
         DROP TABLE messages_fts;
         CREATE VIRTUAL TABLE messages_fts USING fts5(
             content, tool_name, tool_calls, content='messages', content_rowid='id'
@@ -67,6 +77,8 @@ def _install_raw_messages_base(db: StoreHolder) -> None:
         INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
         """
     )
+    for sql in triggers:
+        db._conn.execute(sql)
 
 
 def _stamp(db_path: pathlib.Path):
