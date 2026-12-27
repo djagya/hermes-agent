@@ -169,10 +169,12 @@ def check_respawn_guard(
     return None
 
 
-# The card's assignee now or in any earlier run.
+# Whoever holds the card, ran it, or held it before a reassign or unassign.
 _WORKER_AUTHORED = (
     "AND author IN (SELECT assignee FROM tasks WHERE id = task_comments.task_id "
-    "UNION SELECT profile FROM task_runs WHERE task_id = task_comments.task_id)")
+    "UNION SELECT profile FROM task_runs WHERE task_id = task_comments.task_id "
+    "UNION SELECT json_extract(payload, '$.from') FROM task_events "
+    "WHERE task_id = task_comments.task_id AND kind = 'assigned' AND json_valid(payload))")
 
 _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_comments": "created_at"}
 
