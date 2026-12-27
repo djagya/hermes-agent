@@ -459,15 +459,17 @@ def test_lint_workflow_blocking_jobs_are_supported():
     wf = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))
     steps = wf["jobs"]["lint"]["steps"]
     # setup-pm calls the PowerShell action only on Windows ARM64; the next test sees it skipped.
-    unsupported = rjl.unsupported_steps(steps, ROOT)
-    assert [b for b in unsupported if "/setup-windows-build-deps > " not in b] == []
+    actions = "./.github/actions/setup-pm > ./.github/actions/setup-windows-build-deps"
+    assert rjl.unsupported_steps(steps, ROOT) == [
+        f"{actions} > Initialize the native build environment: shell powershell"
+    ]
     assert "./.github/actions/setup-pm" in [s.get("uses") for s in steps]
     names = [s.get("name") for s in steps]
     assert "Run static guards" in names and "ruff check --config ruff.toml ." in names
 
 
 def test_setup_pm_under_lint_inputs_runs_the_pinned_toolchain_steps(repo, monkeypatch):
-    """setup-pm as lint.yml calls it: prepare + install run, caches miss, prune skips,
+    """setup-pm as lint.yml calls it: prepare + install run, caches miss, prune does nothing,
     dependency steps stay off, and a push renders the job's PR-only steps skipped."""
     wf = yaml.safe_load((ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))
     ran = []
@@ -487,13 +489,14 @@ def test_setup_pm_under_lint_inputs_runs_the_pinned_toolchain_steps(repo, monkey
     pm = "./.github/actions/setup-pm > "
     assert outcomes[pm + "Read PM pins with the runner bootstrap Python"] == "success"
     assert outcomes[pm + "Install and verify tools through PM"] == "success"
+    # Both read a switch whose default is an expression; locally they are no-ops.
+    assert outcomes[pm + "Cache verified PM tools"] == "success"
+    assert outcomes[pm + "Register uv cache pruning"] == "success"
     assert outcomes[pm + "Log PM cache restore results and save policy"] == "success"  # toJSON contexts
     for off in (
-        "Cache verified PM tools",
         "Restore verified PM tools without saving",
         "Preserve and retrieve the pinned toolchain",
         "Cache uv dependency downloads and builds",
-        "Register uv cache pruning",
         "Require a dependency lock for caching",
         "Set up native ARM64 build dependencies",
         "Install the requested Python dependencies through PM",
@@ -512,7 +515,7 @@ def test_setup_pm_under_lint_inputs_runs_the_pinned_toolchain_steps(repo, monkey
     assert "pm_cache_log.py" in ran[2][1]  # the cache log step, then the job's own steps
     guards = ran[3][1]
     assert guards.startswith("just check --full --only footguns,") and guards.endswith(",shims")
-    assert not [s for _, s, _ in ran if "${{" in s]
+    assert not [text for _, s, env in ran for text in (s, *env.values()) if "${{" in text]
 
 
 def test_a_jobs_untracked_outputs_do_not_reach_the_next_job(repo, monkeypatch):

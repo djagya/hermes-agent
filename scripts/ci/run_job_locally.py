@@ -641,7 +641,8 @@ def run_composite(
     if unknown:
         raise StepError(f"{uses}: unsupported with: {', '.join(unknown)}")
     inputs: dict[str, object] = {
-        k: _input_str((spec or {}).get("default", "")) for k, spec in declared.items()
+        k: ctx.render(_input_str((spec or {}).get("default", "")))
+        for k, spec in declared.items()
     }
     inputs.update({k: ctx.render(_input_str(v)) for k, v in with_.items()})
     saved = (ctx.inputs, ctx.steps, ctx.github["action_path"], ctx.failed)
