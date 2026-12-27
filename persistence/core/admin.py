@@ -151,14 +151,6 @@ class StoreAdmin(Protocol):
         """Rebuild the search index storage; ``progress_cb`` is called between its transactions, never inside one."""
         ...
 
-    def fts_rebuild_interrupted(self) -> bool:
-        """Whether a rebuild started by ``rebuild_fts_indexes`` has not finished."""
-        ...
-
-    def rebuild_fts_indexes(self, *, restart: bool = True, expected_identity: Optional[tuple[int, int]] = None, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
-        """Rebuild every search index from the stored messages in short transactions while the store stays in use (an older layout moves to the current one on the way); ``restart=False`` resumes an interrupted rebuild from its saved progress. ``StoreReplaced`` when the file is not ``expected_identity`` (device, inode); ``StoreContention`` when another process holds the rebuild authority or the store's own index recovery is pending. Returns ``optimize_fts_storage``'s answer."""
-        ...
-
     def fts_layout_drift(self) -> list[str]:
         """The search index objects whose layout differs from the current one."""
         ...

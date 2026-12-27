@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
-from persistence.core.errors import StoreContention
 from persistence.sqlite._state.common import (
     TITLE_SOURCE_DERIVED as _TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM as _TITLE_SOURCE_LLM,
     TITLE_SOURCE_USER as _TITLE_SOURCE_USER,
@@ -710,7 +709,7 @@ def _index_healed_rows_for_trigram(holder: StoreHolder, cursor: sqlite3.Cursor, 
 
 # ── _init_schema ───────────────────────────────────────────────────────
 
-def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
+def _init_schema(holder: StoreHolder):
     """Create tables and FTS if missing, reconcile columns, run data migrations. Column
     additions are declarative via _reconcile_columns(), so reordered migrations can
     never skip a column; schema_version remains for data migrations only."""
@@ -777,9 +776,6 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
 
     fts5_available = _sqlite_supports_fts5(holder, cursor)
     holder._fts_stale = _meta_row(cursor, FTS_STALE_KEY) is not None
-    if for_fts_repair and holder._fts_stale:
-        # A different writer detached the indexes since the repair opened this connection.
-        raise StoreContention("the store's own search index recovery is pending")
     if holder._fts_stale:
         # A prior process detached FTS after corruption; stay detached until an offline rebuild.
         _drop_all_fts_triggers(holder, cursor)
@@ -801,17 +797,10 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
              (LEGACY_REFUSAL_REPAIR_DONE, "1")],
         )
     else:
-        _run_data_migrations(holder, cursor, row[0], fts5_available, for_fts_repair=for_fts_repair)
+        _run_data_migrations(holder, cursor, row[0], fts5_available)
 
     _ensure_unique_title_index(holder, cursor)
-    if for_fts_repair:
-        # Only the admitted repair transaction may change FTS. A peer detaching
-        # triggers during migrations must not cause a synchronous startup rebuild.
-        if _meta_row(cursor, FTS_STALE_KEY) is not None:
-            raise StoreContention("the store's own search index recovery is pending")
-        holder._fts_enabled = fts5_available
-        holder._trigram_available = fts5_available and _trigram_tokenizer_available(holder, cursor)
-    elif fts5_available:
+    if fts5_available:
         _init_fts(holder, cursor)
         _stamp_settled_fts_layout(holder, cursor)
     conn.commit()
@@ -854,8 +843,8 @@ def _best_effort_backfill(version: int, *, stamps: bool, swallow: type[Exception
         logger.debug("v%d data migration skipped: %s", version, exc)
 
 
-def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool,
-                         *, for_fts_repair: bool = False) -> None:
+def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int,
+                         fts5_available: bool) -> None:
     """Version-gated chain for DATA migrations only (row backfills); column additions never
     belong here. Advances schema_version at the end unless FTS5 is unavailable."""
     # Renew the lease: the chain can rewrite whole tables on large DBs.
@@ -965,8 +954,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     if current_version < 30 and fts5_available:
         # v29: cron sessions leave the trigram substring index (they stay in the word index);
         # v30: delegate-child transcripts too (FTS_TRIGRAM_EXCLUDED_SOURCES + _delegate_from).
-        # Repair installs the current view and claims its backfill atomically; never rebuild twice.
-        fts_migrations_complete = not for_fts_repair and _migrate_trigram_cron_exclusion(holder, cursor)
+        fts_migrations_complete = _migrate_trigram_cron_exclusion(holder, cursor)
 
     # The FTS layout stamp is written by _stamp_settled_fts_layout after _init_fts, not here.
     # v23: FTS storage redesign (issues #22478, #43690, #55233). The v11 inline-mode FTS tables each

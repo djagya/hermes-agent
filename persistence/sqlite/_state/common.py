@@ -146,7 +146,7 @@ def _id_chunks(ids, size: int = _SQL_IN_CHUNK):
 
 # Cross-process full-FTS-rebuild admission (single authority).  Several processes share one state.db and a
 # structural rebuild must run in ONE at a time — concurrent rebuilds corrupted state.db in production.  Gates
-# the admin's `optimize_fts_storage()` and `rebuild_fts_indexes()`; an open store never rebuilds on its own.
+# the admin's `optimize_fts_storage()`; an open store never rebuilds on its own.
 # Mirrors `repair._cross_process_repair_lock`: portable (msvcrt/flock), bounded wait, FAIL CLOSED; orphaned-fd holders (see `_acquire_db_flock`) are broken
 # only when provably dead, indeterminate liveness defers.  `<db>.fts_rebuild.lock` is distinct from
 # `<db>.repair.lock` (offline schema surgery, minutes in VACUUM).
@@ -157,7 +157,7 @@ def _id_chunks(ids, size: int = _SQL_IN_CHUNK):
 # command or a drop and refill — must only ever run in ONE of them at a time:
 # two concurrent rebuilds collide on write and have structurally corrupted state.db in production (PR
 # #93200; the 2026-08-15 / 2026-08-23 incidents and issues #89293 / #90950). This is the single admission
-# authority for the offline entry points: the admin's `optimize_fts_storage()` and `rebuild_fts_indexes()`.
+# authority for the offline entry point: the admin's `optimize_fts_storage()`.
 # Semantics mirror `repair._cross_process_repair_lock`
 # (the schema- surgery authority): portable (msvcrt on Windows, flock elsewhere), bounded wait, and FAIL
 # CLOSED — a caller that cannot acquire the lock must NOT rebuild. The kernel drops both lock types when the
