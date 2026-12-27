@@ -446,6 +446,38 @@ def _write_reconcile_log(hermes_home: Path, actions: list[ReconcileAction]) -> N
                     f"folded_into_root={a.folded_into_root}\n")
 
 
+def link_boot_services(hermes_home: Path, scandir: Path) -> None:
+    """Link the operator services named in ``$HERMES_HOME/services/boot-links`` into the scan folder.
+
+    One ``<slot>:<folder under $HERMES_HOME/services>`` per line; blank lines and ``#`` comments are
+    skipped. A line that cannot be linked costs one warning and never stops the boot.
+    """
+    from hermes_cli.service_manager import validate_profile_name
+
+    services = hermes_home / "services"
+    try:
+        lines = (services / "boot-links").read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        log.warning("boot-links: could not read the list: %s", exc)
+        return
+    for line in map(str.strip, lines):
+        if not line or line.startswith("#"):
+            continue
+        slot, _, folder = line.partition(":")
+        try:
+            validate_profile_name(slot)  # the rule every slot name in this scan folder follows
+            parts = Path(folder).parts
+            if not parts or ".." in parts or Path(folder).is_absolute() or not (services / folder).is_dir():
+                raise ValueError(f"no such folder under {services}")
+            (scandir / slot).symlink_to(services / folder)
+        except (OSError, ValueError) as exc:
+            log.warning("boot-links: skipped %r: %s", line, exc)
+        else:
+            print(f"boot-links: linked {slot}")
+
+
 def main() -> int:
     """Entry point invoked from /etc/cont-init.d/02-reconcile-profiles."""
     # A dashboard-only container must not reconcile: with a shared bind-mounted HERMES_HOME both
@@ -460,6 +492,7 @@ def main() -> int:
     hermes_home = Path(os.environ.get("HERMES_HOME", "/opt/data"))
     scandir = Path(os.environ.get("S6_PROFILE_GATEWAY_SCANDIR", str(S6_DYNAMIC_SCANDIR)))
     actions = reconcile_profile_gateways(hermes_home=hermes_home, scandir=scandir)
+    link_boot_services(hermes_home, scandir)
     folded = [a.profile for a in actions if a.profile != "default" and a.folded_into_root]
     if folded:
         print(boot_notice(folded, foreground=actions[0].action != "started"))

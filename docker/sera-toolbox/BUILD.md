@@ -70,6 +70,10 @@ no floating sid, no per-package `pkg=ver` pins (those rot on every
 snapshot bump). Login shells get `umask 002` and `/command` from
 `/etc/profile.d/hermes-path.sh`, and the hermes folders from upstream's
 `/etc/profile.d/hermes.sh`. The image PATH lists no `/opt/data` folder.
+The boot links operator services into the gateway scan folder from
+`$HERMES_HOME/services/boot-links`: one `<slot>:<folder under services>`
+per line, `#` comments allowed. A line it can't link is one warning in the
+container log (`hermes_cli/container_boot.py`, `link_boot_services`).
 CI also runs `adversarial/tar-slip.sh`,
 `adversarial/imagemagick-url.sh`, and
 `adversarial/office-macro.sh` (VBA/AutoOpen + external OLE;
