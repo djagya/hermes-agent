@@ -2,8 +2,8 @@
 
 The proactive-scheduling guidance lets the model create jobs nobody asked for, so the job is shown on the
 shared approval gate (CLI panel, TUI prompt, Desktop card, messaging buttons) before it is saved. A context
-where no card would be shown keeps creating jobs as before, and is never told to create unasked. Driven
-through the real registry handler.
+where no card would be shown keeps saving jobs that only message the user, declines those that act, and is
+never told to create unasked. Driven through the real registry handler.
 """
 
 
@@ -183,6 +183,8 @@ def test_where_nobody_can_answer_a_job_that_acts_is_declined_not_saved(cron_stor
 
 @pytest.mark.parametrize("origin", ["kanban_wake", "process_notification", "delegation_result"])
 def test_a_turn_hermes_started_itself_saves_no_job_that_acts(cron_store, monkeypatch, origin):
+    """The chat has a live notifier, so only the turn's origin says that nobody is there to answer."""
+    from approval.gate import register_gateway_notify, unregister_gateway_notify
     from gateway.config import Platform
     from gateway.platforms.event import MessageEvent
     from gateway.session import SessionSource
@@ -196,8 +198,21 @@ def test_a_turn_hermes_started_itself_saves_no_job_that_acts(cron_store, monkeyp
     def turn():
         set_session_vars(platform="telegram", chat_id="1", session_key="s", turn_event=event)
         return json.loads(registry.dispatch("cronjob_manage", {**_CREATE, "script": "check.py"}))
-    result = contextvars.copy_context().run(turn)
-    assert result.get("declined") is True and not cron_store.load_jobs(), result
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    asked = []
+
+    def notify(data):
+        asked.append(data)
+        raise RuntimeError("no send in this test")
+    register_gateway_notify("s", notify)
+    try:
+        result = contextvars.copy_context().run(turn)
+        assert result.get("declined") is True and not cron_store.load_jobs() and not asked, result
+        event.set_turn_origin(None)  # the same chat, typed by the person: the card is sent
+        contextvars.copy_context().run(turn)
+        assert len(asked) == 1 and not cron_store.load_jobs()
+    finally:
+        unregister_gateway_notify("s")
 
 
 def test_an_interactive_session_gets_the_line_and_the_card(cron_store, monkeypatch):

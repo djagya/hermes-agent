@@ -14,7 +14,8 @@ from, never from the model's say-so:
   write-capable or MCP toolsets). Its own card every time; "Always allow new jobs" never covers it.
 
 Edits always ask ("Change this job?"), and so does resuming a paused job. Where nobody can answer a
-card (cron runs, ``-q``, kanban workers, unattended platforms) jobs save as they always did.
+card (cron runs, ``-q``, kanban workers, unattended platforms) a notify-only job saves as it always did
+and an outward one is declined.
 """
 
 from __future__ import annotations
@@ -437,7 +438,7 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
     card), None when no card can be shown here; raises ``ScheduleDeclined`` otherwise."""
     reason = _skip_reason(pattern_key)
     if reason:
-        logger.info("cronjob %s %r applied without a card: %s", action, name, reason)
+        logger.info("cronjob %s %r: no card shown: %s", action, name, reason)
         return None
     _refuse_unwatched(action, name)
     # Cards follow ``cron.proactive`` and whether anyone can answer, never ``approvals.mode`` or yolo.

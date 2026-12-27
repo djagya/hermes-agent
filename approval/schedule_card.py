@@ -80,9 +80,10 @@ _NO_SCHEDULE_CARD_PLATFORMS = frozenset({"cron", "batch"})
 
 def schedule_card_skip_reason(*, platform: str | None = None, session_key: str | None = None,
                               live: bool = False, pattern_key: str = SCHEDULE_PATTERN_KEY) -> str | None:
-    """Why a model-created job would be saved without a "Schedule this job?" card, or None when one is
-    shown. The one answer both the gate (``tools/cronjob_tools.py``) and the proactive prompt line
-    (``agent/system_prompt.py``) read, so the model is never pushed to create jobs where none asks.
+    """Why no "Schedule this job?" card is shown for a model-created job, or None when one is: a notify-only
+    job is then saved, one that acts is declined. The one answer both the gate (``tools/cronjob_tools.py``)
+    and the proactive prompt line (``agent/system_prompt.py``) read, so the model is never pushed to create
+    jobs where none asks.
 
     yolo and ``approvals.mode: off`` do not skip it: they waive command prompts, not consent to a job
     that acts later, unwatched. No card: no one can answer (cron, ``-q`` and
