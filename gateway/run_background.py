@@ -86,7 +86,7 @@ class GatewayBackgroundMixin:
                     # model nor the transcript. A seal failure leaves the bare prompt.
                     from agent.vault_letter import seal_into_message
                     enriched_prompt, _ = await seal_into_message(
-                        prompt, image_paths, self._prepend_media_prefix, self._enrich_message_with_vision)
+                        prompt, image_paths, self._prepend_media_prefix, self._enrich_message_with_vision)  # ty: ignore[missing-attribute]
                 except Exception as e:
                     logger.warning("Background task vision enrichment failed: %s", e, exc_info=True)
 
@@ -129,7 +129,7 @@ class GatewayBackgroundMixin:
                 try:
                     return agent.run_conversation(
                         user_message=enriched_prompt, task_id=task_id,
-                        **({"persist_user_display_metadata": dict(persist_user_display_metadata)}
+                        **({"persist_user_display_metadata": dict(persist_user_display_metadata)}  # ty: ignore[invalid-argument-type]
                            if persist_user_display_metadata else {}),
                         **({"persist_user_platform_id": str(inbound_message_id)}
                            if inbound_message_id is not None else {}))

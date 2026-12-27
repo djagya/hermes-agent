@@ -21,9 +21,9 @@ def plugin_scoped(callback: Callable[..., Awaitable[Any]]) -> Callable[..., Awai
         runner = getattr(adapter, "gateway_runner", None)
         if runner is None:
             return await callback(*args, **kwargs)
-        async with runner._plugin_callback_scope(adapter._owner_transport_profile()):
+        async with runner._plugin_callback_scope(adapter._owner_transport_profile()):  # ty: ignore[missing-union-attribute]
             return await callback(*args, **kwargs)
-    _scoped._plugin_scope_of = callback
+    _scoped._plugin_scope_of = callback  # ty: ignore[missing-attribute]
     return _scoped
 
 

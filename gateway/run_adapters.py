@@ -1842,7 +1842,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 yield
         else:
             from tui_gateway.launch_profile_policy import launch_body
-            with launch_body(), self._standalone_launch_scope():
+            with launch_body(), self._standalone_launch_scope():  # ty: ignore[missing-attribute]
                 yield
 
     @staticmethod

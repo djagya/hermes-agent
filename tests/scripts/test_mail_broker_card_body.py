@@ -696,7 +696,7 @@ def test_a_uuencoded_part_the_card_lists_as_a_file_still_gets_a_card(part):
     pytest.param('<p>Pay <img src="x.png" alt="500 EUR"> now</p>', "Pay [500 EUR] now", id="img-alt"),
     pytest.param('<p>Pay <img src="x.png" alt=""> now</p>', "Pay  now", id="empty-alt"),
     pytest.param('<p>Pay <img src="x.png"> now</p>', "Pay  now", id="no-alt"),
-    pytest.param('<p>Pay <img alt="a\nb‮c"/> now</p>', "Pay [a b c] now", id="alt-on-one-line"),
+    pytest.param('<p>Pay <img alt="a\nb\u202ec"/> now</p>', "Pay [a b c] now", id="alt-on-one-line"),
     pytest.param('<a href="https://x.example/p"><img src="x.png" alt="Logo"></a>', "[Logo] (https://x.example/p)", id="img-in-link"),
     pytest.param('<p>Name <input type="text" value="Alex"> <input value="Go"> <input type="submit" value="Pay 500"></p>',
                  "Name [Alex] [Go] [Pay 500]", id="input-value"),
@@ -865,9 +865,9 @@ def test_the_outcome_reserve_holds_every_closing_line_a_single_card_gets():
 
 
 def test_a_tag_edge_at_the_first_character_of_a_part_still_shows_the_mark():
-    assert _html_lines("1<b>500</b> EUR") == ["│‎ 1 ¦ 500 EUR"]
+    assert _html_lines("1<b>500</b> EUR") == ["│\u200e 1 ¦ 500 EUR"]
 
 
 def test_a_tab_at_the_second_character_of_a_plain_part_still_shows_the_mark():
     raw = _plain('text/plain; charset="utf-8"', "8bit", b"1\t500 EUR")
-    assert _body(_card(raw))[1:-1] == ["│‎ 1 ¦ 500 EUR"]
+    assert _body(_card(raw))[1:-1] == ["│\u200e 1 ¦ 500 EUR"]

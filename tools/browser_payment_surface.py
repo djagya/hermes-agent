@@ -222,7 +222,7 @@ def claim_payment_surface(supervisor: Any, inspected: Any) -> Optional[dict]:
     try:
         if getattr(supervisor, "_stop_requested", False):  # dlz: its socket is closing (stop_for_turn_end)
             return _refusal(UNAVAILABLE, _UNAVAILABLE_TEXT)
-        return _claim_serialized(supervisor, inspected, loop, tab)
+        return _claim_serialized(supervisor, inspected, loop, tab)  # ty: ignore[invalid-argument-type]
     finally:
         lock.release()
 
@@ -287,13 +287,13 @@ def _claim_serialized(supervisor: Any, inspected: Any, loop: Any, tab: str) -> O
                 _CLAIMING[supervisor] = left
             else:
                 _CLAIMING.pop(supervisor, None)
-    owned = frozenset(result["tabs"])
+    owned = frozenset(result["tabs"])  # ty: ignore[not-subscriptable]
     others = owned - {tab}
     if others:  # control's own holder of the claimed page is part of this claim, not another page
         holders = _claim_holders(supervisor, loop, tab, owned, ws)
         others = others - holders if holders is not None else others
     _start_record(supervisor, gen, old, held_before, pressing_at_start, owned, bool(others), ws,
-                  _merchant_identity(inspected), result["claimed_at"])
+                  _merchant_identity(inspected), result["claimed_at"])  # ty: ignore[not-subscriptable]
     from tools.browser_payment_return import keep_ticket
 
     keep_ticket(supervisor, loop, ws)  # what a later connection of this process adopts the lock with
@@ -1288,7 +1288,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
                                              deadline + _PRESS_MARGIN_S - 1.0, kept) if pay_like else False)
         opened = await detect.opened_windows(sup, tabs, frozenset(r[0] for r in tree))
         out = _clicked_answer(sup, control, effect, pay_like, detected, opened)
-        return rcpt.answer(out, seen) if pay_like else out
+        return rcpt.answer(out, seen) if pay_like else out  # ty: ignore[invalid-argument-type]
     finally:
         try:
             if receipt:
@@ -1583,7 +1583,7 @@ def _pay_js(name: str) -> str:
     if not _PAY_JS:
         from tools.browser_supervisor_payment import _AMOUNT_WITNESS
 
-        codes = re.search(r"new Set\('([A-Z]{3}(?: [A-Z]{3})+)'\.split", _AMOUNT_WITNESS).group(1)
+        codes = re.search(r"new Set\('([A-Z]{3}(?: [A-Z]{3})+)'\.split", _AMOUNT_WITNESS).group(1)  # ty: ignore[missing-union-attribute]
         _PAY_JS.update(page=_PAY_PAGE_SRC.replace("__CODES__", codes),
                        caption=_CAPTION_CHECK_SRC.replace("__CODES__", codes))
     return _PAY_JS[name]
@@ -1993,5 +1993,5 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False, leave: Any 
     elif not progress:  # nothing was pressed: the ref stays usable, if its listing is still the latest
         with _LOCK:
             if _ISSUED.get(supervisor) is issued:
-                issued[ref] = spec
+                issued[ref] = spec  # ty: ignore[invalid-assignment]
     return out

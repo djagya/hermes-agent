@@ -47,7 +47,8 @@ KEY_SCHEMA_VERSION = "v2"
 # Pass `--ty-python <env>` to check both trees against a specific Python environment explicitly.
 # `tests/` stays advisory so test doubles do not block PRs.
 DEFAULT_TY_IGNORE_RULES: tuple[str, ...] = ("import-not-found",)
-DEFAULT_TY_EXCLUDE_PREFIXES: tuple[str, ...] = ("tests",)
+# dlz: plugins/homeassistant is vendored, so it is not the tree's to type (as in code_health's PY_EXCLUDE).
+DEFAULT_TY_EXCLUDE_PREFIXES: tuple[str, ...] = ("tests", "plugins/homeassistant")
 _TY_ENV_STRIP = frozenset({"VIRTUAL_ENV", "PYTHONPATH", "CONDA_PREFIX", "PYTHONHOME"})
 _SAFE_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9A-Za-z_-]+)*$")
 _SAFE_OUTPUT_RE = re.compile(r"^[A-Za-z0-9._-]+$")

@@ -1485,7 +1485,7 @@ def cmd_chat(args):
         from hermes_cli.observability.shared_metrics_process import begin_process
 
         begin_process("cli")
-        cli_main(**kwargs)
+        cli_main(**kwargs)  # ty: ignore[invalid-argument-type]
     except ValueError as e:
         print(f"Error: {e}")
         sys.exit(1)

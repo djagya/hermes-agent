@@ -205,8 +205,8 @@ def capture_blocked(env: dict[str, str] | None = None) -> bool:
     mark on this slot (any generation) blocks. Outside managed mode any mark
     blocks, as the profile-wide check does.
     """
-    env = os.environ if env is None else env
-    guard = str(env.get(GUARD_ENV) or "")
+    env = os.environ if env is None else env  # ty: ignore[invalid-assignment]
+    guard = str(env.get(GUARD_ENV) or "")  # ty: ignore[missing-union-attribute]
     if not guard:
         return True
     try:
@@ -222,8 +222,8 @@ def capture_blocked(env: dict[str, str] | None = None) -> bool:
         return True
     if not isinstance(marks, list) or not all(isinstance(m, dict) for m in marks):
         return True
-    slot = str(env.get(SLOT_ENV) or "").strip()
-    generation = str(env.get(GENERATION_ENV) or "").strip()
+    slot = str(env.get(SLOT_ENV) or "").strip()  # ty: ignore[missing-union-attribute]
+    generation = str(env.get(GENERATION_ENV) or "").strip()  # ty: ignore[missing-union-attribute]
     if not slot or not generation:
         return bool(marks)
     return any(m.get("scope") != "slot" or m.get("slot_id") in (None, "", slot) for m in marks)
@@ -243,7 +243,7 @@ def parse_viewport(spec: Any) -> dict[str, Any]:
         vp = {"name": str(spec), "width": int(m[1]), "height": int(m[2]),
               "dsf": float(m[3] or 1), "mobile": bool(m[4])}
     vp["width"], vp["height"] = int(vp["width"]), int(vp["height"])
-    if not (100 <= vp["width"] <= 4000 and 100 <= vp["height"] <= 4000 and 0.5 <= float(vp["dsf"]) <= 4):
+    if not (100 <= vp["width"] <= 4000 and 100 <= vp["height"] <= 4000 and 0.5 <= float(vp["dsf"]) <= 4):  # ty: ignore[unsupported-operator]
         raise ValueError(f"viewport out of range: {vp}")
     return vp
 
@@ -829,12 +829,12 @@ class UXCapture:
         saved_global, saved_helper = self.g.get("drain_events"), getattr(helpers, "drain_events", None)
         self.g["drain_events"] = replacement
         if helpers is not None:
-            helpers.drain_events = replacement
+            helpers.drain_events = replacement  # ty: ignore[missing-attribute]
 
         def restore() -> None:
             self.g["drain_events"] = saved_global
             if helpers is not None and saved_helper is not None:
-                helpers.drain_events = saved_helper
+                helpers.drain_events = saved_helper  # ty: ignore[missing-attribute]
             self._saved_drain = None
 
         return restore

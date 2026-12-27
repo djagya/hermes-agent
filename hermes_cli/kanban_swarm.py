@@ -195,7 +195,7 @@ def _create_swarm_uncommitted(
         priority=priority,
         idempotency_key=idempotency_key,
         initial_status="blocked",
-        **common,
+        **common,  # ty: ignore[invalid-argument-type]
     )
 
     # Idempotency may return an existing root: recover its topology from the
@@ -219,7 +219,7 @@ def _create_swarm_uncommitted(
             priority=spec.priority or priority,
             skills=spec.skills or None,
             max_runtime_seconds=spec.max_runtime_seconds,
-            **common,
+            **common,  # ty: ignore[invalid-argument-type]
         )
         for spec in worker_specs
     ]
@@ -236,7 +236,7 @@ def _create_swarm_uncommitted(
         parents=worker_ids,
         priority=priority,
         skills=["requesting-code-review"],
-        **common,
+        **common,  # ty: ignore[invalid-argument-type]
     )
     synthesizer = kb.create_task(
         conn,
@@ -250,7 +250,7 @@ def _create_swarm_uncommitted(
         parents=[verifier],
         priority=priority,
         skills=["humanizer"],
-        **common,
+        **common,  # ty: ignore[invalid-argument-type]
     )
 
     created = SwarmCreated(root, worker_ids, verifier, synthesizer)

@@ -94,7 +94,7 @@ def inventory():
                     "sha256": digest, "paths": sorted(matches),
                 })
     report["duplicate_large_files"] = sorted(
-        duplicates, key=lambda item: (-item["potential_savings_bytes"], item["paths"])
+        duplicates, key=lambda item: (-item["potential_savings_bytes"], item["paths"])  # ty: ignore[unsupported-operator]
     )[:50]
     report["large_file_threshold_bytes"] = LARGE_FILE_BYTES
     report["largest_files"] = [

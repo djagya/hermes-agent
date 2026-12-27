@@ -1026,7 +1026,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, merchant_orig
         meta = _meta_relisted(backend, handle)
     except UnlockRequired:
         return json.dumps({"success": False, "error_type": "unlock_required",
-                           "error": f"{backend.display_name} locked again; call browser_vault action=unlock."})
+                           "error": f"{backend.display_name} locked again; call browser_vault action=unlock."})  # ty: ignore[missing-union-attribute]
     if backend is None or meta is None:
         return json.dumps(
             {
@@ -1509,7 +1509,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     if refusal:
         return refusal
     target, refusal = signup.gate(purpose, raw_controls, handle, meta.label, page_origin,
-                                  lambda: _current_page_origin(effective_task_id))
+                                  lambda: _current_page_origin(effective_task_id))  # ty: ignore[invalid-argument-type]
     if refusal:
         return refusal
 

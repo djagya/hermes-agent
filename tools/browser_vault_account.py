@@ -140,10 +140,10 @@ def _reset_page(handle: str, tid: str, identifier: str) -> tuple[Optional[tuple]
         fresh, refusal = _reset_target(tid, nonce, " Nothing was saved or written.")
     if refusal:
         return None, refusal
-    if _inspected_origin(fresh[1].primary) != page.origin:  # it moved between the origin check and the inspection
+    if _inspected_origin(fresh[1].primary) != page.origin:  # it moved between the origin check and the inspection  # ty: ignore[not-subscriptable]
         return None, _refuse("origin_changed", "The page left the site this call was bound to before it was read, so "
                              "nothing was done. Nothing was saved or written.")
-    return (backend, page, fresh[1]), None
+    return (backend, page, fresh[1]), None  # ty: ignore[not-subscriptable]
 
 
 def _inspected_origin(control: Any) -> str:
@@ -166,7 +166,7 @@ def reset_password(handle: str, task_id: Optional[str], *, identifier: str = "",
     found, refusal = _reset_page(handle, tid, identifier.strip())
     if refusal:
         return refusal
-    backend, page, target = found
+    backend, page, target = found  # ty: ignore[not-iterable]
     origin = page.origin
     key = (handle, origin)
     if handle and not rotate and key in _PENDING and (symbols or not _PENDING[key]):  # else the site refused symbols
@@ -220,7 +220,7 @@ def _fill_saved(backend: Any, saved: str, page: Any, tid: str, *, created: bool)
             if refusal:
                 return _with(refusal, done, next="Do not submit. If this is the reset page again, call reset_password "
                                                  "with this handle (it fills the same saved password).")
-            bind, target, classified = fresh
+            bind, target, classified = fresh  # ty: ignore[not-iterable]
             out = json.loads(signup.with_challenge(tid, signup.write(
                 lambda script: vault._eval_js_secret(tid, script), signup.password_fills(target, classified, password),
                 nonce, bind, target, backend_name=backend.name, kind="login", page_origin=origin, purpose="reset")))

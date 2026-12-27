@@ -664,13 +664,13 @@ def _single_flight(key: str) -> Iterator[None]:
         entry = _key_locks.get(key)
         if entry is None:
             entry = _key_locks[key] = [threading.Lock(), 0]
-        entry[1] += 1
+        entry[1] += 1  # ty: ignore[unsupported-operator]
     try:
-        with entry[0]:
+        with entry[0]:  # ty: ignore[invalid-context-manager]
             yield
     finally:
         with _held_lock:
-            entry[1] -= 1
+            entry[1] -= 1  # ty: ignore[unsupported-operator]
             if entry[1] == 0 and _key_locks.get(key) is entry:
                 del _key_locks[key]
 

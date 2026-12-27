@@ -190,13 +190,13 @@ def approval_bot(token_path: str = BOT_TOKEN, user_path: str = BOT_USER, chat_pa
     if not _BOT_TOKEN.fullmatch(token):
         raise ValueError(f"the approval bot token {token_path} is not a bot token; {fix}")
     try:
-        user = Path(user_path).read_text().strip()
+        user = Path(user_path).read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise ValueError(f"the owner's Telegram user id {user_path} cannot be read ({exc.strerror}); {fix}") from None
     if not user.isdigit():
         raise ValueError(f"{user_path} must hold the owner's numeric Telegram user id; {fix}")
     try:
-        chat = _CHAT.fullmatch(Path(chat_path).read_text().strip())
+        chat = _CHAT.fullmatch(Path(chat_path).read_text(encoding="utf-8").strip())
     except OSError as exc:
         raise ValueError(f"the approval chat {chat_path} cannot be read ({exc.strerror}); {fix}") from None
     thread = int(chat[2]) if chat and chat[2] else None
@@ -731,7 +731,7 @@ class Approver:
             try:
                 card = telegram.call("sendMessage", {**where, **NO_PREVIEW, "text": text,
                                                      "reply_markup": {"inline_keyboard": buttons}})
-                card_id = card["message_id"]  # type: ignore[index]
+                card_id = card["message_id"]  # type: ignore[index]  # ty: ignore[not-subscriptable]
             except (TelegramError, TypeError, KeyError) as exc:
                 return _refuse(f"the mail approval card could not be shown ({exc}). Nothing was sent.")
             choice, problem = self._wait(telegram, user, nonce, self._now() + TTL_SECONDS)
@@ -955,7 +955,7 @@ OUTPUT = ("gmail", "attachments", "get")
 def policy_accounts() -> set[str]:
     """The commissioned account names (the guard policy's); none when it cannot be read."""
     try:
-        return set(json.loads(Path(POLICY).read_text())["accounts"])
+        return set(json.loads(Path(POLICY).read_text(encoding="utf-8"))["accounts"])
     except (OSError, ValueError, KeyError, TypeError):
         return set()
 
@@ -998,7 +998,7 @@ def parse_run(command: tuple[str, ...], argv: list[str], accounts: set[str]) -> 
                 continue
             if not eq and (value := next(tokens, None)) is None:
                 raise ValueError(f"{long} needs a value")
-            _check(kind, value, long, accounts)
+            _check(kind, value, long, accounts)  # ty: ignore[invalid-argument-type]
             options.append(f"{long}={value}")
     fixed, repeat = (types[:-1], types[-1][:-1]) if types and types[-1][-1] in "*+" else (types, "")
     least = len(fixed) + (1 if types and types[-1].endswith("+") else 0)
@@ -1029,7 +1029,7 @@ def run_request(request: dict, fd_count: int) -> tuple[tuple[str, ...], list[str
         raise ValueError("an attachment needs a plain file name")
     if request.get("output") is True and command != OUTPUT:
         raise ValueError(f"{' '.join(command)[:60]} writes no output file")
-    options, positionals = parse_run(command, argv, policy_accounts())
+    options, positionals = parse_run(command, argv, policy_accounts())  # ty: ignore[invalid-argument-type]
     return command, options, positionals, names
 
 
@@ -1196,7 +1196,7 @@ def read_request(conn: socket.socket) -> tuple[bytes, list[int]]:
 
 
 class _Handler(socketserver.BaseRequestHandler):
-    server: Broker
+    server: Broker  # ty: ignore[incompatible-mutable-override]
 
     def handle(self) -> None:
         fds: list[int] = []

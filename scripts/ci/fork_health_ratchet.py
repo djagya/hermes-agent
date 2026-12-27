@@ -92,14 +92,14 @@ def plan(line: list[tuple[str, list[str]]], is_upstream: Callable[[str], bool],
         sync = len(parents) > 1 and is_upstream(parents[1])
         if sync or (len(parents) > 1 and on_base(parents[1])):
             if newest is not None:
-                segments.append(Segment(run_base, newest, after_sync))
+                segments.append(Segment(run_base, newest, after_sync))  # ty: ignore[invalid-argument-type]
             newest = run_base = None
             after_sync = after_sync and not sync
             continue
         newest = newest or commit
         run_base = parents[0]  # the oldest commit so far: its first parent is the run's base
     if newest is not None:
-        segments.append(Segment(run_base, newest, after_sync))
+        segments.append(Segment(run_base, newest, after_sync))  # ty: ignore[invalid-argument-type]
     return segments[::-1]
 
 

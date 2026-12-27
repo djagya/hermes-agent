@@ -416,7 +416,7 @@ class OnePasswordLoginBackend(LoginBackend):
             created = None
         created = created if isinstance(created, dict) else {}
         vault_ref = created.get("vault") if isinstance(created.get("vault"), dict) else {}
-        item_id, vault_id = str(created.get("id") or ""), str(vault_ref.get("id") or "")
+        item_id, vault_id = str(created.get("id") or ""), str(vault_ref.get("id") or "")  # ty: ignore[missing-union-attribute]
         if not item_id or not vault_id:
             raise BackendError(self.display_name, "op item create returned no item id")
         return f"{self.prefix}{vault_id}:{item_id}"
@@ -514,7 +514,7 @@ def _previous_label(old: str) -> str:
 
 def _is_hermes_field(field: dict) -> bool:
     section = field.get("section") if isinstance(field.get("section"), dict) else {}
-    return field.get("label") == _TOTP_LABEL and not section.get("label")
+    return field.get("label") == _TOTP_LABEL and not section.get("label")  # ty: ignore[missing-union-attribute]
 
 
 def _op_would_match(field: Any) -> bool:

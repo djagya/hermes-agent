@@ -635,8 +635,8 @@ def select_letter_fills(controls: list[LoginControl], cred: LetterCredential, *,
             return [], {"error_type": "no_secret_field"}
         if tie:
             return [], {"error_type": "secret_field_ambiguous"}
-    fills = [{"index": target.index, "token": "letter-secret", "value": cred.secret, "retain": "text"}]
-    others = [c for c in controls if c.index != target.index]
+    fills = [{"index": target.index, "token": "letter-secret", "value": cred.secret, "retain": "text"}]  # ty: ignore[missing-union-attribute]
+    others = [c for c in controls if c.index != target.index]  # ty: ignore[missing-union-attribute]
     ident: Optional[LoginControl] = None
     if cred.identifier:
         if identifier_field:

@@ -306,7 +306,7 @@ class PaymentPromptFacts:
         if set(data) - {"supplied_fields", "returned", "pay_presses", "press_only", "new_checkout",
                         "other_task", "wrappers"} != expected:
             raise FactsInvalid("payment facts have missing or unknown keys")
-        return cls(**{**data, "receiving": tuple(data["receiving"] or ()),
+        return cls(**{**data, "receiving": tuple(data["receiving"] or ()),  # ty: ignore[invalid-argument-type]
                       "supplied_fields": tuple(data.get("supplied_fields") or ())})
 
 

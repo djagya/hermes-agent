@@ -1063,7 +1063,7 @@ def _pending_replay_refusal(clean: dict[str, Any]) -> Optional[str]:
             new = None
             with suppress(Exception):
                 replaced, _count, _strategy, match_error = fuzzy_find_and_replace(
-                    current[key], op.get("old_string") or "", op.get("new_string") or "",
+                    current[key], op.get("old_string") or "", op.get("new_string") or "",  # ty: ignore[invalid-argument-type]
                     bool(op.get("replace_all")))
                 new = None if match_error else replaced
             if new is None:

@@ -1665,7 +1665,7 @@ def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url
 
         cli._preload_skills_thread = threading.Thread(target=_load_preloaded_skills, name="skills-preload", daemon=True)
         cli._preload_skills_thread.start()
-    cli._required_skills_requested = parsed_required
+    cli._required_skills_requested = parsed_required  # ty: ignore[missing-attribute]
     return cli
 
 

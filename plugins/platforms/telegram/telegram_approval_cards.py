@@ -1,3 +1,4 @@
+# ty: ignore[missing-attribute]  # dlz: a mixin; the class that composes it provides these attributes
 """dlz: the owner-only card-fill approval card (``pa:``), kept out of the adapter facade.
 
 Its buttons carry ``pa:<once|deny>:<nonce>`` with a random single-use nonce (``secrets.token_urlsafe(16)``),

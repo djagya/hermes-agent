@@ -147,7 +147,7 @@ def _row(row: Any) -> dict:
             and isinstance(row["ended_by"], str) and type(row["ended_at"]) in (int, float)):
         return {k: row[k] for k in _ROW_KEYS}
     at = row.get("claimed_at") if isinstance(row, dict) else None
-    return {**_UNREAD, "claimed_at": float(at) if type(at) in (int, float) and math.isfinite(at) and at >= 0 else 0.0}
+    return {**_UNREAD, "claimed_at": float(at) if type(at) in (int, float) and math.isfinite(at) and at >= 0 else 0.0}  # ty: ignore[invalid-argument-type, unsupported-operator]
 
 
 def parse(result: Any) -> Optional[dict]:

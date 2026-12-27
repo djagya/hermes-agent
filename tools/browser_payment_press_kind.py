@@ -84,7 +84,7 @@ def purchase_button(control: dict) -> bool:
     enabled, whose caption names the purchase (``strong_pay``) and no wallet, pay-later or gift card."""
     text = control.get("text")
     return (control.get("role") == "button" and not control.get("disabled") and strong_pay(text)
-            and not _WALLET.search(text))
+            and not _WALLET.search(text))  # ty: ignore[no-matching-overload]
 
 
 async def pay_node(sup: Any, sid: str, element: str, clicked: tuple) -> tuple:

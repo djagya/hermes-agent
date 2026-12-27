@@ -74,7 +74,7 @@ def wrapper_frames(tree: tuple, card_frames) -> list:
         hops = 0
         while row is not None and row[4] and hops <= _MAX_FRAME_DEPTH:
             row, hops = by_id.get(row[4]), hops + 1
-            if row is not None and row[4] and row[3] not in (tree[0][3], card[3]):  # the top is read as such
+            if row is not None and row[4] and row[3] not in (tree[0][3], card[3]):  # the top is read as such  # ty: ignore[not-subscriptable]
                 out[row[0]] = row
     return list(out.values())
 

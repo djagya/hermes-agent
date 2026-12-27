@@ -1,3 +1,4 @@
+# ty: ignore[missing-attribute]  # dlz: a mixin; the class that composes it provides these attributes
 """Dialog capture + response half of the CDP supervisor.
 
 Two capture paths feed one ``PendingDialog`` queue: native ``Page.javascriptDialogOpening``

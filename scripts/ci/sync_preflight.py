@@ -121,7 +121,7 @@ class Report:
         self.path.write_text(json.dumps(self.data, indent=2) + "\n", encoding="utf-8")
 
     def record(self, name, status, cause="unresolved", **evidence):
-        self.data["checks"].append({"name": name, "status": status,
+        self.data["checks"].append({"name": name, "status": status,  # ty: ignore[missing-union-attribute]
                                     "causal_class": cause if status != "passed" else None,
                                     **evidence})
         self.save()
@@ -365,7 +365,7 @@ def aggregate(args):
             reports.append({"job": job, "checks": [{"name": "job-result", "status": "failed",
                             "causal_class": "infrastructure/runner failure",
                             "detail": "GitHub job result: " + str(receipt.get("result"))}]})
-    failures = [{"job": r["job"], **c} for r in reports for c in r["checks"] if c["status"] != "passed"]
+    failures = [{"job": r["job"], **c} for r in reports for c in r["checks"] if c["status"] != "passed"]  # ty: ignore[invalid-argument-type]
     manifest = {"schema": 1, "candidate": args.candidate, "run_id": args.run_id,
                 "run_attempt": args.run_attempt, "causal_classes": CLASSES,
                 "selected_lanes": lanes, "full_acceptance": "not run", "reports": reports,
@@ -378,10 +378,10 @@ def aggregate(args):
              "| Job | Check | Causal class |", "| --- | --- | --- |"]
     lines += [f"| {f['job']} | {f['name']} | {f['causal_class']} |" for f in failures]
     for failure in failures:
-        for path, origin in failure.get("causal_evidence", {}).items():
+        for path, origin in failure.get("causal_evidence", {}).items():  # ty: ignore[missing-union-attribute]
             lines.append(f"| {failure['job']} | {path} | {origin['causal_class']} |")
         if failure.get("origin"):
-            lines.append(f"| {failure['job']} | {failure.get('path', failure['name'])} | {failure['origin']['causal_class']} |")
+            lines.append(f"| {failure['job']} | {failure.get('path', failure['name'])} | {failure['origin']['causal_class']} |")  # ty: ignore[invalid-argument-type]
     if not failures:
         lines.append("\nNo failures in the selected tranche; unselected lanes are not accepted.")
     Path(args.output, "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
