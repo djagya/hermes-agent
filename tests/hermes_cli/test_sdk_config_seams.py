@@ -787,22 +787,21 @@ def _select_both_ways(family: str, name: str = "voice-kit") -> list[tuple]:
             ("backends.update_config", [name, {"speed": 2}], {"family": family, "select": True})]
 
 
-@pytest.mark.parametrize("managed_tts", ["provider: edge", "use_gateway: true"])
-def test_a_pin_refuses_a_choice_the_users_file_already_makes(
-    kit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed_tts: str,
+def test_a_managed_gateway_flag_refuses_a_choice_the_users_file_already_makes(
+    kit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home, call = kit
     managed = tmp_path / "managed"
     managed.mkdir()
     pins = managed / "config.yaml"
-    pins.write_text(f"tts: {{{managed_tts}}}\n")
+    pins.write_text("tts: {use_gateway: true}\n")
     _edit_config(home, lambda config: config.update(tts={"provider": "voice-kit"}))
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     before = (home / "config.yaml").read_bytes()
     assert call(*_select_both_ways("tts")) == ["PermissionError"] * 2
     assert (home / "config.yaml").read_bytes() == before
-    # A pin that agrees, or one that turns the gateway off, changes nothing.
-    for harmless in ("use_gateway: false", "provider: voice-kit"):
+    # One that turns the gateway off changes nothing, nor does a managed provider: the user's own wins.
+    for harmless in ("use_gateway: false", "provider: voice-kit", "provider: edge"):
         pins.write_text(f"tts: {{{harmless}}}\n")
         assert call(*_select_both_ways("tts")) == [None, None], harmless
 
