@@ -11,8 +11,8 @@ name: OS-specific tests
 # reproducing any of the OS behaviour that branch exists for. This workflow
 # is where those markers actually execute:
 #
-#   macos    → ``-m platforms``    on blacksmith-12vcpu-macos-latest
-#   windows  → ``-m platforms``    on blacksmith-16vcpu-windows-2025 and windows-latest-16-core-arm
+#   macos    → ``-m platforms``    on macos-latest
+#   windows  → ``-m platforms``    on windows-latest and windows-11-arm
 #
 # (tests/conftest.py's ``pytest_collection_modifyitems`` hook skips
 # foreign-OS ``platforms(...)`` markers on each host, so one shared ``-m
@@ -77,6 +77,13 @@ on:
 permissions:
   contents: read
 
+# Event-aware concurrency (same policy as tests.yml / ci.yaml / docker.yml):
+# PR runs collapse per PR; workflow_dispatch / push full-validation runs
+# queue in their own per-ref group. Neither class may kill the other — a
+# manual full dispatch and the same-head PR's CI must each preserve their
+# own evidence (the tests.yml header documents the live collision that
+# motivates this). Contract asserted in
+# tests/ci/test_workflow_concurrency.py.
 concurrency:
   group: tests-os-${{ (github.ref_type == 'tag' || inputs.commit != '') && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.commit == '' }}
@@ -96,7 +103,7 @@ jobs:
           # processes and sockets); 16 cut the test step 162 -> 139 s (median of 7 runs
           # each), and 20 was no faster (3 runs).
           - name: macOS-only tests
-            runner: blacksmith-12vcpu-macos-latest
+            runner: macos-latest
             marker: macos
             workers: '16'
           # 16 vCPU (16 workers, as on 32): the job takes ~4 min instead of ~3.2, still
@@ -105,7 +112,7 @@ jobs:
           # CPU-count parallelism already starves cold child startup before the
           # fixture's idle deadline.
           - name: Windows-only tests
-            runner: blacksmith-16vcpu-windows-2025
+            runner: windows-latest
             marker: windows
             workers: '16'
     steps:
@@ -153,7 +160,7 @@ jobs:
           rm -rf "$seed"
 
       - name: Checkout code
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit }}
 
@@ -364,11 +371,11 @@ jobs:
     # push, dispatch, and release runs still execute it.
     name: Windows-only tests (arm64)
     if: inputs.windows_arm64
-    runs-on: windows-latest-16-core-arm
+    runs-on: windows-11-arm
     timeout-minutes: 60
     steps:
       - name: Checkout code
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit }}
 
@@ -449,8 +456,10 @@ jobs:
     # host (tests/e2e/core/windows_update): fresh install, gateway across the update,
     # interpreter selection, non-ASCII profile paths and tool ACLs, partial-clone fetch and
     # venv holders. Its own workflow so wine2e-install/** pushes can run it alone.
+    # Upstream's 32-core Windows runner is the only host this journey fits. Fork
+    # windows-latest spends most of an hour here and then trips the install cap.
     name: Windows install + update E2E
-    if: inputs.e2e_upgrade
+    if: github.repository == 'NousResearch/hermes-agent' && inputs.e2e_upgrade
     uses: ./.github/workflows/windows-install-update-e2e.yml
     with:
       commit: ${{ inputs.commit }}
@@ -474,11 +483,11 @@ jobs:
     # Seven files, six at a time, each spawning process trees; on the 4-vCPU image the
     # suite step took 153-171 s (job 4.7-5.6 min), on 32 cores 124 s (job 3.1 min). 8 cores
     # measured as fast as 32 (job 3.4 vs 3.45 min).
-    runs-on: blacksmith-8vcpu-windows-2025
+    runs-on: windows-latest
     timeout-minutes: 25
     steps:
       - name: Checkout code
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit }}
 

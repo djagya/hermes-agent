@@ -1,0 +1,704 @@
+# Fork-owned release image pipeline (djagya/hermes-agent -> GHCR).
+#
+# Why this exists: the monolith deployment consumes digest-pinned images built
+# from this fork's release/* branches, never upstream Docker Hub tags. The
+# upstream docker.yml is repository-guarded to NousResearch/hermes-agent and
+# uses 32-core paid runners, so the fork has its own single-arch (amd64)
+# pipeline: build -> docker integration tests (secret-free) -> publish to
+# ghcr.io behind the protected `ghcr-release` environment, with GitHub build
+# provenance attestation so the box can verify image identity post-pull
+# (`gh attestation verify`).
+#
+# Tested image == published image. build-test builds `target: runtime` (the
+# release image, no fixtures layer), runs every check against it, then
+# `docker save`s that exact image as a run artifact and exports its config
+# digest. publish never rebuilds: it loads the artifact, refuses a config
+# digest that differs from the tested one, pushes it, re-reads the config
+# digest from GHCR, and attests the pushed manifest digest.
+#
+# Action pins: Dependabot reads .github/dependabot.yml from the default branch
+# only. The github-actions entry there with `target-branch: release/...` covers
+# this workflow; move that value to the new line when a release branch is cut.
+#
+# Do not enable or retarget upstream docker.yml on this fork.
+name: Fork Release Image (GHCR)
+
+on:
+  push:
+    branches: ['release/**']
+    # Proven from Dockerfile COPY + .dockerignore: these trees never enter
+    # the image, and fork-release jobs do not test them. workflow_dispatch
+    # still rebuilds on demand.
+    paths-ignore:
+      - 'website/**'
+      - 'docs/**'
+      - 'nix/**'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'packaging/**'
+      - 'plans/**'
+      - '.plans/**'
+      - 'assets/**'
+      - 'infographic/**'
+      - '**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Newest candidate on a release branch wins. A superseded in-flight bake
+# cannot publish a stale digest after a later push already started.
+concurrency:
+  group: fork-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: ghcr.io/djagya/hermes-agent
+  # Must match every Dockerfile `ARG DEBIAN_SNAPSHOT=` default. Build-args
+  # override the Dockerfile; leaving May here after a Sept bump rebuilt
+  # stale apt and failed smoke/Trivy.
+  DEBIAN_SNAPSHOT: 20261216T000000Z
+
+jobs:
+  lint:
+    if: github.repository == 'djagya/hermes-agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: hadolint
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/hadolint \
+            https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64
+          echo '56de6d5e5ec427e17b74fa48d51271c7fc0d61244bf5c90e828aab8362d55010  /tmp/hadolint' | sha256sum -c -
+          chmod +x /tmp/hadolint
+          /tmp/hadolint Dockerfile
+
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/actionlint.tgz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          # Published checksum from the v1.7.12 release checksums.txt.
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/actionlint.tgz' | sha256sum -c -
+          tar -C /tmp -xzf /tmp/actionlint.tgz actionlint
+          # Only the fork-owned release workflows. Upstream ci.yaml and
+          # friends fail actionlint today and are not this image lane.
+          /tmp/actionlint -color \
+            .github/workflows/fork-release-image.yml \
+            .github/workflows/pin-refresh.yml \
+            .github/workflows/reproducible-build.yml
+
+      - name: zizmor
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user zizmor==1.30.0
+          export PATH="$HOME/.local/bin:$PATH"
+          zizmor --min-severity=medium \
+            .github/workflows/fork-release-image.yml \
+            .github/workflows/pin-refresh.yml \
+            .github/workflows/reproducible-build.yml
+
+      - name: gitleaks
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/gitleaks.tgz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo 'a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  /tmp/gitleaks.tgz' | sha256sum -c -
+          tar -C /tmp -xzf /tmp/gitleaks.tgz gitleaks
+          # Upstream history is noisy. Gate only the triggering range.
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            range="${{ github.event.pull_request.base.sha }}..${{ github.sha }}"
+          elif [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+            range="-1"
+          else
+            range="${{ github.event.before }}..${{ github.sha }}"
+          fi
+          /tmp/gitleaks detect --redact --log-opts="$range"
+
+      - name: sera-toolbox unit tests
+        # These tools' tests live with the rest of the docker tests
+        # (tests/test_tests_tree_layout.py gate); they import stdlib only, so
+        # named dotted modules avoid sweeping the heavy suite in tests/docker.
+        run: |
+          python3 -m unittest tests.docker.test_archive_members \
+            tests.docker.test_disk_gate \
+            tests.docker.test_gnu_tar_unwrapped \
+            tests.docker.test_healthcheck \
+            tests.docker.test_image_doctor \
+            tests.docker.test_office_macro \
+            tests.docker.test_stage2_migrate_fail \
+            tests.docker.test_wrap_nproc \
+            tests.docker.test_wrap_profiles -v
+
+  # Build the image and run the docker integration suite against it.
+  # This job runs branch code, so it stays secret-free; publishing happens
+  # in the separate environment-gated job below.
+  build-test:
+    needs: [lint]
+    if: github.repository == 'djagya/hermes-agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    outputs:
+      # Config digest of the image every step below tested; publish refuses
+      # anything else.
+      config-digest: ${{ steps.export.outputs.config-digest }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Record SOURCE_DATE_EPOCH
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
+
+      # Retry once on transient registry/buildkit failures; same pattern and
+      # rationale as upstream docker.yml (docker/setup-buildx-action#510).
+      - name: Set up Docker Buildx
+        id: buildx
+        continue-on-error: true
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Set up Docker Buildx (retry)
+        if: steps.buildx.outcome == 'failure'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Assert Debian snapshot matches Dockerfile
+        run: |
+          set -euo pipefail
+          defaults="$(awk -F= '/^ARG DEBIAN_SNAPSHOT=/{print $2}' Dockerfile | sort -u)"
+          if [ -z "$defaults" ]; then
+            echo "WARN: Dockerfile has no ARG DEBIAN_SNAPSHOT; workflow pin unused on this tag tree"
+          elif [ "$defaults" != "${DEBIAN_SNAPSHOT}" ]; then
+            echo "ERROR: Dockerfile ARG DEBIAN_SNAPSHOT ($defaults) != workflow ${DEBIAN_SNAPSHOT}" >&2
+            exit 1
+          fi
+
+      # The version is derived, never hand-kept: the nearest upstream release tag in
+      # this tree sets the base, commits past it the distance (scripts/fork-release-version.sh).
+      # Upstream tags are fetched so a sync never reports an older release: the CalVer
+      # tags (v2*) and the semver ones (v0.*, v1.*). Without the semver fetch the base comes
+      # from whichever vX.Y.Z tags were pushed to the fork, so a line carrying upstream
+      # v0.23.1 still derived 0.23.0 (the fork had no v0.23.1 tag).
+      - name: Derive release version
+        id: version
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags https://github.com/NousResearch/hermes-agent.git \
+            '+refs/tags/v2*:refs/tags/v2*' '+refs/tags/v0.*:refs/tags/v0.*' \
+            '+refs/tags/v1.*:refs/tags/v1.*'
+          scripts/fork-release-version.sh --check >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+      - name: Write install stamp
+        env:
+          BASE_VERSION: ${{ steps.version.outputs.base }}
+          DISTANCE: ${{ steps.version.outputs.distance }}
+        run: |
+          python3 scripts/write_install_stamp.py --output install-stamp.json \
+            --distribution docker --update-mechanism external --source ci \
+            --commit "$GITHUB_SHA" --base-version "$BASE_VERSION" --distance "$DISTANCE"
+
+      # The release image itself (`:test` is only its local name here; the
+      # box gate removes that tag). golden-smoke gets its fixtures from a
+      # read-only bind mount, so no fixtures layer is needed.
+      - name: Build release image (amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: runtime
+          load: true
+          platforms: linux/amd64
+          tags: ${{ env.IMAGE_NAME }}:test
+          labels: |
+            HERMES_GIT_SHA=${{ github.sha }}
+            HERMES_BASE_VERSION=${{ steps.version.outputs.base }}
+            HERMES_UPSTREAM_TAG=${{ steps.version.outputs.tag }}
+            org.opencontainers.image.source=https://github.com/djagya/hermes-agent
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.display }}
+          build-args: |
+            HERMES_GIT_SHA=${{ github.sha }}
+            HERMES_IMAGE_NAME=${{ env.IMAGE_NAME }}
+            HERMES_BUILD_REF=${{ github.ref_name }}
+            DEBIAN_SNAPSHOT=${{ env.DEBIAN_SNAPSHOT }}
+            SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+          cache-from: type=gha,scope=fork-amd64
+          # Write the cache too: a failed attempt otherwise leaves the next push
+          # rebuilding every layer (publish only writes after a green build-test).
+          cache-to: type=gha,mode=max,scope=fork-amd64
+
+      # Pins the candidate: the export step refuses to ship if the tag moved
+      # while the checks ran.
+      - name: Record candidate image ID
+        id: candidate
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+        run: |
+          set -euo pipefail
+          echo "id=$(docker image inspect --format '{{.Id}}' "$IMAGE")" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+      # The budget gate measures uncompressed layers; preserve a filesystem
+      # breakdown even when that gate rejects the candidate image.
+      - name: Inventory loaded image (no services)
+        id: inventory
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user 0 --entrypoint sh "$IMAGE" \
+            -c 'exec /opt/hermes/.venv/bin/python -I /opt/hermes/docker/sera-toolbox/image-inventory.py' \
+            > image-inventory.json
+          python3 -m json.tool image-inventory.json > /dev/null
+
+      - name: Upload image inventory
+        if: always() && steps.inventory.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: image-inventory-${{ github.sha }}
+          path: image-inventory.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Record image size budget
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+        run: |
+          set -euo pipefail
+          chmod +x docker/sera-toolbox/measure-image-budget.sh
+          docker/sera-toolbox/measure-image-budget.sh
+
+      - name: Named SPDX and CycloneDX SBOMs
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/syft.tgz \
+            https://github.com/anchore/syft/releases/download/v1.27.1/syft_1.27.1_linux_amd64.tar.gz
+          echo 'c2cb5867a238baf41adf15f7e01e28cbd886378859eed81e52c080ca0346eefe  /tmp/syft.tgz' | sha256sum -c -
+          tar -C /tmp -xzf /tmp/syft.tgz syft
+          /tmp/syft "$IMAGE" \
+            -o spdx-json=hermes-agent.spdx.json \
+            -o cyclonedx-json=hermes-agent.cdx.json
+          python3 docker/sera-toolbox/verify-spdx.py hermes-agent.spdx.json
+          python3 docker/sera-toolbox/verify-cyclonedx.py hermes-agent.cdx.json
+
+      - name: Upload SPDX and CycloneDX SBOMs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hermes-agent-sbom
+          path: |
+            hermes-agent.spdx.json
+            hermes-agent.cdx.json
+          retention-days: 7
+
+      - name: Assert image SHA labels and provenance
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+          EXPECT_SHA: ${{ github.sha }}
+          EXPECT_BASE: ${{ steps.version.outputs.base }}
+          EXPECT_IMAGE: ${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          label_sha="$(docker image inspect --format '{{index .Config.Labels "HERMES_GIT_SHA"}}' "$IMAGE")"
+          oci_rev="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")"
+          if [ "$label_sha" != "$EXPECT_SHA" ]; then
+            echo "ERROR: HERMES_GIT_SHA=$label_sha != $EXPECT_SHA" >&2
+            exit 1
+          fi
+          if [ "$oci_rev" != "$EXPECT_SHA" ]; then
+            echo "ERROR: OCI revision=$oci_rev != $EXPECT_SHA" >&2
+            exit 1
+          fi
+          stamp_base="$(docker run --rm --entrypoint cat "$IMAGE" /opt/hermes/install-stamp.json \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin).get("baseVersion") or "")')"
+          if [ "$stamp_base" != "$EXPECT_BASE" ]; then
+            echo "ERROR: install-stamp baseVersion=${stamp_base:-<none>} != $EXPECT_BASE" >&2
+            exit 1
+          fi
+          docker run --rm --entrypoint cat "$IMAGE" /etc/hermes/image-provenance.json > /tmp/prov.json
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          payload = json.load(open("/tmp/prov.json", encoding="utf-8"))
+          expect_sha = os.environ["EXPECT_SHA"]
+          expect_image = os.environ["EXPECT_IMAGE"]
+          errors = []
+          if payload.get("schema") != 1:
+              errors.append(f"schema={payload.get('schema')!r}")
+          if payload.get("deployment_kind") != "image":
+              errors.append(f"deployment_kind={payload.get('deployment_kind')!r}")
+          if payload.get("manager") != "docker":
+              errors.append(f"manager={payload.get('manager')!r}")
+          if payload.get("image") != expect_image:
+              errors.append(f"image={payload.get('image')!r} != {expect_image!r}")
+          if payload.get("revision") != expect_sha:
+              errors.append(f"revision={payload.get('revision')!r} != {expect_sha!r}")
+          if errors:
+              print("ERROR: provenance marker mismatch:", *errors, sep="\n  ", file=sys.stderr)
+              sys.exit(1)
+          print("labels+provenance ok:", json.dumps(payload, sort_keys=True))
+          PY
+
+      - name: Sera toolbox smoke
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+        run: |
+          set -euo pipefail
+          # Ubuntu 24.04 (GHA + the box) sets
+          # kernel.apparmor_restrict_unprivileged_userns=1. Unconfined
+          # processes then cannot create user namespaces, so bwrap dies
+          # with "Creating new namespace failed: Operation not permitted"
+          # even when seccomp allows unshare. Not privileged. Not
+          # seccomp=unconfined. docker-default AppArmor also denies mount.
+          # Do not add systempaths=unconfined / unmask=ALL: wrap binds
+          # container /proc instead of remounting procfs (masked /proc
+          # + --unshare-pid is the "Can't mount proc" failure).
+          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if sysctl kernel.unprivileged_userns_clone >/dev/null 2>&1; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
+          run_bwrap() {
+            docker run --rm --network none \
+              --userns=host \
+              --security-opt seccomp=docker/sera-toolbox/seccomp-bwrap.json \
+              --security-opt apparmor=unconfined \
+              "$@"
+          }
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/smoke.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/zip-slip.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/tar-slip.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/imagemagick-url.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/no-network.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/high-ratio.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/high-ratio-7z.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/high-ratio-zstd.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/ffmpeg-concat.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/pdf-external.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/office-external.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/office-macro.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/secret-env.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/oversized-output.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/html-fetch.sh "$IMAGE"
+          run_bwrap --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/zip-members.sh "$IMAGE"
+          # Root wrap stays host-uid 0 inside the userns, so
+          # RLIMIT_NPROC is ignored. Production runs parsers as
+          # hermes (10000).
+          run_bwrap -u 10000:10000 --entrypoint /opt/hermes/docker/sera-toolbox/adversarial/fork-bomb.sh "$IMAGE"
+          # The release image has no fixtures layer: mount them read-only.
+          run_bwrap -u 10000:10000 \
+            -v "$GITHUB_WORKSPACE/docker/sera-toolbox/fixtures:/opt/golden-fixtures:ro" \
+            -e SERA_GOLDEN_FIXTURES=/opt/golden-fixtures \
+            --entrypoint /opt/hermes/docker/sera-toolbox/golden-smoke.sh "$IMAGE"
+
+      - name: Fork FTS fence creates display indexes
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python \
+            -e PYTHONPATH=/opt/hermes -w /opt/hermes \
+            "$IMAGE" -c '
+          import sqlite3, tempfile
+          from pathlib import Path
+          from hermes_state import SessionDB
+          names = {
+              "idx_messages_display_page",
+              "idx_messages_display_backfill",
+              "idx_messages_display_identity",
+          }
+          with tempfile.TemporaryDirectory() as tmp:
+              path = Path(tmp) / "state.db"
+              SessionDB(db_path=path).close()
+              have = {row[0] for row in sqlite3.connect(path).execute(
+                  "SELECT name FROM sqlite_master WHERE name LIKE \"idx_messages_display%\""
+              )}
+          missing = names - have
+          if missing:
+              raise SystemExit(f"missing display indexes: {sorted(missing)}")
+          print("display indexes ok")
+          '
+
+      - name: Offline CLI without data mount
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+        run: |
+          set -euo pipefail
+          # Default doctor only. --full runs golden-smoke (bwrap);
+          # that already ran under run_bwrap in "Sera toolbox smoke".
+          # This job proves help/info/doctor work with --network none
+          # and no data mount / no userns.
+          docker run --rm --network none --entrypoint hermes-image-info \
+            "$IMAGE" --json
+          docker run --rm --network none --entrypoint hermes-image-doctor \
+            "$IMAGE"
+          docker run --rm --network none --entrypoint hermes-image-doctor \
+            "$IMAGE" --prune-dry-run
+          docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/hermes \
+            "$IMAGE" --help >/dev/null
+
+      - name: Trivy vuln scan (fixable CRITICAL/HIGH)
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/trivy.tgz \
+            https://github.com/aquasecurity/trivy/releases/download/v0.74.0/trivy_0.74.0_Linux-64bit.tar.gz
+          echo '2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a  /tmp/trivy.tgz' | sha256sum -c -
+          tar -C /tmp -xzf /tmp/trivy.tgz trivy
+          # vuln only: yt-dlp ships published dummy AWS keys in extractors.
+          # skip vendor CLIs: no rebuild path here. Leftover gh findings are
+          # vendored Go (x/mod, stdlib), same class as 1Password `op`.
+          # python-build-standalone's pip vendors msgpack 1.1.2 and
+          # setuptools 70.3.0. The sealed venv pins the fixed releases
+          # and is still scanned. No rebuild of that interpreter this cut.
+          /tmp/trivy image --scanners vuln --severity CRITICAL,HIGH \
+            --ignore-unfixed --exit-code 1 --no-progress \
+            --ignorefile .trivyignore \
+            --skip-files usr/local/bin/op \
+            --skip-files usr/local/bin/gh \
+            --skip-files usr/local/bin/uv \
+            --skip-files usr/local/bin/uvx \
+            --skip-dirs '**/site-packages/pip/_vendor' \
+            "$IMAGE"
+
+      - name: Install uv (for docker tests)
+        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          # The uv that writes uv.lock (pm/lock.json).
+          version: "0.13.5"
+          enable-cache: false
+
+      - name: Set up Python 3.14 (for docker tests)
+        uses: ./.github/actions/retry
+        with:
+          command: uv python install 3.14
+
+      - name: Install Python dependencies (for docker tests)
+        uses: ./.github/actions/retry
+        with:
+          command: uv sync --locked --python 3.14 --group dev
+
+      - name: Run docker integration tests
+        env:
+          # Use the image already loaded by the build step; skip rebuild.
+          HERMES_TEST_IMAGE: ${{ env.IMAGE_NAME }}:test
+          # The checkout stamp is the image build input. It is not a
+          # packaged runtime, so don't let activate treat it as one.
+          HERMES_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          # No accidental real-API calls from inside the harness.
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+        run: |
+          # Standard runners have 4 cores (not upstream's 32), so cap the
+          # container-spawning workers at nproc and give slow files headroom.
+          HERMES_TEST_WORKERS=$(nproc) scripts/run_tests.sh tests/docker/ --file-timeout 900
+
+      # Hand the tested image to publish byte-for-byte. The config digest
+      # covers every layer's diff_id plus labels/env/entrypoint, so it is the
+      # identity publish checks against GHCR. Locally (run_job_locally.py)
+      # this runs too and the job's RUNNER_TEMP is discarded when the job ends.
+      - name: Export tested image
+        id: export
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}:test
+          CANDIDATE_ID: ${{ steps.candidate.outputs.id }}
+        run: |
+          set -euo pipefail
+          now="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+          if [ "$now" != "$CANDIDATE_ID" ]; then
+            echo "ERROR: $IMAGE is $now, not the built candidate $CANDIDATE_ID" >&2
+            exit 1
+          fi
+          docker save "$IMAGE" | zstd -q -T0 -3 -o "$RUNNER_TEMP/hermes-image.tar.zst"
+          config="$(zstd -dc "$RUNNER_TEMP/hermes-image.tar.zst" | tar -xOf - manifest.json \
+            | python3 -c 'import json, re, sys; m = json.load(sys.stdin); assert len(m) == 1, m; h = re.sub(r"\.json$", "", m[0]["Config"].rsplit("/", 1)[-1]); assert re.fullmatch(r"[0-9a-f]{64}", h), h; print("sha256:" + h)')"
+          echo "config-digest=$config" >> "$GITHUB_OUTPUT"
+          ls -l "$RUNNER_TEMP/hermes-image.tar.zst"
+          cat "$GITHUB_OUTPUT"
+
+      - name: Upload tested image
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hermes-image-${{ github.sha }}
+          path: ${{ runner.temp }}/hermes-image.tar.zst
+          if-no-files-found: error
+          # Already zstd; a job re-run replaces the previous attempt's image.
+          compression-level: 0
+          overwrite: true
+          retention-days: 3
+
+  # Sole GHCR credential boundary. The `ghcr-release` environment requires a
+  # manual approval, so nothing publishes without an operator click even if
+  # the branch itself is compromised.
+  publish:
+    needs: [build-test]
+    if: github.repository == 'djagya/hermes-agent'
+    environment: ghcr-release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      # No checkout and no build: this job only promotes the image build-test
+      # tested, so nothing reaches GHCR that the checks did not see.
+      - name: Download tested image
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: hermes-image-${{ github.sha }}
+          path: ${{ runner.temp }}/image
+
+      - name: Load tested image
+        env:
+          EXPECT_CONFIG: ${{ needs.build-test.outputs.config-digest }}
+        run: |
+          set -euo pipefail
+          case "$EXPECT_CONFIG" in
+            sha256:*) ;;
+            *) echo "ERROR: build-test exported no config digest" >&2; exit 1 ;;
+          esac
+          archive="$RUNNER_TEMP/image/hermes-image.tar.zst"
+          config="$(zstd -dc "$archive" | tar -xOf - manifest.json \
+            | python3 -c 'import json, re, sys; m = json.load(sys.stdin); assert len(m) == 1, m; h = re.sub(r"\.json$", "", m[0]["Config"].rsplit("/", 1)[-1]); assert re.fullmatch(r"[0-9a-f]{64}", h), h; print("sha256:" + h)')"
+          if [ "$config" != "$EXPECT_CONFIG" ]; then
+            echo "ERROR: artifact config $config != tested $EXPECT_CONFIG" >&2
+            exit 1
+          fi
+          zstd -dc "$archive" | docker load
+          rm -f "$archive"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Docker tags cannot contain '/'; release/v0.21-dlz -> v0.21-dlz.
+      # Plan contract tag is the triggering git SHA; branch alias is extra.
+      - name: Derive image tag from ref
+        id: tag
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${REF_NAME#release/}"
+          tag="${tag//\//-}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      # Retag + push the loaded image, then read back what GHCR serves: both
+      # tags must resolve to one digest whose config is the tested config.
+      - name: Push tested image
+        id: push
+        env:
+          SOURCE: ${{ env.IMAGE_NAME }}:test
+          SHA: ${{ github.sha }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          EXPECT_CONFIG: ${{ needs.build-test.outputs.config-digest }}
+        run: |
+          set -euo pipefail
+          digest=""
+          for ref in "${IMAGE_NAME}:${SHA}" "${IMAGE_NAME}:${TAG}"; do
+            docker tag "$SOURCE" "$ref"
+            docker push "$ref"
+            got="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"
+            if [ -n "$digest" ] && [ "$got" != "$digest" ]; then
+              echo "ERROR: $ref -> $got, but ${IMAGE_NAME}:${SHA} -> $digest" >&2
+              exit 1
+            fi
+            digest="$got"
+          done
+          manifest="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${digest}")"
+          child="$(printf '%s' "$manifest" | python3 -c 'import json, sys; m = json.load(sys.stdin); print(next((d["digest"] for d in m.get("manifests", []) if d.get("platform", {}).get("os") == "linux" and d.get("platform", {}).get("architecture") == "amd64"), ""))')"
+          if [ -n "$child" ]; then
+            manifest="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${child}")"
+          fi
+          config="$(printf '%s' "$manifest" | python3 -c 'import json, sys; print(json.load(sys.stdin)["config"]["digest"])')"
+          if [ "$config" != "$EXPECT_CONFIG" ]; then
+            echo "ERROR: GHCR ${IMAGE_NAME}@${digest} config $config != tested $EXPECT_CONFIG" >&2
+            exit 1
+          fi
+          echo "published ${IMAGE_NAME}@${digest} (config ${config}, as tested)"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      # GitHub-native attestation: lets the box verify post-pull with
+      # `gh attestation verify oci://<image>@<digest> --repo djagya/hermes-agent`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          # Storage records exist only for organization-owned repositories.
+          create-storage-record: false
+
+
+      - name: Assert published image SHA labels and provenance
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          EXPECT_SHA: ${{ github.sha }}
+          EXPECT_IMAGE: ${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE"
+          label_sha="$(docker image inspect --format '{{index .Config.Labels "HERMES_GIT_SHA"}}' "$IMAGE")"
+          oci_rev="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")"
+          if [ "$label_sha" != "$EXPECT_SHA" ]; then
+            echo "ERROR: published HERMES_GIT_SHA=$label_sha != $EXPECT_SHA" >&2
+            exit 1
+          fi
+          if [ "$oci_rev" != "$EXPECT_SHA" ]; then
+            echo "ERROR: published OCI revision=$oci_rev != $EXPECT_SHA" >&2
+            exit 1
+          fi
+          docker run --rm --entrypoint cat "$IMAGE" /etc/hermes/image-provenance.json > /tmp/prov.json
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          payload = json.load(open("/tmp/prov.json", encoding="utf-8"))
+          expect_sha = os.environ["EXPECT_SHA"]
+          expect_image = os.environ["EXPECT_IMAGE"]
+          errors = []
+          if payload.get("schema") != 1:
+              errors.append(f"schema={payload.get('schema')!r}")
+          if payload.get("deployment_kind") != "image":
+              errors.append(f"deployment_kind={payload.get('deployment_kind')!r}")
+          if payload.get("manager") != "docker":
+              errors.append(f"manager={payload.get('manager')!r}")
+          if payload.get("image") != expect_image:
+              errors.append(f"image={payload.get('image')!r} != {expect_image!r}")
+          if payload.get("revision") != expect_sha:
+              errors.append(f"revision={payload.get('revision')!r} != {expect_sha!r}")
+          if errors:
+              print("ERROR: published provenance marker mismatch:", *errors, sep="\n  ", file=sys.stderr)
+              sys.exit(1)
+          print("published labels+provenance ok:", json.dumps(payload, sort_keys=True))
+          PY
+
+      - name: Print digest pin for compose
+        env:
+          SHA: ${{ github.sha }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          echo "Compose pin:"
+          echo "  image: ${IMAGE_NAME}:${SHA}@${DIGEST}"

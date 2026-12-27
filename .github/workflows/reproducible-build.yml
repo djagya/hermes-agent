@@ -1,0 +1,79 @@
+# Manual experiment: build the same commit twice with a fixed epoch.
+# Exact digest equality is desired, not a release blocker.
+name: Reproducible build experiment
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/djagya/hermes-agent
+  SOURCE_DATE_EPOCH: "1778198400"
+  DEBIAN_SNAPSHOT: 20260907T000000Z
+
+jobs:
+  compare:
+    if: github.repository == 'djagya/hermes-agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build A
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: runtime
+          load: true
+          platforms: linux/amd64
+          no-cache: true
+          tags: ${{ env.IMAGE_NAME }}:repro-a
+          build-args: |
+            HERMES_GIT_SHA=${{ github.sha }}
+            HERMES_IMAGE_NAME=${{ env.IMAGE_NAME }}
+            HERMES_BUILD_REF=${{ github.ref_name }}
+            DEBIAN_SNAPSHOT=${{ env.DEBIAN_SNAPSHOT }}
+            SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+
+      - name: Build B
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          target: runtime
+          load: true
+          platforms: linux/amd64
+          no-cache: true
+          tags: ${{ env.IMAGE_NAME }}:repro-b
+          build-args: |
+            HERMES_GIT_SHA=${{ github.sha }}
+            HERMES_IMAGE_NAME=${{ env.IMAGE_NAME }}
+            HERMES_BUILD_REF=${{ github.ref_name }}
+            DEBIAN_SNAPSHOT=${{ env.DEBIAN_SNAPSHOT }}
+            SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+
+      - name: Compare image IDs
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          id_a="$(docker image inspect --format '{{.Id}}' "$IMAGE:repro-a")"
+          id_b="$(docker image inspect --format '{{.Id}}' "$IMAGE:repro-b")"
+          echo "id_a=$id_a"
+          echo "id_b=$id_b"
+          if [ "$id_a" = "$id_b" ]; then
+            echo "reproducible: image IDs match"
+          else
+            echo "not reproducible yet (not a release blocker)"
+            docker history --format '{{.Size}}\t{{.CreatedBy}}' "$IMAGE:repro-a" | head -20
+            docker history --format '{{.Size}}\t{{.CreatedBy}}' "$IMAGE:repro-b" | head -20
+          fi

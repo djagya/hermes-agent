@@ -64,7 +64,10 @@ def new_author_emails() -> list[str] | int:
     merge_base = _git("merge-base", "origin/main", "HEAD")
     if merge_base.returncode:
         return merge_base.returncode
-    log = _git("log", f"{merge_base.stdout.strip()}..HEAD", "--format=%ae", "--no-merges").stdout
+    # dlz: first-parent lane only. An ancestry-preserving upstream merge imports upstream's own
+    # credited commits on its second parent; those authors need no fork-side GitHub mapping.
+    log = _git("log", f"{merge_base.stdout.strip()}..HEAD", "--first-parent", "--format=%ae",
+               "--no-merges").stdout
     emails = sorted(set(log.splitlines()))
     return emails if "".join(emails) else []
 

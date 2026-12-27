@@ -75,7 +75,9 @@ def evaluate_gate(
     entries = needs or {}
     lanes = (entries.get("detect") or {}).get("outputs") or {}
     required = {job for job, keys in _UPDATE_CONSUMER_LANES.items()
-                if any(lanes.get(key) in ("true", True) for key in keys)}
+                if any(lanes.get(key) in ("true", True) for key in keys)
+                # dlz: a lean fork run (ci.yaml's FORK_LEAN) skips tests-os on purpose.
+                and not (job == "tests-os" and lanes.get("fork_lean") in ("true", True))}
     if not entries:
         failed.append("<no-needs>")
     failed.extend(required - entries.keys())
