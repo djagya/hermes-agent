@@ -25,8 +25,8 @@ logger = logging.getLogger("approval.gate")
 
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "include",
-                 "observers", "owner", "reason", "result", "settle", "text_deny_only")
+    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "delivery_probe", "event", "expired", "identity",
+                 "include", "observers", "owner", "reason", "result", "settle", "text_deny_only")
 
     def __init__(self, data: dict):
         self.owner = None
@@ -35,6 +35,10 @@ class _ApprovalEntry:
         self.identity = _identity_digest(data.get("command", ""))
         self.event = threading.Event()
         self.data = dict(data)
+        if self.data.get("exact_request"):
+            # dlz: an exact request is selected only by an id this module minted; a caller-supplied one
+            # (empty, reused, guessable) is replaced, so an empty or foreign id can never accept it.
+            self.data["request_id"] = uuid.uuid4().hex
         self.data.setdefault("request_id", uuid.uuid4().hex)
         # Born Deny-only: a card tap may only deny until a renderer proves its card shows the whole
         # command (#62359), so no tap can approve an entry in the window before its card is drawn.
@@ -49,6 +53,9 @@ class _ApprovalEntry:
         # another client): the tui_gateway withdraws its open server→client request through it.
         self.settle = None
         self.observers = []
+        # dlz: set by the surface that delivered the prompt (``approval.gate.attach_delivery_probe``): True when
+        # its transport was disrupted during the wait, so an unanswered prompt may never have been answerable.
+        self.delivery_probe = None
         self.result: str | None = None  # "once"|"session"|"always"|"deny"
         # Free-text reason from ``/deny <reason>`` so the agent can adapt, not just hear "denied".
         self.reason: str | None = None
@@ -169,7 +176,8 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
-                            identity: str | None = None, coalesce: bool = True) -> dict:
+                            identity: str | None = None, coalesce: bool = True,
+                            timeout_s: float | None = None) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
     escalation gate, and MCP elicitation. Returns ``{"resolved", "choice",
@@ -185,7 +193,10 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
 
     ``coalesce=False`` keeps this request its own prompt: a once-only action (a connector send the
     card could not fully name) is consent for this one call, so neither a parallel call nor any
-    answer to another prompt may decide it."""
+    answer to another prompt may decide it.
+
+    ``timeout_s`` (dlz) shortens the wait for one call (a card-fill consent bound to its inspection
+    window); it never extends the configured approval timeout."""
     from approval import gate as _approval
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
@@ -212,7 +223,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     entry.owner = owner
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
-    timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()
+    configured = _ctx._get_approval_timeout()
+    timeout_s = entry.data["timeout_s"] = configured if timeout_s is None else min(configured, max(int(timeout_s), 1))
 
     def _enqueue() -> None:
         register_prepared_approval(session_key, entry)
@@ -316,10 +328,16 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         resolved = state != "timeout" or choice is not None
         extra = {"cancelled": cancelled} if cancelled else {}
         human.outcome = _hook_choice(resolved, choice, extra)
+        # dlz: an unanswered prompt whose transport dropped meanwhile (a reconnect, a rebuilt adapter) may have
+        # been tapped with the tap lost; the caller reports that as unavailable, not as nobody answering.
+        degraded = not resolved and entry.delivery_probe is not None and bool(entry.delivery_probe())
         # Bounded settle trace (#138133): without this, a timeout that nobody answered leaves no
         # gateway-side record of how the wait ended — only the BLOCKED text the agent sees.
         logger.info(
-            "Approval wait ended (state=%s, resolved=%s, choice=%s, request_id=%s, session=%s)",
-            state, resolved, choice, entry.data.get("request_id"), session_key)
+            "Approval wait ended (state=%s, resolved=%s, choice=%s, request_id=%s, session=%s%s)",
+            state, resolved, choice, entry.data.get("request_id"), session_key,
+            ", delivery_degraded=True" if degraded else "")
         decision = _finish(payload, resolved, choice, entry.reason, **extra)
+        if degraded:
+            decision["delivery_degraded"] = True
         return {**decision, "include": entry.include} if entry.include is not None else decision

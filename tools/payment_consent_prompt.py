@@ -6,7 +6,7 @@ with :func:`render_html` on a dedicated card where the owner talks to Sera (the 
 the owner's private chat; ``gateway.payment_approval``). Rendering shows every
 mandatory fact or raises :class:`PromptIncomplete`: it never truncates, and there is no plain-text
 ``/approve`` fallback. Only the owner's own Telegram button approves (``approvals.payment_approver``,
-checked in ``tools.approval.resolve_gateway_approval``); every other surface can only deny, and another
+checked in ``approval.gate.resolve_gateway_approval``); every other surface can only deny, and another
 group member's tap on the card changes nothing. When the card states the cart total, the owner's Approve is
 also the go for one Pay press of that checkout (owner decision 2026-11-13): the card says so, and nothing else
 authorizes a second press. A card without a stated total is fill-only: Pay needs the owner's go in chat.
@@ -571,7 +571,7 @@ _OUTCOME_BY_REASON = {"accepted": "accept", "refused": "deny", "timeout": "timeo
 def request_payment_approval(facts: PaymentPromptFacts, *, timeout_seconds: Optional[int] = None) -> PaymentConsent:
     """Ask the owner to approve one card fill and block until they answer, the window closes, or the
     prompt cannot be shown. Never raises; never approves on its own."""
-    from tools import approval_prompt
+    from approval import prompt as approval_prompt
 
     try:
         payload = facts.to_dict()

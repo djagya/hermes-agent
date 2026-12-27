@@ -303,6 +303,16 @@ def _consent(choice, unresolved: str) -> str:
     return unresolved if choice in ("timeout", "cancelled") else "decline"
 
 
+def _consent_reason(choice) -> str:
+    """Why an elicitation ended: ``accepted``, ``refused`` (the user said no), ``timeout`` (asked, nobody
+    answered in time or the prompt was withdrawn) or ``unavailable`` (it never reached a person)."""
+    if choice in ("once", "session", "always"):
+        return "accepted"
+    if isinstance(choice, Unanswered):
+        return "unavailable"
+    return "timeout" if choice in ("timeout", "cancelled") else "refused"
+
+
 def _remembered_consent(session_key: str, choice, remember_key: str | None, unresolved: str) -> str:
     """:func:`_consent`, recording a ``session``/``always`` answer under *remember_key*. Without a key
     those scopes were never offered, so a stale or typed broader answer covers this call only."""
@@ -315,7 +325,8 @@ def _remembered_consent(session_key: str, choice, remember_key: str | None, unre
 def request_elicitation_consent(message: str, description: str, *,
                                 timeout_seconds: int | None = None,
                                 surface: str = "mcp-elicitation", title: str = "Confirm this action?",
-                                remember_key: str | None = None) -> str:
+                                remember_key: str | None = None, outcome: dict | None = None,
+                                payment: dict | None = None) -> str:
     """Route an MCP elicitation request to the surface owning the active session:
     gateway sessions through ``_await_gateway_decision``, CLI/TUI through
     ``prompt_dangerous_approval``. Always fails closed: a missing notify_cb in a
@@ -325,19 +336,101 @@ def request_elicitation_consent(message: str, description: str, *,
 
     Without *remember_key* the consent covers one call, so every surface offers only
     once/deny. With it, the session and always choices are offered and recorded under
-    that approval key; the caller checks ``approval.gate.is_approved`` before asking."""
+    that approval key; the caller checks ``approval.gate.is_approved`` before asking.
+
+    ``outcome``, when given, receives ``outcome["reason"]``: one of ``accepted``, ``refused``,
+    ``timeout`` or ``unavailable`` (see ``_consent_reason``). The verdict itself is unchanged, so
+    callers that only read the return value behave exactly as before.
+
+    dlz: a ``vault-payment`` prompt (``payment`` holds ``PaymentPromptFacts.to_dict()``) takes
+    :func:`_elicit_payment` instead: owner-only Telegram card, once/deny, never coalesced; when it
+    cannot be shown, ``outcome["detail"]`` carries the fixed next-step text."""
+    if surface == "vault-payment" or payment is not None:
+        verdict, reason, detail = _elicit_payment(message, description, timeout_seconds=timeout_seconds,
+                                                  payment=payment)
+        if outcome is not None:
+            outcome["reason"] = reason
+            if detail:
+                outcome["detail"] = detail
+        return verdict
+    # dlz: typed consent outcome (fork) on top of upstream's remember_key recording.
+    verdict, reason = _elicit(message, description, timeout_seconds=timeout_seconds, surface=surface, title=title,
+                              remember_key=remember_key)
+    if outcome is not None:
+        outcome["reason"] = reason
+    return verdict
+
+
+def _elicit_payment(message: str, description: str, *, timeout_seconds: int | None,
+                    payment: dict | None) -> tuple[str, str, str]:
+    """dlz: a card-fill approval: ``(verdict, reason, detail)``.
+
+    Shown only as the payment card in the owner's private Telegram chat, by a gateway notifier that
+    renders it (``renders_payment_cards``). The entry is an exact request (own minted id, once/deny,
+    never coalesced) bound to ``approvals.payment_approver``, so only the owner's button accepts and
+    every other resolver can only deny. Anything else (no approver, CLI/TUI panel, api_server, a
+    notifier that cannot render the card, a preapproved-only chat, invalid facts) is ``unavailable``
+    before anything is shown."""
+    from approval import gate as _a
+    from tools import payment_consent_prompt as _pay
+
+    unavailable = ("decline", "unavailable")
+    if payment is None:
+        return (*unavailable, _pay.UNAVAILABLE_FACTS)
+    try:
+        _pay.PaymentPromptFacts.from_dict(payment)
+    except Exception:  # health: allow BLE001 -- malformed facts: nothing is shown
+        return (*unavailable, _pay.UNAVAILABLE_FACTS)
+    approver = _ctx.payment_approver()
+    if approver is None:
+        return (*unavailable, _pay.UNAVAILABLE_APPROVER)
+    try:
+        session_key = _ctx.get_current_session_key()
+    except Exception:  # pragma: no cover -- defensive
+        return (*unavailable, _pay.UNAVAILABLE_SURFACE)
+    if _ctx._no_user_can_answer() or not _ctx._is_gateway_approval_context():
+        return (*unavailable, _pay.UNAVAILABLE_SURFACE)
+    # A preapproved-only chat never asks, and no grant ever covers a payment: refused and listed as skipped.
+    if refusal := preapproved.refuse(session_key, kind="card payment", target=message):
+        return (*unavailable, refusal)
+    notify_cb = _a._gateway_notify_cb(session_key)
+    if notify_cb is None or not getattr(notify_cb, "renders_payment_cards", False):
+        return (*unavailable, _pay.UNAVAILABLE_SURFACE)
+    approval_data = {"command": message, "description": description, "pattern_key": "mcp_elicitation",
+                     "pattern_keys": ["mcp_elicitation"], "allow_session": False, "allow_permanent": False,
+                     "exact_request": True, "approver": approver, "payment": dict(payment)}
+    try:
+        decision = _gw._await_gateway_decision(session_key, notify_cb, approval_data, surface="vault-payment",
+                                               timeout_s=timeout_seconds, coalesce=False)
+    except Exception as exc:
+        logger.error("Payment approval dispatch failed: %s", type(exc).__name__)
+        return (*unavailable, _pay.UNAVAILABLE_INCOMPLETE)
+    if decision.get("notify_failed"):
+        return (*unavailable, _pay.UNAVAILABLE_UNDELIVERED)
+    if decision.get("delivery_degraded"):
+        return (*unavailable, _pay.UNAVAILABLE_DEGRADED)
+    if not decision.get("resolved") or decision.get("cancelled"):
+        return "cancel", "timeout", ""
+    if decision.get("choice") == "once":
+        return "accept", "accepted", ""
+    return "decline", "refused", ""
+
+
+def _elicit(message: str, description: str, *, timeout_seconds: int | None,
+            surface: str, title: str, remember_key: str | None = None) -> tuple[str, str]:
+    """``request_elicitation_consent`` with the reason: ``(verdict, reason)``."""
     from approval import gate as _a
     try:
         session_key = _ctx.get_current_session_key()
-    except Exception as exc:  # pragma: no cover -- defensive
-        logger.warning("Elicitation consent: session lookup failed: %s", exc)
-        return "decline"
+    except Exception:  # pragma: no cover -- defensive
+        logger.warning("Elicitation consent: session lookup failed", exc_info=True)
+        return "decline", "unavailable"
     # A finite gateway turn (``chat -q`` / ``-z`` over the daemon) has no one to answer: parking the prompt
     # would detach the viewer mid-turn instead of failing closed like the in-process ``-q`` input() path.
     if _ctx._is_single_query_approval_context():
-        return "decline"
+        return "decline", "unavailable"
     if preapproved.refuse(session_key, kind="connector request", target=(message or title).split(". ")[0]):
-        return "decline"  # a preapproved-only chat never asks; the item is listed as skipped
+        return "decline", "unavailable"  # a preapproved-only chat never asks; the item is listed as skipped
     scoped = remember_key is not None
 
     # api_server is an unattended *platform* for the dangerous-command gate, but a live ``/v1/runs`` run
@@ -354,27 +447,29 @@ def request_elicitation_consent(message: str, description: str, *,
         if notify_cb is None:
             logger.warning("Elicitation requested in gateway session %s but no "
                            "notify_cb is registered — failing closed", session_key)
-            return "decline"
+            return "decline", "unavailable"
         try:
             decision = _gw._await_gateway_decision(
                 session_key, notify_cb, {"command": message, "description": description,
                                          "pattern_key": "mcp_elicitation",
                                          "pattern_keys": ["mcp_elicitation"],
-                                         "allow_session": scoped, "allow_permanent": scoped}, surface=surface)
+                                         "allow_session": scoped, "allow_permanent": scoped}, surface=surface,
+                timeout_s=timeout_seconds)  # dlz: a caller's per-call deadline holds on the gateway too
         except Exception as exc:
             logger.error("Elicitation gateway dispatch failed: %s", exc, exc_info=True)
-            return "decline"
+            return "decline", "unavailable"
         if decision.get("notify_failed"):
-            return "decline"
+            return "decline", "unavailable"
         if not decision.get("resolved") or decision.get("cancelled"):
-            return "cancel"  # nobody answered (timeout / prompt withdrawn) — not a user refusal
-        return _remembered_consent(session_key, decision.get("choice"), remember_key, "decline")
+            return "cancel", "timeout"  # nobody answered (timeout / prompt withdrawn) — not a user refusal
+        choice = decision.get("choice")
+        return _remembered_consent(session_key, choice, remember_key, "decline"), _consent_reason(choice)
 
     # Nobody can answer a -q, cron or unattended-platform worker. A `hermes chat -q` turn still has the CLI's
     # panel callback registered, which would wait the full approval timeout before failing closed.
     if _ctx._no_user_can_answer():
         logger.info("Elicitation consent (%s) declined: no user can answer in this session", surface)
-        return "decline"
+        return "decline", "unavailable"
 
     # Same observer payload as the gateway branch (#131876); post fires in a finally so the
     # wait settles for observers on the early fail-closed return too.
@@ -391,7 +486,8 @@ def request_elicitation_consent(message: str, description: str, *,
         hook_choice = choice
     except Exception as exc:
         logger.error("Elicitation CLI prompt failed: %s", exc, exc_info=True)
-        return "decline"
+        return "decline", "unavailable"
     finally:
         _ctx._fire_approval_hook("post_approval_response", **hook_kwargs, choice=hook_choice)
-    return _remembered_consent(session_key, choice, remember_key, "cancel")  # timeout mirrors the gateway
+    # timeout mirrors the gateway's unresolved outcome
+    return _remembered_consent(session_key, choice, remember_key, "cancel"), _consent_reason(choice)
