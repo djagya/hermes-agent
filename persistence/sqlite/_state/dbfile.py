@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
-import json
 import logging
 import os
 import shutil
@@ -26,7 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from persistence.sqlite._state import darwinfds
 from persistence.sqlite._state.holders import canonical_sqlite_path, read_only_db_uri
 from persistence.sqlite._state.common import (
-    FTS_REBUILD_DEFERRAL_KEY, path_is_under, stat_db_file_identity as _stat_db_file_identity
+    path_is_under, stat_db_file_identity as _stat_db_file_identity
 )
 from persistence.sqlite._state.lockguard import own_descriptors
 from sqlite_support import is_zeroed_sqlite_file
@@ -724,12 +723,12 @@ def collect_state_db_stats(db_path: Path) -> dict[str, Any]:
     collected independently (a failed pragma/SELECT yields ``None`` for it); never raises.
     Deliberately does NOT open a store holder: its open runs DDL.
     ``wal_size_bytes`` is 0 when the sidecar is absent; ``fts_storage_version`` None means the
-    legacy inline layout; ``fts_rebuild_deferral`` is the durable blocked-repair diagnostic."""
+    legacy inline layout; ``fts_stale`` is True when the search index is detached."""
     stats: dict[str, Any] = dict.fromkeys((
         "page_count", "page_size", "freelist_count", "logical_size_bytes", "wal_size_bytes", "journal_mode",
         "messages", "sessions", "fts_tables", "fts_storage_version", "fts_storage_upgrade_needed",
         "fts_teardown_pending", "fts_rebuild_pending",
-        "fts_rebuild_high_water", "fts_rebuild_progress", "fts_rebuild_deferral"))
+        "fts_rebuild_high_water", "fts_rebuild_progress", "fts_stale"))
     # WAL sidecar size needs no connection at all.
     with contextlib.suppress(OSError):
         wal_path = Path(str(db_path) + "-wal")
@@ -788,11 +787,9 @@ def collect_state_db_stats(db_path: Path) -> dict[str, Any]:
         stats["fts_rebuild_progress"] = progress = _meta_int("fts_rebuild_progress")
         stats["fts_rebuild_pending"] = False if high_water is None else (progress or 0) < high_water
         with contextlib.suppress(Exception):
-            row = conn.execute("SELECT value FROM state_meta WHERE key = ? LIMIT 1",
-                               (FTS_REBUILD_DEFERRAL_KEY,)).fetchone()
-            parsed = json.loads(row[0]) if row else None
-            if isinstance(parsed, dict):
-                stats["fts_rebuild_deferral"] = parsed
+            from persistence.sqlite._schema_ddl import FTS_STALE_KEY
+            stats["fts_stale"] = conn.execute(
+                "SELECT 1 FROM state_meta WHERE key = ? LIMIT 1", (FTS_STALE_KEY,)).fetchone() is not None
     finally:
         with contextlib.suppress(Exception):
             conn.close()
@@ -818,16 +815,3 @@ def count_db_holders(db_path: Path) -> Optional[int]:
         return None
 
 
-def _is_inactive_orphan_desktop_holder(*, ppid: int, age_seconds: float, min_age_seconds: float,
-                                       ephemeral_backend: bool, connection_statuses: list[str]) -> bool:
-    """Pure safety predicate for the narrow Desktop holder reap."""
-    return (ppid in (0, 1) and age_seconds >= min_age_seconds and ephemeral_backend
-            and "ESTABLISHED" not in connection_statuses)
-
-
-def _concrete_state_db_holder_pids(db_path: Path, holders: list[tuple[int, str]]) -> list[int]:
-    """Return unique PIDs proven to hold this DB or one of its sidecars."""
-    canonical_db = os.path.normcase(os.path.abspath(os.fspath(db_path)))
-    watched = {canonical_db, canonical_db + "-wal", canonical_db + "-shm"}
-    return list(dict.fromkeys(
-        pid for pid, path in holders if pid > 0 and canonical_sqlite_path(path) in watched))

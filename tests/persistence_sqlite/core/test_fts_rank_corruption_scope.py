@@ -7,46 +7,17 @@ nested sorter statement, and SQLite masks that statement's error to the primary
 code, so the search read surfaced bare ``SQLITE_CORRUPT``: the store latched as
 structurally corrupt and every session create/resume answered
 ``storage_unavailable`` until restart, although the canonical tables were intact.
-
-The second half covers how such postings were produced in the field: a release
-before FTS storage v3 reopening a realigned store re-stamps the retired
-``fts_tool_full_content_high_water`` marker and reinstalls id-gated triggers, whose
-'delete' sends FULL content for tool rows the v3 rebuild indexed as a prefix.
 """
 
 import sqlite3
 
 import pytest
 
-import persistence.sqlite._schema as schema
-
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import FTS_TOOL_CONTENT_PREFIX_CHARS
 from persistence.sqlite._state.health import STORAGE_CORRUPT, STORAGE_OK, reset_storage_state, storage_state
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
-
-# The v3 projection cuts tool rows at FTS_TOOL_CONTENT_PREFIX_CHARS; this body puts the
-# cut inside "fragmenttail", so the index holds the fragment "frag" while the full
-# body (what a pre-v3 'delete' sends) only ever contains "fragmenttail".
-_LEAD = "lead "
-_FILLER = "z" * (FTS_TOOL_CONTENT_PREFIX_CHARS - len(_LEAD) - 5)
-CUT_TOOL_ROW = f"{_LEAD}{_FILLER} fragmenttail after the cut"
-
-# The delete trigger a pre-v3 release installs (id-gated by the retired marker).
-_PRE_V3_DELETE_TRIGGER = f"""
-CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
-    INSERT INTO messages_fts(messages_fts, rowid, content, tool_name, tool_calls)
-    VALUES ('delete', old.id,
-            CASE WHEN old.role = 'tool'
-                  AND old.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                                         WHERE key = 'fts_tool_full_content_high_water'), -1)
-                 THEN substr(COALESCE(old.content, ''), 1, {FTS_TOOL_CONTENT_PREFIX_CHARS})
-                 ELSE old.content END,
-            old.tool_name, old.tool_calls);
-END
-"""
 
 
 def _open(path):
@@ -54,13 +25,6 @@ def _open(path):
     if not holder._fts_enabled:
         holder.close()
         pytest.skip("SQLite FTS5 unavailable")
-    return holder
-
-
-def _reopen(path):
-    """Reopen a store _open accepted: FTS going missing here is a migration failure, not a skip."""
-    holder = StoreHolder(db_path=path)
-    assert holder._fts_enabled
     return holder
 
 
@@ -123,105 +87,6 @@ def test_ranked_search_on_a_read_only_handle_answers_from_canonical_rows(tmp_pat
         assert raw.execute("SELECT 1 FROM state_meta WHERE key = 'fts_stale'").fetchone() is None
     finally:
         raw.close()
-
-
-def test_pre_v3_reopen_of_a_realigned_store_realigns_again(tmp_path):
-    path = tmp_path / "state.db"
-    holder = _open(path)
-    try:
-        create_session(holder, "s", source="cli")
-        old_row = append_message(holder, "s", role="tool", content=CUT_TOOL_ROW, tool_name="terminal")
-        row_id = append_message(holder, "s", role="tool", content=CUT_TOOL_ROW, tool_name="terminal")
-        # What a pre-v3 release does on open of this v3 store: stamp the marker at MAX(id)
-        # and swap in its id-gated delete trigger.
-        holder._execute_write(lambda conn: conn.executescript(
-            "INSERT OR REPLACE INTO state_meta(key, value) "
-            f"VALUES('fts_tool_full_content_high_water', '{row_id}');"
-            f"DROP TRIGGER messages_fts_delete;{_PRE_V3_DELETE_TRIGGER};"))
-        holder._execute_write(lambda conn: conn.execute("DELETE FROM messages WHERE id = ?", (old_row,)))
-    finally:
-        holder.close()
-
-    reopened = _reopen(path)
-    try:
-        assert reopened.get_meta("fts_tool_full_content_high_water") is None
-        trigger_sql = reopened._conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name = 'messages_fts_delete'").fetchone()[0]
-        assert "fts_tool_full_content_high_water" not in trigger_sql
-
-        hits = reopened._conn.execute("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'frag*' ORDER BY rank")
-        assert [row[0] for row in hits] == [row_id]
-
-        reopened._execute_write(lambda conn: conn.execute("DELETE FROM messages WHERE id = ?", (row_id,)))
-
-        reopened._conn.execute(
-            "SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'frag*' ORDER BY rank").fetchall()
-        reopened._conn.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES('integrity-check', 1)")
-        assert storage_state(path) == STORAGE_OK
-    finally:
-        reopened.close()
-
-
-def test_pre_v3_reopen_of_an_empty_realigned_store_opens(tmp_path):
-    """The realign of an emptied store commits its DDL and the marker removal together."""
-    path = tmp_path / "state.db"
-    holder = _open(path)
-    try:
-        create_session(holder, "s", source="cli")
-        row_id = append_message(holder, "s", role="tool", content=CUT_TOOL_ROW, tool_name="terminal")
-        holder._execute_write(lambda conn: conn.executescript(
-            "DELETE FROM messages; INSERT OR REPLACE INTO state_meta(key, value) "
-            f"VALUES('fts_tool_full_content_high_water', '{row_id}');"))
-    finally:
-        holder.close()
-
-    reopened = _reopen(path)
-    try:
-        assert reopened.get_meta("fts_tool_full_content_high_water") is None
-        append_message(reopened, "s", role="user", content="indexed after the realign")
-        assert search_messages(reopened, "realign")
-    finally:
-        reopened.close()
-
-
-def test_an_interrupted_realign_keeps_the_old_index_and_the_marker(tmp_path, monkeypatch):
-    path = tmp_path / "state.db"
-    holder = _open(path)
-    try:
-        create_session(holder, "s", source="cli")
-        row_id = append_message(holder, "s", role="user", content="survivorword stays searchable")
-        holder._execute_write(lambda conn: conn.execute(
-            "INSERT OR REPLACE INTO state_meta(key, value) "
-            "VALUES('fts_tool_full_content_high_water', ?)", (str(row_id),)))
-    finally:
-        holder.close()
-
-    real_ddl = schema._execute_ddl_script_transactional
-
-    def ddl_then_crash(cursor, ddl):
-        real_ddl(cursor, ddl)
-        if ddl == schema.FTS_SQL:
-            raise RuntimeError("interrupted realign")
-
-    monkeypatch.setattr(schema, "_execute_ddl_script_transactional", ddl_then_crash)
-    with pytest.raises(RuntimeError, match="interrupted realign"):
-        StoreHolder(db_path=path)
-    monkeypatch.undo()
-
-    raw = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        assert raw.execute(
-            "SELECT 1 FROM state_meta WHERE key = 'fts_tool_full_content_high_water'").fetchone() is not None
-        assert raw.execute(
-            "SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'survivorword'").fetchall() == [(row_id,)]
-    finally:
-        raw.close()
-    reopened = _reopen(path)
-    try:
-        assert reopened.get_meta("fts_tool_full_content_high_water") is None
-        assert search_messages(reopened, "survivorword")
-    finally:
-        reopened.close()
 
 
 def test_trigram_fallback_over_orphaned_posting_fails_open(tmp_path):
@@ -405,39 +270,3 @@ def test_an_inconclusive_rank_probe_keeps_the_corruption_closed(tmp_path, monkey
         assert (len(ranked_reads) > 1) is retries
     finally:
         holder.close()
-
-
-def test_an_opener_that_waited_for_admission_skips_the_rebuild_a_peer_finished(tmp_path, monkeypatch):
-    """Two openers saw the marker; the one admitted second re-reads it under the lock and does not rebuild."""
-    path = tmp_path / "state.db"
-    holder = _open(path)
-    try:
-        create_session(holder, "s", source="cli")
-        row_id = append_message(holder, "s", role="user", content="raceword")
-    finally:
-        holder.close()
-    first, second = _reopen(path), _reopen(path)
-    try:
-        first._execute_write(lambda conn: conn.execute(
-            "INSERT OR REPLACE INTO state_meta(key, value) "
-            "VALUES('fts_tool_full_content_high_water', ?)", (str(row_id),)))
-        rebuilds = []
-        for name, opener in (("first", first), ("second", second)):
-            opener._conn.set_trace_callback(
-                lambda stmt, name=name: rebuilds.append(name) if "VALUES('rebuild')" in stmt else None)
-        real_admitted = schema._run_admitted_startup_rebuild
-
-        def peer_finishes_first(holder, cursor, rebuild_fn):
-            if holder is first:  # the peer's own admission runs as usual
-                schema._migrate_misaligned_fts_source(second, second._conn.cursor(), legacy=False)
-            real_admitted(holder, cursor, rebuild_fn)
-
-        monkeypatch.setattr(schema, "_run_admitted_startup_rebuild", peer_finishes_first)
-        schema._migrate_misaligned_fts_source(first, first._conn.cursor(), legacy=False)
-
-        assert rebuilds == ["second"]
-        assert first.get_meta("fts_tool_full_content_high_water") is None
-        assert search_messages(first, "raceword")
-    finally:
-        first.close()
-        second.close()

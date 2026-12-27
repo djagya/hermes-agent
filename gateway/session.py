@@ -966,9 +966,6 @@ class SessionStore(
         self._transcript_reroutes: dict[str, str] = {}
         self._dirty_transcripts: dict[str, list[dict[str, Any]]] = {}
         self._transcript_append_failures: dict[str, int] = {}
-        # Monotonic timestamp of the last FTS5 rebuild attempt, or None before any attempt; see
-        # SessionTranscriptMixin._rebuild_fts_once for the cooldown this gates.
-        self._fts_rebuild_last_attempt_at: Optional[float] = None
         self._has_active_processes_fn = has_active_processes_fn
         self._write_sessions_json = bool(getattr(config, "write_sessions_json", True))
 

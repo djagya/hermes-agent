@@ -27,7 +27,7 @@ from persistence.sqlite.conversation._store.sessions import (
 )
 from persistence.sqlite.conversation._store.usage import update_session_billing_route
 from persistence_assembly import open_persistence, profile_scope
-from tests.fixtures.storage_holder import raw_holder, schema_version
+from tests.fixtures.storage_holder import raw_holder
 
 MEDIA_ROOT = "/nonexistent/native-inputs"
 
@@ -280,9 +280,10 @@ def test_v24_inline_prompts_migrate_once_to_content_addressed_storage(tmp_path):
         )
         assert [row["system_prompt"] for row in raw_sessions] == [None, None]
         assert len({row["system_prompt_hash"] for row in raw_sessions}) == 1
+        # The version stays behind while the store keeps its older trigram index (test_fts_fence_schema_version.py).
         assert db._read_one(
             "SELECT version FROM schema_version LIMIT 1"
-        )[0] == schema_version()
+        )[0] == 24
 
 
 def test_compact_rows_omit_hash_and_never_read_prompt_blob(db, monkeypatch):

@@ -152,7 +152,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 ```
 
-FTS5 表通过三个触发器与 `messages` 表保持同步，分别在 INSERT、UPDATE 和 DELETE 时触发。当前触发器受 `state_meta` 中 `fts_rebuild_high_water` / `fts_rebuild_progress` 标记的约束（使后台 FTS 重建不会重复索引），并覆盖全部三个索引列。确切 SQL 见 `persistence/sqlite/_schema_ddl.py` 中的 `SCHEMA_SQL`。
+FTS5 表通过三个触发器与 `messages` 表保持同步，分别在 INSERT、UPDATE 和 DELETE 时触发。当前触发器受 `state_meta` 中 `fts_rebuild_high_water` / `fts_rebuild_progress` 标记的约束（使 `hermes sessions optimize-storage` 的回填不会重复索引），并覆盖全部三个索引列。确切 SQL 见 `persistence/sqlite/_schema_ddl.py` 中的 `SCHEMA_SQL`。
 
 
 ## 修改存储 [#making-storage-changes]
@@ -196,8 +196,8 @@ FTS5 表通过三个触发器与 `messages` 表保持同步，分别在 INSERT�
 | 22 | 任务维度的用量归属：重建 `session_model_usage`，使 `task` 列加入 PRIMARY KEY |
 | 23 | FTS 存储重构：用外部内容 FTS 表替换 v11 的内联模式副本（已有数据库需主动选择迁移） |
 | 25 | 将系统提示词快照去重到 `system_prompts` 表（旧的内联 `sessions.system_prompt` 列保留为读取回退） |
-| 29 | Cron 会话移出 trigram（子串/CJK）索引；`messages_fts_trigram_src` 视图和触发器按 `sessions.source` 过滤，并一次性重建以清除历史行 |
-| 30 | 委托子会话（子智能体）同样移出 trigram 索引（`source='subagent'` 或 `$._delegate_from` 标记）。这些行仍保留在 `messages` 和标准 `messages_fts` 词索引中，`session_search` 依然能找到；仅 trigram 影子表缩小。一次性重建方式与 v29 相同 |
+| 29 | Cron 会话移出 trigram（子串/CJK）索引；`messages_fts_trigram_src` 视图和触发器按 `sessions.source` 过滤，已有 trigram 索引的存储保留原索引（包括历史行；打开中的存储从不重建），其 `schema_version` 停留在 30 以下 |
+| 30 | 委托子会话（子智能体）同样移出 trigram 索引（`source='subagent'` 或 `$._delegate_from` 标记）。这些行仍保留在 `messages` 和标准 `messages_fts` 词索引中，`session_search` 依然能找到；仅 trigram 影子表缩小。与 v29 相同，已有的 trigram 索引原样保留 |
 | 31 | 新增 `messages.message_uid`、`absorbed_message_uids`、`tool_call_uids`、`tool_call_uid` 列（声明式添加），为早于该列的行分块回填新的 `message_uid`（每次打开只处理有限的分块，后续打开继续，避免大库长时间持有写锁），并添加 `messages_message_uid_insert` 触发器为缺少该值的插入行生成一个 |
 | 32 | 无数据迁移：仅记录存储已具备 v31 声明的表和列（这些已由 `SCHEMA_SQL` + `_reconcile_columns()` 创建） |
 | 33 | 重新标记 `model_config` 丢失 `$._delegate_from` 标记的委托子智能体行（带父会话的 `source='subagent'`），使父会话恢复时不再把子会话当作续接 |

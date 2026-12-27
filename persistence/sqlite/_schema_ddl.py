@@ -990,12 +990,9 @@ BEGIN
 END;
 """
 
-# Set when a base/trigram FTS index was detached after runtime corruption; startup must rebuild the complete
-# index before reinstalling sync triggers (rows written while they were absent leave an unknown gap).
+# Set when the base/trigram FTS indexes were detached; only optimize-storage, which rebuilds them complete, may
+# reinstall the sync triggers (rows written while they were absent leave an unknown gap).
 FTS_STALE_KEY = "fts_stale"
-
-# Durable diagnostic for stale FTS recovery blocked across process restarts.
-FTS_REBUILD_DEFERRAL_KEY = "fts_rebuild_deferral"
 
 
 # ── Legacy (v22 / inline-content) FTS DDL ──────────────────────────────
@@ -1133,28 +1130,14 @@ def _is_older_layout(table: str, stored: str) -> bool:
     return "tool_calls" in stored.lower()
 
 
-def base_index_recognised(cursor: sqlite3.Cursor) -> bool:
-    """``messages_fts`` holds a definition this code or an earlier release created; the open-time realign
-    replaces nothing else."""
-    return _stored_vtables(cursor).get("messages_fts") in FTS_VTABLE_LAYOUTS["messages_fts"]
-
-
-def base_index_realigned_on_open(stored: str) -> bool:
-    """External-content base index not reading ``messages_fts_src``: the next read-write open rebuilds it from
-    the current DDL (``_migrate_misaligned_fts_source``), so it is never opt-in work."""
-    return "tool_name" in stored and "messages_fts_src" not in stored
-
-
 def fts_layout_drift(cursor: sqlite3.Cursor) -> list[str]:
     """FTS tables on an older release's definition that only ``optimize-storage`` replaces; empty otherwise.
 
     Shared by the update notice, doctor and optimize-storage's demote decision. An absent table is not drift
-    (the trigram index is optional; the base index is created on open), nor is a base index the next open
-    realigns, nor a definition this code does not recognise.
+    (the trigram index is optional; the base index is created on open), nor is a definition this code does
+    not recognise.
     """
-    return [table for table, stored in _stored_vtables(cursor).items()
-            if _is_older_layout(table, stored)
-            and not (table == "messages_fts" and base_index_realigned_on_open(stored))]
+    return [table for table, stored in _stored_vtables(cursor).items() if _is_older_layout(table, stored)]
 
 
 def fts_layout_current(cursor: sqlite3.Cursor) -> bool:
@@ -1169,13 +1152,6 @@ def fts_layout_current(cursor: sqlite3.Cursor) -> bool:
     return row is not None and _stored_form(row[0]) == _expected_stored_sql(FTS_SQL, "VIEW", "messages_fts_src")
 
 
-def base_source_view_is_stale(cursor: sqlite3.Cursor) -> bool:
-    """``messages_fts_src`` exists but differs from what this code creates (``CREATE VIEW IF NOT EXISTS`` never
-    replaces it)."""
-    row = cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'messages_fts_src'").fetchone()
-    return row is not None and _stored_form(row[0]) != _expected_stored_sql(FTS_SQL, "VIEW", "messages_fts_src")
-
-
 # FTS5 shadow tables the virtual-table engine owns. `sqlite3 .recover` re-emits them
 # as ordinary tables but cannot re-emit the CREATE VIRTUAL TABLE row, so every later
 # CREATE VIRTUAL TABLE fails with "fts5: error creating shadow table <name>: table
@@ -1188,7 +1164,7 @@ def _drop_orphan_fts_shadow_tables(cursor: sqlite3.Cursor, families: Sequence[st
 
     Matches exact shadow names only (never a prefix LIKE, so the base family cannot reach
     ``messages_fts_trigram_*``) and leaves a family alone whenever its vtable is live. The
-    shadows are derived index state; the caller recreates and rebuilds from ``messages``.
+    shadows are derived index state, which ``optimize-storage`` rebuilds from ``messages``.
     Returns the families that were repaired.
     """
     repaired: list[str] = []
@@ -1210,7 +1186,7 @@ def _drop_orphan_fts_shadow_tables(cursor: sqlite3.Cursor, families: Sequence[st
         for name in orphans:
             cursor.execute(f'DROP TABLE "{name}"')
         logger.warning(
-            "Dropped orphan FTS5 shadow tables of %s (%s); the index is recreated from messages",
+            "Dropped orphan FTS5 shadow tables of %s (%s)",
             family, ", ".join(orphans),
         )
         repaired.append(family)

@@ -144,30 +144,21 @@ def _id_chunks(ids, size: int = _SQL_IN_CHUNK):
         yield ids[start:start + size]
 
 
-# Durable diagnostic for stale FTS recovery blocked across process restarts.
-FTS_REBUILD_DEFERRAL_KEY = "fts_rebuild_deferral"
-
-
 # Cross-process full-FTS-rebuild admission (single authority).  Several processes share one state.db and a
-# structural rebuild (FTS5 'rebuild' or `_recover_stale_fts`'s drop/recreate) must run in ONE at a time —
-# concurrent rebuilds corrupted state.db in production.  Gates `rebuild_fts()`, `_rebuild_fts_indexes()`,
-# `_recover_stale_fts()`; the chunked backfill (`fts_rebuild_step`) is deliberately NOT routed through it (it
-# claims progress under SQLite transaction authority).  Mirrors `repair._cross_process_repair_lock`:
-# portable (msvcrt/flock), bounded wait, FAIL CLOSED; orphaned-fd holders (see `_acquire_db_flock`) are broken
+# structural rebuild must run in ONE at a time — concurrent rebuilds corrupted state.db in production.  Gates
+# the admin's `optimize_fts_storage()`; an open store never rebuilds on its own.
+# Mirrors `repair._cross_process_repair_lock`: portable (msvcrt/flock), bounded wait, FAIL CLOSED; orphaned-fd holders (see `_acquire_db_flock`) are broken
 # only when provably dead, indeterminate liveness defers.  `<db>.fts_rebuild.lock` is distinct from
 # `<db>.repair.lock` (offline schema surgery, minutes in VACUUM).
 
 # ── Cross-process full-FTS-rebuild admission (single authority) ────────────── Several independent Hermes
 # processes routinely share one state.db (gateway service, the Desktop app's `hermes serve` backend,
 # interactive CLI sessions, the TUI slash worker). A full structural FTS rebuild — the FTS5 'rebuild'
-# command or the drop/recreate script in `_recover_stale_fts` — must only ever run in ONE of them at a time:
+# command or a drop and refill — must only ever run in ONE of them at a time:
 # two concurrent rebuilds collide on write and have structurally corrupted state.db in production (PR
 # #93200; the 2026-08-15 / 2026-08-23 incidents and issues #89293 / #90950). This is the single admission
-# authority for every full structural rebuild entry point: the search store's `rebuild_fts()`,
-# `_schema._rebuild_fts_indexes()` (via `_init_schema`), and
-# `_schema._recover_stale_fts()`. The chunked deferred backfill (`fts_rebuild_step`) is
-# deliberately NOT routed through it — it claims progress under `_execute_write`'s SQLite transaction
-# authority and is intentionally multi-process. Semantics mirror `repair._cross_process_repair_lock`
+# authority for the offline entry point: the admin's `optimize_fts_storage()`.
+# Semantics mirror `repair._cross_process_repair_lock`
 # (the schema- surgery authority): portable (msvcrt on Windows, flock elsewhere), bounded wait, and FAIL
 # CLOSED — a caller that cannot acquire the lock must NOT rebuild. The kernel drops both lock types when the
 # holder dies — UNLESS a forked child inherited the lock fd (flock rides the open file description, which

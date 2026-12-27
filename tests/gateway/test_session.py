@@ -2,7 +2,6 @@
 import json
 import logging
 import threading
-import time
 import pytest
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -1039,7 +1038,7 @@ class TestRewriteTranscriptPreservesReasoning:
         assert after[0].get("codex_reasoning_items") == [{"id": "r1", "type": "reasoning"}]
 
 
-def _bare_store(db, *, beside=lambda pinned: pinned, entries=None, fts_at=None) -> SessionStore:
+def _bare_store(db, *, beside=lambda pinned: pinned, entries=None) -> SessionStore:
     """A store built without ``__init__`` (routing state defaults), pinned to *db*."""
     store = object.__new__(SessionStore)
     store._db, store._persistence_beside = db, beside
@@ -1048,7 +1047,6 @@ def _bare_store(db, *, beside=lambda pinned: pinned, entries=None, fts_at=None) 
         store._routing_data_locked, store._persist_routing_data = dict, lambda data, generation: True
     store._transcript_retry_lock = threading.Lock()
     store._dirty_transcripts, store._transcript_append_failures = {}, {}
-    store._fts_rebuild_last_attempt_at = fts_at
     return store
 
 
@@ -1137,7 +1135,7 @@ class TestGatewaySessionDbRecovery:
                 return SimpleNamespace(session_id=session_id, ended_at=None)
 
         store = _bare_store(FakeDb(), beside=lambda db: SimpleNamespace(lineage=db, sessions=db),
-                            entries={"route": SimpleNamespace(session_id="parent")}, fts_at=time.monotonic())
+                            entries={"route": SimpleNamespace(session_id="parent")})
         store._dirty_transcripts = {
             "parent": [
                 {"role": "user", "content": "old-1"},
@@ -1189,62 +1187,6 @@ class TestGatewaySessionDbRecovery:
         assert "child" not in store._dirty_transcripts
 
 
-    def test_fts_corruption_error_requires_fts_provenance(self):
-        """_is_fts_corruption_error must not treat a generic malformed-image
-        error as FTS-scoped (#97940): bare SQLITE_CORRUPT can mean canonical
-        B-tree damage. It must also not match unrelated error strings
-        containing 'fts' as a substring (e.g. 'shifts', 'gifts')."""
-        import sqlite3
-
-        # Generic structural corruption: no FTS provenance -> fail closed.
-        assert not SessionStore._is_fts_corruption_error(
-            RuntimeError("database disk image is malformed")
-        )
-        assert not SessionStore._is_fts_corruption_error(
-            sqlite3.DatabaseError("database disk image is malformed")
-        )
-        # FTS-scoped errors remain eligible for the one-shot rebuild.
-        assert SessionStore._is_fts_corruption_error(
-            RuntimeError("no such table: messages_fts")
-        )
-        assert SessionStore._is_fts_corruption_error(
-            sqlite3.DatabaseError(
-                'fts5: corrupt structure record for table "messages_fts"'
-            )
-        )
-        assert not SessionStore._is_fts_corruption_error(
-            RuntimeError("shifts were applied")
-        )
-        assert not SessionStore._is_fts_corruption_error(
-            RuntimeError("gifts received")
-        )
-
-    def test_rebuild_fts_once_retries_after_cooldown(self, monkeypatch):
-        """A deferred/failed rebuild must not disable recovery for the process lifetime
-        (#114266): blocked inside the cooldown, retried once it elapses. A call with no usable
-        DB attempts nothing and so must not start the cooldown."""
-        from types import SimpleNamespace
-        clock = {"now": 1000.0}
-        monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
-        rebuild_calls = []
-        store = object.__new__(SessionStore)
-        store._fts_rebuild_last_attempt_at = None
-        store._db = None
-        assert store._rebuild_fts_once() is False
-        assert store._fts_rebuild_last_attempt_at is None  # no attempt, no cooldown
-
-        store._persistence_beside = lambda db: db and SimpleNamespace(
-            capabilities=SimpleNamespace(full_text_search=True), search=SimpleNamespace(rebuild_search_index=db))
-        store._db = lambda: rebuild_calls.append(clock["now"]) or 0
-        assert store._rebuild_fts_once() is False  # deferred (0 indexes rebuilt)
-        clock["now"] += store._FTS_REBUILD_COOLDOWN_SECONDS - 1
-        assert store._rebuild_fts_once() is False
-        assert len(rebuild_calls) == 1  # still cooling down: no second attempt
-        clock["now"] += 2
-        store._db = lambda: rebuild_calls.append(clock["now"]) or 1
-        assert store._rebuild_fts_once() is True
-        assert len(rebuild_calls) == 2
-
     def test_transcript_append_failures_escalate_to_error(self, caplog):
         """Repeated append failures on one session escalate WARNING -> ERROR at the threshold so a
         multi-day write outage is not a wall of identical warnings (#114266)."""
@@ -1253,7 +1195,7 @@ class TestGatewaySessionDbRecovery:
         def _fail(session_id, message):
             raise RuntimeError("database disk image is malformed")
 
-        store = _bare_store(SimpleNamespace(messages=SimpleNamespace(append=_fail)), fts_at=time.monotonic())
+        store = _bare_store(SimpleNamespace(messages=SimpleNamespace(append=_fail)))
         threshold = store._TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD
         with caplog.at_level(logging.WARNING, logger="gateway.session_transcript"):
             for i in range(threshold):
@@ -1274,7 +1216,7 @@ class TestGatewaySessionDbRecovery:
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
-        store = _bare_store(None, fts_at=time.monotonic())
+        store = _bare_store(None)
         threshold = store._TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD
         with caplog.at_level(logging.WARNING, logger="gateway.session_transcript"):
             for i in range(threshold):

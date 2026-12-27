@@ -41,6 +41,25 @@ def test_update_notice_offers_v1_trigram_tool_calls_rebuild(tmp_path, monkeypatc
     conn.close()
 
 
+def test_update_notice_names_a_detached_index_on_a_small_store(tmp_path, monkeypatch, capsys):
+    """Detached is broken, not an optional saving: the size gate of the upgrade offer does not apply."""
+    from hermes_cli import update_cmd
+    import hermes_constants
+    from persistence.sqlite.admin import SQLiteStoreAdmin
+
+    db_path = tmp_path / "state.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("CREATE TABLE state_meta (key TEXT PRIMARY KEY, value TEXT);"
+                           "INSERT INTO state_meta VALUES ('fts_stale', '1');")
+    assert SQLiteStoreAdmin(db_path).fts_storage_notice()["detached"] is True
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+
+    update_cmd._print_fts_optimize_available_notice()
+
+    out = capsys.readouterr().out
+    assert "detached" in out and "hermes sessions optimize-storage" in out
+
+
 @pytest.mark.parametrize("base_layout", ["absent", "legacy", "current"])
 @pytest.mark.parametrize("trigram_layout", ["absent", "legacy", "current"])
 @pytest.mark.parametrize("marker", [None, 1, 3])

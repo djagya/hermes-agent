@@ -9,13 +9,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.conversation.search import SenderScope
-from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
 from sqlite_support import routed_sessions_setting
-from storage_errors import is_fts_scoped_corruption_error, is_malformed_db_error
+from storage_errors import is_fts_scoped_corruption_error
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached, _meta_row, _present_fts_tables
+from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached, _meta_row
 from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
@@ -66,6 +65,9 @@ _FTS_OPERATORS = frozenset({"AND", "OR", "NOT"})
 
 
 _LIKE_TOKEN_RE = re.compile(r'"[^"]+"|\S+')
+
+
+_WHOLE_TOKEN_BATCH = 256  # LIKE candidates read per word-boundary check
 
 
 _QUOTED_PHRASE_RE = re.compile(r'"[^"]*"')
@@ -601,20 +603,22 @@ def _match_rows(holder: StoreHolder, table: str, match_query: str, order_by_sql:
         return None
 
 
-def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by: str, limit_sql: str) -> list[dict[str, Any]]:
+def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by: str, limit_sql: str,
+               columns: str = "") -> list[dict[str, Any]]:
     """Canonical-table LIKE scan; ``params[0]`` is the snippet anchor term."""
 
     def read(conn):
         terms = [*where, search_representative_sql(conn)] if _displayed(where) else where
-        sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", terms, order_by, limit_sql, conn)
+        sql = _search_select_sql(_LIKE_SNIPPET_SQL + columns, "messages m", terms, order_by, limit_sql, conn)
         return conn.execute(sql, params).fetchall()
 
     return [dict(row) for row in holder._read_retrying_ioerr(read)]
 
 
-def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[str]]:
-    """Compile the supported FTS boolean subset into LIKE predicates: terms within an OR
-    group are ANDed (FTS5's implicit conjunction) and ``NOT`` negates the next term."""
+def _like_boolean_groups(query: str) -> list[list[tuple[str, bool]]]:
+    """Parse the supported FTS boolean subset into OR groups of ``(raw token, negated)``: terms within a
+    group are ANDed (FTS5's implicit conjunction) and ``NOT`` negates the next term. A group with no
+    positive term is dropped."""
     groups: list[list[tuple[str, bool]]] = [[]]
     negate_next = False
     for raw_token in _LIKE_TOKEN_RE.findall(query):
@@ -629,19 +633,25 @@ def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[st
         if operator == "NOT":
             negate_next = True
             continue
-        term = raw_token.strip('"').strip("*").strip()
-        if term:
-            groups[-1].append((term, negate_next))
+        if _like_term(raw_token):
+            groups[-1].append((raw_token, negate_next))
             negate_next = False
+    return [group for group in groups if any(not negated for _, negated in group)]
 
+
+def _like_term(raw_token: str) -> str:
+    return raw_token.strip('"').strip("*").strip()
+
+
+def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[str]]:
+    """Compile the supported FTS boolean subset into LIKE predicates."""
     compiled_groups: list[str] = []
     params: list[Any] = []
     snippet_term: Optional[str] = None
-    for group in groups:
-        if not group or not any(not negated for _, negated in group):
-            continue
+    for group in _like_boolean_groups(query):
         clauses: list[str] = []
-        for term, negated in group:
+        for raw_token, negated in group:
+            term = _like_term(raw_token)
             clauses.append(f"NOT {_LIKE_COALESCED_COLUMN_SQL}" if negated else _LIKE_COALESCED_COLUMN_SQL)
             params.extend(_like_params(term))
             if snippet_term is None and not negated:
@@ -650,17 +660,51 @@ def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[st
     return " OR ".join(compiled_groups), params, snippet_term
 
 
+def _whole_token_match(query: str, columns: tuple[str, ...]) -> bool:
+    """FTS-like word boundaries on the stored text: ``x12`` must not match ``x128``. A trailing star still
+    permits a prefix."""
+    def found(raw_token: str) -> bool:
+        pattern = r"(?<![^\W_])" + re.escape(_like_term(raw_token)) + ("" if raw_token.endswith("*") else r"(?![^\W_])")
+        return any(re.search(pattern, column, re.IGNORECASE) for column in columns)
+
+    return any(all(found(raw) != negated for raw, negated in group) for group in _like_boolean_groups(query))
+
+
 def _search_messages_like_fallback(
-    holder: StoreHolder, query: str, *, limit: int, offset: int, sort: Optional[str], **filters) -> list[dict[str, Any]]:
-    """Search canonical messages while derived FTS state is stale or rebuilding."""
-    predicate, params, snippet_term = _compile_like_boolean_query(query)
+    holder: StoreHolder, query: str, *, limit: int, offset: int, sort: Optional[str], whole_tokens: bool = False,
+    **filters) -> list[dict[str, Any]]:
+    """Search canonical messages while derived FTS state is stale or rebuilding. ``whole_tokens`` keeps the
+    index's word boundaries: LIKE only picks candidates, and the page is cut after the boundary check, or
+    a longer word would use up the page and hide the real hit."""
+    candidates = query
+    if whole_tokens:
+        # A negated term is decided by the boundary check: LIKE would drop rows holding only a longer word.
+        candidates = " OR ".join(" ".join(raw for raw, negated in group if not negated)
+                                 for group in _like_boolean_groups(query))
+    predicate, params, snippet_term = _compile_like_boolean_query(candidates)
     if not predicate or snippet_term is None:
         return []
     where = [f"({predicate})"]
     _search_filter_clauses(where, params, **filters)
     order = "ASC" if isinstance(sort, str) and sort.strip().lower() == "oldest" else "DESC"
-    return _like_rows(holder, where, [snippet_term, *params, limit, offset],
-                           order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
+
+    def page(size: int, skip: int, columns: str = "") -> list[dict[str, Any]]:
+        return _like_rows(holder, where, [snippet_term, *params, size, skip], columns=columns,
+                          order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
+
+    if not whole_tokens:
+        return page(limit, offset)
+    found: list[dict[str, Any]] = []
+    skip = 0
+    while len(found) < offset + limit:
+        batch = page(_WHOLE_TOKEN_BATCH, skip, ", m.content AS _content, m.tool_calls AS _calls")
+        skip += len(batch)
+        for row in batch:
+            if _whole_token_match(query, (row.pop("_content") or "", row["tool_name"] or "", row.pop("_calls") or "")):
+                found.append(row)
+        if len(batch) < _WHOLE_TOKEN_BATCH:
+            break
+    return found[offset:offset + limit]
 
 
 def _refresh_fts_stale_state(holder: StoreHolder) -> None:
@@ -753,14 +797,21 @@ def search_messages(
 
 def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: int, sort: Optional[str],
                            filters: Mapping[str, Any], result_fields: Optional[tuple[str, ...]]) -> list[dict[str, Any]]:
-    """Search canonical rows while FTS is detached or incomplete. Latin retries use this path on the
-    triggering and later requests: exact terms, then any term on a miss. A triggering
-    CJK trigram failure uses the separate any-term fallback in _search_cjk."""
-    matches = _search_messages_like_fallback(holder, query, limit=limit, offset=offset, sort=sort, **filters)
-    relaxed = None if matches or _contains_cjk(query) else _or_relaxed_query(query)
-    if relaxed is not None:
-        matches = _search_messages_like_fallback(holder, relaxed, limit=limit, offset=offset, sort=sort, **filters)
-    return _finalize_search_matches(holder, matches, result_fields=result_fields)
+    """Search canonical rows while FTS is detached or incomplete, on the triggering and later requests. Latin
+    queries take the steps of _search_indexed, each only when the one before finds nothing: whole words, parts
+    of words, then any one of the words. CJK text has no word boundaries, so a CJK query matches parts at once;
+    a triggering CJK trigram failure uses the separate any-term fallback in _search_cjk."""
+    attempts = [(query, False)]
+    if not _contains_cjk(query):
+        parts = [(query, False)] if _trigram_eligible_tokens(query) else []
+        attempts = [(query, True), *parts, (_or_relaxed_query(query), True)]
+    matches: list[dict[str, Any]] = []
+    for text, whole_tokens in attempts:
+        if text is not None and not matches:
+            # Read from the first hit, so a later page never falls through to a looser step.
+            matches = _search_messages_like_fallback(
+                holder, text, limit=offset + limit, offset=0, sort=sort, whole_tokens=whole_tokens, **filters)
+    return _finalize_search_matches(holder, matches[offset:], result_fields=result_fields)
 
 
 class _SearchFilters(TypedDict):
@@ -956,46 +1007,11 @@ def search_sessions_by_id(
 
 
 def rebuild_fts(holder: StoreHolder) -> int:
-    """Rebuild FTS5 indexes from ``messages`` (``'rebuild'``) — the recovery for a corrupt index
-    that rejects writes while reads succeed. Two processes rebuilding one state.db
-    concurrently corrupted production DBs, so this admits through
-    ``fts_rebuild_admission`` and FAILS CLOSED, returning 0 on deferral (callers treat 0
-    as "no progress" and use the stale-FTS breadcrumb path). Returns indexes rebuilt.
-
-    Uses the FTS5 ``'rebuild'`` command, which rewrites the internal b-tree segments from the content
-    rows. Unlike ``optimize_fts`` (which merges existing segments), ``rebuild`` discards and recreates
-    the index data entirely — the more destructive of the two, so it is quarantined the same way. See
-    #50502.
-    A full structural rebuild must never run concurrently in two processes sharing one state.db — that
-    interleaving has structurally corrupted the database in production (PR #93200) — so this admits
-    through the cross-process ``fts_rebuild_admission`` authority and FAILS CLOSED: if another process
-    holds the rebuild lock beyond the bounded wait, this call defers (returns 0) rather than racing it.
-    Callers already treat 0 as "rebuild made no progress" and fall back to the stale-FTS breadcrumb
-    path, which retries in-process from the gateway housekeeping tick (``retry_deferred_fts_recovery``)
-    and at next startup.
-    """
-    holder._raise_if_db_corrupt()
-    rebuilt = 0
-    with fts_rebuild_admission(holder.db_path) as admitted:
-        if not admitted:
-            logger.warning(
-                "Deferred in-place FTS rebuild: another process holds the rebuild authority for this state.db.")
-            return 0
-        with holder._lock:
-            holder._raise_if_db_replaced()
-            conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
-            for tbl in _present_fts_tables(holder):
-                try:
-                    conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('rebuild')")
-                    conn.commit()
-                    rebuilt += 1
-                except sqlite3.DatabaseError as exc:  # SQLITE_CORRUPT is not an OperationalError (#133375)
-                    conn.rollback()
-                    if is_malformed_db_error(exc):
-                        logger.error(
-                            "FTS rebuild failed with a corruption-class error for %s: %s; "
-                            "run 'hermes sessions repair' (or 'hermes doctor --fix') to rebuild the index offline",
-                            tbl, exc)
-                    else:
-                        logger.warning("FTS rebuild failed for %s: %s", tbl, exc)
-    return rebuilt
+    """Never rebuilds: a rebuild beside another writer has corrupted a store. Returns 0, which callers
+    already read as "no progress" and answer by detaching the index; ``optimize-storage`` rebuilds it
+    offline. A quarantined or replaced file still raises."""
+    with holder._lock:
+        holder._raise_if_db_corrupt()
+        holder._raise_if_db_replaced()
+    logger.warning("state.db search index is not rebuilt while the store is open; search stays on the index or LIKE.")
+    return 0
