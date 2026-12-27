@@ -1342,7 +1342,11 @@ def _reauth_oauth_server(
             print()
             _info("Then re-run `hermes mcp login " + name + "`.")
             return False
-        if tools:
+        from tools.mcp.auth import HermesTokenStorage
+        if not HermesTokenStorage(name).has_durable_tokens():
+            _warning("Signed in, but this will not last: the provider gave a token that expires and no refresh "
+                     "token. The server works until then and needs a new login after it.")
+        elif tools:
             _success(f"Authenticated — {len(tools)} tool(s) available")
         else:
             _success("Authenticated (server reported no tools)")

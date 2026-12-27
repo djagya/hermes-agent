@@ -294,6 +294,8 @@ class HermesTokenStorage:
         # record existed reads (False, None): which server it belongs to is unknown.
         self.loaded_metadata_server: tuple[bool, str | None] = (False, None)
         self._bound_issuer: str | None = None
+        # The lifetime the stored access token was issued with: a load rewrites ``expires_in`` to the time left.
+        self.issued_lifetime: int | None = None
 
     def _path(self, suffix: str) -> Path:
         return _get_token_dir(self._hermes_home) / f"{self._server_name}{suffix}"
@@ -359,6 +361,9 @@ class HermesTokenStorage:
         True for tokens that expired while down. Legacy files without it use the file mtime, clamped
         to zero (self-heals on the next ``set_tokens``)."""
         absolute_expiry = data.pop("expires_at", None)
+        self.issued_lifetime = None
+        with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
+            self.issued_lifetime = int(data["expires_in"])
         if absolute_expiry is not None:
             data["expires_in"] = _remaining_seconds(absolute_expiry)
         elif data.get("expires_in") is not None:
@@ -410,6 +415,7 @@ class HermesTokenStorage:
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
         record = _model_json(tokens)
+        self.issued_lifetime = record.get("expires_in")
         if record.get("expires_in") is not None:
             with contextlib.suppress(TypeError, ValueError, OverflowError):
                 record["expires_at"] = time.time() + int(record["expires_in"])
@@ -674,6 +680,14 @@ class HermesTokenStorage:
         data = _read_json(self._tokens_path())
         stored = _resource_key(data.get(_RESOURCE_KEY)) if isinstance(data, dict) else None
         return stored in (None, self._resource)
+
+    def has_durable_tokens(self) -> bool:
+        """Whether the stored sign-in outlives its access token: it has a refresh token, or no expiry at
+        all (some providers issue long-lived bearer tokens)."""
+        data = _read_json(self._tokens_path())
+        if not isinstance(data, dict) or not data.get("access_token"):
+            return False
+        return bool(data.get("refresh_token")) or (data.get("expires_at") is None and data.get("expires_in") is None)
 
     def credential_stamp(self) -> tuple:
         """``stat()`` of the token and client files: what any re-authorization rewrites. No bytes read."""

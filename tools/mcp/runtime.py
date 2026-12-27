@@ -369,6 +369,10 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
             return False
         loop, thread = _store.loop, _store.thread
         _store.loop = _store.thread = None
+        if loop is not None:
+            # Under the lock a next loop starts under, so none of its providers is dropped here.
+            from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- avoid runtime<->auth.coordinator cycle
+            get_manager().retire_loop(loop)
     if loop is None:
         return True
     future = None
@@ -406,9 +410,7 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
         logger.warning("Unable to close MCP event loop cleanly: %s", exc)
     from tools.mcp.auth.coordinator import get_manager as _get_oauth_manager  # health: allow PLC0415 -- avoid runtime<->auth.coordinator cycle
 
-    with _store.lock:
-        no_replacement_loop = _store.loop is None
-    _get_oauth_manager().close(loop=loop, clear_entries=no_replacement_loop)
+    _get_oauth_manager().close(loop=loop)
     _kill_orphaned_mcp_children(include_active=True)
     return True
 

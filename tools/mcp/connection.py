@@ -151,6 +151,8 @@ class MCPServerTask:
         self._park_reason: Optional[str] = None
         self._last_park_line: Optional[str] = None
         self._auth_park: Optional[tuple] = None
+        # The token and client files' stamp as the current connect attempt began.
+        self._attempt_credentials: Optional[tuple] = None
         self._header_auth_park: Optional[str] = None
         self._sends_header_credentials = False
         self._resolved_identity: Optional[str] = None
@@ -576,9 +578,9 @@ class MCPServerTask:
                 )
                 paused = True
                 continue
-            if outcome == "self-probe" and await self._header_auth_probe_gated():
+            if outcome == "self-probe" and await self._auth_probe_gated():
                 logger.debug(
-                    "MCP server '%s': parked on rejected credentials; connection inputs unchanged, skipping self-probe",
+                    "MCP server '%s': parked on rejected credentials; nothing changed, skipping self-probe",
                     self.name,
                 )
                 continue
@@ -668,13 +670,18 @@ class MCPServerTask:
         self._error = exc
         self._ready.set()
 
-    def _refresh_remote_config(self, config: dict) -> dict:
-        if not self._is_http():
-            return config
+    def _edited_remote_config(self, config: dict) -> Optional[dict]:
+        """This server's config.yaml entry when its endpoint or auth differs from *config*, else None."""
         fresh = (_mcp_config._load_mcp_config() or {}).get(self.name)
         if not isinstance(fresh, dict) or "url" not in fresh or all(
             fresh.get(k) == config.get(k) for k in self._REMOTE_REBIND_KEYS
         ):
+            return None
+        return fresh
+
+    def _refresh_remote_config(self, config: dict) -> dict:
+        fresh = self._edited_remote_config(config) if self._is_http() else None
+        if fresh is None:
             return config
         logger.info(
             "MCP server '%s': definition changed in config.yaml (%s -> %s); rebuilding with the new one",
@@ -712,6 +719,10 @@ class MCPServerTask:
                 rebuild = True
                 self._auth_park = None
                 self._header_auth_park = None
+                if self._auth_type == "oauth":
+                    storage = self._oauth_storage(config.get("url"))
+                    await storage.get_tokens()  # writes the URL into an old token file: before the stamp, not after
+                    self._attempt_credentials = storage.credential_stamp()
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None
                 self._reconnect_event.clear()
@@ -917,7 +928,8 @@ class MCPServerTask:
             self._reconnect_retries, budget.backoff = 0, 1.0
             await asyncio.sleep(_jittered(1.0))
             return not self._shutdown_event.is_set()
-        if isinstance(root, _errors.McpCredentialsRejectedError):
+        if isinstance(root, _errors.McpCredentialsRejectedError) or (
+                self._auth_type == "oauth" and _errors._is_auth_error(root)):
             self._log_park(
                 "MCP server '%s' hit a permanent error, parking until its credentials change (state: connected → "
                 "parked): %s: %s",
@@ -938,9 +950,12 @@ class MCPServerTask:
         self._arm_header_auth_park(root)
         return await self._park_and_rearm("from parked state (permanent error)", budget)
 
+    def _oauth_storage(self, server_url: Optional[str] = None) -> HermesTokenStorage:
+        return HermesTokenStorage(self.name, hermes_home=get_hermes_home(), server_url=server_url)
+
     def _arm_auth_park(self, root: BaseException) -> None:
         if self._auth_type == "oauth" and _errors._is_auth_error(root):
-            storage = HermesTokenStorage(self.name, hermes_home=get_hermes_home())
+            storage = self._oauth_storage()
             self._auth_park = (storage, storage.credential_stamp())
 
     def _arm_header_auth_park(self, root: BaseException) -> None:
@@ -963,12 +978,17 @@ class MCPServerTask:
             return False
         return key == self._header_auth_park
 
-    async def _header_auth_probe_gated(self) -> bool:
+    async def _auth_probe_gated(self) -> bool:
+        """Whether a timed probe of an auth park could only replay the rejected credentials. An OAuth park is
+        compared with what the failed attempt STARTED from, so a login that landed meanwhile still wakes it."""
         from tools.mcp import manager as _manager  # health: allow PLC0415 -- avoid connection<->manager cycle
-        if self._header_auth_park is None:
+        if self._auth_park is None and self._header_auth_park is None:
             return False
         scope_token = await _manager._install_owner_secret_scope()
         try:
+            if self._auth_park is not None:
+                return (self._auth_park[0].credential_stamp() == self._attempt_credentials
+                        and self._edited_remote_config(self._config) is None)
             return self._header_auth_inputs_unchanged()
         finally:
             if scope_token is not None:
