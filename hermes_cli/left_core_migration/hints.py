@@ -63,11 +63,16 @@ def platform_install_hint(platform: str, home: Optional[Path] = None) -> str:
 
 
 def platform_install_command(platform: str) -> str:
-    """For a platform that left core: its bare install command for the active home, else ``""``. For a
-    length-bounded message (a refusal detail) that must lead with the command, never cut it."""
+    """For a platform that left core: its bare install command for the active home (its enable command when
+    the plugin is already there), else ``""``. For a length-bounded message (a refusal detail) that must lead
+    with the command, never cut it."""
     from hermes_constants import get_hermes_home
     feature = next((f for f in table.LEFT_CORE if f.platform and f.platform == platform), None)
-    return _install_command(feature.plugin, Path(get_hermes_home())) if feature else ""
+    if feature is None:
+        return ""
+    home = Path(get_hermes_home())
+    command = _install_command(feature.plugin, home)
+    return command.replace(" install ", " enable ") if plugin_present(feature.plugin, home) else command
 
 
 def platform_home_env_var(platform: str) -> str:

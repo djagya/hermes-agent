@@ -213,7 +213,7 @@ hermes cron notepad JOB_ID list
 hermes cron notepad JOB_ID delete cursor
 ```
 
-非空笔记会进入智能体的提示词，不要写入密钥。单个值最多 16 KiB，每个任务的键值合计最多 64 KiB，删除任务时会清除笔记。`cron.output_retention` 默认保留每个任务最近 50 份 Markdown 输出，非正数关闭清理。输出文件与执行历史相互独立。
+非空笔记会进入智能体的提示词，不要写入密钥。单个值最多 16 KiB，每个任务的键值合计最多 64 KiB，删除任务时会清除笔记。`cron.output_retention` 默认保留每个任务最近 3000 份 Markdown 输出，非正数关闭清理。输出文件与执行历史相互独立。
 
 要重新安排一次性任务，可用 `hermes cron resume JOB_ID --at 2030-01-01T09:00:00Z` 指定未来的时间，或用 `hermes cron resume JOB_ID --run-now` 立即安排执行，二者不能同时使用。
 

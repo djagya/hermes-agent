@@ -79,13 +79,13 @@ async def test_kanban_wake_into_a_local_chat_opens_an_idle_classic_cli_turn(tmp_
 
 
 @pytest.mark.asyncio
-async def test_each_kanban_wake_of_a_split_batch_names_its_own_receipt(tmp_path, monkeypatch):
+async def test_a_later_kanban_transition_replaces_the_wake_it_supersedes(tmp_path, monkeypatch):
+    """The task completed, then crashed: the chat is woken for its current state only, with that receipt."""
     from gateway import warning_notifications
     monkeypatch.setattr(warning_notifications, 'warning_notifications_enabled', lambda *_a, **_k: False)
     task_id, queued = await _kanban_wakes_into_a_local_chat(tmp_path, monkeypatch, 'crashed')
     assert [(n.notification_category, n.display_text) for n in queued] == [
-        ('diagnostic', f'[kanban] Task {task_id} crashed (worker exited); dispatcher will retry.'),
-        ('result', f'[kanban] Task {task_id} completed.')]
+        ('diagnostic', f'[kanban] Task {task_id} crashed (worker exited); dispatcher will retry.')]
     assert all(str(n).startswith(n.display_text + '\n') for n in queued)
 
 

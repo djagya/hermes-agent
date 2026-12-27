@@ -28,6 +28,7 @@ Use [A2A](../user-guide/messaging/a2a.md) to work with a peer agent. `a2a_discov
 | `browser_cdp` | Send a raw Chrome DevTools Protocol command. Escape hatch for browser operations the `browser_exec` helpers don't cover. See https://chromedevtools.github.io/devtools-protocol/ | CDP endpoint |
 | `browser_dialog` | Respond to a native JavaScript dialog (alert / confirm / prompt / beforeunload) blocking the page: `browser_dialog(action='accept'\|'dismiss')`, with `prompt_text` for `prompt()` and `dialog_id` when several are queued. | CDP endpoint |
 | `browser_vault` | Use saved logins, passwords, cards, addresses and one-time codes on the current page without secrets entering the conversation. Actions: `list`, `fill`, `save_login`, `enter_code`, `unlock`. | — |
+| `browser_control` | Manage the shared browser slot that `browser_exec` holds. Actions: `status` (slots and leases), `release`, `cancel` (drop a queued request), `handoff` (single-use link so a person can finish a CAPTCHA or login), `native_cancel` (dismiss Chrome's own passkey prompt), `upload`, `download`, `dialog` (answer a page dialog). | managed browser control service |
 
 ## `clarify` toolset
 

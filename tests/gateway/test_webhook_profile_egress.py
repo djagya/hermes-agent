@@ -16,6 +16,7 @@ from gateway.platforms.api_server import APIServerAdapter, _api_request_profile
 from gateway.platforms.base import SendResult
 from gateway.platforms.webhook import WebhookAdapter
 from hermes_cli.left_core_migration import LEFT_CORE
+from tests._fixtures.moved_platforms import arrival_command
 
 
 class _Runner(GatewayAuthorizationMixin):
@@ -298,7 +299,7 @@ async def test_home_lookup_for_a_moved_platform_names_the_install_and_stays_retr
     adapter = _webhook(_Runner({}, {}, profile_homes))
     with pytest.raises(AuthorityRefusal) as refused:
         snapshot_destination(adapter, {"deliver": feature.platform, "deliver_extra": {}})
-    assert f"hermes plugins install {feature.plugin}" in (refused.value.detail or "")
+    assert f"hermes {arrival_command(feature.plugin)}" in (refused.value.detail or "")
 
     async def admit(_adapter, event):
         snapshot_destination(adapter, adapter._delivery_info[event.source.chat_id])
@@ -306,7 +307,7 @@ async def test_home_lookup_for_a_moved_platform_names_the_install_and_stays_retr
     outcome = await adapter._admit_agent_run({}, "prompt", "d1", 0.0, route_config={"deliver": feature.platform},
                                              route_name="r1", profile=None, event_type="push")
     assert outcome is None  # -> "Admission unavailable; retry this delivery", 503
-    assert f"hermes plugins install {feature.plugin}" in caplog.text
+    assert f"hermes {arrival_command(feature.plugin)}" in caplog.text
 
 
 @pytest.mark.parametrize("feature", _MOVED_PLATFORMS, ids=[f.platform for f in _MOVED_PLATFORMS])
@@ -323,4 +324,4 @@ def test_moved_platform_refusal_keeps_the_whole_install_command_for_a_longest_pr
     adapter = _webhook(_Runner({}, {}, profile_homes))
     with pytest.raises(AuthorityRefusal) as refused:
         snapshot_destination(adapter, {"deliver": feature.platform, "deliver_extra": {}})
-    assert f"hermes -p {name} plugins install {feature.plugin}" in (refused.value.detail or "")
+    assert f"hermes -p {name} {arrival_command(feature.plugin)}" in (refused.value.detail or "")

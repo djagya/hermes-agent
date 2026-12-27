@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._fixtures.moved_platforms import arrival_command
 from tests.gateway.test_multiplex_hot_serve_live import control, start_daemon, stop, tail
 from tests.gateway.test_platform_hot_start import _accepts, _closed_port, _free_port
 from tests.waiting import wait_until
@@ -99,7 +100,7 @@ def test_credentials_set_on_a_running_gateway_for_a_missing_plugin_say_how_it_ar
         lines = [line for line in done.stdout.splitlines() if line.strip()]
         assert lines[0].startswith("✓ Set HASS_TOKEN"), done.stdout
         said = "\n".join(lines[1:])
-        assert "installing the plugin" in said or "hermes plugins install homeassistant" in said, (done.stdout, tail(mux))
+        assert "installing the plugin" in said or f"hermes {arrival_command('homeassistant')}" in said, (done.stdout, tail(mux))
         assert _accepts(port) and proc.poll() is None, tail(mux)  # nothing else went down meanwhile
     finally:
         stop(proc, expect=None)

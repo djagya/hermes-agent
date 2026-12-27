@@ -598,12 +598,14 @@ def test_unknown_platform_that_left_core_names_its_install_command(tmp_path, mon
     from gateway.config import GatewayConfig
     from gateway.outbound.targets import resolve_send_target
     from gateway.outbound.send import _resolve_platform_config
+    from tests._fixtures.moved_platforms import arrival_command
 
+    command = f"`hermes {arrival_command('homeassistant')}`"
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _, _, _, err = _resolve_platform_config("homeassistant", GatewayConfig())
-    assert "unregistered plugin platform: homeassistant" in err and "`hermes plugins install homeassistant`" in err
+    assert "unregistered plugin platform: homeassistant" in err and command in err
     _, _, err = resolve_send_target("homeassistant", "living room")
-    assert "`hermes plugins install homeassistant`" in err
+    assert command in err
     _, _, _, err = _resolve_platform_config("nosuchplatform", GatewayConfig())
     assert err == "Unknown or unregistered plugin platform: nosuchplatform"
 
