@@ -105,11 +105,13 @@ class DispatchResult:
     respawn_guarded: list[tuple[str, str]] = field(default_factory=list)
     """``(task_id, reason)`` skipped by the respawn guard: ``"blocker_auth"``
     (quota/auth error — also auto-blocked), ``"recent_success"`` (completed run
-    within guard window), ``"active_pr"`` (GitHub PR URL in a recent comment)."""
+    within guard window), ``"active_pr"`` (worker-authored PR URL in a recent comment)."""
     rate_limited: list[str] = field(default_factory=list)
     """Task ids whose workers bailed on a provider rate-limit / quota wall
     (EX_TEMPFAIL sentinel exit) and were released to ``ready`` WITHOUT counting
     a failure — a long quota window must never trip the circuit breaker."""
+    missing_skill: list[str] = field(default_factory=list)
+    """Workers with missing mandatory skills, blocked without breaker accounting."""
     skipped_locked: bool = False
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
@@ -152,22 +154,26 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
 # ``dispatch_once`` and read by ``detect_crashed_workers`` to classify a dead-pid
 # task. Entry: ``pid -> (raw_wait_status, reaped_at_epoch)``; raw status kept so
 # both WIFEXITED/WEXITSTATUS and WIFSIGNALED can be consulted. Trimmed by age
-# plus a total size cap. Process-local by nature (``waitpid`` only reaps our own
-# children): a per-tick ``hermes kanban dispatch`` process finds it empty, so
+# plus a total size cap. Process-local by nature (only this process's parked
+# worker handles are polled): a per-tick ``hermes kanban dispatch`` process finds it empty, so
 # ``_classify_dead_worker_exit`` falls back to the exit trailer the worker
 # leaves in its own log (``KANBAN_WORKER_EXIT_TRAILER``).
 _RECENT_WORKER_EXIT_TTL_SECONDS = 600
 _RECENT_WORKER_EXITS_MAX = 4096
 _recent_worker_exits: dict[int, tuple[int, float]] = {}
 
-# Windows has no ``waitpid(-1)``: a child's exit code is only recoverable
-# through a live handle, so ``_default_spawn`` parks each worker's ``Popen``
-# here (Windows only) and ``reap_worker_zombies`` polls it. Entry: ``pid -> Popen``.
+# ``_default_spawn`` parks each worker's ``Popen`` here and ``reap_worker_zombies``
+# polls only these handles. Never ``waitpid(-1)``: in the gateway it reaps every
+# child of the process and steals the exit status a terminal command or tool is
+# waiting for. Entry: ``pid -> Popen``.
 _live_worker_procs: dict[int, subprocess.Popen] = {}
 
 
 def _wait_status_from_returncode(returncode: int) -> int:
-    """Encode a ``Popen.returncode`` in the wait-status layout the registry stores."""
+    """Encode a ``Popen.returncode`` in the wait-status layout the registry stores
+    (POSIX reports death by signal N as ``-N``)."""
+    if returncode < 0:
+        return -int(returncode) & 0x7F
     return (int(returncode) & 0xFF) << 8
 
 
@@ -199,8 +205,8 @@ def _classify_worker_exit(pid: int) -> tuple[str, Optional[int]]:
         return ("unknown", None)
     raw, _ = entry
     # Bit-level POSIX wait-status decode instead of os.WIFEXITED/WEXITSTATUS/
-    # WIFSIGNALED/WTERMSIG: those helpers do not exist on Windows, where the
-    # registry is fed by reap_worker_zombies' Popen poll. Low 7 bits = signal
+    # WIFSIGNALED/WTERMSIG: those helpers do not exist on Windows; the registry
+    # is fed by reap_worker_zombies' Popen poll everywhere. Low 7 bits = signal
     # (0 = normal exit, 0x7F = stopped), bits 8-15 = exit code.
     raw = int(raw)
     signal_number = raw & 0x7F
@@ -217,6 +223,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("clean_exit", 0)
     if code == _kb.KANBAN_RATE_LIMIT_EXIT_CODE:
         return ("rate_limited", code)
+    if code == _kb.KANBAN_MISSING_SKILL_EXIT_CODE:
+        return ("missing_skill", code)
     if code == _kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE:
         return ("terminal_provider", code)
     return ("nonzero_exit", code)
@@ -244,32 +252,17 @@ def _worker_log_exit_code(task_id: str, board: Optional[str] = None) -> Optional
 
 
 def reap_worker_zombies() -> list[int]:
-    """Reap exited workers without blocking; returns reaped PIDs. POSIX reaps
-    every child via ``waitpid(-1)``; Windows polls the ``Popen`` handles
-    parked by ``_default_spawn`` (the only way to learn a child's exit code
-    there), so the rate-limit sentinel exit is classified on both hosts."""
+    """Reap exited workers without blocking; returns reaped PIDs. Polls only the
+    worker ``Popen`` handles parked by ``_default_spawn``, so other children of
+    this process keep their exit status for whoever waits on them."""
     reaped: list[int] = []
-    if _kb._IS_WINDOWS:
-        for pid, proc in list(_live_worker_procs.items()):
-            returncode = proc.poll()
-            if returncode is None:
-                continue
-            _record_worker_exit(pid, _wait_status_from_returncode(returncode))
-            _live_worker_procs.pop(pid, None)
-            reaped.append(pid)
-        return reaped
-    try:
-        while True:
-            try:
-                pid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if pid == 0:
-                break
-            _record_worker_exit(pid, status)
-            reaped.append(pid)
-    except Exception:
-        pass
+    for pid, proc in list(_live_worker_procs.items()):
+        returncode = proc.poll()
+        if returncode is None:
+            continue
+        _record_worker_exit(pid, _wait_status_from_returncode(returncode))
+        _live_worker_procs.pop(pid, None)
+        reaped.append(pid)
     return reaped
 
 
@@ -1017,12 +1010,15 @@ class _DeadWorker:
     terminal_provider: bool = False
     """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
     credential/model — trips the breaker on this first occurrence."""
+    missing_skill: bool = False
 
     @property
     def run_outcome(self) -> str:
         # A rate-limited requeue is recorded as ``rate_limited`` so board history
         # doesn't show a phantom crash for a quota wall.
-        return "rate_limited" if self.rate_limited else "crashed"
+        if self.rate_limited:
+            return "rate_limited"
+        return "missing_skill" if self.missing_skill else "crashed"
 
 
 def _classify_dead_worker(
@@ -1102,6 +1098,12 @@ def _classify_dead_worker_exit(
             {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "terminal_provider": True},
             terminal_provider=True,
         )
+    if kind == "missing_skill":
+        return _DeadWorker(
+            kind, code, f"pid {pid} exited missing a required skill — task blocked",
+            "missing_skill", {"pid": pid, "claimer": claimer, "exit_code": code},
+            missing_skill=True,
+        )
     if kind == "nonzero_exit":
         error_text = f"pid {pid} exited with code {code}"
     elif kind == "signaled":
@@ -1121,6 +1123,7 @@ class _CrashSweep:
 
     crashed: list[str] = field(default_factory=list)
     rate_limited: list[str] = field(default_factory=list)
+    missing_skill: list[str] = field(default_factory=list)
     # ``(task_id, pid, claimer, dead_worker)``: accounted after the txn via
     # ``_record_task_failure`` (needs its own write_txn).
     crash_details: list[tuple[str, int, str, _DeadWorker]] = field(default_factory=list)
@@ -1163,6 +1166,34 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             apply_attempt_note(conn, row["id"], pid, dead)
             retry_status = _kb._retry_status_for_run(conn, row["id"])
             dead.event_payload["retry_status"] = retry_status
+            if dead.missing_skill:
+                cur = conn.execute(
+                    "UPDATE tasks SET status = 'blocked', block_kind = 'capability', "
+                    "block_recurrences = block_recurrences + 1, "
+                    "claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, "
+                    "worker_started_at = NULL, last_failure_error = ? "
+                    "WHERE id = ? AND status = 'running' "
+                    "AND worker_pid = ? AND claim_lock IS ?",
+                    (dead.error_text[:500], row["id"], pid, row["claim_lock"]),
+                )
+                if cur.rowcount != 1:
+                    continue
+                run_id = _kb._end_run(
+                    conn, row["id"], outcome="missing_skill", status="missing_skill",
+                    error=dead.error_text, metadata=dict(dead.event_payload),
+                )
+                _kb._append_event(conn, row["id"], dead.event_kind, dead.event_payload, run_id=run_id)
+                _kb._append_event(conn, row["id"], "blocked", {
+                    "reason": dead.error_text[:500], "kind": "capability",
+                    "source_status": retry_status,
+                }, run_id=run_id)
+                sweep.exited_hook_payloads.append({
+                    "task_id": row["id"], "assignee": row["assignee"],
+                    "run_id": run_id, "worker_pid": pid, "exit_kind": dead.kind,
+                    "exit_code": dead.code, "outcome": "missing_skill", "retry_status": "blocked",
+                })
+                sweep.missing_skill.append(row["id"])
+                continue
             cur = conn.execute(
                 "UPDATE tasks SET status = ?, claim_lock = NULL, "
                 "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL "
@@ -1305,6 +1336,7 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     # requeues did NOT count a failure and are NOT crashes.
     detect_crashed_workers._last_auto_blocked = auto_blocked  # type: ignore[attr-defined]
     detect_crashed_workers._last_rate_limited = sweep.rate_limited  # type: ignore[attr-defined]
+    detect_crashed_workers._last_missing_skill = sweep.missing_skill  # type: ignore[attr-defined]
     # Fired only now, after the reclaim txn AND breaker accounting have
     # committed, so subscribers always observe fully durable board state.
     if sweep.exited_hook_payloads and _kb._kanban_observer_consumed("on_kanban_worker_exited"):
@@ -2013,6 +2045,7 @@ def _run_reclaim_phase(
     # went back to ``ready`` and the respawn guard defers them until quota clears.
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))
     result.rate_limited.extend(getattr(detect_crashed_workers, "_last_rate_limited", []))
+    result.missing_skill.extend(getattr(detect_crashed_workers, "_last_missing_skill", []))
     result.timed_out = enforce_max_runtime(conn)
     result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
 
@@ -2639,8 +2672,7 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
         )
     # Intentionally NOT closing log_f: the child keeps writing after return;
     # the OS-level FD stays open in the child until it exits.
-    if _kb._IS_WINDOWS:
-        _live_worker_procs[proc.pid] = proc
+    _live_worker_procs[proc.pid] = proc
     return proc.pid
 
 
