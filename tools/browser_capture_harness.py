@@ -38,7 +38,6 @@ AXE_PATH_ENV = "HERMES_AXE_CORE_PATH"
 TASK_ENV = "HERMES_UX_CAPTURE_TASK"
 SLOT_ENV = "HERMES_BROWSER_SLOT_ID"
 GENERATION_ENV = "HERMES_BROWSER_GENERATION"
-MANAGED_ENV = "HERMES_BROWSER_LEASE_ID"
 
 # axe-core 4.14.0 (MPL-2.0), installed by the image's npm toolbox step.
 AXE_DEFAULT_PATH = "/usr/local/lib/node_modules/axe-core/axe.min.js"

@@ -61,7 +61,6 @@ LOCKED = "payment_surface_locked"
 # control-v1 ``cdp_methods.locked.commands`` (exact names); allowed only without a sessionId.
 LOCKED_COMMANDS = frozenset({"Target.getTargets", "Target.getTargetInfo", "Target.setDiscoverTargets",
                              "Target.closeTarget", "Browser.getVersion"})
-_MAX_CLAIM_TABS = 8
 _MAX_STATUS_TABS = 64
 _ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _CLAIM_TIMEOUT_S = 10.0
