@@ -230,6 +230,21 @@ class TestExplicitCodeMode:
         finally:
             clear_vault_redaction_values()
 
+    @pytest.mark.parametrize("args", [
+        {"action": "enter_code code=A7K2Q9"},
+        {"action": "fill", "handle": "h code=A7K2Q9"},
+        {"action": "unlock", "backend": "local code=A7K2Q9"},
+    ])
+    def test_a_refusal_never_repeats_what_the_call_put_into_an_argument(self, args, monkeypatch):
+        import tools.browser_vault_tool as vault
+        from tools.browser_vault_account import _login_meta
+
+        out = vault._handle_vault(args)
+        assert json.loads(out)["success"] is False and "A7K2Q9" not in out
+        monkeypatch.setattr(vault, "_meta_relisted", lambda backend, handle: None)
+        _meta, refused = _login_meta(None, "h code=A7K2Q9")
+        assert json.loads(refused)["error_type"] == "vault_item_not_found" and "A7K2Q9" not in refused
+
     CODE_ARGS = {"action": "enter_code", "code": "042172", "expected_origin": "https://github.com"}
 
     @pytest.mark.parametrize("name, raw, kept", [
@@ -306,6 +321,12 @@ class TestExplicitCodeMode:
         ("tool_call", json.dumps({"calls": [{"name": "browser_vault", "arguments": json.dumps(
             {"cart": 'x</parameter><parameter name="code">042172'})}]}),
          {"calls": [{"name": "browser_vault", "arguments": '{"cart": "«redacted-vault-secret»"}'}]}),
+        # A name the tool does not take.
+        ("browser_vault", '{"action": "enter_code", "passcode": "A7K2Q9", "verification_code": "042172", "smsCode": 42172}',
+         {"action": "enter_code", "passcode": "«redacted-vault-secret»", "verification_code": "«redacted-vault-secret»",
+          "smsCode": "«redacted-vault-secret»"}),
+        ("browser_vault", '{"handle": "sms_code=A7K2Q9", "label": "TOTP: 042172"}',
+         {"handle": "«redacted-vault-secret»", "label": "«redacted-vault-secret»"}),
         # The price of that: a field's name that reads like a code argument goes too. The tool gets the real one.
         ("browser_vault", '{"action":"letter_login","secret_field":"Access code: PIN"}',
          {"action": "letter_login", "secret_field": "«redacted-vault-secret»"}),
@@ -340,6 +361,8 @@ class TestExplicitCodeMode:
         ("browser_vault", '{"action":"enter_code", "code_source":"otp","handle":"h"}'),
         ("browser_vault", '{"action":"enter_code", "code":"","handle":"h"}'),
         ("browser_vault", '{"action":"letter_login", "handle":"h","secret_field":"Access code:"}'),
+        ("browser_vault", '{"action":"fill", "billing_postal_code":"10115","postcode": "10115","zipCode": 10115,"country_code":"DE"}'),
+        ("browser_vault", '{"action":"fill", "label":"postal_code: 10115, Zip code = 10115"}'),
         ("browser_back", '{"code": "042172"}'),
         ("browser_navigate", '{"url": "https://x.example/cb?code=9"}'),
         ("tool_call", '{"calls":[{"name":"browser_vault","arguments":{"action":"list"}}, {"name":"write_file",'

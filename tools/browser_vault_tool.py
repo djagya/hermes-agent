@@ -750,7 +750,7 @@ def browser_vault_unlock(backend_name: str) -> str:
     backend = next((b for b in enabled_backends() if b.name == backend_name and b.needs_unlock), None)
     if backend is None:
         return json.dumps({"success": False, "error_type": "unknown_backend",
-                           "error": f"No unlockable vault backend named {backend_name!r}."})
+                           "error": "No unlockable vault backend has that name."})
     if backend.is_unlocked():
         return json.dumps({"success": True, "backend": backend.name, "already_unlocked": True})
     if not can_prompt_here():
@@ -1033,7 +1033,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, merchant_orig
                 "success": False,
                 "error_type": "vault_item_not_found",
                 "error": (
-                    f"No vault item with handle {handle!r}. Use browser_vault action=list. "
+                    "No vault item with that handle. Use browser_vault action=list. "
                     "To save a credential: run `hermes vault add` in a terminal, or "
                     "in the desktop app open Settings → Credential Vault."
                 ),
@@ -1759,7 +1759,7 @@ def _handle_vault_inner(args: dict[str, Any], **kwargs) -> str:
     }
     if action not in page_ops:
         return json.dumps({"success": False, "error_type": "unknown_action",
-                           "error": f"Unknown action {action!r}; use list, fill, save_login, "
+                           "error": "Unknown action; use list, fill, save_login, "
                                                        "enter_code, unlock, letter_login, letter_signed_in, "
                                                        "letter_done, reset_password, enroll_totp, set_pin, payment_controls, "
                                                        "payment_click, payment_done, payment_dialog or payment_close."})

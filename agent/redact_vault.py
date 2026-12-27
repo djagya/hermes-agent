@@ -548,10 +548,12 @@ def redact_json_text(text: str, audience: str = "model", then=None) -> str:
     return then(out) if then else out
 
 
-# A one-time code the model supplies to ``browser_vault``: the argument names, and a text that gives one a value.
-SUPPLIED_OTP_ARGS = ("code", "otp", "one_time_code", "one_time_password")
-_SUPPLIED_OTP = re.compile(
-    rf"""(?<!\w)(?:{"|".join(SUPPLIED_OTP_ARGS).replace("_", "[^a-z0-9]?")})[\\"'\s]*[:=<>]\W*\w""", re.IGNORECASE)
+# A one-time code the model supplies to ``browser_vault``: any argument name that ends like one (``code``, ``passcode``,
+# ``sms_code``, ``totp``), but not a postcode or a country code; and a text that gives such a name a value.
+_OTP_NAME = (r"\w*(?:" + "".join(rf"(?<!{word})(?<!{word}[\W_])" for word in ("post", "postal", "zip", "country"))
+             + r"code|otp|one[\W_]?time[\W_]?password)")
+_OTP_KEY = re.compile(_OTP_NAME)
+_SUPPLIED_OTP = re.compile(rf"""(?<!\w){_OTP_NAME}[\\"'\s]*[:=<>]\W*\w""", re.IGNORECASE)
 _JSON_ESCAPE = re.compile(r"(?<!\\)\\+(?:u([0-9a-fA-F]{4})|[nrt])")
 
 
@@ -564,7 +566,10 @@ def _squash(name: object) -> str:
     return re.sub(r"[\W_]+", "", _plain(name)).lower()
 
 
-_OTP_KEYS = frozenset(map(_squash, SUPPLIED_OTP_ARGS))
+def _is_otp_key(name: object) -> bool:
+    return _OTP_KEY.fullmatch(_squash(name)) is not None
+
+
 _VAULT_NAME = "browservault"
 # The name itself, then with one typo: a letter missing, wrong or added, or two swapped.
 _VAULT_NAMES = re.compile("|".join([_VAULT_NAME, *(
@@ -605,10 +610,12 @@ def register_call_otps(tool_name: str, arguments) -> None:
         return
     from tools.browser_vault_code import validate_supplied_otp
 
-    for name in SUPPLIED_OTP_ARGS:
+    for name, value in arguments.items():
+        if not _is_otp_key(name):
+            continue
         # Only a value the handler would accept: a malformed or 1-3 character one is refused
         # before any fill, and registering it would scrub that text from every later output.
-        code, _error = validate_supplied_otp(arguments.get(name))
+        code, _error = validate_supplied_otp(value)
         if code:  # the model typed it: a non-digit code is scrubbed exactly, a pure-digit one never registered
             register_vault_redaction_value(code, known_to_model=True)
 
@@ -633,5 +640,5 @@ def _mask_otps(node, vault: bool):
         vault = True
     elif name and not vault and "toolcall" not in name and node.get("calls") is None:
         return {**node, "function": _mask_otps(node["function"], False)} if "function" in node else node
-    return {k: REDACTED_VAULT_VALUE if v and _squash(k) in _OTP_KEYS
+    return {k: REDACTED_VAULT_VALUE if v and _is_otp_key(k)
             else _mask_otps(v, vault) for k, v in node.items()}

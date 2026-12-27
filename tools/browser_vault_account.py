@@ -71,7 +71,7 @@ def _login_meta(backend: Any, handle: str) -> tuple[Any, Optional[str]]:
 
     meta = vault._meta_relisted(backend, handle)
     if meta is None or meta.kind != "login":
-        return None, _refuse("vault_item_not_found", f"No login item with handle {handle!r}. Call browser_vault "
+        return None, _refuse("vault_item_not_found", "No login item with that handle. Call browser_vault "
                              "action=list. Nothing was saved or written.")
     return meta, None
 
