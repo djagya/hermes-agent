@@ -393,7 +393,8 @@ BROWSER_CONTROL_SCHEMA = {
             "target_id": {"type": "string", "description": "handoff / native_cancel: CDP targetId of the exact tab."},
             "reason": {"type": "string", "enum": list(HANDOFF_REASONS),
                        "description": "handoff: what the owner must do. login is refused until browser_vault fill or "
-                                      "reset_password was tried in this task; a bank's own sign-in is bank_login."},
+                                      "reset_password was tried in this task; a bank's own sign-in is bank_login; never send a "
+                                      "sign-in as other."},
             "path": {"type": "string", "description": "upload: local file to stage."},
             "name": {"type": "string", "description": "upload: staging name (default the file name); download: file name."},
             "dialog_action": {"type": "string", "enum": ["accept", "dismiss"]},

@@ -31,6 +31,7 @@ from hermes_cli.process_identity import (
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
+from tools import browser_slot_failures as slot_failures
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
     namespace_harness_dirs, sidecar_daemon_name)
@@ -70,78 +71,6 @@ _LOCAL_FALLBACK_SENTINEL = "_HERMES_BU_LOCAL_FALLBACK"
 _REAL_PROFILE_KEY_SENTINEL = "_HERMES_BU_REAL_PROFILE_KEY"
 # Where new/hidden tabs may be brought to the front: a browser_use_shot.ACTIVATE_* mode. Popped before launch.
 _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
-
-# Prepended in monolith managed mode. browser_harness opens every tab in the
-# background (new_tab() and a named daemon's own tab use Target.createTarget background=True) and
-# switch_tab() attaches without activating, so the page the agent drives is `hidden` and unfocused: sites
-# see a page nobody is looking at, Chrome throttles its timers, and a human handoff opened on whatever tab
-# happened to be in front. A managed slot belongs to one lease, so bringing the agent's tab forward
-# displaces nobody: switch_tab() activates by default, and each call starts with the attached tab in front.
-# Target.activateTarget (switch_tab(activate=True)) makes the tab visible but leaves the window without
-# keyboard focus (document.hasFocus() false, measured on a slot); Page.bringToFront also focuses it.
-_MANAGED_FRONT_TAB_PREAMBLE = """\
-# hermes: managed slot works in the front, focused tab
-def _hermes_front_tab():
-    try:
-        import browser_harness.helpers as _bh
-        if not getattr(_bh, "_hermes_front_tab_patched", False):
-            _switch = _bh.switch_tab
-
-            def switch_tab(target, activate=True):
-                sid = _switch(target, activate=activate)
-                if activate:
-                    try:
-                        _bh.cdp("Page.bringToFront")
-                    except Exception:
-                        pass
-                return sid
-
-            _bh.switch_tab = switch_tab
-            _bh._hermes_front_tab_patched = True
-        globals()["switch_tab"] = _bh.switch_tab
-        _bh.cdp("Page.bringToFront")
-    except Exception:
-        pass
-_hermes_front_tab()
-del _hermes_front_tab
-"""
-
-# The harness reports any 403 from the CDP endpoint as Chrome's "Allow remote debugging" popup. Behind
-# monolith browser-control a 403 is the gate refusing a lease token; say that instead.
-_GATE_REFUSED_HINT = (
-    "managed browser gate refused the lease (HTTP 403): it expired, was released or recycled, or a "
-    "human holds the browser. Retry the call; there is no Chrome popup to accept."
-)
-# dlz: The harness prints this when control's gate accepted the lease but could not reach the
-# slot's Chrome in time; its "click Allow in Chrome" advice is wrong for a managed slot.
-_HANDSHAKE_MARKERS = ("CDP WS handshake failed", "timed out during opening handshake")
-_SLOT_UNREACHABLE_HINT = (
-    "the browser slot did not answer (control could not reach its Chrome); retry once, then report. "
-    "There is no Chrome popup to accept."
-)
-
-
-# dlz: 104 of 193 evaluate timeouts fell right after a memcg OOM kill of the slot's renderer,
-# and the model was only ever told "timed out".
-_RENDERER_OOM_HINT = (
-    "the browser slot's Chrome was killed for memory (OOM) during this call, so the page or tab is gone: "
-    "reload it and keep the page lighter (close extra tabs, extract in smaller pieces). This is not a page bug."
-)
-_CRASH_MARKERS = ("timed out", "Target crashed", "targetCrashed", "Inspected target navigated or closed")
-
-
-def _slot_oom_hint(env: dict, started: float) -> str:
-    """The OOM hint when control saw an oom_kill on this call's slot since ``started`` (epoch), else ''."""
-    slot_id = str(env.get("HERMES_BROWSER_SLOT_ID") or "")
-    if not slot_id:
-        return ""
-    try:
-        from tools.browser_control_route import slot_status
-        last = float(slot_status(slot_id).get("last_oom_at") or 0)
-    except Exception:  # health: allow BLE001 -- advisory only; the exec result stands without it
-        return ""
-    return _RENDERER_OOM_HINT if last >= started - 1.0 else ""
-
 
 # dlz: harness 0.1.13 run.py runs ensure_daemon() (the CDP connect) before
 # exec(code): a connect failure exits 1 before any of the code ran. The first line of the piped code
@@ -188,17 +117,6 @@ def _exec_start_seen(env: dict, pipe: Optional[tuple[int, int]]) -> bool:
     finally:
         with contextlib.suppress(OSError):
             os.close(read_fd)
-
-
-def _managed_connect_failure(stderr: str) -> str:
-    """'gate' (403 on the lease), 'handshake' (slot Chrome did not answer) or '' for a managed harness stderr.
-    Both fail at daemon connect, before any of the code ran, so one re-route retry is safe."""
-    text = stderr or ""
-    if "permission-blocked" in text:
-        return "gate"
-    if any(marker in text for marker in _HANDSHAKE_MARKERS):
-        return "handshake"
-    return ""
 
 
 # Prepended whenever a workspace is set: the description calls the workspace dir `workspace`, and models use
@@ -1650,14 +1568,13 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     prelude = _OWN_TAB_PREAMBLE if session and not private_browser else ""
     managed = _control_is_managed()
     if managed:
-        prelude = _MANAGED_FRONT_TAB_PREAMBLE + prelude
         # Harness processes carry the slot's command token: make them undumpable (Linux). Runs after
         # _base_subprocess_env replaced PYTHONPATH, so the hardening site dir goes first.
         from tools.browser_process_hardening import harden_harness_env
         harden_harness_env(env)
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
-    # dlz: managed slots keep the front-tab preamble above (one lease per slot, nobody displaced).
+    # dlz: on a managed slot the launcher keeps the agent's tab in front (one lease per slot, nobody displaced).
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
                           pins=pins)
     session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)
@@ -1721,7 +1638,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                     cmd, _EXEC_STARTED_PREAMBLE + script if start_pipe else script, env, timeout)
                 return {"proc": proc}
             except subprocess.TimeoutExpired:
-                oom = _slot_oom_hint(env, started) if managed else ""
+                oom = slot_failures.slot_oom_hint(env, started) if managed else ""
                 return {"error_result": tool_error(
                     (oom + " " if oom else "")
                     + f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
@@ -1753,7 +1670,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     else:
         dispatched = dispatch()
     connect_failure = (
-        _managed_connect_failure(dispatched["proc"].stderr or "")
+        slot_failures.connect_failure(dispatched["proc"].stderr or "")
         if managed and "proc" in dispatched and exec_start["never_started"] else ""
     )
     if connect_failure:
@@ -1811,16 +1728,11 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     result.update({"dialogs": dialogs} if dialogs else {})
     with browser_result_slot(result_slot):
         stderr = redact_sensitive_text(raw_stderr.strip(), force=True, vault="browser")
-    failure = _managed_connect_failure(stderr) if managed and never_started else ""
-    if failure == "gate":
-        stderr = _GATE_REFUSED_HINT + "\n" + stderr
-    elif failure == "handshake":
-        stderr = _SLOT_UNREACHABLE_HINT + "\n" + re.sub(r"\s*--\s*click Allow in Chrome if prompted", "", stderr)
+    if managed:
+        stderr = slot_failures.explain(stderr, env, started, never_started=never_started,
+                                       failed=proc.returncode != 0)
     if _JS_SYNTAX_RE.search(stderr) and "Failed to execute 'querySelector" not in stderr:
         stderr = _JS_SYNTAX_HINT + "\n" + stderr
-    if managed and proc.returncode != 0 and any(marker in stderr for marker in _CRASH_MARKERS):
-        oom = _slot_oom_hint(env, started)
-        stderr = oom + "\n" + stderr if oom else stderr
     stderr = _cap_stderr(stderr)
     if stderr:
         result["stderr"] = stderr

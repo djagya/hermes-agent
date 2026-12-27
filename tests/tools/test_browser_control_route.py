@@ -690,31 +690,35 @@ def _fake_cli(tmp_path, body):
 
 # sitecustomize of the harness child: the real browser_harness runs, only its socket to the daemon is faked.
 _FAKE_IPC = """\
+import os
 import browser_harness.admin as admin, browser_harness.helpers as h, browser_harness.telemetry as telemetry
 admin.ensure_daemon = admin.print_update_banner = lambda *a, **k: None
 admin.daemon_alive = lambda *a, **k: True
 telemetry.is_enabled = lambda: False
 telemetry.capture_cli_event = lambda *a, **k: None
-budgets = h.budgets = []
+budgets, sent = h.budgets, h.sent = [], []
 class Conn:
     def settimeout(self, seconds): budgets.append(seconds)
     def close(self): pass
 h.ipc.connect = lambda *a, **k: (Conn(), None)
-h.ipc.request = lambda conn, token, req: {"result": {}, "events": []}
+def request(conn, token, req):
+    name = req.get("method") or req["meta"]
+    sent.append(name)
+    if name == "Page.bringToFront" and os.environ.get("FAKE_FRONT_FAILS"):
+        return {"error": "not attached"}
+    return {"result": {}, "events": [], "tabs": [], "target_id": "T2", "session_id": "S2", "closed": "T2"}
+h.ipc.request = request
 """
 
 
-@pytest.mark.parametrize("managed, budget", [(True, 30.0), (False, 5.0)], ids=["slot", "other-browser"])
-def test_slot_timeout_applies_after_shot_install(tmp_path, monkeypatch, managed, budget):
-    """A slot script waits 30 s for an ordinary CDP call and for the harness's own requests, as browser-harness does
-    for its slow calls; any other browser keeps the 5 s default. The real harness launcher and helpers run, so a
-    release that wraps or renames them fails here."""
+def _run_real_harness(tmp_path, monkeypatch, code, *, managed=True):
+    """``browser_exec`` with the real harness launcher and helpers, so a release that renames or rewires one of
+    them fails here."""
     import sys
 
     import tools.browser_use_cli as bu_cli
 
-    state = _State()
-    httpd, port = _start(state)
+    httpd, port = _start(_State())
     if managed:
         _managed_env(monkeypatch, port)
     else:
@@ -728,74 +732,49 @@ def test_slot_timeout_applies_after_shot_install(tmp_path, monkeypatch, managed,
     site_dir = bu_cli._harness_site_dir()
     monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: os.pathsep.join([str(tmp_path), site_dir]))
     monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
-    code = ("import browser_harness.helpers as h\nh.budgets.clear()\n"
-            "cdp('DOM.getDocument')\ndrain_events()\nprint('BUDGETS', len(h.budgets) > 1, set(h.budgets))\n")
     try:
         result = json.loads(bu_cli.browser_exec(code, task_id="t1", timeout_s=60))
     finally:
         httpd.shutdown()
     assert result["success"] is True, result
-    assert f"BUDGETS True {{{budget}}}" in result["output"], result
+    return result["output"]
 
 
-def test_managed_exec_starts_in_the_front_tab(tmp_path, monkeypatch):
-    state = _State()
-    httpd, port = _start(state)
-    _managed_env(monkeypatch, port)
-    stdin_path = tmp_path / "stdin.txt"
-    script = _fake_cli(tmp_path, f"cat > '{stdin_path}'\necho ok\n")
-    import tools.browser_use_cli as bu_cli
-
-    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [str(script)])
-    json.loads(bu_cli.browser_exec("print(1)", task_id="t1"))
-    httpd.shutdown()
-    posted = stdin_path.read_text()
-    assert posted.endswith(bu_cli._piped_script("x", "print(1)")[1:])
-    # The agent works in the front tab: the tab first, then the code.
-    assert posted.index("_hermes_front_tab") < posted.index("print(1)")
+_FRONT = "Page.bringToFront"
 
 
-def test_managed_front_tab_preamble_activates_and_defaults_switch_tab(monkeypatch):
-    """The preamble runs against the real harness helper signatures (no daemon)."""
-    import sys
-    import types
+@pytest.mark.parametrize("code, sent", [
+    ("new_tab('https://a.example')", ["new_tab", _FRONT, "Page.navigate"]),
+    ("switch_tab('T2')\nnew_tab()", ["switch_tab", _FRONT, "new_tab", _FRONT]),
+    ("cdp('DOM.getDocument')\ncdp('DOM.getDocument')", [_FRONT, "DOM.getDocument", "DOM.getDocument"]),
+    ("cdp('DOM.enable')\nclose_tab('T2')\ncdp('DOM.enable')",
+     [_FRONT, "DOM.enable", "close_tab", _FRONT, "DOM.enable"]),
+    ("drain_events()\nlist_tabs()", ["drain_events", "tabs"]),
+], ids=["new-tab-before-its-navigation", "switched-tab", "once-per-call", "after-a-closed-tab", "no-page-command"])
+def test_a_slot_works_in_its_front_tab(tmp_path, monkeypatch, code, sent):
+    out = _run_real_harness(tmp_path, monkeypatch, f"import browser_harness.helpers as h\n{code}\nprint('SENT', h.sent)")
+    assert f"SENT {sent}" in out
 
-    import tools.browser_use_cli as bu_cli
 
-    calls = []
-    fake = types.ModuleType("browser_harness.helpers")
+def test_a_tab_that_cannot_come_to_the_front_does_not_break_the_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_FRONT_FAILS", "1")
+    assert "tab T2" in _run_real_harness(tmp_path, monkeypatch, "print('tab', new_tab('https://a.example'))")
 
-    def switch_tab(target, activate=False):
-        calls.append(("switch", target, activate))
-        return "sid"
 
-    def cdp(method, session_id=None, **params):
-        calls.append(("cdp", method))
+def test_another_browser_keeps_its_front_tab(tmp_path, monkeypatch):
+    out = _run_real_harness(tmp_path, monkeypatch, "import browser_harness.helpers as h\nnew_tab('https://a.example')\n"
+                                                   "print('FRONT', 'Page.bringToFront' in h.sent)", managed=False)
+    assert "FRONT False" in out
 
-    fake.switch_tab = switch_tab
-    fake.cdp = cdp
-    pkg = types.ModuleType("browser_harness")
-    pkg.helpers = fake
-    monkeypatch.setitem(sys.modules, "browser_harness", pkg)
-    monkeypatch.setitem(sys.modules, "browser_harness.helpers", fake)
-    namespace = {"switch_tab": switch_tab}
-    exec(bu_cli._MANAGED_FRONT_TAB_PREAMBLE + "switch_tab('T2')\nswitch_tab('T3', activate=False)\n", namespace)
-    # Front and focused at the start; every activating switch is focused too; an explicit
-    # activate=False is honoured (no focus call).
-    assert calls == [
-        ("cdp", "Page.bringToFront"),
-        ("switch", "T2", True),
-        ("cdp", "Page.bringToFront"),
-        ("switch", "T3", False),
-    ]
-    assert "_hermes_front_tab" not in namespace
-    # Helpers that call the module's switch_tab (new_tab, ensure_real_tab) get the patched one.
-    assert fake.switch_tab is namespace["switch_tab"]
-    # A second call does not wrap twice; a failing daemon never breaks the call.
-    calls.clear()
-    fake.cdp = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("not attached"))
-    exec(bu_cli._MANAGED_FRONT_TAB_PREAMBLE + "switch_tab('T4')\n", namespace)
-    assert calls == [("switch", "T4", True)]
+
+@pytest.mark.parametrize("managed, budget", [(True, 30.0), (False, 5.0)], ids=["slot", "other-browser"])
+def test_slot_timeout_applies_after_shot_install(tmp_path, monkeypatch, managed, budget):
+    """A slot script waits 30 s for an ordinary CDP call and for the harness's own requests, as browser-harness does
+    for its slow calls; any other browser keeps the 5 s default."""
+    out = _run_real_harness(tmp_path, monkeypatch, "import browser_harness.helpers as h\nh.budgets.clear()\n"
+                            "cdp('DOM.getDocument')\ndrain_events()\nprint('BUDGETS', len(h.budgets) > 1, set(h.budgets))\n",
+                            managed=managed)
+    assert f"BUDGETS True {{{budget}}}" in out
 
 
 def test_gate_403_is_explained_and_retried_on_a_fresh_lease(tmp_path, monkeypatch):

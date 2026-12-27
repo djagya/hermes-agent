@@ -373,7 +373,8 @@ def busy_wait_budget(timeout_s: Any = None) -> float:
 
 def _open(req: Request, timeout: float) -> Any:
     """``urlopen``, trying again for ``CONNECT_RETRY_S`` while control is not up yet. Nothing was sent on such a
-    connection, so a repeat is safe; a /stop ends the wait."""
+    connection, so a repeat is safe; a /stop ends the wait. For taking and checking a slot; status reads and the
+    capture guard answer at once."""
     deadline = _monotonic() + CONNECT_RETRY_S
     while True:
         try:
