@@ -11,6 +11,7 @@ from Hermes at import time and touches the harness only through the helpers modu
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import io
 import json
@@ -136,6 +137,16 @@ def _activation_check(mode: str) -> Callable[[], bool]:
 
 
 CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
+SLOT_LEASE_ENV = "HERMES_BROWSER_LEASE_ID"  # browser_control_route.MANAGED_LEASE_ENV: this call drives a leased slot
+
+
+def _use_slow_timeout(helpers: Any) -> None:
+    """dlz: every harness request to a slot gets the harness's own budget for slow calls (30 s, ``BH_IPC_TIMEOUT``)
+    instead of its 5 s default, which heavy pages behind the control service exceed. Runs before any helper is
+    wrapped. A harness that renames these fails the call here, never quietly goes back to 5 s."""
+    slow = helpers.SLOW_IPC_RESPONSE_TIMEOUT_SECONDS
+    helpers.DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS = slow  # what cdp() reads at call time
+    helpers._send = functools.partial(helpers._send, response_timeout=slow)  # its own default was bound at import
 
 
 def _record_target(log_path: str, tid: Any) -> None:
@@ -243,6 +254,8 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     browsers no human is watching (cloud): there a background tab only costs throttling and blank
     screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
+    if os.environ.get(SLOT_LEASE_ENV):
+        _use_slow_timeout(helpers)
     log_path = os.environ.get(CREATED_TARGETS_ENV, "")
     if log_path and callable(getattr(helpers, "cdp", None)):
         helpers.cdp = make_cdp(helpers.cdp, log_path)
