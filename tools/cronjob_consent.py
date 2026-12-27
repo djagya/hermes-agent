@@ -421,6 +421,16 @@ def _refuse_unwatched(action: str, name: str) -> None:
                         "can ask for it.")
 
 
+def _refuse_unasked(action: str, name: str, pattern_key: str) -> None:
+    """A job that acts is saved only after a person's yes. Where no card can be shown (an API client, a turn
+    Hermes started itself, a background task) it is declined; a job that only messages the user still saves."""
+    if not gate.is_approved(gate.get_current_session_key(), pattern_key):
+        logger.info("cronjob %s %r declined: it can act and nobody here can approve it", action, name)
+        raise _declined("This job can act on its own and nobody can approve it here; nothing was saved. Do not retry "
+                        "it or create it another way: say what you would schedule, so the user can ask for it in a "
+                        "chat where they can approve it.")
+
+
 def ask_card(*, action: str, name: str, description: str, display_target: str, kind: str = "schedule",
              once_only: bool = False, pattern_key: str = CREATE_KEY, jobs: Optional[list] = None) -> Optional[dict]:
     """Show one schedule card; the gate result on approval (``include`` = 1-based jobs kept on a batched
@@ -553,10 +563,11 @@ class NewJobConsent:
                          description=f"Schedule {_summary(job)}\n{_why(request)}\nAsks every time: {'; '.join(outward)}"
                                      f"{_answer_by(job.get('next_run_at'))}",
                          display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
-        if shown is not None and _passed_while_waiting(job.get("next_run_at")):
+        if shown is None:
+            return _refuse_unasked("create", job["name"], _OUTWARD_KEY)
+        if _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
-        if shown is not None:
-            _require_as_shown(job, seen)
+        _require_as_shown(job, seen)
 
     def _proposal_card(self, job: dict[str, Any], request: Optional[str]) -> None:
         """A proposed job outside a turn (no turn-end card to join): its own card, now."""
@@ -745,6 +756,8 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
                      description=f"Change \"{name}\": " + "; ".join(changes) + f"\n{_why(turn_user_request())}"
                                  + (_answer_by(after.get("next_run_at")) if moved_once and not answer_by else ""),
                      display_target=f"<cronjob_manage> (change \"{name}\")")
+    if shown is None and outward_reasons(after) and not outward_reasons(job):
+        _refuse_unasked("update", name, _EDIT_KEY)  # else a reminder becomes a job that acts, unasked
     if shown is not None and moved_once and _passed_while_waiting(answer_by or after.get("next_run_at")):
         raise _declined("The change card was answered after the new run time it showed had passed; nothing "
                         "was saved. Offer the change again with a later time if it is still wanted.")

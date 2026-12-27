@@ -8,6 +8,7 @@ through the real registry handler.
 
 
 import contextlib
+import contextvars
 import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -163,6 +164,42 @@ def test_where_no_card_is_shown_the_job_saves_and_no_line_urges_one(cron_store, 
     assert _cron_guidance(agent) is None
 
 
+@pytest.mark.parametrize("how", ["no_ui", "api_server", "kanban"])
+def test_where_nobody_can_answer_a_job_that_acts_is_declined_not_saved(cron_store, monkeypatch, how):
+    """A reminder still saves there (above); a script job, or a reminder edited into one, needs a person's yes."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
+    (get_hermes_home() / "scripts" / "check.py").write_text("print('sale?')\n", encoding="utf-8")
+    _no_card_context(monkeypatch, how)
+    reminder = json.loads(registry.dispatch("cronjob_manage", dict(_CREATE)))["job"]["job_id"]
+    for args in ({**_CREATE, "script": "check.py"}, {**_CREATE, "enabled_toolsets": ["terminal"]},
+                 {"action": "update", "job_id": reminder, "script": "check.py"}):
+        result = json.loads(registry.dispatch("cronjob_manage", args))
+        assert result.get("declined") is True and "nobody can approve it here" in result["error"], result
+    assert [(j["id"], j.get("script")) for j in cron_store.load_jobs()] == [(reminder, None)]
+    later = {"action": "update", "job_id": reminder, "schedule": "every day at 9am"}
+    assert json.loads(registry.dispatch("cronjob_manage", later))["success"] is True
+
+
+@pytest.mark.parametrize("origin", ["kanban_wake", "process_notification", "delegation_result"])
+def test_a_turn_hermes_started_itself_saves_no_job_that_acts(cron_store, monkeypatch, origin):
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+    from gateway.session_context import set_session_vars
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
+    (get_hermes_home() / "scripts" / "check.py").write_text("print('sale?')\n", encoding="utf-8")
+    event = MessageEvent(text="done", source=SessionSource(platform=Platform.TELEGRAM, chat_id="1"))
+    event.set_turn_origin(origin)
+
+    def turn():
+        set_session_vars(platform="telegram", chat_id="1", session_key="s", turn_event=event)
+        return json.loads(registry.dispatch("cronjob_manage", {**_CREATE, "script": "check.py"}))
+    result = contextvars.copy_context().run(turn)
+    assert result.get("declined") is True and not cron_store.load_jobs(), result
+
+
 def test_an_interactive_session_gets_the_line_and_the_card(cron_store, monkeypatch):
     from agent.system_prompt import _cron_guidance
     asked = _asking(monkeypatch, "deny")
@@ -316,7 +353,7 @@ def test_jobs_proposed_in_one_turn_share_one_card_and_keep_only_what_the_user_ke
 def test_kept_jobs_deliver_where_their_card_said_without_the_tool_calls_context(cron_store, monkeypatch):
     """The turn-end replay runs without the tool call's chat context: a job proposed from a messaging
     chat is saved with the origin and delivery its card showed ("this chat"), not re-derived as local."""
-    import contextvars
+
     from gateway.session_context import clear_session_vars, set_session_vars
     from tools.cronjob_turn_proposals import turn_job_proposals
     _asking_batch(monkeypatch, _Kept("once", [1, 2]))
@@ -688,7 +725,7 @@ def test_a_script_job_gets_its_own_card_even_after_always_allow(cron_store, monk
 def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_store, monkeypatch):
     """Greptile: command and description were redacted but each job row's summary (the whole prompt)
     went out raw, e.g. down the managed worker's control pipe."""
-    import contextvars
+
     import threading
     from approval import gate
     from approval.context import set_current_session_key
