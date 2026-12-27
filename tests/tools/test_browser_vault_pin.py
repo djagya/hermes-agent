@@ -78,7 +78,8 @@ def shop(monkeypatch):
         monkeypatch.setattr(vault, name, 0)
     monkeypatch.setattr(vault, "_current_page_origin", Mock(return_value=ORIGIN))
     state = SimpleNamespace(controls=[EMAIL, PASSWORD, pin_field()], verdict="accept", reason=None, later=None,
-                            answer={"filled": 1, "reasons": ["written"]}, kept={"landed": 1, "reverted": 0})
+                            answer={"filled": 1, "reasons": ["written"]}, kept={"landed": 1, "reverted": 0},
+                            documents=[7, 7])  # the page's document at the write and at the read-back
     # ``state.answer`` / ``state.kept``: what the page says to the write and to the read-back. ``state.later``: what the page shows on the inspection after the approval (None: the same controls)
     monkeypatch.setattr(vault, "_eval_js", Mock(side_effect=lambda task, script: {
         "success": True, "result": json.dumps(state.later if state.later is not None and "consent" in events
@@ -88,7 +89,8 @@ def shop(monkeypatch):
         events.append(_step(script))
         written.append(script)
         answer = state.answer if _step(script) == "write" else state.kept
-        return answer if "success" in answer else {"success": True, "result": answer}
+        document = state.documents[_step(script) != "write"]
+        return answer if "success" in answer else {"success": True, "result": answer, "document": document}
     monkeypatch.setattr(vault, "_eval_js_secret", Mock(side_effect=write))
 
     def consent(message, description, *, surface, title, outcome=None, **kw):
@@ -285,6 +287,17 @@ def test_a_page_that_does_not_hold_the_pin_answers_saved_true_success_false(shop
     assert out["success"] is False and out["saved"] is True and out["handle"] == NEW_HANDLE
     assert out["error_type"] == error_type and "set_pin once more with this handle" in out["next"]
     assert NEW_PIN not in json.dumps(out) and NEW_PIN not in caplog.text
+
+
+@pytest.mark.parametrize("next_page", [
+    {"landed": 0, "reverted": 1}, {"refused": "origin_changed", "found": "https://account.example"}])
+def test_a_page_that_submits_itself_on_the_last_digit_took_the_pin(shop, next_page):
+    """Never "nothing is filled, call set_pin again": the PIN was sent, and a repeat can lock the account."""
+    shop.state.kept, shop.state.documents = next_page, [7, 8]
+    out = call()
+    assert out["success"] is True and out["navigated_after_write"] is True and out["saved"] is True
+    assert "moved on by itself" in out["next"] and "set_pin" not in out["next"]
+    assert NEW_PIN not in json.dumps(out)
 
 
 def test_a_retry_with_the_handle_after_a_lost_fill_fills_the_same_pin(shop):

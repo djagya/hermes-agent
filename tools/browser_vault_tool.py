@@ -1306,7 +1306,9 @@ def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[st
         if aborted:
             return aborted
 
-    return {"ok": True, "filled": filled + len(type_fills)}
+    # The document that took every value; None when a JS write missed one (the read-back then says which).
+    return {"ok": True, "filled": filled + len(type_fills),
+            "document": last["document"] if filled == len(js_fills) else None}
 
 
 # ``insert_text`` refusals that name a page move, mapped to the cause the fill reports.
@@ -1346,8 +1348,9 @@ def _js_write(task_id: str, fills: list[dict[str, Any]], page_origin: str, nonce
               secret: dict[str, str]) -> dict[str, Any]:
     """Write the fields with the JS fill script: every value but a typed login identifier.
 
-    Returns ``{"success": True, "filled": n}`` or a refusal dict ready to be serialised: the caller does not
-    have to interpret anything. Every error string is scrubbed of the secret before it leaves.
+    Returns ``{"success": True, "filled": n, "document": <the document that took every value, else None>}`` or a
+    refusal dict ready to be serialised: the caller does not have to interpret anything. Every error string is
+    scrubbed of the secret before it leaves.
     """
     from agent.vault_login_classifier import build_fill_js
     from agent.vault_store import scrub_secret_from_text
@@ -1370,10 +1373,11 @@ def _js_write(task_id: str, fills: list[dict[str, Any]], page_origin: str, nonce
         reason = next((r for r in fill_reasons(parsed, len(fills)) or [] if r != "written"), "unknown")
         return {"success": False, "error_type": "fill_not_written", "filled_fields": 0, "reason": reason,
                 "error": "No field accepted the write: nothing was filled on this page. Do not submit; read the form."}
-    return {"success": True, "filled": wrote}
+    return {"success": True, "filled": wrote, "document": fill_result.get("document") if wrote == len(fills) else None}
 
 
-def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origin: str) -> dict[str, Any]:
+def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origin: str,
+               document: Optional[int] = None) -> dict[str, Any]:
     """Poll the filled controls until the page has kept every value for ``_FILL_VERIFY_STABLE_S``.
 
     A miss resets the window; a fill that has not landed in full by ``_FILL_VERIFY_CEILING_S`` is
@@ -1384,6 +1388,10 @@ def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origi
     Polling rather than sleeping once: a mask reformat or a late revert writes twice, and the second
     write is the one that matters. Counts only — no value leaves the page. Each poll re-asserts
     ``page_origin`` in the page: a login that submits on input can land on the next page mid-poll.
+
+    ``document`` is the document that took every value (``_js_write``). Once the tab shows another one the site
+    submitted by itself: the values were sent, so the answer is a success with ``navigated``, never a revert that
+    asks for the same secret again.
     """
     from agent.vault_login_classifier import build_fill_verify_js
 
@@ -1402,7 +1410,11 @@ def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origi
         verified = _parse_json_result(verify.get("result")) if verify.get("success") else None
         if isinstance(verified, str):
             verified = _parse_json_result(verified)
-        if isinstance(verified, dict) and verified.get("refused") == "origin_changed":
+        left = isinstance(verified, dict) and verified.get("refused") == "origin_changed"
+        # Another origin is another document too, also while the browser's own navigation event is still on its way.
+        if document is not None and (left or verify.get("document") not in (None, document)):
+            return {"success": True, "landed": expected, "navigated": True}
+        if left:
             return {"success": False, "error_type": "origin_changed", "filled_fields": 0,
                     "error": (f"The page left the bound origin ({page_origin}) before the fill could be read "
                               f"back (now on {verified.get('found') or 'unknown'}); treating it as failed.")}
@@ -1589,34 +1601,41 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
                                      page_origin, nonce, secret)
         if not typed.get("ok"):
             return json.dumps({k: v for k, v in typed.items() if k != "ok"})
+        document = typed["document"]
     else:
         written = _js_write(effective_task_id, fills, page_origin, nonce, secret)
         if not written.get("success"):
             return json.dumps(written)
+        document = written["document"]
 
-    checked = _read_back(effective_task_id, fills, nonce, page_origin)
+    checked = _read_back(effective_task_id, fills, nonce, page_origin, document)
     if not checked.get("success"):
         return signup.with_challenge(effective_task_id, json.dumps(checked))
 
+    navigated = checked.get("navigated") is True
     out = {"success": True, "filled_fields": int(checked["landed"]), "backend": backend.name,
-           "kind": meta.kind, "origin": page_origin}
+           "kind": meta.kind, "origin": page_origin, **({"navigated_after_write": True} if navigated else {})}
     if meta.kind == "login":
-        # The read-back passed, so every targeted field holds its value: the identifier was filled
+        # The read-back passed, so every targeted field took its value: the identifier was filled
         # exactly when one was targeted.
         out["identifier_filled"] = bool(identifier_fill)
-        out["next"] = _login_next(meta, identifier_filled=bool(identifier_fill), password_filled=password_filled)
+        out["next"] = _login_next(meta, identifier_filled=bool(identifier_fill), password_filled=password_filled,
+                                  navigated=navigated)
         return signup.with_challenge(effective_task_id, json.dumps(out))
     out["fields"] = sorted(f["token"] for f in fills)  # which controls were targeted, never the values
     return json.dumps(out)
 
 
-def _login_next(meta: Any, *, identifier_filled: bool, password_filled: bool) -> str:
+def _login_next(meta: Any, *, identifier_filled: bool, password_filled: bool, navigated: bool = False) -> str:
     """The next step after a login fill landed: submit, after typing the identifier when the fill
     found no single box for it (the password field is filled; the username box may still be empty)."""
-    if not password_filled:
+    if navigated:
+        first = "The page moved on by itself after the fill: read it."
+    elif not password_filled:
         return "This step asks only for the identifier. Continue, then call fill again on the password step."
-    first = ("Type the identifier into the username field if the form has one, then submit."
-             if meta.identifier and not identifier_filled else "Submit.")
+    else:
+        first = ("Type the identifier into the username field if the form has one, then submit."
+                 if meta.identifier and not identifier_filled else "Submit.")
     return (first + " If the site then asks for a verification code, call browser_vault action=enter_code with "
             "this handle" + (" (a code will be generated automatically)." if meta.has_otp else "."))
 

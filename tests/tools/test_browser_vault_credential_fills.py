@@ -73,10 +73,13 @@ def core(monkeypatch):
     # what the page answers to the login write and to its read-back
     answer = {"write": {"filled": 1, "reasons": ["written"]}, "read back": {"landed": 1, "reverted": 0}}
 
+    document = {"write": 7, "read back": 7}  # the page's document count at each script (the supervisor's)
+
     def _write(task, script):
         events.append(_step(script))
         signup_script = '"indices": [' in script
-        return {"success": True, "result": _honest(script) if signup_script else answer[_step(script)]}
+        return {"success": True, "result": _honest(script) if signup_script else answer[_step(script)],
+                "document": document.get(_step(script))}
 
     write = Mock(side_effect=_write)
     monkeypatch.setattr(vault, "_eval_js_secret", write)
@@ -101,6 +104,27 @@ def test_a_password_the_page_clears_after_the_write_is_a_typed_failure(core):
     core.answer["read back"] = {"landed": 0, "reverted": 1}
     out = fill()
     assert out["success"] is False and out["error_type"] == "fill_reverted" and SECRET not in json.dumps(out)
+
+
+_ELSEWHERE = {"refused": "origin_changed", "found": "https://account.example"}
+
+
+@pytest.mark.parametrize("next_page, document", [
+    ({"landed": 0, "reverted": 1}, 8), (_ELSEWHERE, 8), (None, 8),
+    (_ELSEWHERE, 7)])  # Chrome answered from the next page before it reported the navigation
+def test_a_login_page_that_submits_itself_after_the_write_is_a_fill_that_moved_on(core, next_page, document):
+    """The write landed and the read-back meets the next document, on the same origin, on another one, or not ready."""
+    core.answer["read back"] = next_page
+    core.document["read back"] = document
+    out = fill()
+    assert out["success"] is True and out["navigated_after_write"] is True and SECRET not in json.dumps(out)
+    assert "moved on by itself" in out["next"] and "Submit" not in out["next"]
+
+
+def test_a_write_that_did_not_land_is_no_fill_when_the_page_then_moves(core):
+    core.answer["write"] = {"filled": 0, "reasons": ["value_rejected"]}
+    core.document["read back"] = 8
+    assert fill()["error_type"] == "fill_not_written"
 
 
 def test_a_retained_login_fill_succeeds_after_the_read_back(core):

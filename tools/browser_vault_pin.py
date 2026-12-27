@@ -373,11 +373,14 @@ def _fill(backend: Any, saved: str, page: Any, tid: str, approved: LoginControl,
             fills = [{"index": field.index, "token": "customer-pin", "value": pin, "mask": True, "retain": "length"}]
             written = vault._js_write(tid, fills, page.origin, nonce, {"pin": pin})
             if written["success"]:
-                written = vault._read_back(tid, fills, nonce, page.origin)
+                written = vault._read_back(tid, fills, nonce, page.origin, written["document"])
     except vault._PageUnavailable as exc:
         written = exc.result()
     if not written["success"]:
         return json.dumps({**written, **done, "next": "Do not submit. " + retry})
+    if written.get("navigated") is True:  # the site submitted by itself on the last digit
+        return json.dumps({"success": True, "filled_fields": 1, "origin": page.origin, **done,
+                           "navigated_after_write": True, "next": "The page moved on by itself: read it." + _SHOTS})
     return json.dumps({"success": True, "filled_fields": 1, "origin": page.origin, **done,
                        "next": "Review the form, then submit it. The PIN is saved in 1Password under handle (field "
                                "\"Customer PIN\"): tell the user that item's name, never a code." + _SHOTS})
