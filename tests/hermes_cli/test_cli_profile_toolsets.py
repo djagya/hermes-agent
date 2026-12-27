@@ -108,5 +108,5 @@ def test_coding_posture_is_left_to_the_gateway(store, monkeypatch):
 def test_required_skills_ride_the_launch(store, monkeypatch):
     """A kanban worker's ``--required-skills a,b`` without ``-s`` still loads both skills."""
     db, client = store
-    _host, _printed = _launch(monkeypatch, db, required_skills="a,b")
+    _launch(monkeypatch, db, required_skills="a,b")
     assert _created(client)["skills"] == ["a", "b"]

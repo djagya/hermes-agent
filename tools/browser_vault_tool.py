@@ -48,7 +48,8 @@ from typing import TYPE_CHECKING, Any, Callable, Generator, Optional
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_payment_policy import PaymentPolicyError, destination_consent_enabled, effective_frame_origins
 from agent.vault_store import normalize_origin
-from tools.browser_vault_code import no_code_field_result, no_code_prompt, supplied_code_origin_refusal, validate_supplied_otp
+from tools.browser_vault_code import (
+    OTP_REDACTION_TTL_S, no_code_field_result, no_code_prompt, supplied_code_origin_refusal, validate_supplied_otp)
 from tools.browser_vault_context import (fill_context, plugin_errors_as_refusal, saved_origins, snapshot_refusal,
                                          write_backend_code)
 from tools.browser_vault_outcome import LOGIN_REASONS, fill_reasons, frames_refusal, log_outcome
@@ -60,9 +61,6 @@ if TYPE_CHECKING:
     from browser.supervisor import CDPSupervisor
 
 logger = logging.getLogger(__name__)
-
-# A one-time code is worthless after minutes: the masking of its length ends with it.
-_OTP_REDACTION_TTL_S = 300.0
 
 
 # ---------------------------------------------------------------------------
@@ -750,7 +748,7 @@ def browser_vault_unlock(backend_name: str) -> str:
     backend = next((b for b in enabled_backends() if b.name == backend_name and b.needs_unlock), None)
     if backend is None:
         return json.dumps({"success": False, "error_type": "unknown_backend",
-                           "error": f"No unlockable vault backend named {backend_name!r}."})
+                           "error": "No unlockable vault backend has that name."})
     if backend.is_unlocked():
         return json.dumps({"success": True, "backend": backend.name, "already_unlocked": True})
     if not can_prompt_here():
@@ -955,7 +953,7 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
         return json.dumps(framed or no_code_field_result(listed))
 
     def write(code: str, source: str) -> str:
-        register_vault_redaction_value(code, known_to_model=source == "supplied", ttl_s=_OTP_REDACTION_TTL_S)
+        register_vault_redaction_value(code, known_to_model=source == "supplied", ttl_s=OTP_REDACTION_TTL_S)
         fills = build_otp_fills(otp_controls, code, listed)
         if not fills:  # the code would not fit the chosen field (maxlength): nothing is written
             return json.dumps({"success": False, "error_type": "no_code_field",
@@ -1033,7 +1031,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, merchant_orig
                 "success": False,
                 "error_type": "vault_item_not_found",
                 "error": (
-                    f"No vault item with handle {handle!r}. Use browser_vault action=list. "
+                    "No vault item with that handle. Use browser_vault action=list. "
                     "To save a credential: run `hermes vault add` in a terminal, or "
                     "in the desktop app open Settings → Credential Vault."
                 ),
@@ -1759,7 +1757,7 @@ def _handle_vault_inner(args: dict[str, Any], **kwargs) -> str:
     }
     if action not in page_ops:
         return json.dumps({"success": False, "error_type": "unknown_action",
-                           "error": f"Unknown action {action!r}; use list, fill, save_login, "
+                           "error": "Unknown action; use list, fill, save_login, "
                                                        "enter_code, unlock, letter_login, letter_signed_in, "
                                                        "letter_done, reset_password, enroll_totp, set_pin, payment_controls, "
                                                        "payment_click, payment_done, payment_dialog or payment_close."})

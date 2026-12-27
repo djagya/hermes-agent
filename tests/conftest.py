@@ -1686,8 +1686,10 @@ def _cron_box_probe_online(request, monkeypatch):
     would turn into a silent network-class failure. Tests start online; the probe's own tests and
     the offline-box cron tests patch ``_probe_offline`` (or ``_reachable``) themselves; the probe's
     transport tests carry ``@pytest.mark.real_network_probe`` to keep the real ``_reachable``."""
-    from cron import network_probe
-
+    try:
+        from cron import network_probe
+    except ImportError:  # a bare environment, such as the installer's own test job
+        return
     network_probe.reset_cache()
     if request.node.get_closest_marker("real_network_probe") is None:
         monkeypatch.setattr(network_probe, "_reachable", lambda host, port: True)

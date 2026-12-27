@@ -1237,13 +1237,18 @@ class TelegramAdapter(TelegramInlinePhotosMixin, TelegramContactMixin, TelegramH
             and (not check_size or self._content_fits_rich_limits(content))
             and self._bot_supports_rich())
 
+    def _exceeds_one_message(self, content: str) -> bool:
+        """dlz: MarkdownV2 could only send this in pieces (its escaping can push a reply over the limit)."""
+        return (utf16_len(content) > self.MAX_MESSAGE_LENGTH
+                or utf16_len(self.format_message(content)) > self.MAX_MESSAGE_LENGTH)
+
     def _rich_eligible(self, content: str) -> bool:
         """Rich eligibility ignoring ``expect_edits`` (a streamed preview's FINAL edit still upgrades)."""
         return bool(
             self._rich_delivery_enabled()
             and not getattr(self, "_rich_send_disabled", False)
             and content and content.strip()
-            and self._needs_rich_rendering(content)
+            and (self._needs_rich_rendering(content) or self._exceeds_one_message(content))
             and self._rich_content_ok(content))
 
     def _should_attempt_rich(self, content: str, metadata: Optional[dict[str, Any]] = None) -> bool:

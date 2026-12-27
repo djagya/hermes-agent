@@ -41,7 +41,7 @@ hermes config set cron.output_retention 100
 
 | 设置 | 默认值 | 用途 |
 |---|---|---|
-| `cron.output_retention` | `50` | 每个任务保留的最新 Markdown 输出文件数。非正数关闭清理；执行历史另计。 |
+| `cron.output_retention` | `3000` | 每个任务保留的最新 Markdown 输出文件数。非正数关闭清理；执行历史另计。 |
 | `cron.session_db_timeout_seconds` | `10` | 每次运行后清理操作的超时秒数。0 取消限制。 |
 | `delegation.inherit_mcp_toolsets` | `true` | 集成缩小子智能体的工具范围时仍保留父智能体的 MCP 工具集。 |
 | `delegation.max_summary_chars` | `24000` | 返回摘要的固定字符上限。0 仅取消此上限，仍受父智能体上下文预算限制。 |

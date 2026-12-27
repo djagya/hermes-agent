@@ -87,8 +87,23 @@ async def test_a_required_album_lands_whole_or_is_reported_failed(tmp_path, prob
     if problem == "refused":
         adapter._bot.send_media_group.side_effect = BadRequest("wrong file identifier")
     result = await adapter.send_multiple_images("1", photos, metadata={"_require_native_media_group": True})
-    assert not result.success and result.error
+    assert not result.success
+    assert ("gone.png" if problem == "missing file" else "wrong file identifier") in result.error.lower()
+    assert adapter._bot.send_media_group.await_count == (0 if problem == "missing file" else 1)
     adapter.send_image_file.assert_not_awaited()
     adapter.send_image_file.return_value = SendResult(success=True, message_id="7")
     assert (await adapter.send_multiple_images("1", photos)).success
     assert adapter.send_image_file.await_count == (2 if problem == "refused" else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_required_set_posts_no_first_album_when_a_later_photo_is_gone(tmp_path):
+    """Eleven photos go out as two albums: a missing eleventh is found before the first one is sent."""
+    for n in range(10):
+        (tmp_path / f"{n}.png").write_bytes(b"png")
+    adapter = _adapter([SimpleNamespace(message_id=n, media_group_id="g") for n in range(10)])
+    adapter._compress_image_to_jpeg = lambda _path: None
+    result = await adapter.send_multiple_images(
+        "1", [((tmp_path / f"{n}.png").as_uri(), "") for n in range(11)], metadata={"_require_native_media_group": True})
+    assert not result.success and "10.png" in result.error
+    adapter._bot.send_media_group.assert_not_awaited()

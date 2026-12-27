@@ -221,6 +221,7 @@ async def send_photo_album(
     deferred: list[str] = []
     linked = list(linked or [])  # incl. GIF links sent before the album
     refused: list[tuple] = []
+    refusal: Optional[str] = None  # dlz: Telegram's reason, for a set that must land as an album
     confirmed: list[str] = []
     try:
         from telegram import InputMediaPhoto
@@ -256,8 +257,9 @@ async def send_photo_album(
                         adapter.name, chunk_idx + 1, len(chunks), redact(err), exc_info=True)
                     ambiguous = delivered = True
                     continue
+                refusal = redact(err)
                 logger.warning("[%s] send_media_group refused (chunk %d/%d), falling back to per-image: %s",
-                               adapter.name, chunk_idx + 1, len(chunks), redact(err), exc_info=True)
+                               adapter.name, chunk_idx + 1, len(chunks), refusal, exc_info=True)
         if per_photo_fallback:
             each_delivered, each_ambiguous = await _send_each(adapter, chat_id, sent, metadata, human_delay, failed, deferred, linked)
             delivered, ambiguous = delivered or each_delivered, ambiguous or each_ambiguous
@@ -274,22 +276,36 @@ async def send_photo_album(
             refused = list(photos)
     detail = {"failed": failed, "deferred": deferred, "linked": linked, "refused": refused, "ambiguous": ambiguous} \
         if failed or linked or refused or ambiguous else None
-    error = None if delivered or refused else "all images failed to send" + (f": {failed[0][1]}" if failed else "")
+    error = None if delivered else refusal if refused else "all images failed to send" + (f": {failed[0][1]}" if failed else "")
     return SendResult(success=delivered, error=error, raw_response=detail,
                       message_id=confirmed[-1] if confirmed else None)
+
+
+def _unreadable(photos: list[tuple]) -> Optional[str]:
+    """The first local photo that can't be opened, with the reason."""
+    for url, _alt in photos:
+        if (path := _local_path(url)) is not None:
+            try:
+                open(path, "rb").close()
+            except OSError as exc:
+                return f"{os.path.basename(path)}: {exc.strerror or exc}"
+    return None
 
 
 async def send_required_album(adapter: Any, chat_id: str, photos: list[tuple], metadata: dict,
                               human_delay: float = 0.0) -> SendResult:
     """dlz: a set marked ``_require_native_media_group`` (cron's media-only image set) lands as an album or
-    is reported as failed: a refused, unconfirmed or incomplete album is never resent photo by photo."""
+    is reported as failed: a refused or unconfirmed album is never resent photo by photo, and nothing is sent
+    when one of the files can't be read."""
+    if problem := _unreadable(photos):
+        return SendResult(success=False, error=problem)
     result = await send_photo_album(adapter, chat_id, photos, metadata, human_delay, per_photo_fallback=False)
     detail = result.raw_response or {}
     if detail.get("failed"):
         path, reason = detail["failed"][0]
         problem = f"{os.path.basename(path)}: {reason}"
     elif detail.get("refused"):
-        problem = "Telegram refused the album"
+        problem = result.error or "Telegram refused the album"
     elif detail.get("ambiguous"):
         problem = "Telegram did not confirm the album; it may be in the chat"
     else:

@@ -111,7 +111,7 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout code
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -194,7 +194,9 @@ jobs:
           # contention caused by hard-coding the upstream fleet's 96 workers.
           HERMES_TEST_WORKERS: 8
           HERMES_TEST_FORKSERVER: "1"
-          HERMES_TEST_POOLED: "1"
+          # dlz: one process per file. Pooled mode fills a batch by each file's cached duration, and
+          # only a push to main saves that cache: without it 30 slow files share one 600s cap.
+          HERMES_TEST_POOLED: "0"
           # Ensure tests don't accidentally call real APIs
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""

@@ -9,6 +9,8 @@ from typing import Any, Optional
 from tools.browser_vault_context import saved_origins
 
 _MIN_SUPPLIED_OTP_LENGTH = 4
+# A one-time code is worthless after minutes: its masking ends with it.
+OTP_REDACTION_TTL_S = 300.0
 
 
 def validate_supplied_otp(code: str) -> tuple[Optional[str], Optional[str]]:

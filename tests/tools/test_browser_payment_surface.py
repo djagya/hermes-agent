@@ -920,6 +920,7 @@ def test_a_later_merchant_page_after_an_admitted_press_is_checked_like_the_check
     "Items total 100.00 EUR\nOrder total\n100.00 USD",                    # ... in another currency
     "Order total 100.00 EUR\nCard fee 20.00 EUR\nAmount to be charged 120.00 EUR",
     "Total 100.00 EUR\nYou will be charged CHF 97.50",                    # another currency anywhere
+    "Order total 100.00 EUR\nAbout 100.00 CHF",                           # ... under no label, same number
     "Gesamtsumme 100,00 €\nEndbetrag 120,00 €",
     "Gesamtsumme 100,00 €\nZahlbetrag\n120,00 €",
     "Total 100.00 EUR\nPay 120.00 EUR",
@@ -1030,6 +1031,26 @@ def test_a_change_during_the_total_read_never_gets_the_press(change):
     out = surface.payment_click(sup, ref)
     assert out["error_type"] in {"payment_surface_unavailable", "payment_control_covered", "payment_control_changed"}
     assert not _presses(sup)
+
+
+def test_a_top_page_that_changed_after_its_total_was_read_never_gets_the_press():
+    """The control sits in the card frame, whose own document stays the same. The merchant page around it
+    navigates once its total is read and checked: the last look at the top page says so (without it the press
+    is still refused, as a changed control)."""
+    sup = _claimed()
+    ref = surface.payment_controls(sup)["controls"][0]["ref"]
+    base, read = sup.on, []
+
+    def on(method, params, session):
+        out = base(method, params, session)
+        if method == "Runtime.evaluate" and params.get("expression", "").endswith(".pin()"):
+            read.append(True)
+        elif read and params.get("functionDeclaration") == surface._HIT:  # the target check of the press itself
+            sup.tree = (("PAGE", "LP2", "https://shop.test/", "https://shop.test", ""), TREE[1])
+        return out
+
+    sup.on = on
+    assert surface.payment_click(sup, ref)["error_type"] == "payment_total_changed" and not _presses(sup)
 
 
 def _admitted(sup):

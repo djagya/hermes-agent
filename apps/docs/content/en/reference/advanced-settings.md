@@ -41,7 +41,7 @@ The second command changes the number of saved output files per job. Use `hermes
 
 | Setting | Default | When to use it |
 |---|---|---|
-| `cron.output_retention` | `50` | Markdown output files retained per job, newest first. Nonpositive disables pruning; execution history is separate. |
+| `cron.output_retention` | `3000` | Markdown output files retained per job, newest first. Nonpositive disables pruning; execution history is separate. |
 | `cron.session_db_timeout_seconds` | `10` | Seconds allowed per post-run cleanup operation. Zero removes the timeout. |
 | `delegation.inherit_mcp_toolsets` | `true` | Keep parental MCP toolsets when an integration narrows the child's tool list. |
 | `delegation.max_summary_chars` | `24000` | Static limit on returned summary characters. Zero removes this limit, not the parent's context budget. |

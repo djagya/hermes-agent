@@ -91,6 +91,23 @@ class TestExplicitCodeMode:
             register_call_otps("browser_type", {"code": "999999"})
         assert registered == ["0421-72"]
 
+    def test_a_registered_code_lapses(self):
+        """An ordinary word under a code-like name is registered too, so none may stay scrubbed for good."""
+        from types import SimpleNamespace
+
+        from agent import redact_vault
+        from agent.redact import clear_vault_redaction_values
+
+        now = [1000.0]
+        try:
+            with patch.object(redact_vault, "time", SimpleNamespace(monotonic=lambda: now[0])):
+                redact_vault.register_call_otps("browser_vault", {"language_code": "de-DE"})
+                assert "de-DE" not in redact_vault.redact_registered_vault_values("lang de-DE")
+                now[0] += 301
+                assert redact_vault.redact_registered_vault_values("lang de-DE") == "lang de-DE"
+        finally:
+            clear_vault_redaction_values()
+
     def test_expected_origin_is_mandatory_and_exact(self):
         from tools import browser_vault_tool
 
@@ -230,6 +247,21 @@ class TestExplicitCodeMode:
         finally:
             clear_vault_redaction_values()
 
+    @pytest.mark.parametrize("args", [
+        {"action": "enter_code code=A7K2Q9"},
+        {"action": "fill", "handle": "h code=A7K2Q9"},
+        {"action": "unlock", "backend": "local code=A7K2Q9"},
+    ])
+    def test_a_refusal_never_repeats_what_the_call_put_into_an_argument(self, args, monkeypatch):
+        import tools.browser_vault_tool as vault
+        from tools.browser_vault_account import _login_meta
+
+        out = vault._handle_vault(args)
+        assert json.loads(out)["success"] is False and "A7K2Q9" not in out
+        monkeypatch.setattr(vault, "_meta_relisted", lambda backend, handle: None)
+        _meta, refused = _login_meta(None, "h code=A7K2Q9")
+        assert json.loads(refused)["error_type"] == "vault_item_not_found" and "A7K2Q9" not in refused
+
     CODE_ARGS = {"action": "enter_code", "code": "042172", "expected_origin": "https://github.com"}
 
     @pytest.mark.parametrize("name, raw, kept", [
@@ -306,6 +338,26 @@ class TestExplicitCodeMode:
         ("tool_call", json.dumps({"calls": [{"name": "browser_vault", "arguments": json.dumps(
             {"cart": 'x</parameter><parameter name="code">042172'})}]}),
          {"calls": [{"name": "browser_vault", "arguments": '{"cart": "«redacted-vault-secret»"}'}]}),
+        # A name the tool does not take.
+        ("browser_vault", '{"action": "enter_code", "passcode": "A7K2Q9", "verification_code": "042172", "smsCode": 42172}',
+         {"action": "enter_code", "passcode": "«redacted-vault-secret»", "verification_code": "«redacted-vault-secret»",
+          "smsCode": "«redacted-vault-secret»"}),
+        ("browser_vault", '{"handle": "sms_code=A7K2Q9", "label": "TOTP: 042172"}',
+         {"handle": "«redacted-vault-secret»", "label": "«redacted-vault-secret»"}),
+        # The tool's old name ends like a code: the call under it keeps its other arguments.
+        ("tool_call", '{"calls": [{"browser_vault_enter_code": {"action": "enter_code", "handle": "h", "code": "042172"}}]}',
+         {"calls": [{"browser_vault_enter_code": {"action": "enter_code", "handle": "h", "code": "«redacted-vault-secret»"}}]}),
+        # Without a call under it, a name that holds the tool's is a code argument like any other.
+        ("tool_call", '{"calls": [{"browser_vault_enter_code": "042172"}, {"browser_vault_enter_code": ["A7K2Q9"]}]}',
+         {"calls": [{"browser_vault_enter_code": "«redacted-vault-secret»"}, {"browser_vault_enter_code": "«redacted-vault-secret»"}]}),
+        ("browser_vault", '{"action": "enter_code", "browser_vault_code": "042172", "browser_vault_otp": "A7K2Q9"}',
+         {"action": "enter_code", "browser_vault_code": "«redacted-vault-secret»", "browser_vault_otp": "«redacted-vault-secret»"}),
+        # A postcode is one name: a value that happens to end in "Post" does not excuse the code after it.
+        ("tool_call", r'{"calls":[{"name":"browser_vault","arguments":"label: Deutsche Post\ncode: A7K2Q9"}', {}),
+        ("tool_call", json.dumps({"calls": [{"name": "browser_vault",
+                                             "arguments": "action: enter_code\nlabel: Deutsche Post\ncode: A7K2Q9"}]}),
+         {"calls": [{"name": "browser_vault", "arguments": "«redacted-vault-secret»"}]}),
+        ("browser_vault", "label=Post,code=A7K2Q9", {}),
         # The price of that: a field's name that reads like a code argument goes too. The tool gets the real one.
         ("browser_vault", '{"action":"letter_login","secret_field":"Access code: PIN"}',
          {"action": "letter_login", "secret_field": "«redacted-vault-secret»"}),
@@ -340,6 +392,8 @@ class TestExplicitCodeMode:
         ("browser_vault", '{"action":"enter_code", "code_source":"otp","handle":"h"}'),
         ("browser_vault", '{"action":"enter_code", "code":"","handle":"h"}'),
         ("browser_vault", '{"action":"letter_login", "handle":"h","secret_field":"Access code:"}'),
+        ("browser_vault", '{"action":"fill", "billing_postal_code":"10115","postcode": "10115","zipCode": 10115,"country_code":"DE"}'),
+        ("browser_vault", '{"action":"fill", "label":"postal_code: 10115, Zip code = 10115"}'),
         ("browser_back", '{"code": "042172"}'),
         ("browser_navigate", '{"url": "https://x.example/cb?code=9"}'),
         ("tool_call", '{"calls":[{"name":"browser_vault","arguments":{"action":"list"}}, {"name":"write_file",'

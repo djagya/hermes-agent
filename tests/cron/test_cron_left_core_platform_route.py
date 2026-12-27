@@ -9,6 +9,7 @@ from cron.scheduler import _deliver_result
 from gateway.config import Platform, PlatformConfig
 from gateway.platform_registry import PlatformEntry, platform_registry
 from hermes_cli.left_core_migration import LEFT_CORE
+from tests._fixtures.moved_platforms import arrival_command
 
 # Platforms that left core with no static ``Platform`` member: only the plugin can register them.
 _MOVED = [f for f in LEFT_CORE if f.platform and f.platform not in Platform._value2member_map_]
@@ -55,7 +56,7 @@ def test_route_without_the_plugin_names_the_install(feature):
     assert platform_registry.get(feature.platform) is None
     error = _deliver_result({"id": "j1", "name": "Report", "deliver": f"{feature.platform}:chat-1"},
                             "the report", adapters=None, loop=None)
-    assert error and f"hermes plugins install {feature.plugin}" in error
+    assert error and f"hermes {arrival_command(feature.plugin)}" in error
 
 
 @pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
@@ -71,7 +72,7 @@ def test_an_origin_saved_on_a_moved_platform_without_the_plugin_names_the_instal
     job = {"id": "j1", "name": "Report", "deliver": "origin",
            "origin": {"platform": feature.platform, "chat_id": "chat-1"}}
     error = _deliver_result(job, "the report", adapters=None, loop=None)
-    assert error and f"hermes plugins install {feature.plugin}" in error, error
+    assert error and f"hermes {arrival_command(feature.plugin)}" in error, error
 
 
 @pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
@@ -104,7 +105,7 @@ def test_route_beside_a_delivered_one_still_names_the_install(feature, route):
     finally:
         platform_registry.unregister("standin")
     assert sent == ["chat-0"]
-    assert error and f"hermes plugins install {feature.plugin}" in error
+    assert error and f"hermes {arrival_command(feature.plugin)}" in error
 
 
 @pytest.mark.parametrize("malformed", [
@@ -142,7 +143,7 @@ def test_a_config_the_gateway_cannot_merge_still_delivers_the_other_destinations
         error = _deliver_result({"id": "j1", "name": "Report", "deliver": f"telegram:chat-0,{feature.platform}"},
                                 "the report", adapters={Platform.TELEGRAM: telegram}, loop=loop)
     assert sent == ["chat-0"]
-    assert error and f"hermes plugins install {feature.plugin}" in error
+    assert error and f"hermes {arrival_command(feature.plugin)}" in error
 
 
 @pytest.mark.parametrize("deliver", ["all,{p}", "{p},all", "{p}", "origin", "origin,{p}"])
@@ -156,7 +157,7 @@ def test_a_saved_moved_platform_home_is_reported_once(feature, deliver):
     assert platform_registry.get(feature.platform) is None
     error = _deliver_result({"id": "j1", "name": "Report", "deliver": deliver.format(p=feature.platform)},
                             "the report", adapters=None, loop=None)
-    assert error and error.count(f"hermes plugins install {feature.plugin}") == 1, error
+    assert error and error.count(f"hermes {arrival_command(feature.plugin)}") == 1, error
 
 
 def _feishu_style_parser(ref):
@@ -273,7 +274,7 @@ def test_preflight_is_a_dry_run_of_delivery_for_a_moved_platform(tmp_path, monke
     split) and send only where an exact route serves the parsed chat."""
     root_dir = {}
     monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda **_: root_dir["root"])
-    install = f"plugins install {feature.plugin}"
+    install = arrival_command(feature.plugin)
     counterexamples, outcomes = [], set()
     for index, case in enumerate(_CORPUS):
         root_dir["root"] = tmp_path / f"case{index}"
