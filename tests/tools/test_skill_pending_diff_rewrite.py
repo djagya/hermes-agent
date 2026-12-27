@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-OLD = "---\nname: probe\ndescription: Probe skill.\n---\n# Probe\nold body\n"
+OLD = "---\nname: probe\nauthor: Sera\ndescription: Probe skill.\n---\n# Probe\nold body\n"
 NEW = OLD.replace("old body", "NEW body")
 
 

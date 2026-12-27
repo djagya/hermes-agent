@@ -24,6 +24,24 @@ def _blocked(content, pattern_id=None):
         assert pattern_id in result, f"expected {pattern_id} in {result!r}"
 
 
+def _replay(store, payload=None, pending_id=None):
+    """The tool's result for a write replayed as ``/memory approve`` does it: only a claimed record applies."""
+    from approval import write_approval as wa
+    from tools.memory_tool import apply_memory_pending
+
+    if pending_id is None:
+        pending_id = wa.stage_write(wa.MEMORY, payload, summary="replay", origin="foreground")["id"]
+    results = []
+
+    def apply(record):
+        results.append(apply_memory_pending(record["payload"], store))
+        return results[0]["success"], results[0].get("error", "")
+
+    ok, message = wa.apply_pending_record(wa.MEMORY, pending_id, apply)
+    assert results, message
+    return {**results[0], "success": ok}
+
+
 # =========================================================================
 # Security scanning
 # =========================================================================
@@ -340,7 +358,6 @@ class TestMemoryStoreAdd:
     def test_entry_larger_than_whole_store_gets_a_safe_overflow_path(self, store, tmp_path, monkeypatch, shape, staged):
         """Compaction can never make an entry bigger than the whole store fit, so every write path offers
         a shorter entry (the stated size really saves) or a findable home, never an impossible 'free N chars'."""
-        from tools.memory_tool import apply_memory_pending
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         (tmp_path / "config.yaml").write_text(f"memory:\n  write_approval: {str(staged).lower()}\n", encoding="utf-8")
         for entry in ("keep one", "keep two", "seed tail"):
@@ -356,11 +373,10 @@ class TestMemoryStoreAdd:
                     "batch_add": {"operations": [{"action": "remove", "old_text": "seed"}, add]},
                     "batch_patch": {"operations": [small, edit]}, "batch_replace": {"operations": [small, whole]}}[shape]
             if "replace" in shape:  # only replays writes staged before the tool dropped it
-                return apply_memory_pending({"action": "batch", "target": "memory", **args}, store)
+                return _replay(store, {"action": "batch", "target": "memory", **args})
             result = json.loads(memory_tool(target="memory", store=store, **args))
             if result.get("staged"):  # a flat write is not budget-checked until approval
-                from approval.write_approval import MEMORY, get_pending
-                result = apply_memory_pending(get_pending(MEMORY, result["pending_id"])["payload"], store)
+                result = _replay(store, pending_id=result["pending_id"])
             return result
 
         refused = write(501)
@@ -448,21 +464,13 @@ class TestMemoryStoreReplace:
         """The three dispatch surfaces (store.replace, apply_batch, apply_memory_pending
         write-approval replay) must agree on the final entry for the same op (#117952).
         Each surface gets its OWN store dir — the surfaces share nothing but the op."""
-        from tools.memory_tool import apply_memory_pending
-        from tools import write_approval as wa
         entry = "alpha fact. beta fact. gamma fact."
         op = {"action": "replace", "old_text": "beta fact.", "content": "beta fact, updated."}
         results = {}
 
         def replay(store):
-            payload = {"action": "batch", "target": "memory",
-                       "operations": [{**op, "matched_entry": entry}]}
-            pending = wa.stage_write(wa.MEMORY, payload, summary="replace", origin="foreground")
-            def apply(record):
-                outcome = apply_memory_pending(record["payload"], store)
-                return outcome["success"], outcome.get("error", "")
-            ok, message = wa.apply_pending_record(wa.MEMORY, pending["id"], apply)
-            return {"success": ok, "error": message}
+            return _replay(store, {"action": "batch", "target": "memory",
+                                   "operations": [{**op, "matched_entry": entry}]})
 
         for surface, run in (
                 ("single", lambda s: s.replace("memory", op["old_text"], op["content"])),
@@ -1256,7 +1264,7 @@ class TestBackgroundReviewDeleteGate:
         assert result["staged"] is True
         assert result["proposal_staged"] is True
         assert result["pending_id"]
-        # The reply names the record and the command that applies it (Kimi r1 #6).
+        # The reply names the record and the command that applies it.
         assert f"/memory approve {result['pending_id']}" in result["message"]
         assert "background review may not delete" in result["message"]
         # Fail-closed: the standing rule is still on disk.

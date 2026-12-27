@@ -18,6 +18,7 @@ import gateway.run as gateway_run
 from gateway.config import GatewayConfig
 from gateway.run import GatewayRunner, _profile_runtime_scope
 from approval import write_approval as wa
+from tools.skill_manager_tool import stage_skill_write
 
 
 class _Runner(GatewayRunner):
@@ -100,12 +101,12 @@ async def test_memory_and_skills_review_commands_use_routed_profile_from_dispatc
         memory_reject = wa.stage_write(
             wa.MEMORY, {"action": "add", "target": "memory", "content": "routed rejected"},
             summary="routed-memory-reject", origin="foreground")
-        skill_reject = wa.stage_write(
-            wa.SKILLS, {"action": "create", "name": "routed-skill", "content": "---\nname: routed-skill\n---\n"},
+        skill_reject = stage_skill_write(
+            {"action": "create", "name": "routed-skill", "content": "---\nname: routed-skill\n---\n"},
             summary="routed-skill-reject", origin="foreground")
-        skill_approve = wa.stage_write(
-            wa.SKILLS, {"action": "create", "name": "routed-approved-skill",
-                        "content": "---\nname: routed-approved-skill\ndescription: Use when testing routed approval.\n---\n\nVerify the routed profile.\n"},
+        skill_approve = stage_skill_write(
+            {"action": "create", "name": "routed-approved-skill",
+             "content": "---\nname: routed-approved-skill\ndescription: Use when testing routed approval.\n---\n\nVerify the routed profile.\n"},
             summary="routed-skill-approve", origin="foreground")
 
     with _profile_runtime_scope(default_home):

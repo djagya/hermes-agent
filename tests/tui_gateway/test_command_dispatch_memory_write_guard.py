@@ -7,7 +7,7 @@ kept in its own file so upstream's 23k-line module carries no fork lines.
 import threading
 import types
 
-from tools import write_approval as wa
+from approval import write_approval as wa
 from tui_gateway import server
 
 

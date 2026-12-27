@@ -951,6 +951,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def _render_approval_sync(self, approval_data: dict, *, background=False) -> None:
         """Send the approval request from the agent thread: the adapter's interactive button
         approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps."""
+        if "payment" in approval_data:
+            # dlz: the owner's payment card or nothing: raising makes the prompt unavailable, and the
+            # text /approve fallback below is never used for a card fill.
+            from gateway.payment_approval import deliver
+            deliver(self, approval_data)
+            return
         from gateway.run import _approval_send_outcome, _interim_metadata, _redact_approval_command
         from gateway.run_turn_runner_approval_settle import register_timeout_notice
         from gateway.run_turn_runner_approval_text import approval_text_prompt, kind_and_body

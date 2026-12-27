@@ -823,7 +823,7 @@ def test_marker_naming_a_plugin_without_catalog_capability_is_ignored():
     (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
     (target / '.hermes-catalog.json').write_text(json.dumps(bundled_marker()))
     from tools.skill_manager_tool import skill_manage
-    changed = '---\nname: managed\ndescription: Managed\n---\nChanged'
+    changed = '---\nname: managed\nauthor: Sera\ndescription: Managed\n---\nChanged'
     result = json.loads(skill_manage(action='edit', name='managed', content=changed))
     assert result['success'], result
     assert (target / 'SKILL.md').read_text() == changed
@@ -873,7 +873,7 @@ def test_marker_named_folder_is_an_ordinary_local_skill(plugin_present):
     row, = installed.extend_installed_rows([dict(name='managed')])
     assert 'provenance' not in row, row
     from tools.skill_manager_tool import skill_manage
-    changed = '---\nname: managed\ndescription: Managed\n---\nChanged'
+    changed = '---\nname: managed\nauthor: Sera\ndescription: Managed\n---\nChanged'
     result = json.loads(skill_manage(action='edit', name='managed', content=changed))
     assert result['success'], result
     assert (target / 'SKILL.md').read_text() == changed
@@ -894,7 +894,7 @@ def assert_skill_stays_editable(target, planted):
     from tools.skill_usage import archive_skill, restore_skill
     row, = installed.extend_installed_rows([dict(name='managed')])
     assert 'provenance' not in row, row
-    changed = '---\nname: managed\ndescription: Local\n---\nChanged'
+    changed = '---\nname: managed\nauthor: Sera\ndescription: Local\n---\nChanged'
     result = json.loads(skill_manage(action='edit', name='managed', content=changed))
     assert result['success'], result
     assert (target / 'SKILL.md').read_text() == changed
@@ -1114,7 +1114,7 @@ def test_marker_naming_a_plugin_with_a_different_capability_is_ignored():
     (target / 'SKILL.md').write_text('---\nname: managed\ndescription: Managed\n---\nOriginal')
     (target / '.hermes-catalog.json').write_text(json.dumps(bundled_marker(plugin_id='fixture-cards')))
     from tools.skill_manager_tool import skill_manage
-    changed = '---\nname: managed\ndescription: Managed\n---\nChanged'
+    changed = '---\nname: managed\nauthor: Sera\ndescription: Managed\n---\nChanged'
     result = json.loads(skill_manage(action='edit', name='managed', content=changed))
     assert result['success'], result
     assert (target / 'SKILL.md').read_text() == changed
