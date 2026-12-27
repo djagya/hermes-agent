@@ -6,12 +6,16 @@ import textwrap
 
 
 def test_container_sets_hosted_write_policy_env(product_image: str) -> None:
+    # Image default must include vault + tmp; compose pins the same
+    # value. A /opt/data-only root denies vault file tools.
     script = (
+        'printf "HERMES_HOME=%s\\n" "$HERMES_HOME"; '
+        'printf "HERMES_WRITE_SAFE_ROOT=%s\\n" "$HERMES_WRITE_SAFE_ROOT"; '
+        'printf "HERMES_DISABLE_LAZY_INSTALLS=%s\\n" "$HERMES_DISABLE_LAZY_INSTALLS"; '
+        'printf "PYTHONDONTWRITEBYTECODE=%s\\n" "$PYTHONDONTWRITEBYTECODE"; '
         'test "$HERMES_HOME" = "/opt/data" && '
-        'test "$HERMES_WRITE_SAFE_ROOT" = "/opt/data" && '
-        # Opt-in extras install into PM generations under $HERMES_HOME, never
-        # the sealed /opt/hermes tree, so the image must not refuse them.
-        'test -z "${HERMES_DISABLE_LAZY_INSTALLS:-}" && '
+        'test "$HERMES_WRITE_SAFE_ROOT" = "/opt/data:/opt/vault:/tmp" && '
+        'test "$HERMES_DISABLE_LAZY_INSTALLS" = "1" && '
         'test "$PYTHONDONTWRITEBYTECODE" = "1"'
     )
     result = subprocess.run(
@@ -21,7 +25,7 @@ def test_container_sets_hosted_write_policy_env(product_image: str) -> None:
         timeout=60,
         check=False,
     )
-    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.returncode == 0, (result.stdout + result.stderr)[-2000:]
 
 
 def test_hermes_user_cannot_modify_install_but_can_write_data(built_image: str) -> None:

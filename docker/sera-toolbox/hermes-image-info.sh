@@ -35,13 +35,8 @@ if [ -f /etc/hermes/config.yaml ]; then
 fi
 source_epoch="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("source_date_epoch") or "")' <<<"$prov" 2>/dev/null || true)"
 [ -n "${source_epoch:-}" ] || source_epoch="${SOURCE_DATE_EPOCH:-unset}"
-browser_ver="unknown"
-if [ -d /opt/hermes/.playwright ]; then
-  chrome="$(find /opt/hermes/.playwright -type f \( -name chrome -o -name chromium -o -name chrome-headless-shell \) 2>/dev/null | head -1 || true)"
-  if [ -n "${chrome:-}" ] && [ -x "$chrome" ]; then
-    browser_ver="$("$chrome" --version 2>/dev/null || echo "$chrome")"
-  fi
-fi
+chrome="$(cat /etc/hermes/chromium-executable-path 2>/dev/null || true)"
+browser_ver="$("$chrome" --version 2>/dev/null || echo unknown)"
 
 if [ "$json" -eq 1 ]; then
   PROV="$prov" TOOLS="$tools" \

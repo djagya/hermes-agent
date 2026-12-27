@@ -40,7 +40,9 @@ logger = logging.getLogger(__name__)
 def _provably_deleted(root: Path, data_root: Path) -> bool:
     if root.exists():
         return False
-    return root.is_relative_to(data_root) or (root.parent.name == ".worktrees" and root.parent.is_dir())
+    parent = root.parent
+    in_worktrees_dir = parent.name == ".worktrees" or (parent.name == "worktrees" and parent.parent.name == ".claude")
+    return root.is_relative_to(data_root) or (in_worktrees_dir and parent.is_dir())
 
 
 def _last_used(state: Path) -> float:

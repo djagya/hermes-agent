@@ -45,7 +45,8 @@ else
   echo "BAD hermes-healthcheck --self-test" >&2
   fail=1
 fi
-if sh /opt/hermes/docker/sera-toolbox/disk-gate.sh --self-test; then
+# On the start hook's PATH (stage2-hook.sh): system folders only.
+if PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin sh /opt/hermes/docker/sera-toolbox/disk-gate.sh --self-test; then
   echo "OK disk-gate --self-test"
 else
   echo "BAD disk-gate --self-test" >&2
@@ -54,7 +55,7 @@ fi
 
 python3 - <<'PY'
 import importlib
-for name in ("fitz", "weasyprint", "docx", "openpyxl", "yt_dlp", "ddgs", "fal_client", "faster_whisper"):
+for name in ("fitz", "weasyprint", "docx", "openpyxl", "yt_dlp", "ddgs", "fal_client", "faster_whisper", "yaml"):
     importlib.import_module(name)
     print("OK py", name)
 try:
