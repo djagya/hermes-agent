@@ -12,13 +12,13 @@ from persistence.core.errors import AuthorityRefusal
 
 
 def card_skills(task):
-    """The skills an owner-run card loads: its advisory skills, then (dlz) its mandatory ones."""
+    """The skills an owner-run card loads: its advisory skills, then its mandatory ones."""
     return list(dict.fromkeys([*(task.skills or ()), *(task.required_skills or ())]))
 
 
 class MissingRequiredSkill(ValueError):
-    """dlz: a card's mandatory skill did not load; the attempt is booked as the typed
-    ``KANBAN_MISSING_SKILL_EXIT_CODE`` (blocked ``missing_skill``), never run without it (D03-A)."""
+    """A card's mandatory skill did not load; the attempt is booked as the typed
+    ``KANBAN_MISSING_SKILL_EXIT_CODE`` (blocked ``missing_skill``), never run without it."""
 
 
 def build_kanban_policy(connection, params, config):
@@ -460,7 +460,7 @@ def _run_card_turn(agent, context, prompt, history, **author):
 
 def _run_task_turns(agent, frame, history, context):
     from agent.skill_commands import build_preloaded_skills_prompt
-    # dlz: a mandatory skill that did not load stops the card before any model turn (D03-A). Its
+    # A mandatory skill that did not load stops the card before any model turn. Its
     # coverage is checked on the very load that renders it into the prompt (each skill is resolved and
     # rendered once: inline shell snippets must not run twice). ``missing`` holds display labels
     # ("Ambiguous skill name x: ..."), so any entry there fails closed. ``.get``: a claim saved before

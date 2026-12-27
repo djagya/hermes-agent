@@ -121,7 +121,8 @@ def test_gate_closure_is_atomic_evidenced_and_never_runnable(conn, monkeypatch, 
         from hermes_cli import kanban_pr_acceptance as acceptance
         original_collect = acceptance.collect_acceptance
 
-        def collect(contract, published_pr):
+        def collect(contract, published_pr, *, assignee):
+            assert assignee == snapshot["task"]["assignee"]
             assert contract == "example/repo"
             assert published_pr == "https://github.com/example/repo/pull/1"
             if case == "parent-race":

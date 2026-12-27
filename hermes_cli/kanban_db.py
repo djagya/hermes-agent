@@ -1672,10 +1672,7 @@ def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str) 
             "INSERT INTO task_comments (task_id, author, body, created_at) "
             "VALUES (?, ?, ?, ?)", (task_id, author.strip(), body.strip(), now),
         )
-        _append_event(
-            conn, task_id, "commented",
-            {"author": author, "len": len(body), "comment_id": int(cur.lastrowid or 0)},
-        )
+        _append_event(conn, task_id, "commented", {"author": author, "len": len(body)})
         return int(cur.lastrowid or 0)
 
 
@@ -2676,14 +2673,17 @@ def complete_task(
         # reopened while this task waited.
         if not _parents_satisfied(conn, task_id):
             return False
+        if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
+            return False
         trow = conn.execute(
             "SELECT status, claim_lock, worker_pid, worker_started_at FROM tasks WHERE id = ?",
             (task_id,),
         ).fetchone()
-        if trow is not None and expected_run_id is None and not force and _claim_is_live(trow):
+        # Refuse to close a LIVE worker's run without proof of ownership
+        # (expected_run_id) or an explicit human override (force=True); see
+        # _claim_is_live for what "live" means.
+        if expected_run_id is None and not force and trow and _claim_is_live(trow):
             raise LiveClaimError(task_id)
-        if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
-            return False
         from hermes_cli.kanban_db_completion import record_completion
         updated, run_id = record_completion(
             conn, task_id, now=now, source_statuses=("running", "ready", "blocked", "review"),

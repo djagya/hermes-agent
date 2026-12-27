@@ -3,14 +3,6 @@
 Network work happens outside SQLite transactions. The lifecycle owner persists
 receipts only after rechecking the captured run/status/contract under its lock.
 
-GitHub access always goes through ``gh`` with an explicit token when the
-Hermes secret surface has one (``GH_TOKEN`` / ``GITHUB_TOKEN``, profile-scoped
-via :mod:`agent.secret_scope`), so a worker whose process environment cannot
-see the user's ``gh`` login still reaches the API. Failures are typed
-(``capability`` / ``auth_unavailable`` / ``rate_limited`` / ``network`` /
-``provider_error`` / ``infra``) instead of one ambiguous null-head ``infra``;
-``gh`` stderr is never persisted because it can echo credential material.
-
 ``gh`` runs as the card's assignee profile (``profile_home``), not the ambient
 login: :func:`_gh_env` resolves that profile's own credentials/config for the
 subprocess — a multi-profile host's default ``gh`` login cannot read another
@@ -19,30 +11,13 @@ org's private repos (#122689).
 from __future__ import annotations
 
 import json
-import logging
-import os
 import re
 import subprocess
 from pathlib import Path
 from urllib.parse import quote
 
-from agent.secret_scope import UnscopedSecretError, get_secret
-
-logger = logging.getLogger(__name__)
-
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
-
-_INFRA_DETAIL = "GitHub acceptance evidence unavailable or incomplete; check gh authentication/API access and retry."
-
-
-class _GhError(Exception):
-    """Typed ``gh`` subprocess failure; ``detail`` is safe for the event log."""
-
-    def __init__(self, classification: str, detail: str):
-        super().__init__(detail)
-        self.classification = classification
-        self.detail = detail
 
 
 def validate_contract(value: str | None) -> str:
@@ -51,32 +26,6 @@ def validate_contract(value: str | None) -> str:
     if not isinstance(value, str) or not (_REPO.fullmatch(value) or _PR.fullmatch(value)):
         raise ValueError("completion_contract must be local-only, OWNER/REPO, or an exact GitHub PR URL")
     return value
-
-
-def _gh_auth_env() -> dict[str, str]:
-    """Child env for ``gh`` carrying the Hermes-secret-surface token when one exists.
-
-    ``gh`` itself prefers ``GH_TOKEN``/``GITHUB_TOKEN`` over its own stored login,
-    so exporting the profile's secret wins over an ambient user login; with no
-    secret-surface token the ambient login is kept exactly as before.
-    """
-    env = dict(os.environ)
-    env.setdefault("GH_PROMPT_DISABLED", "1")
-    env.setdefault("GH_NO_UPDATE_NOTIFIER", "1")
-    try:
-        token = get_secret("GH_TOKEN") or get_secret("GITHUB_TOKEN")
-    except UnscopedSecretError:
-        # Multiplex mode with no profile scope installed: reading os.environ here
-        # could leak another profile's token, so fail closed as a typed capability
-        # result instead of silently skipping authentication.
-        raise _GhError(
-            "capability",
-            "No profile secret scope is active; refusing to read GitHub credentials "
-            "from the unscoped process environment. Retry completion from the "
-            "profile's own gateway/CLI context.") from None
-    if token:
-        env["GH_TOKEN"] = token
-    return env
 
 
 def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
@@ -88,40 +37,20 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         command += ["--paginate", "--slurp"]
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, encoding="utf-8", errors="replace", timeout=30, check=True,
-                                env=_gh_env(profile_home) if profile_home else _gh_auth_env())
-    except FileNotFoundError:
-        raise _GhError("capability", "gh CLI is not installed or not on PATH; install GitHub CLI to use PR completion contracts.") from None
-    except subprocess.TimeoutExpired:
-        raise _GhError("network", "GitHub API request timed out; retry when the network is available.") from None
+                                text=True, encoding="utf-8", errors="replace", timeout=30,
+                                check=True, env=_gh_env(profile_home))
     except subprocess.CalledProcessError as exc:
-        low = (exc.stderr or "").lower()
-        if profile_home:
-            # Upstream #122689: a card's assignee profile reads the repo with its own
-            # login, so 401/403/404 or gh's no-login exit is that profile's identity
-            # problem to fix (``auth``), named after the endpoint only.
-            denied = re.search(r"HTTP (40[134])", exc.stderr or "")
-            if denied:
-                raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
-            if exc.returncode == 4:
-                raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
-        if exc.returncode == 4 or "gh auth login" in low:
-            raise _GhError("auth_unavailable", "gh is not authenticated in this context; run `gh auth login` or set GH_TOKEN via the Hermes secret surface.") from None
-        if "rate limit" in low:
-            raise _GhError("rate_limited", "GitHub API rate limit exhausted; wait for the reset window and retry completion.") from None
-        if "http 401" in low or "http 403" in low or "bad credentials" in low:
-            raise _GhError("auth_unavailable", "GitHub rejected the acceptance credential (HTTP 401/403); refresh gh authentication or the GH_TOKEN secret.") from None
-        if "http 404" in low:
-            raise _GhError("provider_error", "GitHub returned 404 for acceptance evidence; check the repository/PR and the credential's repository access.") from None
-        logger.warning("gh api failed for %s (rc=%s); stderr suppressed", endpoint, exc.returncode)
-        # stderr can echo credential material (bare 40-hex tokens denylists miss),
-        # so the persisted detail is fixed and never contains any stderr substring.
-        detail = f"GitHub API call failed (rc={exc.returncode})."
-        raise _GhError("provider_error", detail) from None
+        # 401/403/404 = the login cannot see this repository (wrong profile identity
+        # or missing grant), not a transient API failure. Persist only the status
+        # code + endpoint, never gh's stderr (credentials/host details).
+        denied = re.search(r"HTTP (40[134])", exc.stderr or "")
+        if denied:
+            raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
+        if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
+            raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
+        raise
     value = json.loads(result.stdout)
     if isinstance(value, dict) and value.get("errors"):
-        if any("Bad credentials" in str(e.get("message", "")) for e in value["errors"] if isinstance(e, dict)):
-            raise _GhError("auth_unavailable", "GitHub rejected the acceptance credential; refresh gh authentication or the GH_TOKEN secret.")
         raise ValueError("GitHub returned incomplete GraphQL evidence")
     return value
 
@@ -224,11 +153,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         receipt["pr_url"] = url
         owner, name = repo.split("/")
         query = f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{pullRequest(number:{number:d}){{headRefOid baseRefName state\n            baseRef{{branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}}}}}}}'
-        try:
-            repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
-        except _GhError as exc:
-            receipt.update(classification=exc.classification, detail=exc.detail)
-            return receipt
+        repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
             # A private repo the login cannot read resolves to null, not an error.
             raise _GateAuthError(f"HTTP 404 on graphql {repo}")
@@ -288,10 +213,6 @@ def collect_acceptance(contract: str, published_pr: str | None,
         receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
         receipt["ok"] = receipt["classification"] == "success"
         return receipt
-    except _GhError as exc:
-        # Never persist gh stderr (credentials/host details); typed phases stay actionable.
-        receipt.update(classification=exc.classification, detail=exc.detail)
-        return receipt
     except _GateAuthError as exc:
         login = f"assignee profile {assignee!r}'s gh login" if assignee else "the ambient gh login"
         receipt.update(classification="auth",
@@ -300,7 +221,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         return receipt
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
         # Never persist gh stderr (credentials/host details); the failed phase is actionable.
-        receipt.update(classification="infra", detail=_INFRA_DETAIL)
+        receipt.update(classification="infra", detail="GitHub acceptance evidence unavailable or incomplete; check gh authentication/API access and retry.")
         return receipt
 
 

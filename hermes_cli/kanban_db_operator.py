@@ -141,7 +141,7 @@ def complete_triage_gate(
     published_pr = metadata.get("published_pr")
     receipt = None
     if contract and contract != "local-only":
-        receipt = collect_acceptance(contract, published_pr)
+        receipt = collect_acceptance(contract, published_pr, assignee=before["task"]["assignee"])
     with kb.write_txn(conn):
         snapshot = _current(conn, task_id, expected_fingerprint)
         if snapshot is None or not _gate_eligible(snapshot, expected_fingerprint):

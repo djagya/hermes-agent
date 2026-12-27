@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import time
 from pathlib import Path
@@ -19,6 +20,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
+
+_log = logging.getLogger(__name__)
 
 
 from hermes_cli.kanban_constants import NOTIFY_DELIVERY_MODES as _NOTIFY_DELIVERY_MODES
@@ -62,7 +65,147 @@ def _decode_notify_delivery_metadata(raw: Any) -> dict[str, Any]:
     return {str(key): value for key, value in data.items() if isinstance(value, _SCALAR_TYPES)}
 
 
-def add_notify_sub(
+def _fixed_notify_targets(
+    board: Optional[str] = None,
+    *,
+    delivery_mode: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Return the exact install-owned routes for ``board``.
+
+    A board may replace the default thread, or split passive notification from
+    the controller wake. Resolving this at the DB seam makes creation atomic
+    with subscription, so a fast task cannot finish before a later reconciler
+    corrects its route.
+    """
+    try:
+        from hermes_cli.config import load_config
+
+        config = load_config()
+        kanban = config.get("kanban") if isinstance(config, Mapping) else None
+        raw = (
+            kanban.get("fixed_notify_target", {})
+            if isinstance(kanban, Mapping)
+            else {}
+        )
+    except Exception:
+        return []
+    if not isinstance(raw, Mapping) or not raw.get("enabled"):
+        return []
+    platform = str(raw.get("platform") or "").strip().lower()
+    chat_id = str(raw.get("chat_id") or "").strip()
+    if not platform or not chat_id:
+        _log.warning(
+            "kanban.fixed_notify_target is enabled but platform/chat_id is missing"
+        )
+        return []
+    configured_mode = str(raw.get("delivery_mode") or "").strip()
+    mode = configured_mode if configured_mode in _NOTIFY_DELIVERY_MODES else delivery_mode
+    target = {
+        "platform": platform,
+        "chat_id": chat_id,
+        "thread_id": str(raw.get("thread_id") or "").strip() or None,
+        "chat_type": str(raw.get("chat_type") or "").strip() or None,
+        "notifier_profile": (
+            str(raw.get("notifier_profile") or "").strip() or None
+        ),
+        "delivery_mode": mode,
+    }
+    slug = str(board or _kb.get_current_board()).strip()
+    exact_overrides = raw.get("board_thread_overrides")
+    wake_overrides = raw.get("board_wake_thread_overrides")
+    exact_thread = (
+        str(exact_overrides.get(slug) or "").strip()
+        if isinstance(exact_overrides, Mapping)
+        else ""
+    )
+    wake_thread = (
+        str(wake_overrides.get(slug) or "").strip()
+        if isinstance(wake_overrides, Mapping)
+        else ""
+    )
+    if exact_thread and wake_thread:
+        _log.warning(
+            "kanban.fixed_notify_target board %s has overlapping exact/wake overrides; using exact",
+            slug,
+        )
+        wake_thread = ""
+    if exact_thread:
+        return [{**target, "thread_id": exact_thread}]
+    if wake_thread and wake_thread != target["thread_id"]:
+        return [
+            {**target, "delivery_mode": "notify"},
+            {**target, "thread_id": wake_thread, "delivery_mode": "wake"},
+        ]
+    return [target]
+
+
+def _replace_fixed_notify_subs(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str,
+    targets: list[dict[str, Any]],
+) -> None:
+    """Reconcile operator telemetry while retaining native source obligations."""
+    expected = {
+        _sub_key(task_id, target["platform"], target["chat_id"], target.get("thread_id"))
+        for target in targets
+    }
+    for row in conn.execute(
+        "SELECT task_id, platform, chat_id, thread_id, delivery_metadata FROM kanban_notify_subs WHERE task_id = ?",
+        (task_id,),
+    ).fetchall():
+        key = _sub_key(row[0], row[1], row[2], row[3])
+        # Trusted creation origins are obligations, not fixed-policy telemetry.
+        if _decode_notify_delivery_metadata(row[4]).get("kanban_source"):
+            expected.discard(key)
+            continue
+        if key not in expected:
+            conn.execute("DELETE FROM kanban_notify_subs " + _SUB_KEY_WHERE, key)
+    for target in targets:
+        key = _sub_key(task_id, target["platform"], target["chat_id"], target.get("thread_id"))
+        if key not in expected:
+            continue  # origin and telemetry coincide: retain the trusted identity/mode
+        metadata = {
+            key: value
+            for key, value in {
+                "thread_id": target.get("thread_id"),
+                "chat_type": target.get("chat_type"),
+            }.items()
+            if value
+        }
+        metadata["kanban_telemetry"] = True
+        _insert_notify_sub(
+            conn,
+            task_id=task_id,
+            delivery_metadata=metadata,
+            **target,
+        )
+        key = _sub_key(
+            task_id,
+            target["platform"],
+            target["chat_id"],
+            target.get("thread_id"),
+        )
+        mode = (
+            target.get("delivery_mode")
+            if target.get("delivery_mode") in _NOTIFY_DELIVERY_MODES
+            else "notify"
+        )
+        conn.execute(
+            "UPDATE kanban_notify_subs SET user_id = NULL, user_id_alt = NULL, "
+            "chat_type = ?, notifier_profile = ?, delivery_mode = ?, "
+            "delivery_metadata = ? " + _SUB_KEY_WHERE,
+            (
+                target.get("chat_type") or "dm",
+                target.get("notifier_profile"),
+                mode,
+                _encode_notify_delivery_metadata(metadata),
+                *key,
+            ),
+        )
+
+
+def _insert_notify_sub(
     conn: sqlite3.Connection,
     *,
     task_id: str,
@@ -76,6 +219,75 @@ def add_notify_sub(
     delivery_mode: Optional[str] = None,
     delivery_metadata: Optional[Mapping[str, Any]] = None,
 ) -> None:
+    """Insert or refresh one subscription inside the caller's transaction."""
+    valid_mode = delivery_mode if delivery_mode in _NOTIFY_DELIVERY_MODES else None
+    # api_server is stateless: the adapter has no send(), the wake self-post IS
+    # the delivery. A plain 'notify' default would leave those subs with no
+    # delivery mechanism at all. Explicit modes still win.
+    insert_mode = valid_mode or ("notify+wake" if platform == "api_server" else "notify")
+    key = _sub_key(task_id, platform, chat_id, thread_id)
+    existing = conn.execute(
+        "SELECT delivery_metadata FROM kanban_notify_subs " + _SUB_KEY_WHERE,
+        key,
+    ).fetchone()
+    existing_metadata = _decode_notify_delivery_metadata(existing["delivery_metadata"]) if existing else {}
+    merged_metadata = dict(existing_metadata)
+    if delivery_metadata:
+        merged_metadata.update(delivery_metadata)
+    if chat_type:
+        # The column defaults to 'dm' when no type is given; the metadata copy records that a
+        # caller really supplied one, which the notifier's route gate takes as evidence.
+        merged_metadata["chat_type"] = chat_type
+    metadata_json = _encode_notify_delivery_metadata(merged_metadata) if merged_metadata else None
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO kanban_notify_subs
+            (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
+             chat_type, notifier_profile, delivery_mode, delivery_metadata,
+             created_at, last_event_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                COALESCE((SELECT MAX(id) FROM task_events WHERE task_id = ?), 0))
+        """,
+        (
+            *key, user_id, user_id_alt, chat_type or "dm", notifier_profile,
+            insert_mode, metadata_json, int(time.time()), task_id,
+        ),
+    )
+    # chat_type / delivery_mode are last-write-wins; delivery metadata
+    # preserves existing routing fields while supplied fields overwrite them.
+    # user_id, user_id_alt and notifier_profile only self-heal legacy rows lacking one.
+    for column, value, fill_only in (
+        ("chat_type", chat_type, False),
+        ("user_id", user_id, True),
+        ("user_id_alt", user_id_alt, True),
+        ("notifier_profile", notifier_profile, True),
+        ("delivery_mode", valid_mode, False),
+        ("delivery_metadata", metadata_json, False),
+    ):
+        if not value:
+            continue
+        guard = f" AND ({column} IS NULL OR {column} = '')" if fill_only else ""
+        conn.execute(
+            f"UPDATE kanban_notify_subs SET {column} = ? " + _SUB_KEY_WHERE + guard,
+            (value, *key),
+        )
+
+
+def add_notify_sub(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str,
+    platform: str,
+    chat_id: str,
+    thread_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    user_id_alt: Optional[str] = None,
+    chat_type: Optional[str] = None,
+    notifier_profile: Optional[str] = None,
+    delivery_mode: Optional[str] = None,
+    delivery_metadata: Optional[Mapping[str, Any]] = None,
+    board: Optional[str] = None,
+) -> None:
     """Register a gateway source wanting terminal-state notifications for
     ``task_id``; idempotent on (task, platform, chat, thread).
 
@@ -88,59 +300,36 @@ def add_notify_sub(
     into an existing row so re-subscribing never discards them. New subs start
     caught up (``last_event_id`` =
     ``MAX(task_events.id)``) so the notifier never replays history at boot.
+
+    When ``kanban.fixed_notify_target`` is enabled, caller-supplied routing is
+    replaced by the exact board-specific operator policy. A configured policy
+    delivery mode wins; otherwise the caller's mode is retained. Source
+    identity is cleared because an install-wide route is not caller-owned.
+    Native source rows bound by creation survive this reconciliation unchanged.
     """
-    valid_mode = delivery_mode if delivery_mode in _NOTIFY_DELIVERY_MODES else None
-    # api_server is stateless: the adapter has no send(), the wake self-post IS
-    # the delivery. A plain 'notify' default would leave those subs with no
-    # delivery mechanism at all. Explicit modes still win.
-    insert_mode = valid_mode or ("notify+wake" if platform == "api_server" else "notify")
-    key = _sub_key(task_id, platform, chat_id, thread_id)
-    with _kb.write_txn(conn):
-        existing = conn.execute(
-            "SELECT delivery_metadata FROM kanban_notify_subs " + _SUB_KEY_WHERE,
-            key,
-        ).fetchone()
-        existing_metadata = _decode_notify_delivery_metadata(existing["delivery_metadata"]) if existing else {}
-        merged_metadata = dict(existing_metadata)
-        if delivery_metadata:
-            merged_metadata.update(delivery_metadata)
-        if chat_type:
-            # The column defaults to 'dm' when no type is given; the metadata copy records that a
-            # caller really supplied one, which the notifier's route gate takes as evidence.
-            merged_metadata["chat_type"] = chat_type
-        metadata_json = _encode_notify_delivery_metadata(merged_metadata) if merged_metadata else None
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO kanban_notify_subs
-                (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
-                 chat_type, notifier_profile, delivery_mode, delivery_metadata,
-                 created_at, last_event_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    COALESCE((SELECT MAX(id) FROM task_events WHERE task_id = ?), 0))
-            """,
-            (
-                *key, user_id, user_id_alt, chat_type or "dm", notifier_profile,
-                insert_mode, metadata_json, int(time.time()), task_id,
-            ),
-        )
-        # chat_type / delivery_mode are last-write-wins; delivery metadata
-        # preserves existing routing fields while supplied fields overwrite them.
-        # user_id, user_id_alt and notifier_profile only self-heal legacy rows lacking one.
-        for column, value, fill_only in (
-            ("chat_type", chat_type, False),
-            ("user_id", user_id, True),
-            ("user_id_alt", user_id_alt, True),
-            ("notifier_profile", notifier_profile, True),
-            ("delivery_mode", valid_mode, False),
-            ("delivery_metadata", metadata_json, False),
-        ):
-            if not value:
-                continue
-            guard = f" AND ({column} IS NULL OR {column} = '')" if fill_only else ""
-            conn.execute(
-                f"UPDATE kanban_notify_subs SET {column} = ? " + _SUB_KEY_WHERE + guard,
-                (value, *key),
+    fixed_targets = _fixed_notify_targets(board, delivery_mode=delivery_mode)
+    if fixed_targets:
+        with _kb.write_txn(conn):
+            _replace_fixed_notify_subs(
+                conn,
+                task_id=task_id,
+                targets=fixed_targets,
             )
+        return
+    with _kb.write_txn(conn):
+        _insert_notify_sub(
+            conn,
+            task_id=task_id,
+            platform=platform,
+            chat_id=chat_id,
+            thread_id=thread_id,
+            user_id=user_id,
+            user_id_alt=user_id_alt,
+            chat_type=chat_type,
+            notifier_profile=notifier_profile,
+            delivery_mode=delivery_mode,
+            delivery_metadata=delivery_metadata,
+        )
 
 
 def _notify_profile_filter(
