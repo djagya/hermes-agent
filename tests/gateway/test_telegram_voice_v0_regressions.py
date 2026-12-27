@@ -171,7 +171,7 @@ async def test_monitor_to_drain_transcribes_and_echoes_pending_voice_once(
     assert _PendingVoiceAgent.messages[0] == "initial turn"
     assert _PendingVoiceAgent.messages[1].startswith('"hello once"')
     mock_transcribe.assert_called_once_with("/tmp/telegram-pending-voice.ogg", None, "gateway")
-    assert adapter.sent == [("12345", '🎙️ "hello once"', None)]
+    assert adapter.sent == [("12345", '🎙️ "hello once"', {})]
 
 
 @pytest.mark.asyncio
