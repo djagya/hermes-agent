@@ -1088,13 +1088,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         ``commands.Bot``, slack ``AsyncApp``, matrix client, teams ``App``, line aiohttp
         ``web.Application``, others ``None``. Keep SDK imports inside the factory; exceptions are
         logged and the platform still connects. Scope handlers in first-match dispatch tables so core
-        flows keep working. Raises ``ValueError`` when not callable or platform is empty."""
+        flows keep working. Registering the same (plugin, factory) again is a no-op: a memory provider's
+        ``register()`` runs on every provider load. Raises ``ValueError`` when not callable or platform
+        is empty."""
         if not callable(factory):
             raise self._refuse("a platform handler factory with a non-callable factory")
         key = (platform or "").strip().lower()
         if not key:
             raise self._refuse("a platform handler factory with an empty platform name")
-        self._manager._platform_handler_factories.setdefault(key, []).append((factory, self.manifest.name))
+        factories = self._manager._platform_handler_factories.setdefault(key, [])
+        # The identity wire_platform_handlers uses: a reload hands back NEW function objects.
+        identity = getattr(factory, "__qualname__", None) or repr(factory)
+        if any(name == self.manifest.name and (getattr(known, "__qualname__", None) or repr(known)) == identity
+               for known, name in factories):
+            return
+        factories.append((factory, self.manifest.name))
         _facade().logger.debug("Plugin %s registered %s handler factory: %s", self.manifest.name, key,
                                getattr(factory, "__name__", repr(factory)))
 
