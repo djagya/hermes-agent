@@ -238,10 +238,11 @@ export async function withWebapp(
   const provider = await startScriptedProvider()
   const sandbox = createCoreSandbox(label)
   writeProviderHome(sandbox.hermesHome, provider.url)
-  // todo_list is deferred behind tool_search by default; the scripted model calls it directly.
+  // todo_list is deferred behind tool_search by default; the scripted model calls it directly. browser_vault
+  // stays deferred: this fork's schema for it alone is ~7k tokens, enough to compact a long turn in this 64k window.
   fs.appendFileSync(
     path.join(sandbox.hermesHome, 'config.yaml'),
-    `\nwebapp:\n  enabled: true\n  port: ${await freePort()}\ntools:\n  tool_search:\n    defer: []\n`
+    `\nwebapp:\n  enabled: true\n  port: ${await freePort()}\ntools:\n  tool_search:\n    defer: [browser_vault]\n`
   )
   let browser: Browser | null = null
 
