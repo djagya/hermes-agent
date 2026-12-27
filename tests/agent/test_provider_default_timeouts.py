@@ -87,14 +87,14 @@ def test_the_users_local_ceiling_wins(configure) -> None:
     assert _stream_patience(_agent(_LOCAL)) == 600.0
 
 
-def test_the_administrators_local_ceiling_wins(configure, tmp_path, monkeypatch) -> None:
+def test_a_managed_local_ceiling_seeds_a_profile_that_sets_none(configure, tmp_path, monkeypatch) -> None:
     managed = tmp_path / "managed"
     managed.mkdir()
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     (managed / "config.yaml").write_text("agent:\n  local_stream_stale_timeout: 600\n")
-    for text in ("", "agent:\n  local_stream_stale_timeout: 700\n"):
+    for text, ceiling in (("", 600.0), ("agent:\n  local_stream_stale_timeout: 700\n", 700.0)):
         configure(text)
-        assert _stream_patience(_agent(_LOCAL)) == _stream_patience(_agent(_LOCAL, provider="plainco")) == 600.0
+        assert _stream_patience(_agent(_LOCAL)) == _stream_patience(_agent(_LOCAL, provider="plainco")) == ceiling
 
 
 def test_a_run_budget_still_caps_the_profile_default(configure) -> None:
