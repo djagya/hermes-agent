@@ -776,24 +776,32 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     return result
 
 
+def _locate_for_delete(name: str, absorbed_target: str) -> tuple[Any, Optional[dict[str, Any]]]:
+    """Every refusal of a delete, with nothing touched -> ``(skill_dir, None)`` | ``(None, error_dict)``."""
+    skill_dir, guard = _locate_for_write(name, "delete")
+    if guard := guard or _curator_consolidation_delete_guard(name, absorbed_target):
+        return None, guard
+    if pinned_err := _pinned_guard(name):
+        return None, _err(pinned_err)
+    if absorbed_target:
+        if absorbed_target == name:
+            return None, _err(f"absorbed_into='{absorbed_target}' cannot equal the skill being deleted.")
+        if not _find_skill(absorbed_target):
+            return None, _err(f"absorbed_into='{absorbed_target}' does not exist. "
+                              f"Create or patch the umbrella skill first, then retry the delete.")
+    if unsafe := _validate_delete_target(skill_dir):  # defense-in-depth before rmtree
+        return None, _err(unsafe)
+    return skill_dir, None
+
+
 def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, Any]:
     """Delete a skill. ``absorbed_into``: None = undeclared (legacy, accepted); "" = explicit prune;
     "<skill>" = absorbed into that umbrella, which must exist (so the model can't claim one)."""
-    skill_dir, guard = _locate_for_write(name, "delete")
-    if guard := guard or _curator_consolidation_delete_guard(name, absorbed_into):
-        return guard
-    if pinned_err := _pinned_guard(name):
-        return _err(pinned_err)
     absorbed_target = absorbed_into.strip() if isinstance(absorbed_into, str) else ""
-    if absorbed_target:
-        if absorbed_target == name:
-            return _err(f"absorbed_into='{absorbed_target}' cannot equal the skill being deleted.")
-        if not _find_skill(absorbed_target):
-            return _err(f"absorbed_into='{absorbed_target}' does not exist. "
-                        f"Create or patch the umbrella skill first, then retry the delete.")
+    skill_dir, refusal = _locate_for_delete(name, absorbed_target)
+    if refusal:
+        return refusal
     skills_root = _containing_skills_root(skill_dir)
-    if unsafe := _validate_delete_target(skill_dir):  # defense-in-depth before rmtree
-        return _err(unsafe)
     # Curator consolidations must be RECOVERABLE (`hermes curator restore`): archive instead
     # of rmtree. Foreground deletes keep hard-delete semantics.
     absorbed_note = f" Content absorbed into '{absorbed_target}'." if absorbed_target else ""
@@ -1004,8 +1012,8 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
 def _pending_replay_refusal(clean: dict[str, Any]) -> Optional[str]:
     """The refusals an approved replay can predict, checked BEFORE its one-shot capability is consumed:
     afterwards a refusal strands the record in ``applying``, before it the record returns to pending.
-    Covers every target's lock (an approval does not override a lock) and the description budget of
-    each root SKILL.md write, step by step as ``_guarded_write`` will see it."""
+    Covers every target's lock (an approval does not override a lock), every refusal of a delete and the
+    description budget of each root SKILL.md write, step by step as ``_guarded_write`` will see it."""
     operations = clean.get("operations")
     default = str(clean.get("name") or "")
     if not isinstance(operations, list):
@@ -1038,6 +1046,9 @@ def _pending_replay_refusal(clean: dict[str, Any]) -> Optional[str]:
         if (locked := _locked_guard(name, action)) is not None:
             return (f"{locked.get('error')} Approving does not override a lock: unlock it "
                     f"(`hermes curator unlock {name}`), then approve again; or reject this write.")
+        if action == "delete":  # always the only operation of its write
+            refusal = _locate_for_delete(name, str(op.get("absorbed_into") or "").strip())[1]
+            return str(refusal.get("error")) if refusal else None
         file_path = op.get("file_path")
         key, disk = target_of(name, action, op)
         if key in unknown:
