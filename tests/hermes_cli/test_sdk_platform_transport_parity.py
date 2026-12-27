@@ -533,6 +533,24 @@ def test_a_redelivery_refused_for_good_is_the_last_one(ledgered):
     assert delivery_ledger.pending_retries() == []
 
 
+def test_a_final_that_keeps_timing_out_goes_out_once_more_and_never_again(ledgered, monkeypatch):
+    """Each send may have landed: one marked copy is the most a chat gets, across the timers and the next boot."""
+    transport, adapter = _scripted(Receipt(False, error="timed out", uncertain=True),
+                                   Receipt(False, error="timed out", uncertain=True))
+    later = delivery_ledger.time.time() + 3600
+
+    async def exercise() -> None:
+        _result, armed, runner = await ledgered(adapter)
+        claimed = delivery_ledger.sweep_failed_for_runtime("telegram", later)
+        assert len(claimed) == 1 and await runner._redeliver_claimed_obligations(claimed) == 0
+        assert len(transport.calls) == 2 and armed == [adapter.platform]
+
+    asyncio.run(exercise())
+    assert delivery_ledger.pending_retries() == [] and delivery_ledger.sweep_failed_for_runtime("telegram", later) == []
+    monkeypatch.setattr(delivery_ledger, "_owner_alive", lambda *_: False)  # the next boot
+    assert delivery_ledger.sweep_recoverable(later) == [] and delivery_ledger.pending_resume_sessions() == set()
+
+
 @pytest.mark.parametrize("permanent", [True, False])
 @pytest.mark.parametrize("follow_up_queued", [False, True])
 def test_a_streamed_final_refused_for_good_is_not_redelivered(tmp_path, monkeypatch, follow_up_queued, permanent):

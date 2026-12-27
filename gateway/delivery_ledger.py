@@ -271,16 +271,20 @@ def mark_failed(obligation_id: str, error: str = "") -> None:
         store.coordination.mark_obligation_failed(obligation_id=obligation_id, error=error)
 
 
-def mark_refused(obligation_id: str, result: Any, error: str = "") -> bool:
+def mark_refused(obligation_id: str, result: Any, error: str = "", *, resent: bool = False) -> bool:
     """Settle a failed send from its result: ``abandoned``, which no sweep or timer sends again, when the
-    adapter says the platform refused it for good, whatever the error text; else ``failed``. Returns
-    whether the row is abandoned."""
-    if not refused_for_good(result):
+    adapter says the platform refused it for good, whatever the error text, or when it was the marked copy
+    already (``resent``) and may have landed (``delivery_uncertain``: a timeout after the request left);
+    else ``failed``. Returns whether the row is abandoned."""
+    raw = getattr(result, "raw_response", None)
+    second_copy = resent and isinstance(raw, dict) and bool(raw.get("delivery_uncertain"))
+    if not second_copy and not refused_for_good(result):
         mark_failed(obligation_id, error)
         return False
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error)
-    logger.warning("obligation %s: refused for good, not redelivering: %s", obligation_id, error)
+    logger.warning("obligation %s: %s, not redelivering: %s", obligation_id,
+                   "the resend may have landed" if second_copy else "refused for good", error)
     return True
 
 
