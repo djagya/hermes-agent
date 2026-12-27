@@ -108,7 +108,7 @@ def test_inline_ignore_case_prefix_matches_mixed_case_on_every_lane(ops, tmp_pat
 @pytest.mark.parametrize(
     "pattern,text,hidden,hint",
     [
-        ("--accent", "--Accent", False, "case-insensitive"),
+        ("--Accent", "--accent", False, "case-insensitive"),
         ("--hidden-needle", "--hidden-needle", True, "hidden"),
         ("--value[0]", "--value[0]", False, "literal"),
     ],

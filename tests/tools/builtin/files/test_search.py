@@ -142,7 +142,8 @@ def test_auto_multiline_zero_match_hints_and_multipath_search(tmp_path, monkeypa
         assert r_ml.error is None and r_ml.total_count >= 1
 
     # Case mismatch & hidden-only zero-match hints name the files that matched, not just a count.
-    r_case = ops.search("token_alpha", path=str(proj), target="content")
+    # Mixed case: an all-lowercase pattern already ignores case (smart case) and needs no hint.
+    r_case = ops.search("Token_Alpha", path=str(proj), target="content")
     case_hint = r_case.warning or ""
     assert r_case.total_count == 0 and "case-insensitive" in case_hint and "a.py" in case_hint
     r_hid = ops.search("HIDDEN_ONLY_VAL", path=str(proj), target="content")
