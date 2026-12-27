@@ -1133,28 +1133,14 @@ def _is_older_layout(table: str, stored: str) -> bool:
     return "tool_calls" in stored.lower()
 
 
-def base_index_recognised(cursor: sqlite3.Cursor) -> bool:
-    """``messages_fts`` holds a definition this code or an earlier release created; the open-time realign
-    replaces nothing else."""
-    return _stored_vtables(cursor).get("messages_fts") in FTS_VTABLE_LAYOUTS["messages_fts"]
-
-
-def base_index_realigned_on_open(stored: str) -> bool:
-    """External-content base index not reading ``messages_fts_src``: the next read-write open rebuilds it from
-    the current DDL (``_migrate_misaligned_fts_source``), so it is never opt-in work."""
-    return "tool_name" in stored and "messages_fts_src" not in stored
-
-
 def fts_layout_drift(cursor: sqlite3.Cursor) -> list[str]:
     """FTS tables on an older release's definition that only ``optimize-storage`` replaces; empty otherwise.
 
     Shared by the update notice, doctor and optimize-storage's demote decision. An absent table is not drift
-    (the trigram index is optional; the base index is created on open), nor is a base index the next open
-    realigns, nor a definition this code does not recognise.
+    (the trigram index is optional; the base index is created on open), nor is a definition this code does
+    not recognise.
     """
-    return [table for table, stored in _stored_vtables(cursor).items()
-            if _is_older_layout(table, stored)
-            and not (table == "messages_fts" and base_index_realigned_on_open(stored))]
+    return [table for table, stored in _stored_vtables(cursor).items() if _is_older_layout(table, stored)]
 
 
 def fts_layout_current(cursor: sqlite3.Cursor) -> bool:
@@ -1167,13 +1153,6 @@ def fts_layout_current(cursor: sqlite3.Cursor) -> bool:
         return True
     row = cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'messages_fts_src'").fetchone()
     return row is not None and _stored_form(row[0]) == _expected_stored_sql(FTS_SQL, "VIEW", "messages_fts_src")
-
-
-def base_source_view_is_stale(cursor: sqlite3.Cursor) -> bool:
-    """``messages_fts_src`` exists but differs from what this code creates (``CREATE VIEW IF NOT EXISTS`` never
-    replaces it)."""
-    row = cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'messages_fts_src'").fetchone()
-    return row is not None and _stored_form(row[0]) != _expected_stored_sql(FTS_SQL, "VIEW", "messages_fts_src")
 
 
 # FTS5 shadow tables the virtual-table engine owns. `sqlite3 .recover` re-emits them

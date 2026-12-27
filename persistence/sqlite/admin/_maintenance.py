@@ -416,13 +416,21 @@ class _FtsStorageOptimizer:
                 self._seed_fts_rebuild_markers(conn, force=True)
         holder._execute_write(_do)
 
+    def _fts_usable(self) -> bool:
+        """FTS5 works here: the index is on, or only detached (an open store never rebuilds one)."""
+        holder = self._holder
+        return holder._fts_enabled or (holder._fts_stale and not holder._fts_unavailable_warned)
+
     def fts_optimize_available(self) -> bool:
         """True when `optimize_fts_storage()` has work: legacy inline FTS or a v23 trigram still
         carrying ``tool_calls`` (``_db_needs_fts_storage_upgrade``), an interrupted optimize
-        (markers/trash), or an empty external index without markers. False when FTS5 is unavailable."""
+        (markers/trash), an empty external index without markers, or a detached index. False when FTS5 is
+        unavailable."""
         holder = self._holder
-        if not holder._fts_enabled or holder.read_only:
+        if holder.read_only or not self._fts_usable():
             return False
+        if holder._fts_stale:
+            return True
         with holder._read_ctx() as conn:
             return (
                 _db_needs_fts_storage_upgrade(conn.cursor())
@@ -452,13 +460,16 @@ class _FtsStorageOptimizer:
     def _demote_legacy_fts_to_trash(self) -> int:
         """Commit the backfill markers before the optimizer recreates the schema with executescript."""
         holder = self._holder
+        # A detached index can leave a second set of trash beside an interrupted run's.
+        tag = f"{_FTS_TRASH_PREFIX}{time.time_ns()}_" if holder._fts_stale else _FTS_TRASH_PREFIX
 
         def _stage(conn):
-            hw = self._demote_fts_tables(conn, _FTS_TRASH_PREFIX)
-            _delete_meta(conn, "fts_optimize_available")
+            hw = self._demote_fts_tables(conn, tag)
+            _delete_meta(conn, "fts_optimize_available", FTS_STALE_KEY)
             return hw
 
         hw = int(holder._execute_write(_stage))
+        holder._fts_stale, holder._fts_enabled = False, True
         # Outside the write transaction (executescript commits); markers are durable.
         self._ensure_v23_fts_tables("failed to create v23 messages_fts during optimize-storage demote")
         return hw
@@ -590,14 +601,15 @@ class _FtsStorageOptimizer:
     ) -> dict[str, Any]:
         """Repair an older FTS layout into the current v23 shape, foreground and to completion:
         legacy-v22 inline -> external-content, or a v23 ``messages_fts_trigram`` that still stores
-        ``tool_calls``. Re-running resumes; a chunk that keeps failing raises (nothing is lost).
+        ``tool_calls``, or an index detached after damage. Re-running resumes; a chunk that keeps failing
+        raises (nothing is lost).
         ``progress_cb`` receives {"phase", "percent", "indexed", "total", "paced"} after every chunk
         (``backfill`` counts messages; plus :meth:`_TeardownProgress.info` fields)
         and every second of the VACUUM (:meth:`_VacuumProgress.info`). Whenever another process holds
         state.db (re-scanned every ``_HOLDER_SCAN_INTERVAL_S``) chunks are paced so its writes get
         through. A missing trigram tokenizer is not fatal (CJK falls back to LIKE)."""
         holder = self._holder
-        if not holder._fts_enabled:
+        if not self._fts_usable():
             return {"ok": False, "reason": "fts5_unavailable"}
         if holder.read_only:
             return {"ok": False, "reason": "read_only"}
@@ -610,7 +622,7 @@ class _FtsStorageOptimizer:
                 raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
             needs_storage_upgrade = _db_needs_fts_storage_upgrade(conn.cursor())
         pending = holder.get_meta("fts_rebuild_high_water") is not None
-        if needs_storage_upgrade and not pending:
+        if holder._fts_stale or (needs_storage_upgrade and not pending):
             self._demote_legacy_fts_to_trash()
         elif pending and not needs_storage_upgrade:
             # Resume mid-demote: the process may have died between the staged demote
