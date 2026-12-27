@@ -148,19 +148,22 @@ def _fill_letter(cred: Any, task: str, origin: str, nonce: str, *, secret_field:
         return _refuse(*blocked)
     done = vault._js_write(task, fills, origin, nonce, {"secret": cred.secret})
     if done["success"]:
-        done = vault._read_back(task, fills, nonce, origin)
+        done = vault._read_back(task, fills, nonce, origin, done["document"])
     if not done["success"]:
         return json.dumps({**done, "next": "Do not submit. Read the page first: it may have moved on by itself, then go "
                                            "on from there. Only if the form is still there with the letter's fields "
                                            "empty or wrong, call letter_login once more with after_failed_login=true, "
                                            "and secret_field / identifier_field if a field was wrong."},
                           ensure_ascii=False)
+    navigated = done.get("navigated") is True
+    first = ("The page moved on by itself after the fill: read it." if navigated else
+             "Submit the form ONCE. If the submit times out, read the page before doing anything else.")
     out: dict[str, Any] = {"success": True, "filled_fields": len(fills), "origin": origin, "organization": cred.organization,
                            "identifier_filled": bool(info.get("identifier_filled")), "attempt": cred.fills,
                            "retries_left": MAX_FAILED_RETRIES - cred.failed_retries,
                            "reauths_left": MAX_REAUTHS - cred.reauths,
-                           "next": ("Submit the form ONCE. If the submit times out, read the page before doing anything "
-                                    "else; never refill or resubmit blind. Once the page shows you are signed in, call "
+                           **({"navigated_after_write": True} if navigated else {}),
+                           "next": (first + " Never refill or resubmit blind. Once the page shows you are signed in, call "
                                     "browser_vault action=letter_signed_in with this handle: only a confirmed sign-in "
                                     "can be renewed if the session later expires. Signing in is not consent to submit "
                                     "forms, sign or accept terms: those still need the user's go-ahead. After the "

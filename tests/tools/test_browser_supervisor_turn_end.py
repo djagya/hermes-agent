@@ -240,7 +240,7 @@ def test_gateway_stop_releases_slot_leases_and_payment_lock(control, supervisor,
     posts = []
 
     def post(_control, path, payload):
-        posts.append((path, payload["lease_id"], control.ended.is_set()))
+        posts.append((path, payload["lease_id"], control.ended.wait(5)))
         return {"ok": True}
 
     monkeypatch.setattr(route, "_post", post)

@@ -184,8 +184,8 @@ def test_a_takeover_during_the_focus_check_stops_the_keystroke(tmp_path):
 
 
 def test_a_session_moved_during_the_focus_check_reports_the_move(tmp_path):
-    """The supervisor moved to another tab while the focus check ran: the fill says the browser
-    moved (retry), not that focus was lost on the page."""
+    """The supervisor moved to another tab while the focus check ran: the fill says the browser moved, not that
+    focus was lost on the page, and that the password it wrote before may be there."""
     sup = _Supervisor(_LOGIN)
     real = sup.evaluate_runtime
 
@@ -196,7 +196,8 @@ def test_a_session_moved_during_the_focus_check_reports_the_move(tmp_path):
 
     sup.evaluate_runtime = moving
     out = _fill(sup, tmp_path)
-    assert out["success"] is False and out["error_type"] == "supervisor_required"
+    assert out["success"] is False and out["error_type"] == "fill_unverified"
+    assert "moved" in out["error"] and "Nothing was written" not in out["error"]
     assert sup.typed == []
 
 
@@ -283,7 +284,9 @@ def test_a_session_moved_after_a_focused_answer_says_nothing_further_was_typed(t
     assert sup.typed == []
 
 
-def test_a_read_back_refused_for_a_moved_channel_reports_the_move():
+def test_a_read_back_refused_for_a_moved_channel_never_says_that_nothing_was_written():
+    """The value is in the page by then, and a page that submits itself may have sent it: "retry" would send the same
+    password again."""
     from tools import browser_vault_tool
 
     moved = dict(browser_vault_tool._MOVED)
@@ -291,7 +294,24 @@ def test_a_read_back_refused_for_a_moved_channel_reports_the_move():
          patch.object(browser_vault_tool, "_eval_js", return_value={"success": True}), \
          patch.object(browser_vault_tool.time, "sleep"):
         out = browser_vault_tool._read_back("t", [{"index": 1, "value": "x"}], "n", "https://example.com")
-    assert out["success"] is False and out["error_type"] == "supervisor_required"
+    assert out["success"] is False and out["error_type"] == "fill_unverified"
+    assert "Nothing was written" not in out["error"] and "read the page before you fill again" in out["error"]
+
+
+@pytest.mark.parametrize("identifier_typed", [True, False], ids=["typed identifier", "script only"])
+def test_a_write_whose_answer_is_lost_says_the_value_may_be_in_the_page(tmp_path, identifier_typed):
+    sup = _Supervisor(_LOGIN)
+    real = sup.evaluate_runtime
+
+    def lost(expression, **kwargs):
+        if "filled, reasons }" in expression:
+            return {"ok": False, "error": "TimeoutError: "}  # sent; Chrome's answer never came
+        return real(expression, **kwargs)
+
+    sup.evaluate_runtime = lost
+    out = _fill(sup, tmp_path, with_identifier=identifier_typed)
+    assert out["success"] is False and "read the page before you fill again" in out["error"], out
+    assert sup.typed == [] and PASSWORD not in json.dumps(out)
 
 
 # A tab that redirected to another origin after the inspection and defined ``Object.prototype.then``:
@@ -373,7 +393,7 @@ def test_a_takeover_between_two_keys_of_a_retype_stops_the_next_key(tmp_path):
 def test_a_moved_channel_is_reported_with_hermes_text_not_the_browser_error(tmp_path):
     """A failed script whose error names the supervisor is reported as a moved channel. That error is
     the browser's (a page exception's message is in it), so the fill reports Hermes's fixed text."""
-    from tools.browser_vault_tool import _MOVED
+    from tools.browser_vault_tool import _MOVED_AFTER_WRITE
 
     sup = _Supervisor(_LOGIN)
     real = sup.evaluate_runtime
@@ -385,8 +405,8 @@ def test_a_moved_channel_is_reported_with_hermes_text_not_the_browser_error(tmp_
 
     sup.evaluate_runtime = page_error
     out = _fill(sup, tmp_path)
-    assert out["success"] is False and out["error_type"] == "supervisor_required", out
-    assert out["error"] == _MOVED["error"]
+    assert out["success"] is False and out["error_type"] == "fill_unverified", out
+    assert out["error"] == _MOVED_AFTER_WRITE
     assert sup.typed == []
 
 

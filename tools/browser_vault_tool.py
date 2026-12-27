@@ -210,8 +210,11 @@ _MOVED = {"success": False, "error_type": "supervisor_required",
                    "Nothing was written; retry in a moment."}
 # The same move refused at a keystroke: by then the JS write (the password) and any earlier keys are on
 # the page the origin check passed, so only what is left is withheld.
+_READ_FIRST = "The value may be in the page or sent already: read the page before you fill again."
 _MOVED_WHILE_TYPING = ("The browser moved to another tab or is reconnecting since the page origin was checked. "
-                       "Nothing further was typed; retry in a moment.")
+                       f"Nothing further was typed. {_READ_FIRST}")
+_MOVED_AFTER_WRITE = ("The browser moved to another tab or is reconnecting since the write, so it could not be read "
+                      f"back. {_READ_FIRST}")
 
 # Per-key pacing for a masked field. A mask processes keystrokes as they arrive, so a value typed
 # one character at a time (60 ms apart, roughly a fast human) survives where a bulk insert loses
@@ -550,6 +553,11 @@ def _focus_bound_origin(task_id: str, origins: str | tuple[str, ...], kind: str)
     if supervisor is None:
         return None
     focused = native(supervisor, lambda: supervisor.focus_page(origins, accept=_TAB_PROBES.get(kind)))
+    if not focused.get("ok"):
+        # The probe reads only the top document: a field in an iframe or a shadow root, or a step that asks for the
+        # identifier alone, fails it. A new turn's supervisor knows no driven tab either and sits on the blank first
+        # tab, so a tab on the exact origin is the better target; the classifier decides whether it holds the form.
+        focused = native(supervisor, lambda: supervisor.focus_page(origins))
     if not focused.get("ok"):
         return None
     if isinstance(origins, str):
@@ -1167,12 +1175,13 @@ def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[st
     )
     from agent.vault_store import scrub_secret_from_text
 
-    last = {"failure": None, "document": None}  # the latest script's refusal, and its document
+    # The latest script's refusal and its document, and whether any value was sent to the page yet.
+    last: dict[str, Any] = {"failure": None, "document": None, "wrote": False}
 
     def _abort(error_type: str, message: str) -> dict[str, Any]:
         # A script refused because the channel moved or a human took over names that cause, not the
         # check it broke (focus_lost, origin_changed): the caller retries or stops on it.
-        moved = _channel_refusal(last["failure"])
+        moved = _channel_refusal(last["failure"], wrote=last["wrote"])
         if moved is not None:
             return {"ok": False, **moved}
         return {"ok": False, "success": False, "error_type": error_type, "filled_fields": 0,
@@ -1208,6 +1217,7 @@ def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[st
             return _abort("human_has_control", taken["error"])
         # Typed only into the document the focus check ran on (``document``): a redirect that
         # committed since is refused by the supervisor.
+        last["wrote"] = True
         typed = native(supervisor, lambda: supervisor.insert_text(text, session_id=pinned, document=document))
         if typed.get("ok"):
             return None
@@ -1228,8 +1238,10 @@ def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[st
     # The password and non-text controls (select, checkbox, radio) go by the JS write.
     if js_fills:
         js_result = _script(build_fill_js(js_fills, expected_origin=page_origin, nonce=nonce))
+        # Only a lost answer (eval_failed) can follow a write; every other refusal comes before the script is sent.
+        last["wrote"] = last["failure"] is None or last["failure"].get("error_type") == "eval_failed"
         if not isinstance(js_result, dict):
-            return _abort("fill_unverified", "The page could not be written to; nothing was filled.")
+            return _abort("fill_unverified", f"The page did not answer the write. {_READ_FIRST}")
         if js_result.get("refused") == "origin_changed":
             return _abort("origin_changed",
                           f"Refused: the page navigated away from the bound origin ({page_origin}) "
@@ -1315,18 +1327,21 @@ def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[st
 _INSERT_REFUSALS = {
     "session_changed": ("supervisor_required", _MOVED_WHILE_TYPING),
     "document_changed": ("page_navigated", "The page navigated after the focus check, before the value could be "
-                                           "typed. Nothing further was typed; retry once the page settles."),
+                                           "typed. Nothing further was typed; read the page once it settles."),
 }
 
 
-def _channel_refusal(failure: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+def _channel_refusal(failure: Optional[dict[str, Any]], *, wrote: bool) -> Optional[dict[str, Any]]:
     """The refusal to report when a failed script names a moved channel or a human takeover, else None.
 
-    A move is reported with the fixed ``_MOVED`` text (the browser's own error text stays out of the
-    result); a takeover or an ended managed lease with the lease's text, which is Hermes's.
+    A move is reported with fixed text (the browser's own error text stays out of the result), which after a write
+    (``wrote``) must not say that nothing was written; a takeover or an ended managed lease with the lease's text,
+    which is Hermes's.
     """
     if not failure or failure.get("error_type") not in ("supervisor_required", "human_has_control", "lease_unavailable"):
         return None
+    if failure["error_type"] == "supervisor_required" and wrote:
+        return {"success": False, "error_type": "fill_unverified", "filled_fields": 0, "error": _MOVED_AFTER_WRITE}
     text = _MOVED["error"] if failure["error_type"] == "supervisor_required" else failure.get("error")
     return {"success": False, "error_type": failure["error_type"], "filled_fields": 0, "error": str(text or "")}
 
@@ -1357,8 +1372,11 @@ def _js_write(task_id: str, fills: list[dict[str, Any]], page_origin: str, nonce
 
     fill_result = _eval_js_secret(task_id, build_fill_js(fills, expected_origin=page_origin, nonce=nonce))
     if not fill_result.get("success"):
-        return {"success": False, "error_type": str(fill_result.get("error_type") or "eval_failed"),
-                "error": scrub_secret_from_text(str(fill_result.get("error") or "fill failed"), secret)}
+        error_type = str(fill_result.get("error_type") or "eval_failed")
+        error = scrub_secret_from_text(str(fill_result.get("error") or "fill failed"), secret)
+        # Every other refusal comes before the script is sent; this one is an answer that was lost or cut short.
+        return {"success": False, "error_type": error_type,
+                "error": f"{error} {_READ_FIRST}" if error_type == "eval_failed" else error}
     parsed = _page_answer(fill_result)
     if isinstance(parsed, dict) and parsed.get("refused") == "field_not_visible":
         return {"success": False, "error_type": "field_not_visible", "filled_fields": 0,
@@ -1404,7 +1422,7 @@ def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origi
         time.sleep(_FILL_VERIFY_INTERVAL_S)
         verify = _eval_js_secret(task_id, build_fill_verify_js(fills, nonce=nonce, expected_origin=page_origin,
                                                                unstamp=False))
-        moved = _channel_refusal(verify)
+        moved = _channel_refusal(verify, wrote=True)
         if moved is not None:
             return moved
         verified = _parse_json_result(verify.get("result")) if verify.get("success") else None

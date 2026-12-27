@@ -64,16 +64,18 @@ def _login(handle, page=PAGE, form=FORM, **kw):
     """One letter action on a page that keeps (``lands``) or reverts what is written. ``writes``: the fill scripts."""
     from tools import browser_vault_letter as letter, browser_vault_tool as bvt
 
-    writes, lands = [], kw.pop("lands", True)
+    writes, lands, navigated = [], kw.pop("lands", True), kw.pop("navigated", False)
 
     def fake_eval(task_id, expression):
         return {"success": True, "result": page if "location.href" in expression else json.dumps(form)}
 
     def fake_write(task_id, fills, page_origin, nonce, secret):
         writes.append(json.dumps(fills))
-        return {"success": True, "filled": len(fills)}
+        return {"success": True, "filled": len(fills), "document": 7}
 
-    def fake_read_back(task_id, fills, nonce, page_origin):
+    def fake_read_back(task_id, fills, nonce, page_origin, document=None):
+        if navigated and document == 7:  # another document since the one that took every value
+            return {"success": True, "navigated": True}
         return {"success": True} if lands else {"success": False, "error_type": "fill_reverted", "filled_fields": 0}
 
     action = kw.pop("action", letter.letter_login)
@@ -123,6 +125,12 @@ def test_letter_photo_is_sealed_and_login_fills_both_fields_without_leaking(tmp_
     assert again["error_type"] == "attempt_unclear" and not writes2
     assert _login(handle, after_failed_login=True)[0]["success"]
     assert _login(handle, after_failed_login=True)[0]["error_type"] == "attempts_exhausted"
+
+
+def test_a_letter_page_that_submits_itself_took_the_secret(tmp_path):
+    out, raw, _writes = _login(_sealed_handle(tmp_path), lands=False, navigated=True)
+    assert out["success"] and out["navigated_after_write"] is True and SECRET not in raw
+    assert "moved on by itself" in out["next"] and "Submit the form" not in out["next"]
 
 
 def test_a_reverted_letter_fill_is_a_failed_attempt_with_one_retry(tmp_path):

@@ -106,6 +106,24 @@ def test_driven_tab_elsewhere_falls_back_to_the_origin_walk(supervisor):
     assert cdp.attached == ["T-stale"]
 
 
+def test_a_new_turn_finds_the_login_tab_whose_form_the_probe_cannot_see(supervisor):
+    """The next turn's supervisor knows no driven tab and sits on the blank first tab. The open page on the saved site
+    asks for the e-mail first or holds its password box in an iframe, so the form probe fails there."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from tools import browser_vault_tool
+
+    sup, cdp = supervisor
+    cdp.tabs = [{"targetId": "T-elsewhere", "type": "page", "url": "https://other.example/"},
+                {"targetId": "T-login", "type": "page", "url": f"{_ORIGIN}/login"}]
+    cdp.formless |= {"S-T-elsewhere", "S-T-login"}
+    meta = SimpleNamespace(id="h", kind="login", origin=_ORIGIN, allowed_origins=(_ORIGIN,))
+    with patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup):
+        page = browser_vault_tool._bound_page_origin("t", meta, "login")
+    assert (page.origin, page.session) == (_ORIGIN, "S-T-login")
+
+
 def test_the_driven_tab_wins_across_every_saved_origin_of_the_item(supervisor):
     """A login saved for two sites (#129715): another session's login tab on the first site must not
     outrank the tab browser_exec drives on the second, or the password lands in the wrong tab."""
