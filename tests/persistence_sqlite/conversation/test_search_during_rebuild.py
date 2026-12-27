@@ -11,10 +11,11 @@ from persistence.conversation.sessions import NewSession
 from persistence.sqlite import _holder
 from persistence.sqlite.admin import SQLiteStoreAdmin
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
+from persistence.sqlite.conversation._store.search import fts_rebuild_status
 from tests.persistence_sqlite.conftest import store_for
 
 
-def test_ordered_search_pages_during_index_repair(backend, scope_a, monkeypatch):
+def test_ordered_search_pages_during_index_rebuild(backend, scope_a, monkeypatch):
     monkeypatch.setattr(_holder, "_foreign_state_db_holders", lambda path: [])
     monkeypatch.setattr(_FtsStorageOptimizer, "_FTS_REBUILD_CHUNK_ROWS", 500)
     monkeypatch.setattr(_FtsStorageOptimizer, "_FTS_REBUILD_MIN_PAUSE", 0.0)
@@ -29,8 +30,6 @@ def test_ordered_search_pages_during_index_repair(backend, scope_a, monkeypatch)
             "INSERT INTO messages (session_id, role, content, timestamp) VALUES ('s1', ?, ?, ?)",
             [("user" if i % 2 else "assistant", f"zebra crossing {i}", i) for i in range(1, 601)],
         )
-        conn.execute("UPDATE messages_fts_trigram_data SET block = zeroblob(length(block)) "
-                     "WHERE id = (SELECT min(id) FROM messages_fts_trigram_data WHERE id > 10)")
 
     def page(sort, offset, query="zebra", **filters):
         hits = store.search.search_messages(query, sort=sort, limit=2, offset=offset, fields=["id"], **filters)
@@ -43,15 +42,13 @@ def test_ordered_search_pages_during_index_repair(backend, scope_a, monkeypatch)
         assert page(SearchSort.OLDEST, 2) == [3, 4]
         assert page(SearchSort.NEWEST, 2, '"zebra crossing" NOT 599', role_filter=["user"]) == [593, 591]
 
-    seen = []
-
-    def check_during_backfill(progress):
-        if progress["phase"] == "backfill":
-            seen.append(progress["indexed"])
-            check_pages()
-
     check_pages()
-    result = SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(progress_cb=check_during_backfill)
-    assert result["ok"]
-    assert seen == [0, 500]
+    # What an optimize-storage run that was stopped leaves: empty indexes, then partly filled ones.
+    optimizer = _FtsStorageOptimizer(store.holder())
+    optimizer._demote_legacy_fts_to_trash()
+    check_pages()
+    assert optimizer.fts_rebuild_step() is True
+    assert fts_rebuild_status(store.holder())["indexed"] == 500
+    check_pages()
+    assert SQLiteStoreAdmin(path, read_only=False).optimize_fts_storage(vacuum=False)["ok"]
     check_pages()

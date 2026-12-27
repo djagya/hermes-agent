@@ -154,7 +154,6 @@ class SessionStoreHost:
     _dirty_transcripts: dict[str, list[dict[str, Any]]]
     _transcript_append_failures: dict[str, int]
     _transcript_reroutes: dict[str, str]
-    _fts_rebuild_last_attempt_at: Optional[float]
 
     _lock = _StateField[RoutingLock]()
     _entries = _StateField[dict[str, "SessionEntry"]]()

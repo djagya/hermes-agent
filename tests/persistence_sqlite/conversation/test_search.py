@@ -1,6 +1,6 @@
 """The search index administration verbs on SQLite.
 
-The first section drives the three administration verbs and observes through ``search_messages``; race cases run two contenders in two threads released together, so they contend for the store's cross-process rebuild authority. The second section writes rows through the backend into one session: a rebuild denied while another holder has the rebuild authority, recovery deferred by a damaged index, and read-only access.
+The first section drives the three administration verbs and observes through ``search_messages``; race cases run two contenders in two threads released together, so they contend for the store's cross-process rebuild authority. The second section writes rows through the backend into one session: a damaged index the open store never rebuilds, and read-only access.
 """
 
 from __future__ import annotations
@@ -12,8 +12,6 @@ from typing import Any, Callable
 
 import pytest
 
-from persistence.sqlite._state import common as hermes_state_common
-from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.search import SearchIndexRebuildStatus
@@ -113,27 +111,18 @@ def _bridge_seed(store, rows: int = 3) -> int:
     return last
 
 
-def test_bridge_rebuild_denied_by_a_live_holder_returns_zero_and_touches_nothing(backend, scope_a, monkeypatch,
-                                                                                  no_foreign_holders):
-    monkeypatch.setattr(hermes_state_common, "_FTS_REBUILD_LOCK_TIMEOUT_SECONDS", 0.3)
-    store = backend.open(scope_a)
-    _bridge_seed(store)
-    with fts_rebuild_admission(store_for(scope_a)) as holder:
-        assert holder is True
-        assert store.search.rebuild_search_index() == 0
-    assert store.search.rebuild_search_index() >= 1
-
-
-def test_bridge_retry_completes_a_deferred_recovery(backend, scope_a, no_foreign_holders):
+def test_bridge_a_damaged_index_is_not_rebuilt_and_search_reads_the_messages(backend, scope_a, no_foreign_holders):
     store = backend.open(scope_a)
     _bridge_seed(store)
     with sqlite3.connect(store_for(scope_a)) as raw:
         raw.execute("UPDATE messages_fts_data SET block = X'DEADBEEFDEADBEEFDEADBEEFDEADBEEF'")
     # The backend's own write fails open: the row lands and the store marks its index stale.
     needle = store.messages.append(BRIDGE, NewMessage(role="user", content="healed needle", timestamp=EPOCH + 60))
-    assert store.search.retry_deferred_search_recovery() is True
-    assert {hit.message_id for hit in store.search.search_messages("needle", limit=10)} == {needle}
     assert store.search.retry_deferred_search_recovery() is False
+    assert store.search.rebuild_search_index() == 0
+    assert {hit.message_id for hit in store.search.search_messages("needle", limit=10)} == {needle}
+    with sqlite3.connect(store_for(scope_a)) as raw:
+        assert raw.execute("SELECT 1 FROM state_meta WHERE key = 'fts_stale'").fetchone() is not None
 
 
 def test_bridge_read_only_store_rebuilds_nothing_serves_status_and_answers_false(backend, scope_a):

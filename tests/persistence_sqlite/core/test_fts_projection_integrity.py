@@ -11,7 +11,8 @@ index tokens behind.
 
 These are behaviour contracts on the projection, not on its shape: the strict
 probe must survive arbitrary churn, and an index left reading raw ``messages``
-must realign once, on open.
+must not pass for an aligned one: an open store keeps it, and only
+``optimize-storage`` replaces it.
 """
 
 import sqlite3
@@ -20,6 +21,7 @@ import pytest
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS
+from persistence.sqlite.admin.store import SQLiteStoreAdmin
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
@@ -80,10 +82,11 @@ def test_strict_integrity_probe_survives_tool_row_churn(db):
     _strict_integrity_probe(db)
 
 
-def test_index_reading_raw_messages_realigns_once_on_open(tmp_path):
+def test_index_reading_raw_messages_is_kept_until_optimize_storage(tmp_path):
     """A store whose index still reads raw ``messages`` (the shipped shape for
-    versions before the aligned projection) realigns on the next open, records
-    the new storage version, and is consistent from then on."""
+    versions before the aligned projection) keeps it and its storage version at
+    the next open; ``optimize-storage`` replaces it, and the store is consistent
+    from then on."""
     path = tmp_path / "state.db"
     first = StoreHolder(db_path=path)
     if not first._fts_enabled:
@@ -119,6 +122,17 @@ def test_index_reading_raw_messages_realigns_once_on_open(tmp_path):
         _strict_integrity_probe(first)
     first.close()
 
+    reopened = StoreHolder(db_path=path)
+    try:
+        assert reopened.get_meta("fts_storage_version") == "2"
+        assert reopened.get_meta("fts_tool_full_content_high_water") == str(row_id)
+        with pytest.raises(sqlite3.DatabaseError):
+            _strict_integrity_probe(reopened)
+        assert search_messages(reopened, "prefix", role_filter=["tool"])
+    finally:
+        reopened.close()
+    assert SQLiteStoreAdmin(path, read_only=False).optimize_fts_storage(vacuum=False)["ok"] is True
+
     migrated = StoreHolder(db_path=path)
     try:
         assert migrated.get_meta("fts_storage_version") == str(FTS_STORAGE_VERSION)
@@ -128,7 +142,7 @@ def test_index_reading_raw_messages_realigns_once_on_open(tmp_path):
             "SELECT sql FROM sqlite_master WHERE name = 'messages_fts'"
         ).fetchone()[0]
         assert "messages_fts_src" in index_sql
-        # The realigned index answers the prefix; the tail comes from the
+        # The new index answers the prefix; the tail comes from the
         # explicit tool path, which reads stored content rather than the index.
         assert search_messages(migrated, "prefix", role_filter=["tool"])
         assert [

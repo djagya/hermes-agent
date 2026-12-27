@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import sqlite3
-
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import FTS_TRIGRAM_SQL, SCHEMA_VERSION
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import search_messages
@@ -120,7 +117,9 @@ def test_deferred_rebuild_does_not_reintroduce_cron(db: StoreHolder):
 
 
 @pytest.mark.parametrize("old_version", [28, 29])
-def test_existing_external_layout_rebuilds_trigram_on_upgrade(tmp_path, old_version):
+def test_an_older_trigram_index_is_kept_on_upgrade(tmp_path, old_version):
+    """Purging cron rows needs a rebuild, which an open store never runs: the index stays whole and in use, and the
+    version does not claim the purge."""
     db_path = tmp_path / "state.db"
     old = StoreHolder(db_path=db_path)
     if not old._trigram_available:
@@ -143,20 +142,14 @@ def test_existing_external_layout_rebuilds_trigram_on_upgrade(tmp_path, old_vers
 
     migrated = StoreHolder(db_path=db_path)
     try:
-        assert _trigram_rowids(migrated) == {cli_id}
-        view_sql = migrated._conn.execute(
-            "SELECT sql FROM sqlite_master "
-            "WHERE type = 'view' AND name = 'messages_fts_trigram_src'"
-        ).fetchone()[0]
-        assert "sessions" in view_sql
-        assert "cron" in view_sql
+        assert _trigram_rowids(migrated) == {cli_id, cron_id}
         assert [row["id"] for row in search_messages(migrated, "互迁移")] == [cli_id]
         assert [row["id"] for row in search_messages(migrated,
             "定时迁移内容", source_filter=["cron"]
         )] == [cron_id]
-        new_cron_id = append_message(migrated, "cron", role="user", content="新增定时内容")
-        assert new_cron_id not in _trigram_rowids(migrated)
-        assert migrated._conn.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
+        new_cli_id = append_message(migrated, "cli", role="user", content="新增交互内容")
+        assert [row["id"] for row in search_messages(migrated, "新增交互")] == [new_cli_id]
+        assert migrated._conn.execute("SELECT version FROM schema_version").fetchone()[0] < 30
         migrated._conn.execute(
             "INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('integrity-check')"
         )
@@ -196,51 +189,6 @@ def test_v1_tool_calls_layout_is_left_for_optimize_storage(tmp_path):
         cols = [r[1] for r in migrated._conn.execute("PRAGMA table_info(messages_fts_trigram)")]
         assert "tool_calls" not in cols
         assert _trigram_rowids(migrated) == {cli_id}
-    finally:
-        migrated.close()
-
-
-@pytest.mark.parametrize("old_version", [28, 29])
-def test_partial_upgrade_view_does_not_skip_historical_rebuild(tmp_path, old_version):
-    db_path = tmp_path / "state.db"
-    old = StoreHolder(db_path=db_path)
-    if not old._trigram_available:
-        old.close()
-        pytest.skip("trigram tokenizer unavailable in this SQLite build")
-    _install_pre_v27_trigram(old)
-    create_session(old, "cron", source="cron")
-    create_session(old, "cli", source="cli")
-    cli_id = append_message(old, "cli", role="user", content="交互迁移内容")
-    cron_id = append_message(old, "cron", role="assistant", content="迁移中断内容")
-    assert _trigram_rowids(old) == {cli_id, cron_id}
-    assert [row["id"] for row in search_messages(old, "互迁移")] == [cli_id]
-
-    # Simulate a crash after new DDL landed but before the rebuild/schema stamp.
-    for name in (
-        "messages_fts_trigram_insert",
-        "messages_fts_trigram_delete",
-        "messages_fts_trigram_update",
-    ):
-        old._conn.execute(f"DROP TRIGGER IF EXISTS {name}")
-    old._conn.execute("DROP VIEW messages_fts_trigram_src")
-    old._conn.executescript(FTS_TRIGRAM_SQL)
-    # Historical migration input, not latest-minus-one: unrelated schema bumps
-    # must not relabel an unfinished v29/v30 FTS migration as already complete.
-    old._conn.execute("UPDATE schema_version SET version = ?", (old_version,))
-    old._conn.commit()
-    old.close()
-
-    migrated = StoreHolder(db_path=db_path)
-    try:
-        assert _trigram_rowids(migrated) == {cli_id}
-        assert [row["id"] for row in search_messages(migrated, "互迁移")] == [cli_id]
-        assert [row["id"] for row in search_messages(migrated,
-            "迁移中断内容", source_filter=["cron"]
-        )] == [cron_id]
-        migrated._conn.execute(
-            "INSERT INTO messages_fts_trigram(messages_fts_trigram, rank) "
-            "VALUES('integrity-check', 1)"
-        )
     finally:
         migrated.close()
 

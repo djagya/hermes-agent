@@ -33,7 +33,13 @@ def _schema_version(path):
         raw.close()
 
 
-def test_a_contended_v18_backfill_lands_before_the_version_stamp(tmp_path, monkeypatch):
+@pytest.fixture
+def trigram_index_current(monkeypatch):
+    """The other version 30 step is settled; an older trigram index would hold the version (test_fts_fence_schema_version.py)."""
+    monkeypatch.setattr(_schema, "_migrate_trigram_cron_exclusion", lambda *args: True)
+
+
+def test_a_contended_v18_backfill_lands_before_the_version_stamp(tmp_path, monkeypatch, trigram_index_current):
     path = tmp_path / "state.db"
     holder = StoreHolder(db_path=path)
     create_session(holder, "gw-session", source="telegram")
@@ -66,7 +72,7 @@ def test_a_contended_v18_backfill_lands_before_the_version_stamp(tmp_path, monke
 
 
 @pytest.mark.parametrize("error", [sqlite3.OperationalError("no such column: chat_type"), ValueError("bad sessions.json")])
-def test_a_v18_backfill_failing_without_a_lock_is_still_skipped(tmp_path, monkeypatch, error):
+def test_a_v18_backfill_failing_without_a_lock_is_still_skipped(tmp_path, monkeypatch, trigram_index_current, error):
     path = _store_at_version(tmp_path, 17)
     calls = []
 

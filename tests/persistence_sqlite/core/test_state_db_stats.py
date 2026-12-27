@@ -10,7 +10,6 @@ Covers:
   the doctor state.db section prints from.
 """
 
-import json
 import sqlite3
 
 import pytest
@@ -66,31 +65,20 @@ def test_collect_stats_is_read_only(populated_db):
     db.close()
 
 
-def test_collect_and_render_stale_fts_holder_deferral(populated_db):
+def test_collect_and_render_a_detached_search_index(populated_db):
+    from hermes_cli.doctor_state import _render_state_db_stats
+
+    assert collect_state_db_stats(populated_db)["fts_stale"] is False
     conn = sqlite3.connect(str(populated_db))
-    conn.execute(
-        "INSERT INTO state_meta (key, value) VALUES (?, ?)",
-        (
-            "fts_rebuild_deferral",
-            json.dumps({"attempts": 4, "holder_pids": [4242], "first_seen": 1.0}),
-        ),
-    )
+    conn.execute("INSERT INTO state_meta (key, value) VALUES ('fts_stale', '1')")
     conn.commit()
     conn.close()
 
     stats = collect_state_db_stats(populated_db)
-    assert stats["fts_rebuild_deferral"]["attempts"] == 4
-    assert stats["fts_rebuild_deferral"]["holder_pids"] == [4242]
-
-    from hermes_cli.doctor_state import _render_state_db_stats
-
-    rendered = _render_state_db_stats(stats)
-    warnings = [
-        " ".join((text, detail))
-        for kind, text, detail in rendered
-        if kind == "warn"
-    ]
-    assert any("4242" in warning and "optimize-storage" in warning for warning in warnings)
+    assert stats["fts_stale"] is True
+    warnings = [" ".join((text, detail)) for kind, text, detail in _render_state_db_stats(stats) if kind == "warn"]
+    assert any("detached" in w and "hermes sessions optimize-storage" in w and "every Hermes process" in w
+               for w in warnings)
 
 
 def test_collect_stats_missing_file_never_raises(tmp_path):

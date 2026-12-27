@@ -333,7 +333,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 The FTS5 table is kept in sync via three triggers that fire on INSERT, UPDATE,
 and DELETE of the `messages` table. The current triggers are gated on the
 `fts_rebuild_high_water` / `fts_rebuild_progress` markers in `state_meta` (so a
-background FTS rebuild can proceed without double-indexing) and cover all three
+`hermes sessions optimize-storage` backfill can proceed without double-indexing) and cover all three
 indexed columns — see `SCHEMA_SQL` in `persistence/sqlite/_schema_ddl.py` for the exact SQL.
 
 
@@ -397,8 +397,8 @@ The `schema_version` table stores a single integer. Simple column additions are 
 | 22 | Task-dimension usage attribution — rebuild `session_model_usage` so the `task` column participates in the PRIMARY KEY |
 | 23 | FTS storage redesign — external-content FTS tables replacing the v11 inline-mode copies (opt-in transition for existing DBs) |
 | 25 | De-duplicate system prompt snapshots into the `system_prompts` table (the old inline `sessions.system_prompt` column stays a read fallback) |
-| 29 | Cron sessions leave the trigram (substring/CJK) index; `messages_fts_trigram_src` view + triggers filter on `sessions.source`, one-time rebuild purges historical rows |
-| 30 | Delegate-child (subagent) sessions leave the trigram index too — `source='subagent'` or the `$._delegate_from` marker (`FTS_TRIGRAM_SESSION_SQL`). Rows stay in `messages` and the standard `messages_fts` word index, so `session_search` still finds them; only the ~2.6× trigram shadow tables shrink. Same one-time rebuild as v29 |
+| 29 | Cron sessions leave the trigram (substring/CJK) index; `messages_fts_trigram_src` view + triggers filter on `sessions.source`, a store that already has a trigram index keeps it, historical rows included (an open store is never rebuilt), and its `schema_version` stays below 30 |
+| 30 | Delegate-child (subagent) sessions leave the trigram index too — `source='subagent'` or the `$._delegate_from` marker (`FTS_TRIGRAM_SESSION_SQL`). Rows stay in `messages` and the standard `messages_fts` word index, so `session_search` still finds them; only the ~2.6× trigram shadow tables shrink. As for v29, an existing trigram index is kept as it is |
 | 31 | `messages.message_uid`, `absorbed_message_uids`, `tool_call_uids`, `tool_call_uid` (declarative column adds), a backfill of a fresh `message_uid` onto every row that predates the column (2,000-id chunks, each its own short write; one open spends about a second past its first chunk and resumes from the `message_uid_backfill_id` meta cursor on the next open, until the `message_uid_backfill` marker ends it, so a large store never holds the write lock for the whole table), and the `messages_message_uid_insert` trigger that mints one for any row inserted without it (an older build writing into the store), so a v31 store hands every row to consumers with an id (tool-call uids are minted when a row is next written; results are paired on restore) |
 | 32 | No data migration: records that the store has the tables and columns declared under v31 (already created by `SCHEMA_SQL` + `_reconcile_columns()`) |
 | 33 | Re-tag delegate subagent rows (`source='subagent'` with a parent) whose `model_config` lost the `$._delegate_from` marker, so a parent's resume no longer follows the child as a continuation |

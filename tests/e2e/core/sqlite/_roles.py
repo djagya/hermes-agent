@@ -259,6 +259,9 @@ def role_churn(a: dict, out: Out) -> int:
 
 def role_opener(a: dict, out: Out) -> int:
     """One short-lived process: open, count, close, exit (the last-close checkpoint path)."""
+    from persistence.sqlite.conversation._store.search import search_messages
+    from tests.fixtures.storage_holder import raw_holder
+
     db_path = Path(a["db"])
 
     def _open_count_close() -> int:
@@ -270,6 +273,10 @@ def role_opener(a: dict, out: Out) -> int:
                 conn.close()
         db = _open(db_path, eager=True)
         try:
+            for token in a.get("search_tokens", ()):
+                hits = search_messages(raw_holder(db), token, limit=3)
+                if len(hits) != 1 or token not in hits[0]["snippet"]:
+                    raise AssertionError(f"degraded search did not find {token} exactly once: {hits}")
             return _message_count(db)
         finally:
             db.close()

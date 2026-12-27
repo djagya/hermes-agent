@@ -82,19 +82,9 @@ def _render_state_db_stats(stats: dict, holders=None, host_note: str = "") -> li
     if fts:
         present = [t for t, ok in fts.items() if ok]
         lines.append(("info", "FTS tables: " + (", ".join(present) if present else "none"), ""))
-    deferral = stats.get("fts_rebuild_deferral")
-    if isinstance(deferral, dict):
-        pids = deferral.get("holder_pids") or "unknown"
-        if deferral.get("futile"):
-            lines.append(("warn", f"state.db FTS repair is blocked by the same holder(s) PID(s) {pids} for "
-                          f"{deferral.get('holders_attempts') or '?'} consecutive deferral(s); waiting is futile",
-                          "(stop ONLY the listed process(es) — the host gateway keeps running and its own "
-                          "retry rebuilds within a minute of the holder leaving)"))
-        else:
-            lines.append(("warn", f"state.db FTS repair is blocked after {deferral.get('attempts') or '?'} deferral(s) "
-                          f"by PID(s) {pids}",
-                          "(stop the listed processes; the host gateway's own retry then rebuilds, or run "
-                          "'hermes sessions optimize-storage' with every holder stopped)"))
+    if stats.get("fts_stale"):
+        lines.append(("warn", "state.db search index is detached: search reads the messages themselves and is slower",
+                      "(stop every Hermes process, then run 'hermes sessions optimize-storage')"))
     # Oversized DB: suggest auto_prune, plus the offline optimize-storage pass when the FTS rebuild is
     # pending, an earlier run stopped before tearing down the old index, or the stored FTS layout is an
     # older release's (not just a lagging marker).

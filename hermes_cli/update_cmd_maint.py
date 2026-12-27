@@ -133,9 +133,6 @@ def _print_fts_optimize_available_notice() -> None:
         size_gb = db_path.stat().st_size / (1024 ** 3)
     except OSError:
         return
-    # Small DBs: the win isn't worth the nag.
-    if size_gb < 0.5:
-        return
     try:
         admin = open_store_admin(scope)
         if isinstance(admin, AdminUnsupported):
@@ -145,8 +142,15 @@ def _print_fts_optimize_available_notice() -> None:
         notice = admin.fts_storage_notice()
     except Exception:
         return
+    if notice["detached"]:  # broken at any size
+        print()
+        print("◆ Session search index is detached")
+        print("  Search reads the messages themselves and is slower. Stop every Hermes process, then run:")
+        print("    hermes sessions optimize-storage")
+        return
     drift, legacy_inline, interrupted = notice["drift"], notice["legacy_inline"], notice["interrupted"]
-    if not drift and not interrupted:
+    # Small DBs: the win isn't worth the nag.
+    if size_gb < 0.5 or not (drift or interrupted):
         return  # current layout already present (fresh/optimized)
 
     if interrupted:
