@@ -144,3 +144,38 @@ def _raises(fn) -> BaseException | None:
     except BaseException as exc:
         return exc
     return None
+
+
+def test_a_payment_lock_refuses_captured_calls_and_withholds_an_overtaken_reply(cdp, registry):
+    """While a card payment locks the browser no captured call is sent, and a reply that a payment's claim overtook is
+    withheld: this socket is not filtered by the control service."""
+    from tools import browser_payment_surface as pay
+
+    sup = registry.get_or_start("t-pay", cdp.url)
+    handle = registry.capture("t-pay")
+    assert handle.call("Runtime.evaluate")["result"]["echo"] == "Runtime.evaluate"
+
+    def claim():
+        with pay._LOCK:
+            pay._EPOCHS[sup] = pay._EPOCHS.get(sup, 0) + 1
+            pay._HELD.add(sup)
+
+    with pytest.raises(RuntimeError, match="locked for a card payment"):
+        handle.call("Page.captureScreenshot", before_send=lambda: None if pay.locally_locked(sup) else claim())
+    assert "Page.captureScreenshot" not in cdp.methods_on(1)
+    with pytest.raises(RuntimeError, match="locked for a card payment"):
+        handle.call("Test.read")
+    assert "Test.read" not in cdp.methods_on(1)
+
+    with pay._LOCK:
+        pay._HELD.discard(sup)
+    real = sup._cdp
+
+    async def overtaken(method, *args, **kwargs):
+        reply = await real(method, *args, **kwargs)
+        claim()
+        return reply
+
+    sup._cdp = overtaken
+    with pytest.raises(RuntimeError, match="locked for a card payment"):
+        handle.call("Runtime.evaluate")

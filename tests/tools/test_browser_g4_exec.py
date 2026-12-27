@@ -1,4 +1,4 @@
-"""Browser fault hunt 2026-11-07, group G4 (browser_exec + supervisor): B14, B15, B16, B23, B25, timeouts."""
+"""browser_exec and supervisor regressions in a managed slot, one per defect."""
 
 import asyncio
 import json
@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import tools.browser_control_route as route
-import tools.browser_supervisor as sup_mod
+import browser.supervisor as sup_mod
 import tools.browser_use_cli as bu_cli
 from tests.tools.test_browser_control_route import DEFAULT_LEASE, _fake_cli, _managed_env, _start, _State
 from tools.browser_control_route import clear_held_leases
@@ -27,7 +27,7 @@ def _clean():
 
 
 def test_handshake_timeout_is_explained_and_retried_once(tmp_path, monkeypatch):
-    """B16: control could not reach the slot's Chrome; no popup advice, one retry on the same live lease."""
+    """Control could not reach the slot's Chrome; no popup advice, one retry on the same live lease."""
     state = _State()
     httpd, port = _start(state)
     try:
@@ -144,7 +144,7 @@ def test_no_start_pipe_sends_no_preamble_and_never_retries(tmp_path, monkeypatch
 
 
 def test_qa_targets_schema_names_the_registry_not_hostnames(monkeypatch):
-    """B23: control admits registered app names only (grant.py admit)."""
+    """Control admits registered app names only (grant.py admit)."""
     monkeypatch.setattr(route, "is_managed", lambda: True)
     text = bu_cli._dynamic_schema_overrides()["parameters"]["properties"]["qa_targets"]["description"]
     assert "Registered QA app names" in text and "not hostnames" in text and "mode=research" in text
@@ -177,7 +177,7 @@ class _HungTabs(sup_mod.CDPSupervisor):
 
 
 def test_initial_attach_fits_the_start_budget_with_hung_tabs(monkeypatch):
-    """B15: two hung tabs used to eat the whole start budget before the createTarget fallback ran."""
+    """Two hung tabs used to eat the whole start budget before the createTarget fallback ran."""
     monkeypatch.setattr(sup_mod, "PAGE_ATTACH_TIMEOUT_S", 0.4)
     monkeypatch.setattr(sup_mod, "CREATE_TARGET_RESERVE_S", 0.3, raising=False)
     sup = _HungTabs()
@@ -189,7 +189,7 @@ def test_initial_attach_fits_the_start_budget_with_hung_tabs(monkeypatch):
 
 
 def test_failed_attach_is_cached_typed_and_reported(tmp_path, monkeypatch):
-    """B15: a failed attach is not re-paid on every exec, logs its type, and the exec result says so."""
+    """A failed attach is not re-paid on every exec, logs its type, and the exec result says so."""
     attempts = []
 
     def _fail(**kwargs):
@@ -197,7 +197,7 @@ def test_failed_attach_is_cached_typed_and_reported(tmp_path, monkeypatch):
         raise TimeoutError()
 
     monkeypatch.setattr(sup_mod.SUPERVISOR_REGISTRY, "get_or_start", _fail)
-    monkeypatch.setattr("tools.browser_session_cdp.resolve_cdp_override", lambda url: url)
+    monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
     env = {"BU_CDP_URL": "http://ctl/slot/s/json/version?tok=t", "BU_NAME": "bu-ctrl-s-g-1"}
     bu_cli._attach_vault_supervisor(env, "t1")
     bu_cli._attach_vault_supervisor(env, "t1")
@@ -218,7 +218,7 @@ def test_failed_attach_is_cached_typed_and_reported(tmp_path, monkeypatch):
 
 
 def test_gate_403_on_redial_is_final(monkeypatch):
-    """B14: a 403 on the WebSocket upgrade means the lease ended; no 5-try redial loop of a dead lease."""
+    """A 403 on the WebSocket upgrade means the lease ended; no 5-try redial loop of a dead lease."""
     from websockets.datastructures import Headers
     from websockets.exceptions import InvalidStatus
     from websockets.http11 import Response
@@ -245,7 +245,7 @@ def test_gate_403_on_redial_is_final(monkeypatch):
 
 
 def test_released_lease_stops_its_supervisor(monkeypatch):
-    """B14: the lease's supervisor stops with its daemon, instead of redialing the dead lease."""
+    """The lease's supervisor stops with its daemon, instead of redialing the dead lease."""
     stopped = []
 
     class _Sup:
@@ -267,7 +267,7 @@ def test_released_lease_stops_its_supervisor(monkeypatch):
 
 
 def test_evaluate_timeout_after_renderer_oom_says_so(tmp_path, monkeypatch):
-    """B25: control saw an oom_kill on the slot during the call; Sera is told, not just "timed out"."""
+    """control saw an oom_kill on the slot during the call; the agent is told, not just "timed out"."""
     state = _State()
     httpd, port = _start(state)
     try:
@@ -291,8 +291,8 @@ def test_evaluate_timeout_after_renderer_oom_says_so(tmp_path, monkeypatch):
 
 
 def test_fork_timeouts_match_the_control_contract():
-    """Fork half of the shared timeout table (fault-hunt B5): discovery budget < client read < start."""
-    from tools.browser_session_cdp import CDP_CLIENT_READ_TIMEOUT_S
+    """Fork half of the shared timeout table: discovery budget < client read < start."""
+    from browser.session_cdp import CDP_CLIENT_READ_TIMEOUT_S
 
     timeouts = json.loads(CONTRACT.read_text(encoding="utf-8"))["timeouts"]
     assert CDP_CLIENT_READ_TIMEOUT_S == timeouts["cdp_client_read_timeout_s"]
@@ -300,3 +300,21 @@ def test_fork_timeouts_match_the_control_contract():
     assert sup_mod.SUPERVISOR_START_TIMEOUT_S == timeouts["cdp_supervisor_start_s"]
     assert timeouts["cdp_discovery_budget_s"] < CDP_CLIENT_READ_TIMEOUT_S < sup_mod.SUPERVISOR_START_TIMEOUT_S
     assert sup_mod.CDPSupervisor.start.__defaults__ == (sup_mod.SUPERVISOR_START_TIMEOUT_S,)
+
+
+def test_idle_expiry_skips_slot_daemons(monkeypatch):
+    """A slot's daemon lives as long as its lease: a payment card or a person on the slot may wait far past the idle
+    limit, and the agent must find its tab again. Another named daemon idle as long is stopped."""
+    import tools.browser_use_cli as bu_cli
+    from browser import session, session_lifecycle
+
+    slot, named = ("bu", "bu-ctrl-research-1-gen-2"), ("bu", "research")
+    monkeypatch.setattr(bu_cli, "_driven_daemons", dict.fromkeys((slot, named), ""))
+    monkeypatch.setattr(bu_cli, "_daemon_last_use", dict.fromkeys((slot, named), -3600.0))
+    monkeypatch.setattr(bu_cli, "_daemon_calls_in_flight", {})
+    monkeypatch.setattr(session, "_active_sessions", {})
+    monkeypatch.setattr(session, "_get_session_inactivity_timeout", lambda: 120)
+    expired = []
+    monkeypatch.setattr(bu_cli, "expire_idle_daemon", lambda daemon, timeout: expired.append(daemon))
+    session_lifecycle._stop_idle_named_daemons()
+    assert expired == [named]

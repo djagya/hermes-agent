@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools import browser_exec_dialogs as dialogs
-from tools.browser_supervisor import CDPSupervisor
+from browser.supervisor import CDPSupervisor
 
 
 def _d(kind, message="", url="https://example.com/"):
@@ -176,3 +176,15 @@ def test_reconnect_rewatches_tabs():
     sup._reset_dialog_tabs()
     asyncio.run(sup._rewatch_dialog_tabs())
     assert attaches == ["TAB3"] and sup._dialog_tabs() == {"TAB3": "s3"}
+
+
+def test_the_injected_dialog_script_is_the_one_the_capture_guard_knows():
+    """The control service lets exactly this script (by hash and length) through its capture guard; any other text is
+    refused on a guarded slot, so a change here needs the same change there first."""
+    import hashlib
+
+    from browser.supervisor_dialogs import _DIALOG_BRIDGE_SCRIPT
+
+    assert len(_DIALOG_BRIDGE_SCRIPT) == 1959
+    assert hashlib.sha256(_DIALOG_BRIDGE_SCRIPT.encode()).hexdigest() == (
+        "416574d35123b3ec486de6ec967875e7bb6c7d90365d6ea365ec5fd7d0d7a0db")

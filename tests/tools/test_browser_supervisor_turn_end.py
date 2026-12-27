@@ -1,4 +1,4 @@
-"""J-0001 (option c): the turn's own teardown stops the task's CDP supervisor, so its socket to the browser
+"""The turn's own teardown stops the task's CDP supervisor, so its socket to the browser
 lease ends with the turn and browser-control can let the lease go idle. A real local WebSocket server stands
 in for browser-control's splice: "the lease is free" here means it saw this process's socket end. The close
 is injected to fail, to hang and to never run (a blocked supervisor loop); none of them may leave it open."""
@@ -18,8 +18,8 @@ from websockets.asyncio.server import serve
 from agent import chat_completion_helpers as helpers
 from tools import browser_payment_done as pay_done
 from tools import browser_payment_surface as pay_surface
-from tools import browser_supervisor as bs
-from tools import browser_session_lifecycle as lifecycle
+from browser import supervisor as bs
+from browser import session_lifecycle as lifecycle
 
 TASK = "turn-end-task"
 
@@ -117,7 +117,7 @@ def _turn_end(monkeypatch, *, vm_fails=False):
 
     monkeypatch.setattr(run_agent, "cleanup_vm", vm)
     monkeypatch.setattr("agent.chat_completion_helpers.is_persistent_env", lambda _t: False)
-    monkeypatch.setattr("tools.browser_session_cloud.is_headed_mode", lambda: False)
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
     helpers.cleanup_task_resources(SimpleNamespace(verbose_logging=False), TASK)
 
 
@@ -142,7 +142,7 @@ def test_turn_end_stops_the_supervisor_and_frees_its_socket(control, supervisor,
 
 
 def test_a_failing_session_close_does_not_skip_the_supervisor(control, supervisor, monkeypatch):
-    from tools import browser_session as session
+    from browser import session
 
     monkeypatch.setitem(session._active_sessions, f"{TASK}@home", {"session_name": "s"})
 
@@ -221,6 +221,33 @@ def test_a_supervisor_in_a_card_payment_survives_the_turn_end(control, superviso
     _turn_end(monkeypatch)
     assert bs.SUPERVISOR_REGISTRY.get(TASK) is supervisor
     assert not control.ended.wait(0.5) and control.open == 1
+
+
+def test_gateway_stop_releases_slot_leases_and_payment_lock(control, supervisor, monkeypatch):
+    """A card payment holds the slot when the gateway stops: the runtime's own socket closes first, then the lease goes
+    back, which is what lets the control service end the payment's lock."""
+    from browser import launcher
+    from tools import browser_control_route as route, browser_use_cli
+
+    assert pay_surface.claim_payment_surface(supervisor, _inspected()) is None
+    assert pay_surface.locally_locked(supervisor)
+    monkeypatch.setattr(browser_use_cli, "_driven_daemons", {})
+    monkeypatch.setattr(launcher, "_browsers", {})
+    monkeypatch.setenv("HERMES_BROWSER_CONTROL_URL", "http://control.invalid")
+    monkeypatch.setenv("HERMES_BROWSER_CONTROL_KEY", "key")
+    monkeypatch.setattr(route, "_held_leases", {f"{TASK}||research": {
+        route.MANAGED_LEASE_ENV: "lease-1", route.MANAGED_TOKEN_ENV: "tok-1", route.MANAGED_SLOT_ENV: "slot-1"}})
+    posts = []
+
+    def post(_control, path, payload):
+        posts.append((path, payload["lease_id"], control.ended.is_set()))
+        return {"ok": True}
+
+    monkeypatch.setattr(route, "_post", post)
+    lifecycle.cleanup_all_browsers()
+    assert posts == [("/v1/release", "lease-1", True)]
+    assert route._held_leases == {}
+    _freed(control, supervisor, 5)
 
 
 def test_a_claim_admitted_at_turn_end_keeps_the_supervisor(control, supervisor, monkeypatch):
