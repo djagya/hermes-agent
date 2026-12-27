@@ -14,7 +14,7 @@ os.environ["HERMES_HOME"] = tempfile.mkdtemp()
 from hermes_cli.plugins import PluginManager
 from hermes_cli.left_core_migration import plugin_present
 from pathlib import Path
-from toolsets import resolve_toolset
+from tools.toolsets import resolve_toolset
 mgr = PluginManager(); mgr.discover_and_load()
 ha = mgr._plugins.get("homeassistant")
 print(json.dumps({"found": ha is not None, "source": ha and ha.manifest.source,

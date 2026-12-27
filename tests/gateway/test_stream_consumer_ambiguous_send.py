@@ -212,9 +212,9 @@ async def test_timed_out_continuation_is_not_followed_by_the_whole_answer_again(
     assert consumer.delivery_uncertain is True
 
 
-def _timing_out_telegram(delivered: list, *, outcomes: tuple = (), then=None) -> MagicMock:
-    """A stream double whose sends go through the real TelegramAdapter send path (rich messages
-    on) to a bot whose every send reaches Telegram and then times out. ``outcomes`` scripts the
+def _timing_out_telegram(delivered: list, *, outcomes: tuple = (), then=None, rich: bool = True) -> MagicMock:
+    """A stream double whose sends go through the real TelegramAdapter send path (``rich``: with rich
+    messages, which carry a long answer whole, so only without them is one split) to a bot whose every send reaches Telegram and then times out. ``outcomes`` scripts the
     first bot calls (``None`` times out after landing) and ``then`` every later one; an exception
     outcome is a refusal: nothing lands."""
     from gateway.config import PlatformConfig
@@ -230,7 +230,7 @@ def _timing_out_telegram(delivered: list, *, outcomes: tuple = (), then=None) ->
         delivered.append(text)
         raise TimedOut("Timed out")
 
-    telegram = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={"rich_messages": True}))
+    telegram = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={"rich_messages": rich}))
     telegram._telegram_chat_outbound_slot_secs = 0
     bot = telegram._bot = MagicMock()
     bot.send_message = AsyncMock(side_effect=lambda **kw: lost_ack(kw["text"]))
@@ -298,7 +298,7 @@ async def test_timed_out_send_that_telegram_splits_again_sends_the_rest_once(sit
     attempted. Every period goes out exactly once: the timed-out head is not repeated and the
     never-attempted tail is not lost behind a send counted as shown."""
     delivered: list = []
-    consumer = await _send_split_answer(site, _timing_out_telegram(delivered), delivered)
+    consumer = await _send_split_answer(site, _timing_out_telegram(delivered, rich=False), delivered)
 
     assert sum(d.count("\\.") for d in delivered) == len(_SPLIT), [len(d) for d in delivered]
     if site in {"short_final", "preview", "fallback_final"}:
@@ -315,7 +315,7 @@ async def test_refused_rest_of_a_timed_out_split_send_is_not_counted_as_shown(si
 
     delivered: list = []
     lands = 2 if site == "fallback_final" else 1  # the fallback follows a timed-out preview
-    adapter = _timing_out_telegram(delivered, outcomes=(None,) * lands, then=BadRequest("Chat not found"))
+    adapter = _timing_out_telegram(delivered, outcomes=(None,) * lands, then=BadRequest("Chat not found"), rich=False)
     if site == "fresh_final":
         consumer = GatewayStreamConsumer(adapter, "123", StreamConsumerConfig())
         assert await consumer._try_fresh_final(_SPLIT) is False

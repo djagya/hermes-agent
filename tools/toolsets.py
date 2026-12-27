@@ -1055,7 +1055,9 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
         enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
 
     _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
-    if plugin_ts_keys:
+    # dlz: a saved list that names no toolset means zero toolsets, a default-on plugin's (the bundled Home
+    # Assistant's) included.
+    if plugin_ts_keys and set(toolset_names) - {"no_mcp"}:
         enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.

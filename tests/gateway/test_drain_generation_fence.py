@@ -1,9 +1,9 @@
 """A finishing turn that /stop or /new invalidated must not adopt queued work (#126167).
 
-The post-turn drain runs after real suspension points (streaming-TTS finalisation, voice
-transcription). A /stop or /new during those awaits bumps the session's run generation; from
-then on the queue belongs to the successor generation, so the stale turn must neither dequeue
-the successor's queued messages nor run its own leftover follow-up.
+The post-turn drain runs after real suspension points (streaming-TTS finalisation), and the follow-up
+it dequeued after more of them (the reply's send, voice transcription). A /stop or /new during those
+awaits bumps the session's run generation; from then on the queue belongs to the successor generation,
+so the stale turn must neither dequeue the successor's queued messages nor run its own leftover follow-up.
 """
 
 import asyncio
@@ -162,12 +162,12 @@ class _SlowSendAdapter(_Adapter):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("internal", [False, True], ids=["human", "wake"])
-@pytest.mark.parametrize("stop_at", ["reply_send", "cache_refresh"])
+@pytest.mark.parametrize("stop_at", ["reply_send", "transcription", "cache_refresh"])
 async def test_followup_invalidated_while_first_reply_sends_starts_no_turn(monkeypatch, tmp_path, internal, stop_at):
-    """The old turn wakes from delivering its reply (or from the follow-up's last await, the cache
-    re-baseline) after /stop or /new took the session: the follow-up it dequeued must not start a
-    model turn. A human follow-up is dropped as /stop drops queued input; a wake goes back to the
-    queue head so the current owner runs it exactly once."""
+    """The old turn wakes from delivering its reply (or from preparing the follow-up's input, where a voice
+    note is transcribed, or from the last await, the cache re-baseline) after /stop or /new took the
+    session: the follow-up it dequeued must not start a model turn. A human follow-up is dropped as /stop
+    drops queued input; a wake goes back to the queue head so the current owner runs it exactly once."""
     import importlib
     import types
     fake_run_agent = types.ModuleType("run_agent")
@@ -194,15 +194,17 @@ async def test_followup_invalidated_while_first_reply_sends_starts_no_turn(monke
     adapter._pending_messages[key] = queued
     generation = runner._begin_session_run_generation(key)
     paused = adapter.send_entered
-    if stop_at == "cache_refresh":
+    if stop_at != "reply_send":
         paused, resume = asyncio.Event(), asyncio.Event()
         adapter.send_release.set()
 
-        async def _refresh(session_key, session_id):
+        async def _pause(*_args, **_kwargs):
             paused.set()
             await resume.wait()
+            return "queued question"
 
-        runner._refresh_agent_cache_message_count = _refresh
+        setattr(runner, {"transcription": "_prepare_profile_scoped_inbound_message_text",
+                         "cache_refresh": "_refresh_agent_cache_message_count"}[stop_at], _pause)
     task = asyncio.create_task(runner._run_agent(
         message="first", context_prompt="", history=[], source=source, session_id="sess-wake",
         session_key=key, run_generation=generation,
@@ -211,46 +213,16 @@ async def test_followup_invalidated_while_first_reply_sends_starts_no_turn(monke
         await asyncio.wait_for(paused.wait(), timeout=5)
         runner._invalidate_session_run_generation(key, reason="/stop")  # the new owner takes the session
         adapter.send_release.set()
-        if stop_at == "cache_refresh":
+        if stop_at != "reply_send":
             resume.set()
         await asyncio.wait_for(task, timeout=5)
         assert _FollowupAgent.calls == ["first"]
-        if stop_at == "reply_send":
+        if stop_at != "cache_refresh":
             assert adapter.acknowledged == []
         assert adapter.sent == ["reply to first"]
         assert adapter._pending_messages.get(key) is (queued if internal else None)
     finally:
         adapter.send_release.set()
-        if not task.done():
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-
-
-@pytest.mark.asyncio
-async def test_drain_invalidated_during_voice_transcription_returns_nothing():
-    runner, adapter, source, key = _setup()
-    generation = runner._begin_session_run_generation(key)
-    voice = MessageEvent(text="", source=source, message_id="m-voice")
-    runner._enqueue_fifo(key, voice, adapter)
-    barrier = _Barrier()
-
-    async def _transcribe(event, adapter_, source_, text, *, log_context, metadata=None):
-        await barrier.wait_complete(timeout=5)
-        return ("stale transcript", [])
-
-    runner._pending_event_audio_paths = lambda event: ["voice.ogg"]
-    runner._transcribe_and_echo_pending_voice = _transcribe
-    task = asyncio.create_task(runner._run_agent_drain_pending(
-        {"final_response": "done", "messages": []}, adapter, source, key, run_generation=generation,
-    ))
-    try:
-        await asyncio.wait_for(barrier.entered.wait(), timeout=5)
-        runner._begin_session_run_generation(key)  # /new while the drain is suspended in STT
-        barrier.release.set()
-        assert await asyncio.wait_for(task, timeout=5) == (None, None)
-    finally:
-        barrier.release.set()
         if not task.done():
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
