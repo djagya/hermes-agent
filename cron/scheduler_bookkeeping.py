@@ -32,7 +32,7 @@ def finish_interrupted_run(job, execution_id, delivery_error):
 
 def _classify_delivery_outcome(
     *, delivery_error, should_deliver: bool, unresolved_origin: bool,
-    normalized_deliver: str, incident_withheld: str, success: bool,
+    normalized_deliver: str, incident_acked: bool, success: bool,
     delivery_queued=None, notification_suppressed: bool = False,
 ) -> str:
     if delivery_error:
@@ -45,10 +45,10 @@ def _classify_delivery_outcome(
         return "not_configured"
     if should_deliver and normalized_deliver != "local":
         return "delivered"
-    if incident_withheld and not success:
-        # Failure ping withheld for a known signature: suppressed_acked (operator acked it) or
-        # suppressed_cooldown (already alerted inside the reminder cooldown), vs. plain "suppressed".
-        return incident_withheld
+    if incident_acked and not success:
+        # Failure ping withheld for a known signature: operator acked it, or it was already
+        # alerted inside the reminder cooldown (vs. plain "suppressed").
+        return "suppressed_acked"
     return "suppressed"
 
 
@@ -115,7 +115,7 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         # Read the lane the notice was actually routed through (failure_deliver on failure).
         normalized_deliver=scheduler._normalize_deliver_value(
             scheduler._delivery_lane_value(job, for_failure=not d.success)),
-        incident_withheld=d.incident_withheld,
+        incident_acked=d.incident_acked,
         success=d.success,
     )
     from cron.delivery_outcome import record_delivery_result, settle_quietly, settled_outcome

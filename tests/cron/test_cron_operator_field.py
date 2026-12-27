@@ -1,6 +1,6 @@
 """Operator field: ``/api/jobs`` entries carry ``last_answer_tail`` (the newest saved run answer's
 end) and cron delivery drops ``OPERATOR:`` lines, so the operator's failure watch can read a setup
-fault from the saved run while the chat gets no extra noise (D-1914 c)."""
+fault from the saved run while the chat gets no extra noise."""
 from unittest.mock import patch
 
 import pytest

@@ -49,7 +49,7 @@ def _exited_unreaped(argv: list[str]) -> subprocess.Popen:
 
 @pytest.mark.platforms("posix")
 def test_reaper_leaves_other_children_exit_status(monkeypatch):
-    """Regression (ops review recurring-3): the gateway's embedded dispatcher
+    """Regression: the gateway's embedded dispatcher
     reaped with ``waitpid(-1)``, stealing the exit status of every other child
     of the gateway, so a terminal command that exited 3 read as exit 0."""
     monkeypatch.setattr(kbd, "_live_worker_procs", {})

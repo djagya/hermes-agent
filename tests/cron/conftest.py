@@ -145,10 +145,9 @@ def cron_owner(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_real_gateway_spawn(monkeypatch):
-    """dlz: a cron test must never start a real gateway. On darwin ``spawn_unmanaged_gateway``
+    """A cron test must never start a real gateway. On darwin ``spawn_unmanaged_gateway``
     goes through ``launchctl bootstrap`` of a plist, so the gateway argv never reaches the global
-    live-system guard's subprocess check, and the ``--idle-exit`` daemon outlives pytest (orphans
-    from ``test_cron_alert_policy`` / ``test_cron_script`` on 2026-11-09). Every start seam
+    live-system guard's subprocess check, and the ``--idle-exit`` daemon outlives pytest. Every start seam
     ``ensure_gateway_runtime`` uses refuses here, and a test that reached one fails at teardown
     even when production code swallowed the refusal. A test that patches a seam itself wins
     (its monkeypatch is applied after this one)."""

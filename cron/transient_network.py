@@ -1,4 +1,4 @@
-"""Network-class run failures that never alert (owner decision 2026-11-15).
+"""Network-class run failures that never alert.
 
 A host that loses DNS or its uplink for a minute fails every job that runs in it, and one ping
 per job buries the real failures. A run whose error text carries one of the allow-listed

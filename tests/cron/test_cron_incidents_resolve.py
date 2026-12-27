@@ -52,7 +52,7 @@ def test_operator_ack_survives_a_successful_run(monkeypatch, tmp_path):
 
 
 def test_pausing_or_removing_a_job_resolves_its_open_incidents(monkeypatch, tmp_path):
-    """ops review operations-2: a paused or removed job never runs green again, so its open
+    """A paused or removed job never runs green again, so its open
     incidents used to stay open forever. An operator's ``closed`` ack is left as it is."""
     from cron import jobs
     inc = _point_db(monkeypatch, tmp_path)

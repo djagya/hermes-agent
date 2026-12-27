@@ -36,7 +36,7 @@ _RESPAWN_BLOCKER_RE = re.compile(
 # Within this window a completed run counts as "recent proof"; don't re-spawn.
 _RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
 
-# Within this window a GitHub PR URL in a comment blocks re-spawn.
+# Within this window a worker-authored GitHub PR URL in a comment blocks re-spawn.
 _RESPAWN_GUARD_PR_WINDOW = 86400  # 24 hours
 
 _RESPAWN_GUARD_PR_URL_RE = re.compile(
@@ -63,11 +63,11 @@ def check_respawn_guard(
     stamp is the operator's "retry"; the breaker still trips eventually), then
     for the ready lane only ``"recent_success"`` (completed run within the window, unless
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
-    (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
+    (a worker's PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
     handoff event followed the comment: the named profile must work on that
-    PR). The review lane skips the last two: they are the *inputs* to a review
-    handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
-    passes own those.
+    PR, or an ``unblocked`` one did that no claim has used yet). The review
+    lane skips the last two: they are the *inputs* to a review handoff.
+    Stale / dead claim locks are NOT a guard reason — the reclaim passes own those.
     """
     row = conn.execute(
         "SELECT last_failure_error FROM tasks WHERE id = ?",
@@ -142,25 +142,46 @@ def check_respawn_guard(
             conn, "task_events", task_id, success, "AND kind IN ('status', 'promoted', 'unblocked', 'reclaimed')")):
         return "recent_success"
 
-    # 4. GitHub PR URL in a recent comment — prior worker already opened a PR.
+    # 4. GitHub PR URL in a recent worker's comment — prior worker already opened a PR.
+    #    An operator's or orchestrator's comment naming a PR is evidence, not duplicate work.
     #    Exception: a handoff AFTER the newest PR comment (operator reassign,
     #    reviewer changes_requested, review reopen) names the profile that must
     #    now work on THAT PR — a closer or the implementer finishing it, not a
     #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
     #    so the worker that opened the PR is still not re-spawned against it.
-    pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
-                                          cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
-    if pr_times:
+    #    An explicit unblock is the operator's "one more run": the next claim uses it up.
+    pr_comments = [(t, c["id"]) for t, c in _rows_since(
+        conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
+        where=_WORKER_AUTHORED, cols=", id, body", unreadable=now)  # duplicate-PR risk: fail closed
+        if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
+    if pr_comments:
+        commented_at, comment_id = max(pr_comments)
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
-                conn, "task_events", task_id, max(pr_times),
+                conn, "task_events", task_id, commented_at,
                 "AND kind IN ('assigned', 'changes_requested', 'review_reopened')", cols=", kind, payload", strict=True)):
+            return None
+        # An unblock is spent once used, so inside one second the event ids say which came first.
+        posted = conn.execute(
+            "SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'commented' AND json_valid(payload) "
+            "AND json_extract(payload, '$.comment_id') = ?", (task_id, comment_id)).fetchone()[0]
+        retry = max(((e["id"], e["kind"]) for _, e in _rows_since(
+            conn, "task_events", task_id, commented_at,
+            "AND kind IN ('unblocked', 'claimed')", cols=", id, kind", strict=posted is None)
+            if posted is None or e["id"] > posted), default=None)
+        if retry is not None and retry[1] == "unblocked":
             return None
         return "active_pr"
 
     return None
 
+
+# Whoever holds the card, ran it, or held it before a reassign or unassign.
+_WORKER_AUTHORED = (
+    "AND author IN (SELECT assignee FROM tasks WHERE id = task_comments.task_id "
+    "UNION SELECT profile FROM task_runs WHERE task_id = task_comments.task_id "
+    "UNION SELECT json_extract(payload, '$.from') FROM task_events "
+    "WHERE task_id = task_comments.task_id AND kind = 'assigned' AND json_valid(payload))")
 
 _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_comments": "created_at"}
 

@@ -1,5 +1,5 @@
 """A restart-safe worker after an alerted failure streak sends the run's own result and no
-"recovered" notice (owner 2026-11-15; CRON-1 once had the notice share the result's execution id)."""
+"recovered" notice."""
 from cron import executions, jobs, scheduler
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 
@@ -15,8 +15,7 @@ def test_external_worker_delivers_the_result_without_a_recovery_notice(tmp_path,
         sent.append(text)
         return {"success": True, "message_id": "receipt"}
 
-    monkeypatch.setattr("tools.send_message_tool._send_to_platform", send)
-    monkeypatch.setattr("cron.incidents.count_alerted_incidents", lambda job_id: 1)
+    monkeypatch.setattr("gateway.outbound.send._send_to_platform", send)
     monkeypatch.setattr(scheduler, "run_job", lambda job, **kw: (True, "raw", "the real output", None))
     job = jobs.create_job(prompt="fixture only", schedule="every 1h", deliver="telegram:fixture")
     jobs.update_job(job["id"], {"alert_after_consecutive_failures": 2, "failure_streak": 3})

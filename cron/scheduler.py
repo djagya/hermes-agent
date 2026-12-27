@@ -263,9 +263,10 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
     Deterministic scheduler/script shapes are matched first (their text can contain "timed out"
     and would otherwise be blamed on the model service); everything else goes through the shared
     ``classify_api_error`` verdict and the copy table in ``scheduler_failure_copy``."""
+    from cron.provider_budget import TOOL_BUDGET_ERROR_PREFIX
     from cron.scheduler_failure_copy import (
         classify_cron_failure_reason, generic_failure_notice, inactivity_notice,
-        provider_failure_notice, source_failure_notice)
+        provider_failure_notice, source_failure_notice, tool_budget_notice)
 
     job_name = job.get("name") or job.get("id") or "cron job"
     job_id = job.get("id") or job_name
@@ -283,6 +284,11 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
     # provider and the operator debugged the wrong system).
     if re.search(r"idle for \d+s\s*\(limit \d+s\)", lower):
         return inactivity_notice(job_name, job_id)
+
+    # A tool's provider is out of credits (run_job's tool-result check). Not the model service,
+    # so the provider notice below would point at the wrong account.
+    if text.startswith(TOOL_BUDGET_ERROR_PREFIX):
+        return tool_budget_notice(job_name, job_id, text)
 
     # no_agent jobs never reach a model, so provider errors are structurally impossible for them:
     # gate on job MODE before classifying, or a script's own wording ("429", "timed out") would
@@ -364,11 +370,12 @@ def _upsert_incident_for_failure(
     already went out) -> suppress the per-run ping. Store errors log at debug; the caller delivers
     as if none existed."""
     try:
-        from cron.incidents import get_incident, upsert_incident
+        from cron.incidents import get_incident, resolve_incidents_if_stopped, upsert_incident
 
         incident_id, _is_new = upsert_incident(
             job["id"], str(error or ""), job_name=job.get("name"),
             output_file=output_file, failure_type=failure_type)
+        resolve_incidents_if_stopped(job["id"])  # paused or removed before this record
         incident = get_incident(incident_id)
         state = incident.get("state") if incident else None
         withheld = state == "closed" or (state == "alerted" and _repeat_alert_withheld(incident))
@@ -401,6 +408,67 @@ def _mark_incident_alerted(incident_id: Optional[str]) -> None:
         set_incident_state(incident_id, "alerted")
     except Exception as exc:
         logger.debug("Failed marking incident %s alerted: %s", incident_id, exc)
+
+
+def _alert_after_failures(job: dict) -> int:
+    """The job's ``alert_after_consecutive_failures``, or 0 for the default: the first failure of
+    a signature alerts. An unreadable value alerts rather than swallowing."""
+    try:
+        return max(0, int(job.get("alert_after_consecutive_failures") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _alert_withheld_by_policy(job: dict) -> bool:
+    """True while the job is below its ``alert_after_consecutive_failures``: the failure is
+    recorded (run ledger, incident, streak) but not pinged. The streak counts this run
+    (mark_job_run has not run yet)."""
+    return int(job.get("failure_streak") or 0) + 1 < _alert_after_failures(job)
+
+
+def _failing_minutes(job: dict) -> int:
+    """Whole minutes since the first failed run of the current streak (``failing_since``, stamped
+    by mark_job_run); 0 when there is no readable stamp."""
+    from cron.jobs import _elapsed_seconds, _ensure_aware
+
+    try:
+        start = _ensure_aware(datetime.fromisoformat(str(job.get("failing_since"))))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, int(_elapsed_seconds(_hermes_now(), start) / 60))
+
+
+_ERROR_LINE_RE = re.compile(
+    r"error|fail|exception|traceback|denied|refused|unreachable|timed? ?out|fatal|exit", re.IGNORECASE)
+
+
+def _last_error_line(error: Optional[str]) -> str:
+    """The line that names the failing step: the last error-looking stderr line of a script
+    failure (``Script exited with code N`` then ``stderr:``), else of the whole text. Bounded."""
+    text = str(error or "")[-8000:]
+    match = re.search(r"(?:^|\n)stderr:\n(.*?)(?:\nstdout:(?:\n|\Z)|\Z)", text, re.DOTALL)
+    lines = [ln.strip() for ln in (match.group(1) if match else text).splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    line = next((ln for ln in reversed(lines) if _ERROR_LINE_RE.search(ln)), lines[-1])
+    return line if len(line) <= 200 else line[:197].rstrip() + "..."
+
+
+def _failure_alert_tail(job: dict, error: Optional[str], notice: str) -> str:
+    """What follows the one-line failure notice. A job with its own alert threshold gets
+    the streak, how long it has been failing and the failing step's error line; other jobs keep the
+    review nudge."""
+    if not _alert_after_failures(job):
+        return _failure_streak_nudge(job)
+    streak = int(job.get("failure_streak") or 0) + 1
+    tail = f"\nFailed {streak} run{'s' if streak != 1 else ''} in a row"
+    if streak > 1 and (minutes := _failing_minutes(job)):
+        tail += f", failing for {minutes} min"
+    tail += "."
+    line = _last_error_line(error)
+    if line and line not in notice:
+        tail += f"\nError line: {line}"
+    return tail
 
 
 class CronPromptInjectionBlocked(Exception):
@@ -531,7 +599,8 @@ def _resolve_job_reasoning_config(job: dict, cfg: dict, model: str) -> dict | No
 from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
-    save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
+    release_fire_claim, save_job_output, self_removal_delivery_allowed,
+    self_removal_delivery_scope, use_cron_store)
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron import job_args as _job_args, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
@@ -565,6 +634,17 @@ def _is_cron_silence_response(text: str) -> bool:
     from gateway.response_filters import is_autonomous_silence_response
 
     return is_autonomous_silence_response(text)
+
+# An ``OPERATOR: <fault>`` line is for the operator's failure watch (read from the saved output),
+# not for the chat. Markdown list/emphasis marks around the word are tolerated.
+_OPERATOR_LINE = re.compile(r"^[ \t*_`-]*OPERATOR\b[*_`]*:.*(?:\n|\Z)", re.MULTILINE)
+
+
+def _without_operator_lines(text: str) -> str:
+    """The text to deliver: *text* minus its ``OPERATOR:`` lines (the saved output keeps them)."""
+    stripped = _OPERATOR_LINE.sub("", text)
+    return stripped.strip() if stripped != text else text
+
 
 # Persistent pool for parallel cron jobs: tick() submits and returns; long jobs never block it.
 # Keyed by profile home: one host gateway multiplexes every profile, and ``max_parallel_jobs`` is a
@@ -1364,7 +1444,12 @@ def drain_delivery_queue(adapters, loop) -> int:
             _mark_incident_alerted(queued_job.get("_failure_incident_id"))
         return error
 
-    return drain(send)
+    processed = drain(send)
+    from cron.delivery_outcome import reconcile_queued_deliveries
+
+    with contextlib.suppress(Exception):
+        reconcile_queued_deliveries()
+    return processed
 
 
 _DEFAULT_SCRIPT_TIMEOUT = 3600  # seconds (1 hour)
@@ -1507,8 +1592,6 @@ def _apply_monitor_gate(
     if not job_has_monitor(job):
         return None, extra_prompt, None
     _mon = check_monitor(job, commit=staged is None)  # ``staged``: observe only, hand the new state back
-    if staged is not None and _mon.staged is not None:
-        staged.append(_mon.staged)
     _mon_now = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     header = _job_doc_header(job_name, job_id, _mon_now, "monitor")
     if not _mon.ok:
@@ -1531,6 +1614,8 @@ def _apply_monitor_gate(
         ), extra_prompt, None
     # Changed (or first run): pass monitor output through the runtime-data seam. Keep any manual
     # per-run prompt separate: it remains user input and is therefore still strict-scanned.
+    if staged is not None and _mon.staged is not None:
+        staged.append(_mon.staged)
     return None, extra_prompt, _mon.context_block
 
 
@@ -1625,7 +1710,8 @@ def _load_prefill_messages(cfg: dict, job_id: str) -> Optional[list]:
 def _preflight_or_block(job: dict, job_id: str, job_name: str, cfg: dict) -> Optional[tuple]:
     """Pre-dispatch config validation: refuse unrunnable jobs (missing key, unready skill,
     unconfigured delivery) BEFORE AIAgent is built. run_one_job keys off BLOCKED_CONFIG_MARKER to
-    record blocked_config and alert once (`preflight_alerted` bit). Must run after the wake gate so
+    record blocked_config and alert (`preflight_alerted` bit, repeated on the incident reminder
+    cadence). Must run after the wake gate so
     silent ticks stay silent. Opt-out: `cron.preflight: false`. Returns failure tuple or None.
     """
     # --------------------------------------------------------------- Pre-dispatch configuration validation
@@ -1633,17 +1719,15 @@ def _preflight_or_block(job: dict, job_id: str, job_name: str, cfg: dict) -> Opt
     # (no fallback chain), unready attached skill, unconfigured delivery platform — is refused HERE, before
     # AIAgent is constructed and before the resolution below can feed a doomed runtime into it, so a
     # misconfigured job never burns an LLM call. run_one_job keys off the BLOCKED_CONFIG_MARKER in the
-    # returned error to record last_status='blocked_config' and alert exactly once (dedup persisted via the
-    # job's `preflight_alerted` bit — the #73506 alert-once shape).
+    # returned error to record last_status='blocked_config' and alert (dedup persisted via the job's
+    # `preflight_alerted` bit + `preflight_alerted_at`; re-alerts every failure_repeat_alert_hours).
     _pf_reason = None
     try:
         if _cron_preflight_enabled(cfg):
+            # A passing check does NOT clear the alert marker: a later gate (the MCP empty-toolset
+            # check) can still block this tick. The marker clears once the job really runs
+            # (cron.jobs._record_run_outcome).
             _pf_reason = _preflight_job_config(job, cfg)
-            if not _pf_reason and job.get("preflight_alerted"):
-                # Config healthy again: clear alert-once marker so a future break re-alerts.
-                with contextlib.suppress(Exception):
-                    from cron.jobs import clear_preflight_alerted
-                    clear_preflight_alerted(job_id)
     except Exception:
         # Fail open: the validator must never take down a runnable job.
         logger.debug("Job '%s': preflight validation errored — failing open", job_id, exc_info=True)
@@ -1654,17 +1738,26 @@ def _preflight_or_block(job: dict, job_id: str, job_name: str, cfg: dict) -> Opt
 
 
 def _blocked_config_result(job_id: str, job_name: str, _pf_reason: str) -> tuple:
-    """The ``blocked_config`` failure tuple for *_pf_reason*, alerting once per job."""
+    """The ``blocked_config`` failure tuple for *_pf_reason*; alerts on the first blocked tick and
+    again each reminder interval while blocked."""
     logger.warning(
         "Job '%s' (ID: %s): BLOCKED by pre-dispatch config validation — %s (no LLM call was made)",
         job_name, job_id, _pf_reason)
-    already_alerted = False
+    # A blocked job does no work, so it is never silent for long: re-alert on the same reminder
+    # cadence as failure incidents (cron.failure_repeat_alert_hours, default 6 h; 0 = every tick).
+    repeat_hours = DEFAULT_FAILURE_REPEAT_ALERT_HOURS
+    with contextlib.suppress(Exception):
+        repeat_hours = _failure_repeat_alert_hours()
+    alert_due = True
     try:
-        from cron.jobs import mark_preflight_alerted
-        already_alerted = mark_preflight_alerted(job_id)
+        from cron.jobs import claim_preflight_alert
+        alert_due = claim_preflight_alert(job_id, repeat_hours)
     except Exception:
         logger.debug("Job '%s': could not persist preflight alert marker", job_id, exc_info=True)
-    marker = BLOCKED_CONFIG_SILENT_MARKER if already_alerted else BLOCKED_CONFIG_MARKER
+    marker = BLOCKED_CONFIG_MARKER if alert_due else BLOCKED_CONFIG_SILENT_MARKER
+    repeat_line = (
+        f"this alert repeats every {repeat_hours:g} h while the job stays blocked"
+        if repeat_hours > 0 else "this alert repeats on every blocked run")
     blocked_doc = (
         f"# Cron Job: {job_name}\n\n"
         f"**Job ID:** {job_id}\n"
@@ -1674,7 +1767,7 @@ def _blocked_config_result(job_id: str, job_name: str, _pf_reason: str) -> tuple
         "(nothing was charged).\n\n"
         f"**Reason:** {_pf_reason}\n\n"
         "Hermes tries again at the next scheduled time and clears this state on the first healthy "
-        "run; this alert is not repeated. Check with `hermes cron doctor`. Set `cron.preflight: "
+        f"run; {repeat_line}. Check with `hermes cron doctor`. Set `cron.preflight: "
         "false` in config.yaml to disable this check."
     )
     return False, blocked_doc, "", f"{marker} {_pf_reason}"
@@ -1977,6 +2070,16 @@ def _run_agent_with_watchdog(
     return result
 
 
+def _is_refusal_boundary_text(text: str) -> bool:
+    """True when *text* is exactly one of the Hermes-authored refusal / failed-turn notices."""
+    from agent.turn_failure_copy import CONTENT_REFUSED_NOTICE, untyped_failed_turn_display_kind
+
+    stripped = str(text or "").strip()
+    return bool(stripped) and (
+        untyped_failed_turn_display_kind("assistant", stripped) is not None
+        or stripped == CONTENT_REFUSED_NOTICE)
+
+
 def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgent) -> str:
     """Deliverable final response from a ``run_conversation`` result. Raises RuntimeError on
     `failed=True`/`completed=False`: the error text may sit in `final_response` and would otherwise
@@ -2000,6 +2103,13 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
             job_name)
 
     final_response = result.get("final_response", "") or ""
+    # A provider refusal or failed-turn boundary notice is a failed run, never the job's message
+    # ("Your request was not processed..." was delivered as a cron result). Exact text only,
+    # like ``untyped_failed_turn_display_kind``: a real report quoting the notice stays a report.
+    if _is_refusal_boundary_text(final_response):
+        raise RuntimeError(
+            "The model's turn ended in a provider refusal or failed-turn notice instead of a reply: "
+            + final_response.strip()[:120])
     # Repair model-mangled computer_use media paths before delivery (fail-open, as in gateway).
     if final_response:
         from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -2108,18 +2218,20 @@ _RunResult = tuple[bool, str, str, Optional[str]]
 
 def _prepare_job_prompt(
     job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], cancel_event,
-    prepared: Optional[dict] = None,
+    prepared: Optional[dict] = None, staged: Optional[list] = None,
 ) -> tuple[Optional[_RunResult], Optional[str]]:
     """Run every pre-agent gate and build the prompt. Returns ``(early_result, prompt)``: an early
     result short-circuits ``run_job`` (no_agent job, config refusal, empty payload, monitor gate,
     wake gate, injection block, empty prompt); otherwise ``prompt`` is set. ``prepared``: the gate
-    output the firer forwarded (cron/scheduler_pregate.py), so the script and monitor source run once."""
+    output the firer forwarded (cron/scheduler_pregate.py), so the script and monitor source run once.
+    ``staged`` receives the observed monitor change; ``run_job`` commits it once nothing can refuse the run."""
     # no_agent short-circuits BEFORE importing run_agent / opening the store.
     if job.get("no_agent"):
         return _run_no_agent_job(job, job_id, job_name, cancel_event), None
-    from cron.scheduler_pregate import run_pre_agent_gates
+    from cron.scheduler_pregate import commit_monitor_change, run_pre_agent_gates
+    staged = [] if staged is None else staged
     early, monitor_context, prerun_script = run_pre_agent_gates(
-        job, job_id, job_name, extra_prompt, cancel_event, prepared)
+        job, job_id, job_name, extra_prompt, cancel_event, prepared, staged=staged)
     if early is not None:
         return early, None
 
@@ -2129,7 +2241,12 @@ def _prepare_job_prompt(
             runtime_data_prompt=monitor_context,
         )
     except CronPromptInjectionBlocked as block_exc:
-        # Injection scanner tripped: refuse this tick and tell the operator WHY.
+        # Injection scanner tripped: refuse this tick and tell the operator WHY. Consume the monitor
+        # change only when the monitor data itself is blocked (else it is refused every tick); a
+        # refusal caused by a skill or the per-run prompt leaves safe monitor data for the healed tick.
+        from cron.prompt_scan import _scan_cron_skill_assembled
+        if _scan_cron_skill_assembled(monitor_context or "")[1]:
+            commit_monitor_change(job, staged, prepared)
         logger.warning(
             "Job '%s' (ID: %s): blocked by prompt-injection scanner — %s", job_name, job_id, block_exc,
         )
@@ -2373,6 +2490,30 @@ class _FireAudit:
 
 
 
+def _tool_budget_failure_result(
+    job: dict, job_id: str, job_name: str, prompt: Optional[str], result: dict, final_response: str,
+    audit: "_FireAudit",
+) -> Optional[_RunResult]:
+    """Failed run result when a tool's provider reported exhausted credits during the turn.
+
+    The agent usually finishes with a plausible "could not check" report, which was recorded ``ok``
+    and hid a spent provider budget. The response stays in the saved run document, below the
+    failure, so the archive answer that later runs read is unchanged."""
+    from cron.provider_budget import tool_budget_failure
+
+    error = tool_budget_failure(result.get("messages") or [])
+    if error is None:
+        return None
+    logger.warning("Job '%s' failed: %s", job_name, error)
+    audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")), error)
+    output = (
+        _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt or "")
+        + f"## Failure\n\n{error}\n\n"
+        + f"## Response\n\n{final_response or '(No response generated)'}\n"
+    )
+    return False, output, final_response, error
+
+
 def run_job(
     job: dict, *, defer_agent_teardown: Optional[list] = None, extra_prompt: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, execution_id: Optional[str] = None,
@@ -2397,7 +2538,7 @@ def run_job(
     if owner_execution is not None and owner_execution[2:] != (job['id'], execution_id):
         owner_execution = None
     from cron.scheduler_authority import job_executes_in_gateway
-    from cron.scheduler_pregate import owner_prepared, pregate_and_submit
+    from cron.scheduler_pregate import commit_monitor_change, owner_prepared, pregate_and_submit
     if job_executes_in_gateway(job) and owner_execution is None:  # gates first: a suppressed tick admits nothing
         return pregate_and_submit(job, extra_prompt=extra_prompt, cancel_event=cancel_event, execution_id=execution_id)
     job_id = job["id"]
@@ -2412,8 +2553,9 @@ def run_job(
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
     scope = None
     try:
-        early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event,
-                                            owner_prepared(owner_execution, job, extra_prompt))
+        prepared, staged = owner_prepared(owner_execution, job, extra_prompt), []
+        early, prompt = _prepare_job_prompt(
+            job, job_id, job_name, extra_prompt, cancel_event, prepared, staged)
         if early is not None:
             return early
         prompt_text = prompt or ""
@@ -2433,6 +2575,13 @@ def run_job(
         setup = _resolve_cron_agent_setup(job, job_id, job_name, jc)
         if setup.blocked is not None:
             return setup.blocked
+        # Every refusal is behind us: only now is an observed monitor change consumed, so a run
+        # blocked by its setup sees the same change again on the healed tick.
+        if not commit_monitor_change(job, staged, prepared):
+            # This fire lost its claim, or a newer run already published (overlap after an expiry).
+            logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)
+            note_cron_skipped(job)
+            return True, "", SILENT_MARKER, None
         model = setup.model
 
         # Open state.db only after every early-return gate has passed.
@@ -2445,7 +2594,12 @@ def run_job(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
-        if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
+        budget_failure = _tool_budget_failure_result(
+            job, job_id, job_name, prompt, result, final_response, _audit)
+        if budget_failure is not None:
+            return budget_failure
+        visible = _without_operator_lines(final_response)  # what delivery will show (saved output keeps all)
+        if (setup.fallback_notice and visible.strip() and not _is_cron_silence_response(visible)
                 and _cron_failure_marker_error(final_response) is None):
             # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
             # agent-declared failure marker keep their first-line/whole-response contract.
@@ -2743,6 +2897,62 @@ def _record_fire_ownership_lost(
         record_discarded_result(job, execution_id)
 
 
+def _quiet_network_failures() -> bool:
+    """``cron.quiet_network_failures``: experimental, default OFF; only a literal ``true`` turns on
+    the message and probe based network-class quieting of ``_is_transient_network_run``."""
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config() or {}
+        cron_cfg = cfg.get("cron", {}) if isinstance(cfg, dict) else {}
+        return isinstance(cron_cfg, dict) and cron_cfg.get("quiet_network_failures") is True
+    except (Exception, ConfigBackendUnavailable):  # the config plane being down keeps quieting off
+        logger.debug("cron.quiet_network_failures unreadable; network quieting stays off", exc_info=True)
+        return False
+
+
+def _is_transient_network_run(
+    job: dict, error: str, agent_declared: bool = False, *, crashed: bool = False,
+) -> bool:
+    """A failed run that counts as a network-class failure: ledgered, no streak, no notice.
+
+    Three signals, none of them forever: the never-reached-the-model flag (only while the bounded
+    re-run ladder still has a rung, ``unreachable_retry.will_retry``; exhausted, the failure
+    alerts), the run's error line against the phrase allow-list (``cron.transient_network``), and
+    the tick's box-connectivity probe (``cron.network_probe``), which makes any failure of an
+    offline box network-class whatever its message. An agent's own ``[CRON_FAILURE]`` verdict is
+    prose about the job's subject, so it is never classified. Once ``network_failing_since`` is
+    older than ``cron.failure_repeat_alert_hours`` the failure alerts like any other.
+
+    ``crashed``: the run raised out of ``run_job``. The run's ``_model_unreachable`` flag may then
+    be stale (set before an unrelated bookkeeping crash) and the crash is not evidence the box is
+    offline, so only the error text counts.
+
+    ``cron.quiet_network_failures`` (default off, experimental): while off, nothing is
+    network-class here; the never-reached-the-model notice hold stays in ``_save_compose_deliver``
+    exactly as before this feature (streak and failing clock still count)."""
+    from cron.transient_network import is_transient_network_failure, network_failing_too_long
+
+    if not _quiet_network_failures():
+        # Off: no failure is network-class. The never-reached-the-model re-run hold stays the
+        # base behaviour in ``_save_compose_deliver`` (notice held, streak and clock still count).
+        return False
+    hours = _failure_repeat_alert_hours()
+    if network_failing_too_long(job, hours if hours > 0 else DEFAULT_FAILURE_REPEAT_ALERT_HOURS):
+        return False
+    if crashed:
+        return is_transient_network_failure(error, agent_declared=agent_declared)
+    if job.get("_model_unreachable"):
+        from cron.unreachable_retry import will_retry
+        # Flagged: the retry decision is final. Exhausted, it alerts; the probe is not consulted.
+        return bool(will_retry(job))
+    if is_transient_network_failure(error, agent_declared=agent_declared):
+        return True
+    if agent_declared:
+        return False
+    from cron.network_probe import box_is_offline
+    return box_is_offline()
+
+
 def _compose_run_delivery(
     job: dict, *, success: bool, error, final_response: str, output_file,
     agent_declared: bool = False,
@@ -2751,7 +2961,9 @@ def _compose_run_delivery(
     silent_alert, incident_acked, failure_incident_id)``; ``silent_alert``: an alert-once marker
     says the operator was already told, deliver nothing. ``agent_declared``: *error* is the
     agent's own ``[CRON_FAILURE]`` evidence, delivered verbatim."""
-    err = str(error) if error else ""
+    # OPERATOR lines are for the operator's watch (saved output), never the chat: strip them from
+    # every failure text once, here.
+    err = _without_operator_lines(str(error)) if error else ""
     runtime_error = "" if agent_declared else err  # An agent may quote a previous preflight error.
     # Head only (``_blocked_config_result``): a marker later in the text is captured output quoting it.
     blocked_config_silent = runtime_error.startswith(BLOCKED_CONFIG_SILENT_MARKER)
@@ -2764,8 +2976,19 @@ def _compose_run_delivery(
         from cron.scheduler_failure_copy import blocked_config_notice
         deliver_content = blocked_config_notice(job.get("name") or job["id"], _pf_text)
     elif success:
-        deliver_content = final_response
+        # OPERATOR lines never reach the chat; nothing else left means nothing to deliver.
+        deliver_content = _without_operator_lines(final_response)
+        # No "recovered" ping: the incident ledger closes, the log keeps the streak.
+        if int(job.get("failure_streak") or 0) > 0:
+            logger.info("Job '%s': recovered after %s failed run(s)", job["id"], job.get("failure_streak"))
         _resolve_incidents_for_recovered_job(job)
+    elif _is_transient_network_run(job, err, agent_declared):
+        # DNS / connection-class failure (cron/transient_network.py): ledger row, no streak, no
+        # notice. ``_transient_network`` tells the bookkeeping tail to leave the streak alone.
+        from cron.transient_network import record_transient_network_incident
+        record_transient_network_incident(job, err, output_file)
+        job["_transient_network"] = True
+        deliver_content = ""
     else:
         # Record the job+error signature once; withhold the per-run ping while the operator
         # already acked it (closed) or was already told (alerted, inside the reminder cooldown).
@@ -2774,18 +2997,25 @@ def _compose_run_delivery(
         )
         if incident_acked:
             deliver_content = ""
+        elif _alert_withheld_by_policy(job):
+            # Below the job's alert_after_consecutive_failures: the failure is in the ledger and
+            # the streak, the ping waits for the threshold.
+            deliver_content = ""
         elif agent_declared:
             # The agent already diagnosed the failure in prose; the summarizer's substring
             # heuristics would re-diagnose it ("timed out" -> blame the model service, "401" ->
             # "sign in again") and attach the wrong remediation. Deliver the evidence as-is.
             from cron.scheduler_failure_copy import generic_failure_notice
-            deliver_content = generic_failure_notice(
-                job.get("name") or job["id"], job["id"], err.strip().rstrip("."),
-            ) + _failure_streak_nudge(job)
+            _notice = generic_failure_notice(
+                job.get("name") or job["id"], job["id"],
+                err.strip().rstrip(".") or "Cron agent reported failure",
+            )
+            deliver_content = _notice + _failure_alert_tail(job, err, _notice)
         else:
             from cron.quota_hold import hold_notice
+            _notice = _summarize_cron_failure_for_delivery(job, err)
             deliver_content = (
-                _summarize_cron_failure_for_delivery(job, error) + _failure_streak_nudge(job)
+                _notice + _failure_alert_tail(job, err, _notice)
                 # The one alert on entering a provider-window hold says so (#89376).
                 + hold_notice(job, job.get("_quota_hold_seconds"))
             )
@@ -2910,11 +3140,15 @@ def _save_compose_deliver(
         output_file=output_file, agent_declared=d.agent_declared)
     # Whitespace-only == empty: skip delivery; the guard below marks it a soft failure.
     d.should_deliver = bool(deliver_content.strip()) and not _silent_alert
-    if d.should_deliver and not d.success and (job.get("_model_unreachable") or job.get("_session_storage_busy")):
+    if d.should_deliver and not d.success and (
+            job.get("_session_storage_busy")
+            or (job.get("_model_unreachable") and not _quiet_network_failures())):
         # No tool ran and a bounded automatic re-run will be scheduled
         # (cron/unreachable_retry.py): hold the failure notice — the re-run either
         # delivers the real result or, once the ladder is exhausted, the next failure
         # alerts normally. Mirrors Cowork's silent re-runs.
+        # With ``cron.quiet_network_failures`` on, a pending unreachable rung already composed ""
+        # above, and a rung past its clock must alert.
         from cron.unreachable_retry import will_retry
         if will_retry(job):
             d.should_deliver = False
@@ -2982,17 +3216,25 @@ def _deliver_crash_failure(
 ) -> tuple[Optional[str], str]:
     """Failure notice for a run that raised out of run_job. Returns (delivery_error, outcome)."""
     normalized_deliver = _normalize_deliver_value(_delivery_lane_value(job, for_failure=True))
+    if _is_transient_network_run(job, err_text, crashed=True):
+        from cron.transient_network import record_transient_network_incident
+        record_transient_network_incident(job, err_text)
+        job["_transient_network"] = True
+        return None, "suppressed"
     # Same ack gate as the normal failure delivery: acked signatures stay silent here too.
     incident_acked, failure_incident_id = _upsert_incident_for_failure(job, err_text)
     if incident_acked:
         return None, "suppressed_acked"
+    if _alert_withheld_by_policy(job):
+        return None, "suppressed"
     delivery_error = None
+    _notice = _summarize_cron_failure_for_delivery(job, err_text)
     try:
         delivery_error = _deliver_result(
             job,
             # Same text as the normal failure delivery: this run also counts toward
             # failure_streak, so the nudge must leave through here too.
-            _summarize_cron_failure_for_delivery(job, err_text) + _failure_streak_nudge(job),
+            _notice + _failure_alert_tail(job, err_text, _notice),
             adapters=adapters,
             loop=loop,
             for_failure=True,
@@ -3125,6 +3367,9 @@ def _run_one_job_body(
             finish_execution(
                 execution_id, success=False,
                 error="Dispatch claim rejected; execution was not started.")
+            # No run follows, so mark_job_run will not clear this fire's claim.
+            if fire_owner:
+                release_fire_claim(job["id"], expected_owner=fire_owner)
             return True  # not an error — already handled/removed
 
         # Claimed durably before dispatch; becomes running only right before the actual run.
@@ -3279,6 +3524,8 @@ def _run_one_job_body(
                     mark_kwargs["expected_fire_owner"] = fire_owner
                 if contained:
                     mark_kwargs["delivery_error"] = delivery_error
+                if job.pop("_transient_network", False):
+                    mark_kwargs["transient_network"] = True
                 from cron.unreachable_retry import is_retry_run
                 if is_retry_run(job):
                     # A crashed ladder re-run: its occurrence already counted toward repeat.

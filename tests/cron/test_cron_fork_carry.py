@@ -1,10 +1,9 @@
-"""dlz: fork cron behaviour carried through the v0.23.0 merge (PLAN §4 cron rows).
+"""Cron behaviour this fork adds.
 
 - A media-only Telegram image set must arrive as ONE album or not at all: the live lane marks it
-  ``_require_native_media_group`` and a failed album never falls back to per-photo sends. (The
-  old album tests were lost in ``3992a14043``.)
+  ``_require_native_media_group`` and a failed album never falls back to per-photo sends.
 - An operator stop (``status="cancelled"``) leaves the failure streak and alert markers alone.
-- Profile distributions keep the fork's per-job script timeout and alert knobs.
+- Profile distributions keep the per-job script timeout and alert threshold.
 """
 
 import asyncio
@@ -111,7 +110,6 @@ def test_profile_distribution_keeps_fork_job_knobs():
     local = {"id": "j", "schedule": {"kind": "interval", "minutes": 60}, "repeat": {"completed": 3},
              "next_run_at": "2026-11-09T10:00:00+00:00", "state": "scheduled", "enabled": True}
     authored = {"schedule": {"kind": "interval", "minutes": 60}, "script_timeout_seconds": 5400,
-                "alert_after_consecutive_failures": 3, "alert_when_stale_minutes": 90}
+                "alert_after_consecutive_failures": 3}
     merged = merge_job_definition(local, authored)
-    assert (merged["script_timeout_seconds"], merged["alert_after_consecutive_failures"],
-            merged["alert_when_stale_minutes"]) == (5400, 3, 90)
+    assert (merged["script_timeout_seconds"], merged["alert_after_consecutive_failures"]) == (5400, 3)

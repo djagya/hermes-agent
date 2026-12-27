@@ -10,11 +10,11 @@ submission affirms it consumes forwarded output (``run_canonical_job`` negotiate
 connection itself). A suppressed fire returns with nothing admitted. A passing fire forwards
 ``{monitor_context, monitor_state, prerun_script, gate_inputs}`` on its admission journal record (not
 its params: wire shape and journal identity are unchanged). For an admitted run the owner commits
-the staged hash when it accepts and executes it, over the pre-fire baseline, so a refused, draining
-or uncertain admission loses no change. The one firer-side commit is a definitive script
-suppression (``wakeAgent=false`` or empty output): nothing will be admitted, so the firer commits
-the staged observation itself under its original claim and baseline. A finished ledger identity is only
-observed, never submitted or gated again.
+the staged hash right before it builds the agent, over the pre-fire baseline, so a refused, draining
+or uncertain admission, or a run its own setup blocks, loses no change. The one firer-side commit is
+a definitive script suppression (``wakeAgent=false`` or empty output): nothing will be admitted, so
+the firer commits the staged observation itself under its original claim and baseline. A finished
+ledger identity is only observed, never submitted or gated again.
 """
 from __future__ import annotations
 
@@ -28,13 +28,23 @@ from cron import scheduler_authority as authority
 from cron.scheduler_authority import journal_path
 from hermes_constants import get_hermes_home
 
+def commit_monitor_change(job: dict, staged: list, prepared: Optional[dict] = None) -> bool:
+    """Publish the monitor change in *staged*, if any, under the firer's own claim. False: this run is
+    stale and must not alert."""
+    if not staged:
+        return True
+    claim = job.get("fire_claim")
+    claim_by = prepared["claim_by"] if prepared is not None else claim.get("by") if isinstance(claim, dict) else None
+    return commit_staged_monitor_state(job["id"], staged[0], claim_by)
+
+
 def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], cancel_event,
-                        prepared: Optional[dict] = None, staged: Optional[list] = None,
+                        prepared: Optional[dict] = None, *, staged: list,
                         ) -> tuple[Optional[tuple], Optional[str], Optional[tuple]]:
     """Every gate before the prompt is built, for an agent job: ``(early_result, monitor_context,
     prerun_script)``. With *prepared* (the firer's forwarded output, read by the owner that accepted
-    the run) the monitor source and the script are not run again and the staged monitor change is
-    committed now. With *staged* (the firer) the monitor is only observed: its change is appended."""
+    the run) the monitor source and the script are not run again. The monitor is only observed: its
+    change is appended to *staged*, for the caller to commit once nothing can refuse the run."""
     from cron import scheduler as s  # health: allow PLC0415 -- scheduler imports this module; its gate helpers stay patchable there
     from hermes_cli.config import InvalidUserConfigError, require_parseable_user_config  # health: allow PLC0415 -- config stack loads on first fire, as in run_job
 
@@ -49,24 +59,14 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     if job_payload_is_empty(job):
         return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
     script_path = job.get("script")
-    to_commit = None
     if prepared is not None and prepared["monitor_ok"]:
-        monitor_context, to_commit = prepared["monitor_context"], prepared["monitor_state"]
+        monitor_context = prepared["monitor_context"]
+        if prepared["monitor_state"] is not None:
+            staged.append(prepared["monitor_state"])
     else:
-        # An owner rechecking an edited monitor source stages too: it commits below, under the
-        # firer's claim, like a forwarded change.
-        restage: Optional[list] = [] if prepared is not None else staged
-        early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt, restage)
+        early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt, staged)
         if early is not None:
             return early, None, None
-        if prepared is not None and restage:
-            to_commit = restage[0]
-    if to_commit is not None and prepared is not None:
-        if not commit_staged_monitor_state(job_id, to_commit, prepared["claim_by"]):
-            # This fire lost its claim, or a newer run already published (overlap after an expiry).
-            s.logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)
-            s.note_cron_skipped(job)
-            return (True, "", s.SILENT_MARKER, None), None, None
     prerun_script = None
     if prepared is not None and prepared["prerun_script"] is not None:
         prerun_script = tuple(prepared["prerun_script"])
@@ -77,11 +77,10 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
             job, script_path, workdir=s._resolve_job_workdir(job, job_id), cancel_event=cancel_event)
     if prerun_script is not None and script_path:
         ran_ok, output = prerun_script
-        if ran_ok and (not output or not s._parse_wake_gate(output)) and staged:
-            # A definitive script suppression: nothing will be admitted, so the firer itself commits
-            # the monitor change it observed (under its claim and baseline), as main stores it.
-            claim = job.get("fire_claim")
-            commit_staged_monitor_state(job_id, staged[0], claim.get("by") if isinstance(claim, dict) else None)
+        if ran_ok and (not output or not s._parse_wake_gate(output)):
+            # A definitive script suppression: no agent will run, so the observed monitor change is
+            # committed here.
+            commit_monitor_change(job, staged, prepared)
         if ran_ok and not s._parse_wake_gate(output):
             s.logger.info("Job '%s' (ID: %s): wakeAgent=false, skipping agent run", job_name, job_id)
             s.note_cron_skipped(job)

@@ -30,11 +30,6 @@ def job_catches_up(job: dict[str, Any]) -> bool:
         return value
     if (job.get("schedule") or {}).get("kind") == "once":
         return False
-    # dlz: the fork's legacy per-job key (101482fc72, recurring jobs only) is still read until every
-    # job is edited onto ``catch_up``; dropping it silently skips the live jobs that opted in (B9/D04).
-    legacy = job.get("catch_up_missed")
-    if isinstance(legacy, bool):
-        return legacy
     from cron import jobs_time
     from cron.jobs import _cron_config_number
 

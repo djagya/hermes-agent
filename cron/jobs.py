@@ -39,11 +39,12 @@ from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normal
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_enabled_toolsets, _normalize_failure_deliver,
-    _normalize_job_optional_text, drop_default_mark_on_tool_edit,
+    _normalize_job_optional_text, drop_default_mark_on_tool_edit, normalize_positive_int,
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
+from cron.incidents import resolve_incidents_if_stopped
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -1729,6 +1730,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "context_from": _normalize_context_from,
     "failure_deliver": _normalize_failure_deliver,
     "interpreter": _normalize_job_optional_text,
+    "script_timeout_seconds": normalize_positive_int,
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
     "jitter_seconds": jobs_time.normalize_jitter_seconds,
@@ -1743,6 +1745,8 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "monitor_url": _normalize_job_optional_text,
     "interpreter": _normalize_job_optional_text,
     "reasoning_effort": _normalize_reasoning_effort,
+    "script_timeout_seconds": normalize_positive_int,
+    "alert_after_consecutive_failures": normalize_positive_int,
     # ``0`` is a real grace value (never catch up), so this normalizer must never use an
     # ``in {None, "", False}`` test — ``0 == False`` would silently clear it.
     "timezone": jobs_time.normalize_timezone,
@@ -1802,6 +1806,7 @@ def create_job(
     paused_reason: Optional[str] = None,
     pinned: bool = False,
     interpreter: Optional[str] = None,
+    script_timeout_seconds: Optional[int] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
     jitter_seconds: Optional[int] = None,
@@ -1905,6 +1910,7 @@ def create_job(
     for key, value in (
         ("attach_to_session", normalized_attach), ("reasoning_effort", normalized_reasoning_effort),
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
+        ("script_timeout_seconds", f["script_timeout_seconds"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
         ("paused_draft", _paused_draft), ("owner_plugin", owner_plugin),
@@ -1955,6 +1961,31 @@ def resolve_job_ref(ref: str) -> Optional[dict[str, Any]]:
     return _normalize_job_record(name_matches[0])
 
 
+ANSWER_TAIL_CHARS = 4000
+
+
+def _last_answer_tail(job_id: str) -> Optional[str]:
+    """The end of the job's newest saved run answer (agent: its response; script: its output
+    doc), for read-only consumers of /api/jobs such as the operator's failure watch. A silent
+    answer still counts when it carries an ``OPERATOR:`` line. Never raises."""
+    try:
+        files = sorted(_job_output_dir(job_id).glob("*.md"), key=lambda f: f.stat().st_mtime)
+        if not files:
+            return None
+        # lazy: scheduler_prompt imports scheduler
+        from cron.scheduler import _OPERATOR_LINE, _is_cron_silence_response
+        from cron.scheduler_prompt import _archive_response, _is_silent_audit
+
+        doc = files[-1].read_text(encoding="utf-8-sig", errors="replace")
+        answer = None if _is_silent_audit(doc) else _archive_response(doc)
+        if not answer or (_is_cron_silence_response(answer) and not _OPERATOR_LINE.search(answer)):
+            return None
+        return answer[-ANSWER_TAIL_CHARS:]
+    except Exception:  # a read-only field must never break /api/jobs
+        logger.debug("last_answer_tail unavailable for job %s", job_id, exc_info=True)
+        return None
+
+
 def list_jobs(include_disabled: bool = False, include_paused: bool = False) -> list[dict[str, Any]]:
     """List the active jobs; ``include_disabled`` adds every disabled one, ``include_paused`` only the
     paused ones (the listings a person reads, where a paused job is still theirs, tagged paused)."""
@@ -1974,6 +2005,7 @@ def list_jobs(include_disabled: bool = False, include_paused: bool = False) -> l
     for job in jobs:
         job["latest_execution"] = latest.get(job.get("id", ""))
         job["live_execution"] = live.get(job.get("id", ""))
+        job["last_answer_tail"] = _last_answer_tail(job.get("id", ""))
     return jobs
 
 
@@ -2106,6 +2138,9 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     _normalize_job_updates(job, updates)
     _apply_pin_update(job, updates)
     updated = _apply_skill_fields({**job, **updates})
+    for key in ("script_timeout_seconds", "alert_after_consecutive_failures"):
+        if key in updates and updated[key] is None:
+            del updated[key]  # cleared: absent key = the default
     drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
@@ -2174,13 +2209,15 @@ def pause_job(job_id: str, reason: Optional[str] = None, *,
         raise ValueError(
             f"Cannot pause '{job.get('name', job['id'])}': it has finished and has no scheduled "
             "runs left.")
-    return update_job(job["id"], {
+    paused = update_job(job["id"], {
         "enabled": False,
         "state": "paused",
         "paused_at": _hermes_now().isoformat(),
         "paused_reason": reason,
         **({SKIP_MISSED_ON_RESUME: True} if skip_missed else {}),
     })
+    resolve_incidents_if_stopped(job["id"])
+    return paused
 
 
 def plan_resume(job: dict[str, Any]) -> dict[str, Any]:
@@ -2348,7 +2385,8 @@ def remove_job(job_id: str) -> bool:
         _fence_key = f"{_current_cron_store().cron_dir.resolve()}::{canonical_id}"
         with _fire_fence_locks_guard:
             _fire_fence_locks.pop(_fence_key, None)
-        return True
+    resolve_incidents_if_stopped(canonical_id)
+    return True
 
 
 def cancel_job_run(job_id: str, reason: Optional[str] = None) -> dict[str, Any]:
@@ -2358,35 +2396,26 @@ def cancel_job_run(job_id: str, reason: Optional[str] = None) -> dict[str, Any]:
     return cancel_run(job_id, reason=reason)
 
 
-def _set_alert_flag(job_id: str, field: str, value: bool) -> bool:
-    """Set/clear a persisted alert-dedup marker (alert exactly once until the condition heals;
-    survives restarts) and return the PRIOR value. Field: ``preflight_alerted`` (blocked config).
+def claim_preflight_alert(job_id: str, repeat_hours: float) -> bool:
+    """Stamp a blocked-config alert for *job_id*; True when this tick should deliver it.
 
-    The marker records that the operator was already alerted about this job's condition, so the scheduler
-    alerts exactly once and stays silent on subsequent ticks until the condition heals (same alert-once
-    shape as the dead-pin auto-pause in #73506).
-    """
+    A blocked job never runs, so alerting once would leave a job that silently stopped working with
+    no further signal. The first blocked tick alerts, then again each time *repeat_hours* have passed
+    since the last alert (``<= 0``: every tick)."""
+    now = _hermes_now()
+
     def apply(jobs, _i, job):
-        prior = bool(job.get(field))
-        if value:
-            job[field] = True
-        else:
-            job.pop(field, None)
-        if prior != value:
-            save_jobs(jobs)
-        return prior
+        last = _parse_aware(job.get("preflight_alerted_at")) if job.get("preflight_alerted") else None
+        if last and repeat_hours <= 0:
+            return True  # every tick alerts: stamped once, not a jobs.json write per blocked tick
+        if last and _elapsed_seconds(now, last) < repeat_hours * 3600:
+            return False
+        job["preflight_alerted"] = True
+        job["preflight_alerted_at"] = now.isoformat()
+        save_jobs(jobs)
+        return True
 
-    return _with_job(job_id, apply, False)
-
-
-def mark_preflight_alerted(job_id: str) -> bool:
-    """Mark the job as preflight-alerted; return True if it already was."""
-    return _set_alert_flag(job_id, "preflight_alerted", True)
-
-
-def clear_preflight_alerted(job_id: str) -> None:
-    """Clear the preflight alert-dedup marker (config validates again)."""
-    _set_alert_flag(job_id, "preflight_alerted", False)
+    return _with_job(job_id, apply, True)
 
 
 def note_fire_forward_failure(job_id: str, detail: str) -> bool:
@@ -2405,7 +2434,7 @@ def note_fire_forward_failure(job_id: str, detail: str) -> bool:
 
 def _record_run_outcome(
     job: dict[str, Any], success: bool, error: Optional[str], delivery_error: Optional[str],
-    status: Optional[str], now: str, *, silent: bool = False,
+    status: Optional[str], now: str, *, silent: bool = False, transient_network: bool = False,
 ) -> None:
     """Stamp one completed run onto *job*: status fields, failure streak, alert markers, claims.
 
@@ -2422,18 +2451,34 @@ def _record_run_outcome(
     delivery_failed = isinstance(delivery_error, str) and bool(delivery_error.strip())
     job["last_status"] = status or (
         "error" if not success else ("delivery_failed" if delivery_failed else "ok"))
-    cancelled = status == "cancelled"  # an operator stop is not a failure
+    # An operator stop is not a run outcome: it leaves the failure streak, failing_since and
+    # the blocked-config alert markers exactly as they were (two cancels never alert).
+    cancelled = status == "cancelled"
     job["last_error"] = None if success or cancelled else jobs_error_text.sanitize_persisted_error(error)
-    if success:
-        # Healthy run: drop the alert-once dedup markers so a FUTURE break re-alerts, and clear
-        # the forward-failure stamp so it only describes CURRENT auto-fire health.
+    if status != "blocked_config" and not cancelled:
+        # The job got past every pre-run gate and really ran (ok or not): drop the blocked-config
+        # alert markers so a FUTURE block alerts at once.
         job.pop("preflight_alerted", None)
+        job.pop("preflight_alerted_at", None)
+    if success:
+        # Healthy run: clear the forward-failure stamp so it only describes CURRENT auto-fire
+        # health.
         job.pop("last_fire_error", None)
         job["failure_streak"] = 0
+        job.pop("failing_since", None)
+        job.pop("network_failing_since", None)
     elif not cancelled:
         # Consecutive agent-failure streak; delivery failures do NOT count
-        # (scheduler._failure_streak_nudge).
-        job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
+        # (scheduler._failure_streak_nudge). A network-class failure (cron/transient_network.py)
+        # does not count either: it must never walk a job toward its alert threshold. Its own
+        # clock, network_failing_since, is what ends the silence (transient_network.network_failing_too_long).
+        if transient_network:
+            job.setdefault("network_failing_since", now)
+        else:
+            if not int(job.get("failure_streak") or 0):
+                # First failure of a streak: what the alert's "failing for N min" counts from.
+                job["failing_since"] = now
+            job["failure_streak"] = int(job.get("failure_streak") or 0) + 1
         # Sticky last-failure stamp (#118354): the next success resets last_status and
         # failure_streak, erasing the only job-level trace that a run ever failed, so a monitor
         # sampling jobs.json sees a permanently green job. last_failure survives success (latest
@@ -2515,6 +2560,7 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    transient_network: bool = False,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2531,6 +2577,9 @@ def mark_job_run(
     cron/unreachable_retry.py — instead of waiting a full period. ``ladder_rung``: this run IS
     one of those re-runs (``is_retry_run``); its occurrence already counted, so
     ``repeat.completed`` is not bumped again.
+
+    ``transient_network``: a DNS / connection-class failure; the failed run leaves
+    ``failure_streak`` and ``failing_since`` as they were (cron/transient_network.py).
 
     ``quota_hold_seconds``: the provider said it stays closed for this long (a quota 429 with
     ``retry after <N>s``). Recurring jobs are parked through the window instead of re-firing into
@@ -2551,7 +2600,8 @@ def mark_job_run(
         now = _hermes_now().isoformat()
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
-        _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent)
+        _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent,
+                            transient_network=transient_network)
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live
@@ -2764,6 +2814,10 @@ def claim_job_for_fire(
         # (Trigger-now on a paused job) bypasses the gate and atomically resumes the job below.
         if not force and not is_job_runnable(job):
             return False
+        # An off-tick fire of a spent one-shot would only be rejected by claim_dispatch after the
+        # caller reported it started; ticks still claim so claim_dispatch retires the record.
+        if (force or manual) and oneshot_dispatch_exhausted(job):
+            return False
         now = _hermes_now()
         if _claim_is_live(job.get("fire_claim"), now, claim_ttl_seconds):
             return False  # someone holds a fresh claim
@@ -2821,6 +2875,30 @@ def heartbeat_fire_claim(job_id: str, *, expected_owner: str) -> bool:
         return _refresh_claim(jobs, job.get("fire_claim"), expected_owner)
 
     return _with_job(job_id, apply, False)
+
+
+def release_fire_claim(job_id: str, *, expected_owner: str) -> bool:
+    """Drop *expected_owner*'s ``fire_claim`` when its fire ends without a run (no
+    ``mark_job_run`` will clear it). Owner-fenced so a newer claim is never released."""
+    def apply(jobs, _i, job):
+        claim = job.get("fire_claim")
+        if not isinstance(claim, dict) or claim.get("by") != expected_owner:
+            return False
+        job["fire_claim"] = None
+        save_jobs(jobs)
+        return True
+
+    return _with_job(job_id, apply, False)
+
+
+def oneshot_dispatch_exhausted(job: dict[str, Any]) -> bool:
+    """True for a finite one-shot whose ``repeat.completed`` already reached ``repeat.times``:
+    ``claim_dispatch`` will reject every further fire until it is re-armed."""
+    if (job.get("schedule") or {}).get("kind") != "once":
+        return False
+    repeat = job.get("repeat") or {}
+    times = repeat.get("times")
+    return isinstance(times, int) and times > 0 and int(repeat.get("completed") or 0) >= times
 
 
 # Completed one-shots are retained in jobs.json (final status stays inspectable) and pruned by
@@ -3339,8 +3417,11 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
 # the disk.
 # Unlike the quick-snapshot store (`hermes_cli.backup`, capped at 20) it had no retention, so a
 # frequently-scheduled job on a long-running deploy accumulated one file per run forever and could fill the
-# disk (#52383). Keep the most recent N files per job; a non-positive value disables pruning (opt-out).
-_CRON_OUTPUT_DEFAULT_KEEP = 50
+# disk (#52383). A minutely job emits 2,880 files in 48 hours; the default cap therefore preserves
+# that audit window while remaining bounded. A non-positive count keeps the existing full-pruning
+# opt-out for externally managed cleanup.
+_CRON_OUTPUT_DEFAULT_KEEP = 3000
+_CRON_OUTPUT_DEFAULT_RETENTION_HOURS = 48
 
 
 def _cron_output_keep() -> int:
@@ -3348,10 +3429,20 @@ def _cron_output_keep() -> int:
     return _cron_config_number("output_retention", _CRON_OUTPUT_DEFAULT_KEEP, int)
 
 
-def _prune_job_output(job_output_dir: Path, keep: int) -> int:
-    """Remove the oldest ``*.md`` run-output files beyond *keep*; returns count deleted. Filenames
-    are timestamps, so a reverse lexical sort is newest-first. Non-positive *keep* disables pruning;
-    failures are swallowed so they can never break output saving."""
+def _cron_output_retention_hours() -> float:
+    """Maximum age of per-run output files; non-positive disables age pruning."""
+    return _cron_config_number(
+        "output_retention_hours", _CRON_OUTPUT_DEFAULT_RETENTION_HOURS, float
+    )
+
+
+def _prune_job_output(job_output_dir: Path, keep: int, retention_hours: float = 48) -> int:
+    """Remove outputs beyond the count or age bounds; return the count deleted.
+
+    Filenames are timestamps, so a reverse lexical sort is newest-first. A non-positive count
+    disables pruning (the established external-cleanup opt-out); a non-positive age disables only
+    the age bound. Failures are swallowed so pruning can never break saving.
+    """
     if keep <= 0:
         return 0
     try:
@@ -3360,8 +3451,20 @@ def _prune_job_output(job_output_dir: Path, keep: int) -> int:
             key=lambda f: f.name, reverse=True)
     except OSError:
         return 0
+    cutoff = (
+        _hermes_now().timestamp() - retention_hours * 3600
+        if retention_hours > 0
+        else None
+    )
     deleted = 0
-    for stale in files[keep:]:
+    for index, stale in enumerate(files):
+        over_count = keep > 0 and index >= keep
+        try:
+            too_old = cutoff is not None and stale.stat().st_mtime < cutoff
+        except OSError:
+            continue
+        if not (over_count or too_old):
+            continue
         try:
             stale.unlink()
             deleted += 1
@@ -3380,7 +3483,9 @@ def save_job_output(job_id: str, output: str):
     atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600)
     _secure_file(output_file)
     # Bound per-job output growth so long-running deploys don't fill the disk (#52383).
-    _prune_job_output(job_output_dir, _cron_output_keep())
+    _prune_job_output(
+        job_output_dir, _cron_output_keep(), _cron_output_retention_hours()
+    )
     return output_file
 
 

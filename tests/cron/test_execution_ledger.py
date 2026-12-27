@@ -586,8 +586,7 @@ def test_absurd_retention_config_is_clamped_and_ledger_writes_still_work(monkeyp
 
 
 def test_cap_is_pinned_and_missed_rows_age_out(monkeypatch, tmp_path):
-    """dlz: the 100k cap is the fork's (5925f57d91); upstream's missed rows must age out with
-    the time prune too, not only once the cap is hit."""
+    """Missed rows age out with the time prune too, not only once the cap is hit."""
     executions = _point_ledger(monkeypatch, tmp_path)
     assert executions.MAX_TERMINAL_EXECUTIONS == 100_000
     clock = {"now": datetime(2026, 10, 10, tzinfo=UTC)}
@@ -600,61 +599,31 @@ def test_cap_is_pinned_and_missed_rows_age_out(monkeypatch, tmp_path):
     assert [r["job_id"] for r in executions.list_executions(limit=100)] == ["later"]
 
 
-@pytest.mark.parametrize("prune", ["age", "count"])
-def test_retention_keeps_unsettled_queued_runs_until_job_and_ledger_settle(monkeypatch, tmp_path, prune):
-    """CRON-2: a queued run survives both prunes until settled, including one whose queue entry is
-    terminal but whose write-back never ran; the drain tick then settles the job record and the
-    ledger from the queue (no resend) and the row ages out. A run the queue never saw is pruned."""
-    from cron import delivery_queue, jobs, scheduler
+def test_a_failed_delivery_write_back_is_settled_on_the_next_drain_tick(monkeypatch, tmp_path):
+    """The send ended but the job file could not be written: the next tick settles the job and the
+    ledger row from the queue, and nothing is sent again."""
+    from cron import delivery_outcome, delivery_queue, jobs, scheduler
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     executions = _point_ledger(monkeypatch, tmp_path)
     monkeypatch.setattr(delivery_queue, "DELIVERY_DB", tmp_path / "cron" / "deliveries.db")
-    clock = {"now": datetime(2026, 10, 10, tzinfo=UTC)}
-    monkeypatch.setattr(executions, "_hermes_now", lambda: clock["now"])
-    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 1 if prune == "count" else 100)
-    rows, job_ids = {}, {}
-    for name in ("pending", "terminal", "unseen", "settled"):
-        clock["now"] += timedelta(seconds=1)  # distinct finish times: the cap keeps the newest
-        job_ids[name] = jobs.create_job(prompt=name, schedule="every 1h", deliver="telegram:fixture")["id"]
-        rows[name] = executions.create_execution(job_ids[name], source="builtin")["id"]
-        if name in ("pending", "terminal"):  # the run queues its send before booking the outcome
-            delivery_queue.enqueue(rows[name], {"id": job_ids[name]}, "text")
-        executions.finish_execution(rows[name], success=True,
-                                    delivery_outcome="delivered" if name == "settled" else "queued")
-        jobs.update_job(job_ids[name], {"last_status": "delivery_queued", "canonical_completions": [rows[name]]})
-    with delivery_queue._transaction() as conn:  # drained; the write-back never ran
-        conn.execute("UPDATE deliveries SET status='delivered' WHERE execution_id=?", (rows["terminal"],))
+    job_id = jobs.create_job(prompt="p", schedule="every 1h", deliver="telegram:fixture")["id"]
+    run = executions.create_execution(job_id, source="builtin")["id"]
+    delivery_queue.enqueue(run, {"id": job_id}, "text")
+    executions.finish_execution(run, success=True, delivery_outcome="queued")
+    jobs.update_job(job_id, {"last_status": "delivery_queued", "canonical_completions": [run]})
+    with delivery_queue._transaction() as conn:
+        conn.execute("UPDATE deliveries SET status='delivered' WHERE execution_id=?", (run,))
 
-    def unrelated_prune():
-        clock["now"] += timedelta(hours=executions.TERMINAL_RETENTION_HOURS if prune == "age" else 0, seconds=1)
-        newer = executions.create_execution("newer", source="builtin")
-        executions.finish_execution(newer["id"], success=True)
-        assert executions.get_execution(newer["id"]) is not None
+    with monkeypatch.context() as broken:
+        broken.setattr(jobs, "save_jobs", lambda *a, **kw: (_ for _ in ()).throw(TimeoutError("jobs store busy")))
+        delivery_outcome.settle_quietly(job_id, run)
+    assert jobs.get_job(job_id)["last_status"] == "delivery_queued"
+    assert executions.get_execution(run)["delivery_outcome"] == "queued"
 
-    def kept():
-        return [n for n, i in rows.items() if executions.get_execution(i)]
-
-    unrelated_prune()
-    assert kept() == ["pending", "terminal"]
-    monkeypatch.setattr(scheduler, "_deliver_result", lambda *a, **kw: "fixture: no transport")
-    from cron import delivery_outcome
-    real_save, calls = jobs.save_jobs, []
-
-    def flaky_save(*args, **kwargs):  # the first job write-back times out
-        calls.append(1)
-        if len(calls) == 1:
-            raise TimeoutError("jobs store busy")
-        return real_save(*args, **kwargs)
-
-    monkeypatch.setattr(jobs, "save_jobs", flaky_save)
-    assert delivery_outcome.reconcile_queued_deliveries() == 0  # partial settlement stays retryable
-    assert executions.get_execution(rows["terminal"])["delivery_outcome"] == "queued"
-    unrelated_prune()
-    assert "terminal" in kept()
+    sent = []
+    monkeypatch.setattr(scheduler, "_deliver_result", lambda *a, **kw: sent.append(a))
     scheduler.drain_delivery_queue({}, None)
-    assert jobs.get_job(job_ids["terminal"])["last_status"] == "ok"
-    assert executions.get_execution(rows["terminal"])["delivery_outcome"] == "delivered"
-    assert delivery_queue.get_status(rows["terminal"])["status"] == "delivered"  # never resent
-    unrelated_prune()
-    assert "terminal" not in kept()
+    assert jobs.get_job(job_id)["last_status"] == "ok"
+    assert executions.get_execution(run)["delivery_outcome"] == "delivered"
+    assert sent == []

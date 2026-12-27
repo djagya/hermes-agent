@@ -1,6 +1,6 @@
 """A provider's exhausted credits fail the cron run with type ``budget``, never ``ok`` or ``auth``.
 
-Field case: the Dan Shipper X monitor's ``x_search`` got xAI's 403
+Field case: a monitor job's ``x_search`` got xAI's 403
 ``personal-team-blocked:spending-limit``. The agent wrote a "could not check" report and the run
 was recorded ``ok``.
 """
@@ -30,7 +30,7 @@ OPENAI_INSUFFICIENT_QUOTA = (
     "Error code: 429 - {'error': {'message': 'You exceeded your current quota, please check your "
     "plan and billing details.', 'type': 'insufficient_quota', 'code': 'insufficient_quota'}}"
 )
-JOB = {"name": "Dan Shipper X monitor", "id": "baff7141c0de"}
+JOB = {"name": "Demo posts monitor", "id": "a1b2c3d4e5f6"}
 
 
 def _tool(name, content):
@@ -55,7 +55,7 @@ def test_budget_markers_are_provider_wording_not_generic_limits():
         "You have hit your weekly usage limit",
         "Your quota will reset when the current 7-day window ends",
         "Error code: 401 - invalid api key",
-        "credits: Dan Shipper thanked the team",
+        "credits: Alex Example thanked the team",
     ):
         assert not is_provider_budget_error(text), text
 
@@ -65,7 +65,7 @@ def test_budget_markers_are_provider_wording_not_generic_limits():
 
 def test_xai_spending_limit_tool_result_is_a_budget_failure():
     error = tool_budget_failure([
-        {"role": "user", "content": "check @danshipper"},
+        {"role": "user", "content": "check @example_account"},
         _tool("x_search", XAI_SPENDING_LIMIT_RESULT),
         _tool("web_search", json.dumps({"success": True, "data": {"web": []}})),
     ])
@@ -129,7 +129,7 @@ def test_incident_type_is_budget_not_auth_rate_limit_or_script(monkeypatch, tmp_
 
 
 def test_xai_spending_limit_403_is_billing_not_auth():
-    """The shared classifier reads a 403 as ``auth`` and the notice said "sign in again"."""
+    """The shared classifier reads a 403 as ``auth``, and the notice then said "sign in again"."""
     text = ("RuntimeError: HTTP 403: personal-team-blocked:spending-limit: You have run out of "
             "credits or need a Grok subscription.")
     assert classify_cron_failure_reason(text) == "billing"
@@ -143,7 +143,7 @@ def test_tool_budget_notice_names_the_tool_and_the_fix(monkeypatch):
     assert error is not None
     msg = scheduler._summarize_cron_failure_for_delivery(JOB, error)
     assert "x_search (xai)" in msg and "out of credits" in msg, msg
-    assert "`hermes cron run baff7141c0de`" in msg, msg
+    assert "`hermes cron run a1b2c3d4e5f6`" in msg, msg
     assert "/login" not in msg and "sign in" not in msg.lower(), msg
 
 
@@ -165,7 +165,7 @@ def _run_job_with_messages(tmp_path, messages, final_response):
         mock_agent.run_conversation.return_value = {
             "final_response": final_response, "messages": messages}
         mock_agent_cls.return_value = mock_agent
-        return scheduler.run_job({"id": "baff7141c0de", "name": "X monitor", "prompt": "check X"})
+        return scheduler.run_job({"id": "a1b2c3d4e5f6", "name": "X monitor", "prompt": "check X"})
 
 
 def test_run_job_fails_when_a_tool_provider_is_out_of_credits(tmp_path, cron_owner):

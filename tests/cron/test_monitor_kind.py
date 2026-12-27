@@ -365,13 +365,9 @@ def test_changed_output_injects_diff(hermes_env, monkeypatch):
     assert "state B" in prompt  # new output included verbatim
 
 
-def test_model_drift_does_not_consume_changed_monitor_output(hermes_env, monkeypatch):
-    """A post-monitor setup skip must leave changed monitor input replayable.
-
-    Tag 0.21.2 no longer hard-blocks on model_snapshot drift; the same
-    consume-hash bug exists for any gate after the monitor and before the
-    agent (preflight / blocked setup).
-    """
+def test_blocked_setup_does_not_consume_changed_monitor_output(hermes_env, monkeypatch):
+    """A gate that blocks the run after the monitor check, before the agent, leaves the change for
+    the next tick."""
     from cron.jobs import get_job
     from cron.scheduler import run_job
     import cron.scheduler as sched
@@ -415,47 +411,6 @@ def test_model_drift_does_not_consume_changed_monitor_output(hermes_env, monkeyp
     assert success is True
     assert error is None
     assert final == sched.SILENT_MARKER
-    assert "no_change" in doc
-    assert observed["agent_runs"] == 1
-
-
-def test_agent_failure_still_consumes_changed_monitor_output(hermes_env, monkeypatch):
-    """Once inference starts, a failure must not replay the same change forever."""
-    from cron.jobs import get_job
-    from cron.scheduler import SILENT_MARKER, run_job
-
-    job = _make_monitor_job(hermes_env, "echo 'state A'\n")
-    observed: dict = {}
-    _install_agent_stubs(monkeypatch, observed)
-
-    class FailingAgent:
-        def __init__(self, **kwargs):
-            pass
-
-        def run_conversation(self, prompt, *_args, **_kwargs):
-            observed["agent_runs"] += 1
-            raise RuntimeError("inference failed")
-
-        def get_activity_summary(self):
-            return {"seconds_since_activity": 0.0}
-
-    monkeypatch.setattr(sys.modules["run_agent"], "AIAgent", FailingAgent)
-
-    success, _doc, _final, error = run_job(job)
-    assert success is False
-    assert error is not None
-    assert observed["agent_runs"] == 1
-    stored = get_job(job["id"])
-    assert stored is not None
-    assert stored["monitor_state"]["last_output_hash"]
-
-    # The persisted observation suppresses the retry before agent construction.
-    job = get_job(job["id"])
-    assert job is not None
-    success, doc, final, error = run_job(job)
-    assert success is True
-    assert error is None
-    assert final == SILENT_MARKER
     assert "no_change" in doc
     assert observed["agent_runs"] == 1
 

@@ -339,6 +339,7 @@ _hermes_home = get_hermes_home()
 _project_env = Path(project_root_str()) / '.env'
 load_hermes_dotenv(hermes_home=_hermes_home, project_env=_project_env)
 
+
 CLI_CONFIG = load_cli_config()
 
 
@@ -1007,10 +1008,6 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         thread.join(timeout=120)
         self._preload_skills_finalized = True
         required = getattr(self, "_required_skills_requested", None) or []
-        if thread.is_alive():
-            if required:
-                raise RequiredSkillError(f"required skill(s) did not finish loading: {', '.join(required)}")
-            return
         err = getattr(self, "_preload_skills_error", None)
         if err is not None:
             if required:

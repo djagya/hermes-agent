@@ -1,8 +1,8 @@
 """Provider credit and spending-limit exhaustion for cron runs.
 
 A cron agent can finish its turn normally after a tool's provider refused service because the
-account has no credits left. For example, ``x_search`` gets xAI's 403
-``personal-team-blocked:spending-limit``, and the agent then writes a "could not check" report.
+account has no credits left: a search tool gets a 403 ``personal-team-blocked:spending-limit``, and
+the agent then writes a "could not check" report.
 That run was recorded ``ok``. Runtime error text for the same condition was also misread: the 403
 looked like a credential failure (``auth``), and OpenAI's ``insufficient_quota`` looked like a
 transient ``rate_limit``.
