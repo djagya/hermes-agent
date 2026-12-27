@@ -67,10 +67,64 @@ Sites that ask for a code after the password are handled the same way:
   password, the code is only generated for a page on the login's saved site.
 - **Code sent to your phone or email**: a small prompt appears in your
   surface ("Verification code for github.com"), you type the code, Hermes
-  enters it into the page. The code never enters the conversation either.
+  enters it into the page. You may also send the code in the chat, or the agent
+  may read it from your mail: it then names the exact site the code is for, the
+  fill is refused on any other site, and the code is masked in the stored
+  conversation. Never send a password, card data or an API key that way.
 - **Passkeys, hardware keys, app approvals** ("tap Approve in Duo"): nothing
   to type. The agent tells you to complete it on your device and waits for
   the page to move on.
+
+## Letters with a temporary login
+
+Insurers, tax offices and banks often post a one-off login: a customer or
+insurance number plus a one-time password for one questionnaire. Turn on
+letter intake for a messaging gateway:
+
+```yaml
+vault:
+  letter_intake:
+    enabled: true   # one extra vision call per photo you send
+    ttl_hours: 24   # how long a sealed letter stays usable (memory only)
+```
+
+Then send a photo or screenshot of the letter and say what to do with it.
+
+- Before the agent sees the photo, the auxiliary vision model reads the
+  credentials twice. The password is kept in memory under a `letter-…` handle;
+  the photo is deleted from the media cache; the agent gets the handle, the
+  sender, the portal printed in the letter, the number and a summary of the
+  letter, never the password.
+- The agent opens the portal and calls `browser_vault action=letter_login`,
+  which types the number and the password into the login form. It recognises
+  fields like `Einmal-Kennwort` even when they are plain text inputs; when it
+  cannot tell which field is which, the agent names the field
+  (`secret_field` / `identifier_field`) instead of guessing.
+- The page must be on a site printed in the letter (or a subdomain of it).
+  Anything else needs your confirmation.
+- If the two reads disagree or a character is unclear, nothing is kept for
+  filling and the agent asks for a sharper photo.
+- The handle allows one fill, plus one retry after the page itself showed the
+  login failed, so a timed-out submit is never replayed and a one-time
+  password is not used up by repeated tries.
+- Once signed in, the agent calls `action=letter_signed_in`. Hermes checks the
+  page itself (on the letter's site, no login form left) and keeps that as
+  proof the letter works. If the portal's session later expires and the login
+  form comes back, `letter_login` with `session_expired=true` signs in again:
+  only in the same browser task, on the same login page, within 12 hours of
+  the confirmed sign-in, at most 3 times, and only after you confirm that the
+  letter's password can be reused (some portals say it stays valid until you
+  send the form; others do not). Each renewed sign-in needs its own
+  confirmation from the page before the next one.
+- After the form the letter is for is sent, the agent calls
+  `action=letter_done`, which retires the password.
+- Signing in is not permission to submit the questionnaire, sign or accept
+  terms: those still need your go-ahead.
+
+Nothing is saved: no vault item, no password record for the site. After a
+gateway restart or `ttl_hours`, send the photo again. While intake is on, a
+photo the vision model cannot check is withheld and deleted, and the agent asks
+you to resend it. PDFs are not screened: send the letter as a photo.
 
 ## Already using 1Password or Bitwarden?
 
@@ -110,15 +164,51 @@ already carries.
 
 ## Paying and filling addresses
 
-Cards and addresses work the same way as logins: saved once (**Settings →
-Passwords & Logins → Add**, or `hermes vault add`), bound to the checkout site,
-and filled by the agent on that site only. **Every card fill asks you first**,
-with the same approval prompt as a dangerous command; declining writes nothing.
-Headless sessions (cron, webhooks, the API server) cannot confirm and are
-refused, so a prompt injection that reaches a checkout page can ask, but it
-cannot spend. Address fills need no confirmation. Card and address values are
-written straight into their fields like the password; only a login's identifier
-is ever typed as browser input.
+Local cards and addresses are saved once (**Settings → Passwords & Logins →
+Add**, or `hermes vault add`) and remain bound to their saved checkout origin.
+1Password Credit Card items are also listed as vault-qualified payment handles.
+They can be used on a chosen HTTPS merchant after a fresh human confirmation;
+there is no need to add merchant URLs or a global tag to the card.
+
+**Every card fill asks you first.** The prompt names the merchant and the
+document receiving the card, and expires after five minutes. Declining or a
+changed document/field set refuses the fill. To select one exact open tab,
+the agent uses `browser_vault(action="fill", handle=..., merchant_origin="https://shop.example")`.
+The native path resolves values internally. Card fields may sit in one
+document (the merchant itself or a hosted provider iframe, including an
+out-of-process iframe) or be split across documents on the merchant and ONE
+reviewed hosted provider, with every card field exactly once. Stripe
+(`https://js.stripe.com`), Datatrans Secure Fields (`https://pay.datatrans.com`)
+and Shopify checkout (`https://checkout.pci.shopifyinc.com`) are on by default.
+Worldpay, Braintree, PayPal Card Fields, Checkout.com Frames, Mollie, Unzer,
+Saferpay and PAYONE are reviewed but off until listed in `vault.payment_providers`; the
+[provider matrix](../../developer-guide/payment-providers.md) has each one's
+origins, evidence and limits. A holder-name field the card has no name for is
+left for you.
+Fields across two providers, duplicate or ambiguous controls, hosted origins
+that are not reviewed (unless `vault.payment_destination_consent` is on and the
+approval names them) and a missing number, CVC or expiry are refused; provider frames the
+page keeps hidden are never fill targets.
+A split checkout is written one document at a time; there is no transaction
+across documents.
+
+HTTPS, ancestry and field identity checks are **not a seller reputation check**.
+Verify the seller and payment terms independently before approving. The selected
+document and its scripts receive the card as they would with manual entry. The
+fill is pinned to that document and its actual element references; it is not an
+atomic transaction across the entire checkout or a guarantee against a malicious
+merchant. A transport failure after ingress is uncertain: inspect and obtain
+fresh consent rather than treating failure as proof of zero writes.
+
+Filled controls are visually masked. Standard browser screenshot/PDF/recording
+and desktop capture entry points are disabled for the current profile after card ingress; use redacted text
+inspection. Arbitrary code/terminal execution is not a containment boundary
+(see `SECURITY.md`). Headless sessions cannot confirm and are refused. The native
+fill never clicks submit: pressing the pay button is a separate step, covered by the
+same approval only for the amount and merchant it named.
+
+Address fills need no confirmation. Card and address values are never sent as
+keystrokes; only a login's identifier is ever typed as browser input.
 
 ## Managing what's saved
 

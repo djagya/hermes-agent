@@ -1,4 +1,4 @@
-"""Captcha signal (J-0643, D-1084 a): the login and code writer's own answer names a captcha the page shows, so the
+"""Captcha signal: the result of a credential write names a captcha the page shows, so the
 agent stops re-clicking a submit a bot check swallows. Puzzle vs text vs invisible is decided in the page; Python
 accepts only the fixed codes. Synthetic DOM in node."""
 
@@ -7,15 +7,14 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from types import SimpleNamespace
 
 import pytest
 
 from agent.vault_captcha import CAPTCHA_JS, CHALLENGES, challenge_fields
-from agent.vault_login_classifier import build_fill_js
-from tools.browser_vault_outcome import login_write_result
+from tools import browser_vault_tool as vault
+from tools.browser_vault_signup import with_challenge
 
-ORIGIN = "https://www.qatarairways.com"
+ORIGIN = "https://www.airline.example.test"
 
 # A page of elements {tag, attrs, box: [w, h], hidden, shadow: [...], doc: [...]}; enough DOM for the probe and for
 # the fill script's walk. `shadow` is an open shadow root's children, `doc` a same-origin frame document's; each
@@ -70,7 +69,7 @@ def frame(src, box=(304, 78), hidden=False):
 
 
 RECAPTCHA = "https://www.google.com/recaptcha/api2/anchor?ar=1&k=key&size="
-BADGE = frame(RECAPTCHA + "invisible", (256, 60))  # the Qatar 11-24 page
+BADGE = frame(RECAPTCHA + "invisible", (256, 60))
 CHALLENGE = "https://www.google.com/recaptcha/api2/bframe?hl=en&k=key"
 
 
@@ -98,7 +97,7 @@ FRAME_URL = "/embedded/login"
 
 
 @pytest.mark.parametrize("page, expected", [
-    # Codex A4: the fill writes into same-origin frames and open shadow roots, so a captcha there is reported too.
+    # The fill writes into same-origin frames and open shadow roots, so a captcha there is reported too.
     ([{"tag": "iframe", "attrs": {"src": FRAME_URL}, "box": [400, 400], "doc": [CAPTCHA_IMG]}], "captcha_text"),
     ([{"tag": "div", "attrs": {}, "box": [400, 400], "shadow": [CAPTCHA_IMG]}], "captcha_text"),
     ([{"tag": "div", "attrs": {}, "box": [400, 400], "shadow": [BADGE]}], "captcha_invisible"),
@@ -114,19 +113,18 @@ def test_a_captcha_in_a_same_origin_frame_or_shadow_root_is_reported(page, expec
     assert _run("(" + CAPTCHA_JS + ")()", page) == expected
 
 
-def test_the_login_writer_answer_carries_the_captcha_and_nothing_else_new():
-    # No fills: the writer's own answer, read in the same evaluate as the write (no extra round trip).
-    answer = json.loads(_run(build_fill_js([], ORIGIN), [BADGE]))
-    assert answer == {"filled": 0, "reasons": [], "challenge": "captcha_invisible"}
-    assert json.loads(_run(build_fill_js([], ORIGIN), [])) == {"filled": 0, "reasons": []}
-
-
 @pytest.mark.parametrize("challenge", list(CHALLENGES))
-def test_login_result_reports_the_captcha_with_its_next_step(challenge):
-    meta = SimpleNamespace(kind="login", has_otp=False)
-    out = json.loads(login_write_result({"filled": 1, "reasons": ["written"], "challenge": challenge},
-                                        [{"token": "current-password"}], 0, SimpleNamespace(name="op"), meta, ORIGIN))
-    assert out["success"] and out["challenge"] == challenge and out["challenge_next"] == CHALLENGES[challenge]
+@pytest.mark.parametrize("encode", [str, json.dumps])  # some transports hand the script's text back JSON-quoted
+def test_a_write_result_reports_the_captcha_with_its_next_step(monkeypatch, challenge, encode):
+    monkeypatch.setattr(vault, "_eval_js", lambda task, script: {"success": True, "result": encode(challenge)})
+    out = json.loads(with_challenge("t", json.dumps({"success": True, "filled_fields": 1})))
+    assert out == {"success": True, "filled_fields": 1, "challenge": challenge, "challenge_next": CHALLENGES[challenge]}
+
+
+@pytest.mark.parametrize("read", [{"success": False}, {"success": True, "result": ""}, {"success": True, "result": '"'}])
+def test_a_page_without_a_captcha_or_a_failed_read_leaves_the_result_alone(monkeypatch, read):
+    monkeypatch.setattr(vault, "_eval_js", lambda task, script: read)
+    assert with_challenge("t", '{"success": true}') == '{"success": true}'
 
 
 @pytest.mark.parametrize("forged", ["captcha_text ", "<b>x</b>", 1, None, ["captcha_puzzle"]])
@@ -135,7 +133,7 @@ def test_a_page_forged_challenge_is_never_echoed(forged):
 
 
 def test_the_invisible_check_advice_is_one_slot_neutral_text_that_leads_with_the_handoff():
-    """r7: one text for every slot; a handoff first, the accounts slot only for a non-bank account on a non-sensitive slot."""
+    """One text for every slot; a handoff first, the accounts slot only for a non-bank account on a non-sensitive slot."""
     text = challenge_fields({"challenge": "captcha_invisible"})["challenge_next"]
     assert text == CHALLENGES["captcha_invisible"]
     assert text.index("browser_control handoff") < text.index("accounts slot")

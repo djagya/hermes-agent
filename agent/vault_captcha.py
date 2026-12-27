@@ -1,6 +1,6 @@
 """Which captcha a page shows, read inside the vault's own write script (no extra browser round trip), so a
-fill or code result can tell the agent why a submit may do nothing (J-0643: four "Log in" clicks on a page
-with a reCAPTCHA frame, then a handoff). Owner D-1084 a (2026-11-26): text captchas are read with vision and
+fill or code result can tell the agent why a submit may do nothing (four "Log in" clicks on a page
+with a reCAPTCHA frame, then a handoff). Text captchas are read with vision and
 typed; puzzle captchas stay a handoff.
 
 The page answers one fixed code; Python accepts only the codes below and never echoes page text.

@@ -1,5 +1,4 @@
-"""Why a settled shop document after Pay is the order confirmation, or why it is not yet (build F round 2,
-2026-11-18 Sunday live retry and its reviews). Read by ``browser_payment_done._probe`` on a document that passed
+"""Why a settled shop document after Pay is the order confirmation, or why it is not yet. Read by ``browser_payment_done._probe`` on a document that passed
 ``_safe_top`` and the value-free snapshot.
 
 - A separate value-free scan of the whole rendered text (title and visible text, no form control, editable region,
@@ -52,7 +51,7 @@ _NUMBER = (r"bestellnummer|auftragsnummer|buchungsnummer|order number|order no\.
            r"confirmation number|numéro de commande|número de pedido|numero d['’]ordine|numero ordine|bestelnummer|"
            r"ordernummer")
 ORDER_SRC = (rf"(?<!%L%)(?:(?:{_NOUN})(?:\s+(?:{_FILL})){{0,4}}\s+(?:{_VERB})|{_THANKS}|{_NUMBER})(?!%L%)")
-# build G2 (Opus HIGH 1): the strong classes alone. A checkout carries ordinary service text that reads as order wording
+# The strong classes alone. A checkout carries ordinary service text that reads as order wording
 # ("Nach Absenden der Bestellung erhalten Sie eine E-Mail", "Your payment is processed securely"); only a
 # thank-you-for-your-order sentence or an order number counts on the document the press was made on, and only when it
 # was not there before the press.
@@ -62,18 +61,18 @@ STRONG_SRC = rf"(?<!%L%)(?:{_THANKS}|{_NUMBER})(?!%L%)"
 THANKS_SRC = rf"(?<!%L%)(?:{_THANKS})(?!%L%)"
 FAILURE_SRC = (
     r"(?<!%L%)(?:fehlgeschlagen|abgelehnt|abgebrochen|zahlungsfehler|keine bestellung|"
-    # build G1 (Opus L3): not "bestätigt" / "bearbeitet" alone ("E-Mail-Adresse ist noch nicht bestätigt",
+    # not "bestätigt" / "bearbeitet" alone ("E-Mail-Adresse ist noch nicht bestätigt",
     # "Änderungen können nicht mehr bearbeitet werden" on a real thank-you page)
     r"nicht\s+(?:%L%+\s+){0,2}?(?:erfolgreich|aufgegeben|abgeschlossen|durchgeführt|ausgeführt)|"
-    # build G1 (Opus L2): German payment errors
+    # German payment errors
     r"ein\s+fehler\s+(?:ist\s+)?aufgetreten|fehler\s+bei\s+der\s+(?:zahlung|bezahlung|bestellung)|"
-    # build F r3 (Opus final M2): the bare English words need a payment or order word nearby ("If you notice an error
+    # the bare English words need a payment or order word nearby ("If you notice an error
     # in your order, contact us" on a real thank-you page is not a failure)
     r"(?:payment|transaction|card|order|purchase|checkout)\s+(?:%L%+\s+){0,3}?(?:failed|declined|unsuccessful|"
     r"was not (?:placed|completed|processed|successful|accepted))|"
     r"(?:failed|declined|unsuccessful)\s+(?:%L%+\s+){0,2}?(?:payment|transaction|order|purchase)|"
     r"(?:payment|order|transaction)\s+(?:%L%+\s+){0,2}?error|an error (?:has )?occurred|"
-    # build F r3 (Codex P1): payment/order-qualified negatives ("Die Zahlung ist nicht möglich", "Payment not
+    # payment/order-qualified negatives ("Die Zahlung ist nicht möglich", "Payment not
     # successful", "Order not confirmed")
     r"(?:zahlung|bezahlung)\s+(?:%L%+\s+){0,3}?nicht\s+(?:%L%+\s+){0,2}?(?:möglich|erfolgreich|bestätigt|"
     r"autorisiert|akzeptiert|verarbeitet|angenommen)|"
@@ -82,7 +81,7 @@ FAILURE_SRC = (
     r"(?:payment|order|transaction|purchase)\s+(?:%L%+\s+){0,2}?(?:was\s+|has\s+|is\s+)?not\s+(?:been\s+)?"
     r"(?:successful|confirmed|completed|processed|accepted|placed)|"
     r"no order (?:was|has been) (?:created|placed)|"
-    # build G1 (Opus L3): no bare "not (been) completed" ("your account has not been completed")
+    # no bare "not (been) completed" ("your account has not been completed")
     r"échoué|échouée|échec|refusé|refusée|n['’]a pas abouti|fallido|fallida|"
     r"rechazado|rechazada|non\s+(?:è\s+)?(?:riuscito|riuscita|andato a buon fine)|rifiutato|rifiutata|mislukt|"
     r"geweigerd|niet gelukt)(?!%L%)")
@@ -209,8 +208,8 @@ async def judge(sup: Any, sid: str, row: tuple, scan: dict, checkout: bool, pay:
     a confirmation, else ``(None, reason code, False)``; ``strong``: the evidence rests on a thank-you sentence or an
     order number. ``row``: the candidate's top frame row; ``checkout``: it is checkout-like (the caller knows the
     checkout's loaders and URLs); ``pay``: the Pay press of this lock (``pay_press``), or None. ``need_wording``
-    (build G1, the payment detection after a Pay-like press): a new document needs order wording too. ``before``
-    (build G2, the detection): ``{"doc": (frame id, loader), "strong": bool}`` read right before the press; on that
+    (the payment detection after a Pay-like press): a new document needs order wording too. ``before``
+    (the detection): ``{"doc": (frame id, loader), "strong": bool}`` read right before the press; on that
     very document only a strong class that was absent before the press counts (a checkout's own service text reads as
     order wording and is there before the press); any other document keeps the full rules."""
     if scan["failure"]:

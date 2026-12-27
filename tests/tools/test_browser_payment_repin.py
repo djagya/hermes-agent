@@ -1,4 +1,4 @@
-"""Re-pinning a re-rendered card document during one approved commit (11-12 SBB/Datatrans stop), without a
+"""Re-pinning a re-rendered card document during one approved commit (a Datatrans form), without a
 browser: the rule that accepts or refuses new pins, the stop record's shape, and the commit's bookkeeping when a
 document waits for the card number in a later one. Chromium receipts: test_browser_vault_payment_live.py
 (test_datatrans_shaped_re_render_is_re_pinned_inside_one_approval)."""
@@ -102,7 +102,7 @@ HOLDER_EXP_NUMBER = _controls("cc-name", "cc-exp", "cc-number")
 
 
 def test_an_unfilled_inspected_control_keeps_its_role():
-    """Codex r1 P1-2: the holder field the saved card does not fill is relabelled as the card number after the number
+    """The holder field the saved card does not fill is relabelled as the card number after the number
     input was removed; ``kept`` (fill pins) alone does not see it, the inspected pairs do."""
     rows = [_row(0, "cc-number", "Name on card"), _row(1, "cc-exp")]
     answer = {"fields": rows, "kept": {"cc-exp": 1, "cc-number": -1}, "inspected": [[0, 0], [1, 1], [2, -1]]}
@@ -122,7 +122,7 @@ def test_an_unfilled_inspected_control_keeps_its_role():
     ([[0, 0], [1, -1], [2, -1]], ["cc-exp"], ({"cc-exp": 0, "cc-csc": -1, "cc-number": 5}, None)),  # after a write
 ])
 def test_before_any_write_a_removed_field_must_be_shown_again(inspected, written, expected):
-    """Opus r1 P3-3: a document re-rendered before its first write into fewer card fields than the inspection saw
+    """A document re-rendered before its first write into fewer card fields than the inspection saw
     (a gift-card number and PIN in place of the card form) is refused; a field merely hidden may still wait."""
     rows = [_row(5, "cc-number")] if not written else [_row(0, "cc-exp"), _row(5, "cc-number")]
     kept = {"cc-exp": inspected[0][1], "cc-csc": inspected[1][1], "cc-number": -1}
@@ -225,7 +225,7 @@ def test_a_resumed_document_that_stops_reports_every_write_so_far(answer, filled
 
 
 # -- The real closure in Node, driven by the real supervisor (commit, re-pin rule, retention) over a fake CDP. --
-# Round-2 regressions (Codex r1 P1-1/P1-2/P2, Opus r1 P2-2/P3-1/P3-3): each scenario is a card document whose
+# Round-2 regressions: each scenario is a card document whose
 # page code re-renders after the approval; the probes of round 1 (.scratch/release-p2/pay-dt/probes) became these.
 # The vault's fill order puts the holder first, then the CVC, then the expiry, the card number last.
 
@@ -314,7 +314,7 @@ const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', 
 const num = input({id: 'num', autocomplete: 'cc-number'});
 els = [exp, csc, num];
 approve = () => { csc.shown = false; };""",
-    # Codex P1-1: after the CVC write the expiry is replaced by a fresh input under a merchant overlay
+    # after the CVC write the expiry is replaced by a fresh input under a merchant overlay
     "covered_replacement": """
 const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', autocomplete: 'cc-csc'});
 const num = input({id: 'num', autocomplete: 'cc-number'});
@@ -332,7 +332,7 @@ const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', 
 const num = input({id: 'num', autocomplete: 'cc-number'});
 els = [exp, csc, num];
 csc.oninput = () => { replace(exp, {top: 900}); };""",
-    # Codex P1-2: the saved card has no holder; page code removes the number input and relabels the inspected,
+    # the saved card has no holder; page code removes the number input and relabels the inspected,
     # unfilled holder input as the card number
     "holder_becomes_number": """
 const name = input({id: 'name', autocomplete: 'cc-name', aria: 'Name on card'});
@@ -346,7 +346,7 @@ const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', 
 const num = input({id: 'num', autocomplete: 'cc-number'});
 els = [promo, exp, csc, num];
 csc.oninput = () => { remove(exp); promo.autocomplete = 'cc-exp'; promo.aria = 'Expiry date'; };""",
-    # Codex P2 (p2): the month select is re-listed zero-based on focus: the planned "7" would show as 08
+    # the month select is re-listed zero-based on focus: the planned "7" would show as 08
     "month_relisted": """
 const month = select({id: 'month', autocomplete: 'cc-exp-month', options: months(1)});
 const year = input({id: 'year', autocomplete: 'cc-exp-year', maxLength: 2});
@@ -366,7 +366,7 @@ const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', 
 const num = input({id: 'num', autocomplete: 'cc-number'});
 els = [exp, csc, num];
 csc.onfocus = () => { csc.maxLength = 4; };""",
-    # Opus P3-3: during the approval the whole document is replaced by a gift-card form (number and PIN)
+    # during the approval the whole document is replaced by a gift-card form (number and PIN)
     "gift_card": """
 const exp = input({id: 'exp', autocomplete: 'cc-exp'}), csc = input({id: 'csc', autocomplete: 'cc-csc'});
 const num = input({id: 'num', autocomplete: 'cc-number'});
@@ -473,7 +473,7 @@ _FILLED = {"exp": "07/35", "csc": "123", "num": "4111111111111111"}
     ("both_hidden", None), ("not_next_hidden", None), ("hidden_by_a_write", "JANE DOE"),
 ])
 def test_fields_hidden_until_the_number_wait_for_it_wherever_they_stand(scenario, holder, tmp_path, monkeypatch):
-    """Opus r1 P2-2: a field not shown yet waits for the card number whether or not it is next in the queue, at
+    """A field not shown yet waits for the card number whether or not it is next in the queue, at
     commit start or after a write; it is re-pinned when the number is in and must then be shown (and exposed)."""
     secret = {**_SYNTHETIC, **({"cardholder_name": holder} if holder else {})}
     out, values, events, _fills = _closure_commit(scenario, tmp_path, monkeypatch, secret=secret)
@@ -491,7 +491,7 @@ def test_a_field_still_hidden_after_the_number_stops(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("scenario", ["covered_replacement", "offscreen_replacement"])
 def test_a_replacement_the_user_cannot_see_is_never_written(scenario, tmp_path, monkeypatch):
-    """Codex r1 P1-1: a re-pinned field must be fully exposed (its centre in the viewport and hit there) right before
+    """A re-pinned field must be fully exposed (its centre in the viewport and hit there) right before
     its setter, on a reviewed destination too (strict=False)."""
     out, values, _events, _fills = _closure_commit(scenario, tmp_path, monkeypatch)
     assert out["success"] is False and out["filled_fields"] == 1 and out["partially_filled"] is True, out
@@ -503,7 +503,7 @@ def test_an_exposed_replacement_is_written_after_the_owner_chain_check(tmp_path,
     out, values, events, _fills = _closure_commit("replacement", tmp_path, monkeypatch)
     assert out["success"] is True and out["filled_fields"] == 3 and out["fill_repins"] == 1, out
     assert values == {"exp": "", "exp2": "07/35", "csc": "123", "num": "4111111111111111"}
-    # the frame is re-proved after the rule accepted (P3-1); each re-pinned field's owner chain before its setter
+    # the frame is re-proved after the rule accepted; each re-pinned field's owner chain before its setter
     assert events[events.index("rebind"):events.index("rebind") + 4] == ["rebind", "scope", "resume", "owner_check"]
 
 
@@ -514,7 +514,7 @@ def test_a_re_pinned_field_whose_owner_chain_fails_is_not_written(tmp_path, monk
 
 
 def test_a_frame_changed_after_the_rule_accepted_is_not_re_pinned(tmp_path, monkeypatch):
-    """Opus r1 P3-1: the scope re-proof runs after rebind() and the rule, right before the closure resumes."""
+    """The scope re-proof runs after rebind() and the rule, right before the closure resumes."""
     out, values, events, _fills = _closure_commit("replacement", tmp_path, monkeypatch, scope=lambda n: False)
     assert out["fill_check"]["repin_refused"] == "frame_changed" and out["filled_fields"] == 1
     assert events.index("rebind") < events.index("scope") and values["exp2"] == ""
@@ -523,7 +523,7 @@ def test_a_frame_changed_after_the_rule_accepted_is_not_re_pinned(tmp_path, monk
 @pytest.mark.parametrize("scenario, written", [("holder_becomes_number", {"exp": "07/35"}),
                                                ("promo_becomes_expiry", {"csc": "123"})])
 def test_an_inspected_control_never_takes_another_role(scenario, written, tmp_path, monkeypatch):
-    """Codex r1 P1-2: every control the inspection judged exposed keeps its role, the unfilled holder field and
+    """Every control the inspection judged exposed keeps its role, the unfilled holder field and
     non-card controls included: the number never lands in the field labelled "Name on card"."""
     out, values, _events, _fills = _closure_commit(scenario, tmp_path, monkeypatch)
     assert out["success"] is False and out["fill_check"]["repin_refused"] == "role_changed", out
@@ -532,7 +532,7 @@ def test_an_inspected_control_never_takes_another_role(scenario, written, tmp_pa
 
 @pytest.mark.parametrize("scenario, refused", [("month_relisted", "shape_changed"), ("year_widened", "shape_changed")])
 def test_a_re_pinned_expiry_with_another_shape_is_refused(scenario, refused, tmp_path, monkeypatch):
-    """Codex r1 P2: the planned value was computed on the inspected options and length; a re-listed month select or
+    """The planned value was computed on the inspected options and length; a re-listed month select or
     a widened year field would show another expiry, so the re-pin is refused before that field is written."""
     out, values, _events, fills = _closure_commit(scenario, tmp_path, monkeypatch)
     assert {f["token"]: f["value"] for f in fills}["cc-exp-month"] == "7"  # option "7" is month 07 at inspection
@@ -546,7 +546,7 @@ def test_a_cvc_that_grows_a_digit_is_still_written(tmp_path, monkeypatch):
 
 
 def test_a_document_replaced_by_fewer_card_fields_before_any_write_gets_nothing(tmp_path, monkeypatch):
-    """Opus r1 P3-3: replaced as a whole during the approval by a gift-card form (a number and a PIN): the inspected
+    """Replaced as a whole during the approval by a gift-card form (a number and a PIN): the inspected
     expiry and CVC left the document, so the number is not written into the new form."""
     out, values, _events, _fills = _closure_commit("gift_card", tmp_path, monkeypatch)
     assert out["success"] is False and out["filled_fields"] == 0, out

@@ -1,5 +1,5 @@
-"""Build C round 2 (P5/P6, Codex P2, Opus LOW3/LOW4): the real CDPSupervisor ``_run`` loop on a fake browser-control
-socket, reached through the vault tool's entry (``_payment_surface_action``). After a known native-socket change the
+"""The real CDPSupervisor ``_run`` loop on a fake browser-control
+socket, reached through the vault tool's entry (``surface_action``). After a known native-socket change the
 supervisor serves the lock status-only until control proves an unlock (an unanswered or malformed status never makes
 it attach), then attaches as usual; a fresh supervisor on a slot another connection locked starts without attaching
 and answers ``payment_lock_foreign``; a dead endpoint still spends the reconnect budget, never in a 0.5 s loop.
@@ -16,7 +16,8 @@ import websockets
 from tests.tools.test_browser_payment_surface import _inspected
 from tests.waiting import wait_until
 from tools import browser_payment_surface as surface
-from tools import browser_supervisor as bs
+from browser import supervisor as bs
+from tools import browser_vault_payment_lock as payment_lock
 from tools import browser_vault_tool as vault_tool
 
 CDP = "ws://127.0.0.1:9/devtools/browser/fake"
@@ -109,8 +110,8 @@ def control(monkeypatch):
     monkeypatch.setattr("tools.browser_use_cli.vault_route", lambda task_id: {"lease": "l", "cdp": CDP, "token": "t"})
     monkeypatch.setattr("tools.browser_control_route._lease_alive", lambda url, lease: True)
     monkeypatch.setattr("tools.browser_control_route.control_url", lambda: "http://control.invalid")
-    monkeypatch.setattr("tools.browser_session_cdp.resolve_cdp_override", lambda url: url)
-    monkeypatch.setattr("tools.browser_session_cdp.get_dialog_policy_config",
+    monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
+    monkeypatch.setattr("browser.session_cdp.get_dialog_policy_config",
                         lambda: (bs.DEFAULT_DIALOG_POLICY, bs.DEFAULT_DIALOG_TIMEOUT_S))
     tasks = []
     yield ctl, tasks
@@ -119,7 +120,7 @@ def control(monkeypatch):
 
 
 def _action(task):
-    return json.loads(vault_tool._payment_surface_action(task, None))
+    return json.loads(payment_lock.surface_action(task, None))
 
 
 def test_a_lost_native_socket_stays_status_only_until_control_proves_the_unlock(control):

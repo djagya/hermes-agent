@@ -20,7 +20,7 @@ from urllib.parse import unquote
 
 from agent import redact
 from agent import redact_secret_sources as _sources
-from agent import redact_vault_values as _vault
+from agent import redact_vault as _vault
 from agent import secret_scope
 from hermes_cli.profile_env import load_env_file
 

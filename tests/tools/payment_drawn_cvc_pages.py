@@ -1,11 +1,11 @@
-"""The synthetic cashier page with a CVC input the page draws itself (dlz, 12-16), served by the real-Chromium payment
+"""The synthetic cashier page with a CVC input the page draws itself (dlz), served by the real-Chromium payment
 fixture (``test_browser_vault_payment_live.payment_browser``) at ``/drawn-cvc``. Synthetic markup only."""
 
 from __future__ import annotations
 
 PAYS: list = []  # one entry per Pay press that reached the page (the press fetches ``/drawn-pay``); a test clears it
 
-# dlz (12-16): a cashier with a plain same-document CVC input the page draws itself (seen live on a travel cashier;
+# dlz: a cashier with a plain same-document CVC input the page draws itself (seen live on a travel cashier;
 # its public stylesheet sets the CVC input to opacity:0 and an absolutely placed layer shows the typed digits
 # masked). Four inputs in the top document, each in a bordered box with a floating <label>; sibling iframes that
 # hold no field (the cashier's German UI text). ``?v=`` names one variant of the CVC; the fail-closed ones must refuse.

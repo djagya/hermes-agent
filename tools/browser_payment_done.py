@@ -12,7 +12,7 @@ runtime's way out after the Pay click, on the supervisor's own (native) socket:
    thank-you sentence counts (never an order number), and the sender's own page is a checkout. With none of this
    payment's card documents and no card-field frame in its tree, fully loaded and unchanged over two polls. Payment-provider and 3-D Secure pages in between are
    waited through. A single-page shop's checkout document counts too once it never held a card
-   field and every claimed card frame is gone. build F r2 (``browser_payment_order_evidence``): never
+   field and every claimed card frame is gone. Never (``browser_payment_order_evidence``)
    a document whose full text has failure wording, or that still shows the pressed Pay element itself;
    a checkout-like document (the checkout's or the Pay press's own document, or one at either's
    origin + path) only with order wording and no enabled purchase button listed (``order_evidence`` in
@@ -43,7 +43,6 @@ from agent.vault_payment_policy import (
     UNSUPPORTED_PROVIDERS,
     PaymentPolicyError,
     https_origin,
-    provider_for_origin,
 )
 # Re-exported for the card fill and tests: the card's dialog values live in browser_payment_card_values.
 from tools.browser_payment_card_values import (
@@ -90,7 +89,7 @@ class _Payment:
     # amount a dialog's text may show unmasked.
     amount: str = ""
     currency: str = ""
-    # build F: origin + path of the checkout's top document at each fill (``_checkout_key``): a document there is not
+    # origin + path of the checkout's top document at each fill (``_checkout_key``): a document there is not
     # a confirmation by itself
     checkouts: frozenset = frozenset()
     # (frame id, origin) of the wrapper frames (``wrapper_frames``) above a card document when the card was claimed:
@@ -140,7 +139,7 @@ def _url_origin(url: Any) -> str:
 
 
 def _checkout_key(url: Any) -> str:
-    """build F: ``origin + path`` of an http(s) URL (query and fragment ignored, a trailing slash too), else ''."""
+    """``origin + path`` of an http(s) URL (query and fragment ignored, a trailing slash too), else ''."""
     origin = _url_origin(url)
     if not origin:
         return ""
@@ -150,7 +149,7 @@ def _checkout_key(url: Any) -> str:
 def record_payment(supervisor: Any, inspected: Any, adopted: bool = False) -> None:
     """Called once control confirmed a claim: remember the payment tab and its card documents for
     ``payment_done``. Never raises; an inspection it cannot read records nothing (payment_done then
-    refuses with ``payment_done_no_payment``). ``adopted`` (fill-auto): a re-inspection an armed fill continues on,
+    refuses with ``payment_done_no_payment``). ``adopted``: a re-inspection an armed fill continues on,
     inside the approval already recorded: the total the owner approved stays. Any other second record of the tab is a
     fill of its own and starts without one, as before 11-13."""
     try:
@@ -468,7 +467,7 @@ _ORDER_UNKNOWN = ("No order confirmation was reached on the payment tab within t
                   "order confirmation was read. The order may or may not have been "
                   "placed, so do not press Pay or Buy again and do not start a new checkout. required_unchecked lists "
                   "the captions of checkboxes the page marks required that are not ticked (null: not readable here); "
-                  "tell the owner (Danil) which box it is, and tick it with payment_click only if he asks you to in "
+                  "tell the owner which box it is, and tick it with payment_click only if he asks you to in "
                   "chat. The browser stays locked; "
                   "nothing was clicked, closed or retried. url shows the site the tab is on (origin only while "
                   "locked). Ask the owner to check the shop's confirmation e-mail or order history and his bank "
@@ -485,7 +484,7 @@ _NO_NEW_TAB = ("The confirmation was read, but a new tab could not be opened, so
                "the browser stays locked. Use text and links; call payment_close or ask the user to end the lock.")
 _CLOSE_FAILED = ("The confirmation was read and a new tab opened, but closing the payment tab failed, and browser "
                  "control has not confirmed the unlock. Call payment_close or ask the user.")
-# build F (Sunday live retry): browser_exec's harness stays attached to its own tab; once the payment tab it was on
+# browser_exec's harness stays attached to its own tab; once the payment tab it was on
 # closes, it re-attaches to its dedicated tab (about:blank), never to the tab payment_done opened
 _NEW_TAB_NEXT = ("The confirmation is open in the tab new_tab. browser_exec does not follow it (after the payment tab "
                  "closed it is on its own blank tab): call switch_tab(new_tab) in browser_exec before reading it.")
@@ -576,7 +575,7 @@ async def _snapshot(sup: Any, sid: str, frame_id: str) -> Any:
 
 
 async def _sender(sup: Any, sid: str, payment: _Payment) -> str:
-    """payment-done-paylink (OTTO 12-06, an Adyen pay-by-link page): the URL of the page that sent the payment tab to
+    """For a pay-by-link page: the URL of the page that sent the payment tab to
     its checkout, read from the tab's own session history; '' unless the tab has moved forward from the checkout (no
     checkout entry at or after the current one) to a page on that page's origin. The sender is the entry before the
     FIRST entry on the checkout's origin, so a checkout the tab never left its own site for (a shop-hosted one, a
@@ -647,14 +646,14 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
         # sender's own page is a checkout.
         checkout = _checkout_like(tree[0], payment, page, pay, sender)
         evidence, reason = await order_evidence(sup, sid, tree[0], checkout, pay, strong_only=bool(sender))
-        if evidence is None:  # build F: no order evidence on this document yet: look again
+        if evidence is None:  # no order evidence on this document yet: look again
             info = {**seen, "reason": reason}
             if checkout and reason in ("no_order_wording", "purchase_button_shown") and not detected(sup):
                 back = await review_back(sup, sid, tree, pay)
                 if back is not None:  # Pay navigated, no order seen, the purchase button is back: the order is unknown
                     info["review_back"] = back
             return "settling", info, key
-        if await sup._payment_tree(sid, child_sessions) != tree:  # build G2: the document scanned is still this one
+        if await sup._payment_tree(sid, child_sessions) != tree:  # the document scanned is still this one
             return "wait", {**seen, "reason": "loading"}, None
         page["browser_context"] = tab.get("browserContextId")
         page["order_evidence"] = evidence
@@ -666,11 +665,10 @@ async def _probe(sup: Any, payment: _Payment, expected: str, previous: Optional[
 
 
 def _detected_here(found: Optional[dict], tree: tuple, payment: _Payment, expected: str) -> bool:
-    """build G1: the payment detection spent the approval on this very document (a single-page shop whose
+    """The payment detection spent the approval on this very document (a single-page shop whose
     confirmation keeps the provider's card frames in its tree): it counts as the shop page too, when it is on the
     shop's origin, never held a card field itself and no frame in its tree is a card document on the shop's origin
-    (the snapshot skips frames, and a cross-origin card frame cannot be read from the top document). build G2 (Opus
-    HIGH 1): only when the detection rested on strong wording (a thank-you-for-your-order sentence or an order number)
+    (the snapshot skips frames, and a cross-origin card frame cannot be read from the top document). Only when the detection rested on strong wording (a thank-you-for-your-order sentence or an order number)
     that was absent before the press; a checkout still holding card frames is otherwise no confirmation (a spinner
     over a 3-D Secure frame)."""
     if not found or found.get("where") != "top" or found.get("strong") is not True or not tree or len(tree[0]) != 5 \
@@ -684,7 +682,7 @@ def _detected_here(found: Optional[dict], tree: tuple, payment: _Payment, expect
 
 
 def checkout_like_now(supervisor: Any, row: tuple, pay: Optional[dict]) -> bool:
-    """build G1: ``_checkout_like`` for a top document ``(frame id, loader, url)`` against every payment of this
+    """``_checkout_like`` for a top document ``(frame id, loader, url)`` against every payment of this
     supervisor (the payment detection after a Pay-like press). No payment recorded: True (the stricter rule)."""
     with _LOCK:
         payments = list((_PAYMENTS.get(supervisor) or {}).values())
@@ -692,13 +690,13 @@ def checkout_like_now(supervisor: Any, row: tuple, pay: Optional[dict]) -> bool:
 
 
 def payment_tabs(supervisor: Any) -> frozenset:
-    """build G1: the payment tabs recorded for this supervisor (a tab one of them opened may show the confirmation)."""
+    """The payment tabs recorded for this supervisor (a tab one of them opened may show the confirmation)."""
     with _LOCK:
         return frozenset(_PAYMENTS.get(supervisor) or {})
 
 
 def _checkout_like(row: tuple, payment: _Payment, page: dict, pay: Optional[dict], sender: str = "") -> bool:
-    """build F r2: the candidate is the checkout's own document or the Pay press's (``pay``: ``pay_press``), or sits
+    """The candidate is the checkout's own document or the Pay press's (``pay``: ``pay_press``), or sits
     at the origin + path of either or of the ``sender`` page (a document there proves nothing by itself)."""
     loaders = {payment.loader} | ({pay["loader"]} if pay else set())
     keys = payment.checkouts | ({pay["key"]} if pay and pay["key"] else set()) | ({_checkout_key(sender)} - {""})
@@ -744,7 +742,7 @@ async def _follow(sup: Any, new_tab: str) -> None:
 
 
 async def _reattach(sup: Any, blank: str) -> bool:
-    """dlz (Codex r2 P2-5, r3 P2): the supervisor's page session died with the payment tab it was on. Attach it to
+    """dlz: the supervisor's page session died with the payment tab it was on. Attach it to
     ``blank``, the tab payment_close opened, with its page domains and dialog bridge, as after a reconnect. False:
     it did not answer; the session stays dead until the next card fill attaches to its checkout tab
     (``_merchant_tab_session``)."""
@@ -1002,7 +1000,7 @@ def payment_dialog(supervisor: Any, dialog_id: Any, accept: Any) -> dict:
                                                   "required. Nothing was done.")
     from tools.browser_payment_surface import native_lost_refusal
 
-    lost = native_lost_refusal(supervisor)  # build C4: the answer would go out on a socket control refuses
+    lost = native_lost_refusal(supervisor)  # the answer would go out on a socket control refuses
     if lost:
         return lost
     if not has_payment(supervisor):
@@ -1019,7 +1017,7 @@ def payment_dialog(supervisor: Any, dialog_id: Any, accept: Any) -> dict:
         return _refusal("payment_dialog_not_shop_page", _DIALOG_NOT_SHOP)
     from tools.browser_payment_return import before_accept, report
 
-    # D-0878, D-2156 b: a shop's confirm may place the order: after a return, first a fresh approval that covers Pay
+    # a shop's confirm may place the order: after a return, first a fresh approval that covers Pay
     # (``next``: none yet, or a fill-only one)
     if accept and (nxt := report(supervisor).get("next")):
         return _refusal("payment_dialog_returned", "Nothing was done (it may place the order); dismiss it (accept "
@@ -1038,7 +1036,7 @@ def payment_dialog(supervisor: Any, dialog_id: Any, accept: Any) -> dict:
 
 def _other_tab(supervisor: Any, payment: _Payment, expected: str, previous: Optional[tuple],
                deadline: float) -> tuple:
-    """build G1: ``(page or None, key)``: one look at the tab where the payment detection saw the confirmation (a tab
+    """``(page or None, key)``: one look at the tab where the payment detection saw the confirmation (a tab
     the Pay press opened), judged as the payment tab is; None when there is none or it is not ready."""
     from tools.browser_payment_detect import detected
 
@@ -1061,7 +1059,7 @@ def _not_reached(supervisor: Any, seen: dict, reason: str, back: Optional[dict],
     from tools.browser_payment_return import way_on
 
     unknown = {"order_status": "unknown", **back} if back is not None else {}
-    return _refusal("payment_confirmation_not_reached",  # D-0961, D-2156 b: the way on; D-0984 a: ask
+    return _refusal("payment_confirmation_not_reached",  # the way on; ask
                     _ORDER_UNKNOWN if unknown else _NOT_REACHED + (way_on(supervisor) or _NOT_REACHED_ASK),
                     url=_shown_origin(seen.get("url", "")), title="", reason=reason, lock_released=False, **told,
                     **unknown, **_dialog_report(supervisor))
@@ -1074,7 +1072,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
         return _refusal("supervisor_required", "The supervised browser is not attached; nothing was done.")
     from tools.browser_payment_surface import native_lost_refusal
 
-    lost = native_lost_refusal(supervisor)  # build C4: the confirmation cannot be read on this socket
+    lost = native_lost_refusal(supervisor)  # the confirmation cannot be read on this socket
     if lost:
         return lost
     from tools.browser_payment_orphan import answer
@@ -1091,7 +1089,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     deadline = time.monotonic() + _WAIT_S
     previous: Optional[tuple] = None
     seen: dict = {}
-    reason = "not_shop_page"  # build F r2: what the tab showed last (a fixed code)
+    reason = "not_shop_page"  # what the tab showed last (a fixed code)
     back: Optional[dict] = None  # with it: Pay navigated and the checkout's purchase button is back (review_back)
     other_key: Optional[tuple] = None
     page: Optional[dict] = None
@@ -1105,7 +1103,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
         except Exception as exc:  # health: allow BLE001 -- CDP text can quote the page; keep waiting
             logger.info("payment_done: probe failed (%s)", type(exc).__name__)
             state, info, key = "wait", {}, None
-        if state not in ("ready", "gone"):  # build G1: the confirmation the detection saw in a tab Pay opened
+        if state not in ("ready", "gone"):  # the confirmation the detection saw in a tab Pay opened
             other, other_key = _other_tab(supervisor, payment, expected, other_key, deadline)
             if other is not None:
                 state, info = "ready", other
@@ -1126,7 +1124,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
         time.sleep(max(0.0, min(_POLL_S, deadline - time.monotonic())))
     if page is None:
         return _not_reached(supervisor, seen, reason, back, told)
-    settled_at = settle(supervisor)  # D-0878: the purchase is finished; the task's next lock is no returned one
+    settled_at = settle(supervisor)  # the purchase is finished; the task's next lock is no returned one
     context = page.pop("browser_context", None)
     raw_url = page["url"]  # the tab must open exactly this; only what is returned to the model is scrubbed
     page = _redacted_page(page)  # dlz: while the payment window is still open, before the release below
@@ -1167,8 +1165,8 @@ _CLOSE_PARTIAL = ("Not every payment tab could be closed, and browser control ha
                   "user to end the lock.")
 _CLOSE_UNPROVEN = ("The payment tab was closed, but browser control has not yet confirmed the unlock. If browser "
                    "actions are still refused, ask the user.")
-# The note after a proven close, keyed on ``pressed_in_lock`` (fork-v2-pay, NL-11-19-1: after payment_done's
-# not-reached answer the old single note sent Sera back to payment_done). None of them invites a new payment.
+# The note after a proven close, keyed on ``pressed_in_lock`` (after payment_done's
+# not-reached answer one single note would send the agent back to payment_done). None of them invites a new payment.
 _CLOSE_DONE = {
     True: ("The payment tab was closed without a confirmation. Hermes pressed a payment control in this lock, which "
            "may have been Pay, so the payment may still go through (also after a 3-D Secure step). Check the order or "
@@ -1214,7 +1212,7 @@ def _close_payment_tabs(supervisor: Any, loop: Any, tabs: list, targets: list) -
 
 
 def payment_close(supervisor: Any) -> dict:
-    """``browser_vault action=payment_close`` (dlz, 11-12): the way out of a payment lock without a confirmation
+    """``browser_vault action=payment_close`` (dlz): the way out of a payment lock without a confirmation
     (a stopped fill, an abandoned checkout). Closes every open tab of this browser that holds the lock (control's
     owning tabs, and the payment tabs this process claimed) over the native socket, each with exactly
     ``Target.closeTarget {targetId}``; control sees the targets destroyed and lifts the lock the normal way, and
@@ -1240,15 +1238,15 @@ def payment_close(supervisor: Any) -> dict:
             lock.release()
 
     try:
-        # dlz (Codex r3 P1): admitted only with no payment_click running, and no click starts until end_close
+        # dlz: admitted only with no payment_click running, and no click starts until end_close
         admitted, pressed = admit_close(supervisor)
-        if not admitted:  # dlz (Opus r2): never close the tab under a payment_click still on the wire
+        if not admitted:  # dlz: never close the tab under a payment_click still on the wire
             return _refusal("payment_close_busy", _CLOSE_BUSY, closed_tabs=0, lock_released=False)
         try:
             out = orphan.close(supervisor)  # a lock whose Hermes connection is gone: control closes it
             if out is not None:
                 return {**out, "pressed_in_lock": None}
-            closed = close_note(supervisor)  # D-0961, D-0984 a, D-2320 c: read before the close ends the record
+            closed = close_note(supervisor)  # read before the close ends the record
             out = {**_close_admitted(supervisor, loop, release, pressed), "pressed_in_lock": pressed}
             return {**out, "note": closed} if closed and out.get("note") == _CLOSE_DONE[pressed] else out
         finally:
@@ -1281,7 +1279,7 @@ def _close_admitted(supervisor: Any, loop: Any, release, pressed: Optional[bool]
     release()
     released = _released(supervisor)
     logger.info("payment_close: closed %d of %d payment tab(s); lock released %s", closed, len(targets), released)
-    # dlz (Codex r2 P2-5, r3 P2): the supervisor's page session died with the tab it was on. It moves only to a
+    # dlz: the supervisor's page session died with the tab it was on. It moves only to a
     # blank tab this call opened: the one opened before the close, else one opened now. Never to a tab that was
     # already open (an unclaimed provider or 3-D Secure popup, another checkout). No blank: it attaches to
     # nothing, and the next card fill attaches to its checkout tab (``_merchant_tab_session``). Left on the dead

@@ -6,7 +6,7 @@ JavaScript only, run in an isolated world of the card document; no Python logic 
 
 from __future__ import annotations
 
-# dlz (12-16): a field the page draws itself. The input is transparent by its own opacity alone (no ancestor is), a
+# dlz: a field the page draws itself. The input is transparent by its own opacity alone (no ancestor is), a
 # shown <label> with text names it, and in the viewport it is the element hit at its centre; a page layer shows what
 # is typed (a masked security code). The user's click and keys reach it, so it counts as shown. Every other
 # transparent field stays hidden: a click-through focus trap, an unlabelled autofill trap, a transparent form copy.
@@ -35,7 +35,7 @@ _DRAWN = r"""((e, exposed, ours) => {
 })"""
 
 _INSPECT_TEMPLATE = r"""(() => {
-  // dlz (B2, B3): null on the reviewed path; the discovery inspection's limits and exposure test otherwise.
+  // dlz: null on the reviewed path; the discovery inspection's limits and exposure test otherwise.
   const LIM = __LIMITS__;
   const exposedBy = __EXPOSED__, exposedFn = LIM ? exposedBy : null;
   // dlz: the document's monotonic clock at creation; commit deadlines count from here (_renderer_deadline_ms).
@@ -48,7 +48,7 @@ _INSPECT_TEMPLATE = r"""(() => {
   // Inputs and selects in document order, including those inside open shadow roots (Unzer UI v2
   // renders every card input in one); closed roots stay out of reach and therefore out of scope. A
   // select is only ever an expiry month or year (PAYONE, Worldline HTP, Computop).
-  // dlz (B3): discovery stops at LIM.inputs fields or LIM.shadow nested shadow roots and marks the overflow.
+  // dlz: discovery stops at LIM.inputs fields or LIM.shadow nested shadow roots and marks the overflow.
   let overflow = false;
   const allInputs = () => {
     const out = [];
@@ -105,7 +105,7 @@ _INSPECT_TEMPLATE = r"""(() => {
   // One value in two spellings: providers re-format as they mask ("07/35" -> "07 / 35" or "0735",
   // grouped card numbers, upper-cased names). Anything else is a different value.
   const same = (a,b) => a.replace(/[\s\/.-]/g,'').toUpperCase() === b.replace(/[\s\/.-]/g,'').toUpperCase();
-  // dlz (12-16): each field the commit wrote and the value it wrote there (``put``). Empty at inspection: a value the
+  // dlz: each field the commit wrote and the value it wrote there (``put``). Empty at inspection: a value the
   // page put in a field itself never counts as ours.
   const ours = new Map();
   // Laid out and visible to the user; also what the settled retention check requires of a written field.
@@ -119,8 +119,8 @@ _INSPECT_TEMPLATE = r"""(() => {
        e.checkVisibility({opacityProperty: !drawn, visibilityProperty: true}));  // a transparent ancestor too
   };
   const skipped = ['hidden','submit','button','reset','file','image','checkbox','radio','select-multiple'];
-  // dlz (B2): discovery also drops a field the user is not actually shown (clipped, covered, offscreen,
-  // transparent), so a hidden copy is no candidate and cannot make the real form ambiguous. dlz (Codex B r1 #7):
+  // dlz: discovery also drops a field the user is not actually shown (clipped, covered, offscreen,
+  // transparent), so a hidden copy is no candidate and cannot make the real form ambiguous. dlz:
   // true, false or null; a fillable-looking field whose exposure is unknown makes the reading unknown, never hidden.
   const exposure = e => skipped.includes(e.type) || !visible(e) ? false : exposedFn ? exposedFn(e) : true;
   const judge = list => list.map((e,index)=>({e,index,x:exposure(e)}));
@@ -128,10 +128,10 @@ _INSPECT_TEMPLATE = r"""(() => {
   const unknown = judged.some(x => x.x !== true && x.x !== false);
   let entries = judged.filter(x=>x.x === true);
   let selected = new Set(entries.map(x=>x.index));
-  // dlz (re-pin, Codex r1 P1-2): every control the inspection judged exposed, with its inspection index: its role
+  // dlz (re-pin): every control the inspection judged exposed, with its inspection index: its role
   // (the supervisor's classification at inspection, card or not) binds that element for the whole commit.
   const inspected = entries.slice();
-  // dlz (Codex B r1 #2): discovery binds the exposed set: a field hidden at inspection and shown now (a revealed
+  // dlz: discovery binds the exposed set: a field hidden at inspection and shown now (a revealed
   // duplicate) or one whose exposure became unknown changes the document.
   const unexposed = () => !LIM || elements.every((e,n)=>selected.has(n) || exposure(e) === false);
   let signature = JSON.stringify(describe());
@@ -200,7 +200,7 @@ _INSPECT_TEMPLATE = r"""(() => {
       .elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return at === el;
   };
-  // dlz (re-pin, Codex r1 P1-1): a re-pinned field, after its focus scrolled it into view: its centre is inside this
+  // dlz (re-pin): a re-pinned field, after its focus scrolled it into view: its centre is inside this
   // document's viewport and what a click there would hit (the field or a descendant of it), never an overlay.
   const exposedHere = el => {
     const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -211,9 +211,9 @@ _INSPECT_TEMPLATE = r"""(() => {
     return !!at && (at === el || (typeof el.contains === 'function' && el.contains(at)));
   };
   let used = false, written = null, paused = null, candidate = null, repinning = false;
-  // dlz (fill-auto): the description a label-only change was read as (single use; see relabeled / accept).
+  // dlz: the description a label-only change was read as (single use; see relabeled / accept).
   let relabel = null;
-  // dlz (fill-auto r3 G3): the approval this document's roles were recorded for (`remember`), and per element, in this
+  // dlz: the approval this document's roles were recorded for (`remember`), and per element, in this
   // isolated world for the life of the document, the card token whose value it got the events of a write for (one
   // card read per approval: a token names its value). Tokens only, never a value.
   let approvalId = null;
@@ -235,7 +235,7 @@ _INSPECT_TEMPLATE = r"""(() => {
   const MAX_REPINS = 3;
   // dlz: the fixed descriptor keys that differ between two descriptions (names only, never their values).
   const keysOf = (a, b) => Object.keys(a).filter(k => JSON.stringify(a[k]) !== JSON.stringify(b && b[k]));
-  // dlz (fill-auto): the pinned elements are the same ones and, row by row, only their `label` or `hint` text differs
+  // dlz: the pinned elements are the same ones and, row by row, only their `label` or `hint` text differs
   // from the pinned description (validation text, a floating label, a placeholder hint, a title). Type, autocomplete,
   // name and id, form, length limit and a select's options are all unchanged.
   const textKey = k => k === 'label' || k === 'hint';
@@ -290,11 +290,11 @@ _INSPECT_TEMPLATE = r"""(() => {
       if (f.index !== -1) elements[f.index].style.setProperty('-webkit-text-security','disc','important'); });
     return true;
   };
-  // dlz (B3): the description, or the overflow marker (too many fields, nested shadow roots, or too large), or
+  // dlz: the description, or the overflow marker (too many fields, nested shadow roots, or too large), or
   // the unknown marker (a field whose exposure cannot be judged).
   const bounded = (d, unsure) => overflow || (LIM && JSON.stringify(d).length > LIM.bytes) ? {overflow:true} :
     unsure ? {unknown:true} : d;
-  // dlz (D-1152 a, 11-27): the payment provider's own verdict on a written field, a fixed code naming the signal:
+  // dlz: the payment provider's own verdict on a written field, a fixed code naming the signal:
   // 'aria' when the field says aria-invalid="true", 'class' when it or one of its three nearest ancestors carries a
   // provider invalid class, 'unknown' when a read throws, else 'valid'. The browser's HTML pattern/constraint state
   // (:invalid, ValidityState) is not the provider's verdict and does not count. No text, no value.
@@ -309,7 +309,7 @@ _INSPECT_TEMPLATE = r"""(() => {
       return 'valid';
     } catch (_) { return 'unknown'; }
   };
-  // dlz (B final, Codex P1): the fields exposed now that were not exposed at inspection and hold no value (a field a
+  // dlz: the fields exposed now that were not exposed at inspection and hold no value (a field a
   // card input's handler revealed during the fill), described like describe() (no value); null when the document
   // cannot say. The supervisor applies the card-form scope and page-chrome rules to them.
   const revealedRows = () => {
@@ -325,11 +325,11 @@ _INSPECT_TEMPLATE = r"""(() => {
   };
   return {
     describe:()=>bounded(describe().filter(x=>selected.has(x.index)), unknown), valid,
-    // dlz (D-0358 a, 11-18): the inspection indexes of the exposed fields that hold no value now (indexes only).
+    // dlz: the inspection indexes of the exposed fields that hold no value now (indexes only).
     blanks: () => entries.filter(x => { try { return !String(x.e.value == null ? '' : x.e.value).trim(); }
                                         catch (_) { return true; } }).map(x => x.index),
     revealed: () => revealedRows(),
-    // dlz (B4, discovery only): the fields shown now, for a card-free document's absence check; null once the
+    // dlz (discovery only): the fields shown now, for a card-free document's absence check; null once the
     // document or its URL changed.
     scan: () => {
       if (!LIM || document !== doc || location.href !== href) return null;
@@ -337,7 +337,7 @@ _INSPECT_TEMPLATE = r"""(() => {
       return bounded(now.filter(x=>x.x === true).map(x=>describeOne(x.e,x.index)),
                      now.some(x => x.x !== true && x.x !== false));
     },
-    // dlz (fill-auto): a label-only change of the pinned fields, for the supervisor to classify again with the
+    // dlz: a label-only change of the pinned fields, for the supervisor to classify again with the
     // inspection's classifier: this document's exposed fields as described now, or null when the pinned state
     // differs in any other way (then nothing here applies and the change stops the fill or is re-inspected).
     relabeled: () => {
@@ -357,7 +357,7 @@ _INSPECT_TEMPLATE = r"""(() => {
       signature = c;
       return true;
     },
-    // dlz (fill-auto): the role (card token, or '' for any other exposed control) each exposed element was given
+    // dlz: the role (card token, or '' for any other exposed control) each exposed element was given
     // by an inspection of this approval, kept per element in this isolated world for the life of the document. A
     // later inspection of the same document (a re-inspection after a re-render) must give every element it still
     // exposes the role it had: `moved` when one differs (nothing is recorded then). `known`: the record of this
@@ -404,13 +404,13 @@ _INSPECT_TEMPLATE = r"""(() => {
         return {token:f.token,state:same(el.value,f.value)?'held':el.value?'changed':'empty',length:el.value.length,
                 validity:validity(el)};
       });
-      // dlz (B final): one trailing marker names the empty fields the fill revealed, in the same round trip.
+      // dlz: one trailing marker names the empty fields the fill revealed, in the same round trip.
       return states.concat([{revealed: revealedRows()}]);
     },
     // dlz: `repin` (config vault.payment_repin, reviewed destinations; a literal true only): the commit may pause
     // for a re-pin or a deferral. Without it this is the commit as it was before re-pinning existed: any change of
     // the pinned state stops it (`plain` below), and the only addition is the stop record.
-    // dlz (fill-auto): `auto` ('fill' or 'repair'; config vault.payment_fill_auto, on by default): the commit of a
+    // dlz: `auto` ('fill' or 'repair'; config vault.payment_fill_auto, on by default): the commit of a
     // fill that may be continued on a fresh inspection. It writes like `plain`, with three differences: a label-only
     // change pauses for the supervisor's re-classification instead of stopping (`relabel`); a field marked `kept`
     // (an earlier inspection of this approval may already have written its token) that still holds its value is not written
@@ -568,7 +568,7 @@ _INSPECT_TEMPLATE = r"""(() => {
               const pins = yield {repin:true,filled_fields:attempted,check:last,
                                   written:plan.filter(x=>x.done).map(x=>x.token)};
               if (!adopt(pins, plan)) return changed();
-              // dlz (Opus r1 P2-2): every field not shown yet waits for the card number, wherever it stands in the
+              // dlz: every field not shown yet waits for the card number, wherever it stands in the
               // queue; one that already came back after the number and is still not shown stops the commit.
               const waiting = queue.filter(x => x.index === -1);
               if (waiting.some(x => x.requeued)) return changed();
@@ -601,19 +601,19 @@ _INSPECT_TEMPLATE = r"""(() => {
         return held === plan.length && location.href === href ? {success:true,filled_fields:held} :
           {success:false,error_type:'payment_validation_failed',filled_fields:held,partially_filled:true};
       };
-      // dlz (fill-auto): see `commit`. The same checks as `plain` before the focus and before the setter; `settled`
-      // answers them, pausing while the only change is a label. dlz (SBB/Datatrans, 11-13): there every write and
+      // dlz: see `commit`. The same checks as `plain` before the focus and before the setter; `settled`
+      // answers them, pausing while the only change is a label. dlz (Datatrans): there every write and
       // every focus re-labels some other field (validation text), so the bound grows with the plan and only ends a
       // page that never stops re-labelling: four per field and eight more. It is no re-inspection budget.
       const MAX_RELABELS = 4 * plan.length + 8;
       let relabels = 0;
       const RANK = {'cc-number': 0, 'cc-exp': 1, 'cc-exp-month': 1, 'cc-exp-year': 2, 'cc-name': 3, 'postal-code': 4, 'cc-csc': 5};
-      // dlz (fill-auto, r1 F4, r3 G2): a field of a reading adopted through a re-inspection (`f.adopted`, set on every
+      // dlz: a field of a reading adopted through a re-inspection (`f.adopted`, set on every
       // fill of such a reading, the first generation after a re-inspection before the card read too) is one the
       // inspection shown to the owner never saw: before its setter it must be fully exposed (its centre inside the
       // viewport and hit there by the field or a descendant), on a reviewed destination too, as a re-pinned field
       // must (`exposedHere`); the supervisor adds the owner-chain hit test from the parents (paced).
-      // dlz (fill-auto, r1 F3): an accepted relabel is an asynchronous pause after the paced check passed: a focused
+      // dlz: an accepted relabel is an asynchronous pause after the paced check passed: a focused
       // field that is paced goes through that check again (`pending`) before the checks above run once more.
       const settled = function* (f, el, focused) {
         for (;;) {
@@ -638,9 +638,9 @@ _INSPECT_TEMPLATE = r"""(() => {
           let reason = yield* settled(f, el, false);
           if (reason) { note(f, reason); return changed(); }
           if (f.kept === true && shown(el) && same(el.value,f.value)) {  // written before and still held
-            // dlz (fill-auto, r1 F14): no write, but the page's own state may not hold it (a controlled field that was
+            // dlz: no write, but the page's own state may not hold it (a controlled field that was
             // re-mounted with the value): the events of a write, with the value it already has, selects included.
-            // r3 G3: only for an element that never got them for this token. Firing them again where they already
+            // only for an element that never got them for this token. Firing them again where they already
             // ran re-runs the page's handlers (a card number `input` that clears the CVC a moment later): the clear
             // the repair is there to fix.
             if (late())

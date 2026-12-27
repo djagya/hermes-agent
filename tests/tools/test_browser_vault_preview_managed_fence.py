@@ -1,6 +1,6 @@
 """dlz: the Desktop in-app browser (``target='preview'``) stays outside the managed browser's fences.
 
-Managed mode (monolith browser control) refuses every preview vault operation before any page or secret
+Managed mode (the operator's repository browser control) refuses every preview vault operation before any page or secret
 access, on the agent path and on the key-button path (``run_preview_vault`` + ``browser_vault_fill``),
 instead of silently filling the leased slot. Unmanaged installs keep upstream's preview fill/save/code,
 but card, letter and protected-frame actions never run there.

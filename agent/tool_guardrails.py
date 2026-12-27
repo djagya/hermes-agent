@@ -13,7 +13,9 @@ backstop for a model that ignores it (#96247).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import secrets
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping
@@ -22,6 +24,7 @@ from utils import safe_json_loads
 from tools.results import (
     GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
     is_user_decline, tool_may_have_side_effect)
+from agent.redact_vault import mask_supplied_otps
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
 
@@ -175,6 +178,11 @@ class IdenticalCallObservation:
     steer: ToolGuardrailDecision | None = None
 
 
+# The hash goes into the transcript: without this process's key, nobody can test a guessed argument (a one-time
+# code) against it.
+_ARGS_KEY = secrets.token_bytes(32)
+
+
 @dataclass(frozen=True)
 class ToolCallSignature:
     """Stable, non-reversible identity for a tool name plus canonical args."""
@@ -184,7 +192,8 @@ class ToolCallSignature:
 
     @classmethod
     def from_call(cls, tool_name: str, args: Mapping[str, Any] | None) -> ToolCallSignature:
-        return cls(tool_name=tool_name, args_hash=_sha256(canonical_tool_args(args or {})))
+        args_hash = hmac.new(_ARGS_KEY, _encode(canonical_tool_args(args or {})), hashlib.sha256).hexdigest()
+        return cls(tool_name=tool_name, args_hash=args_hash)
 
     def to_metadata(self) -> dict[str, str]:
         """Return public metadata without raw argument values."""
@@ -632,7 +641,7 @@ class ToolCallGuardrailController:
 
     def _build_result_reference_stub(self, tool_name: str, args: Mapping[str, Any] | None) -> str:
         """Reference stub for a byte-identical duplicate result (tool + args preview)."""
-        args_preview = canonical_tool_args(_coerce_args(args))
+        args_preview = canonical_tool_args(mask_supplied_otps(tool_name, _coerce_args(args)))
         if len(args_preview) > _RESULT_STUB_ARGS_PREVIEW_CHARS:
             args_preview = args_preview[:_RESULT_STUB_ARGS_PREVIEW_CHARS] + "…"
         first_id = self._identical_streak_first_call_id
@@ -814,7 +823,11 @@ def _subagent_spawn_count(args: Mapping[str, Any]) -> int:
     return len(tasks) if isinstance(tasks, list) and tasks else 1
 
 
-def _sha256(value: str) -> str:
+def _encode(value: str) -> bytes:
     # surrogatepass: web-scraped results can carry unpaired UTF-16 surrogates; a
     # strict encode would raise and take down the conversation loop.
-    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+    return value.encode("utf-8", "surrogatepass")
+
+
+def _sha256(value: str) -> str:
+    return hashlib.sha256(_encode(value)).hexdigest()

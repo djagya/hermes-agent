@@ -1,20 +1,20 @@
-"""The fill's amount check (dlz, design v2 B5): the page script that reads a checkout's visible totals, and the rule that
-merges what it read in every witnessed document. Moved out of ``browser_supervisor_payment`` unchanged (build C r4:
-file size); that module re-exports the names its callers import from it.
+"""The fill's amount check (dlz): the page script that reads a checkout's visible totals, and the rule that
+merges what it read in every witnessed document. Moved out of ``browser_supervisor_payment`` unchanged (file
+size); that module re-exports the names its callers import from it.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-# dlz (design v2 B5): a transcription sanity check of the stated total against the document's visible text, never a
-# verification. A token is an amount with two decimals, not part of a longer number. dlz (Codex B r2 #3, r3 #3): no
+# dlz: a transcription sanity check of the stated total against the document's visible text, never a
+# verification. A token is an amount with two decimals, not part of a longer number. dlz: no
 # grammar is parsed. On the token's own line, at most ONE unit may sit right beside it on each side (spaces between
 # allowed): an ISO 4217 code (a whole word of 3 capitals) or a currency symbol with up to 3 letters before it ('$' and
 # 'US$' are USD, 'CA$'/'C$' CAD, 'A$'/'AU$' AUD, 'NZ$' NZD, '€' EUR, '£' GBP; any other symbol, prefix or 3-capital
-# word is an unknown unit). The 8 characters beyond each unit (spaces trimmed) are its context. dlz (Codex B r4 #2/#3):
+# word is an unknown unit). The 8 characters beyond each unit (spaces trimmed) are its context. dlz:
 # the token is bracketed when its line holds any bracket (Unicode open/close punctuation) other than balanced ASCII
-# '(...)' pairs wholly left of it; a line longer than 1000 characters on either side is not judged, and (r5 #1) a text
+# '(...)' pairs wholly left of it; a line longer than 1000 characters on either side is not judged, and a text
 # cut at 200000 characters is never `matched`. A clear amount has every unit equal to the stated currency, is not bracketed and not on an unjudged line, and has a
 # context with no other 3-capital word, currency symbol, sign or dash, or digit. Anything else, a token without a unit
 # included, is not clear. An occurrence of the stated total is a token in the stated currency with no sign or dash in
@@ -55,7 +55,7 @@ _AMOUNT_WITNESS = r"""((cents, currency) => {
     return [nl >= 0 ? a.slice(nl + 1) : a, nr >= 0 ? b.slice(0, nr) : b,
             (nl < 0 && start > LINE) || (nr < 0 && end + LINE < text.length)];
   };
-  // dlz (Codex B r4 #2): any bracket on the token's line blocks it, except balanced ASCII '(...)' pairs wholly left
+  // dlz: any bracket on the token's line blocks it, except balanced ASCII '(...)' pairs wholly left
   // of it ('Gesamt (inkl. MwSt.) 22,66 €'): another bracket type, a mismatch, an open pair or any bracket right of it.
   const bracketed = (left, right) => {
     BRACKET.lastIndex = 0;
@@ -89,7 +89,7 @@ _AMOUNT_WITNESS = r"""((cents, currency) => {
                     line: start - left.length});
     }
     const labelled = new Set();
-    let unclear = cut;  // dlz (Codex B r4 #3, r5 #1): a text cut at its size limit is never judged matched
+    let unclear = cut;  // dlz: a text cut at its size limit is never judged matched
     for (const k of text.matchAll(KEYWORD)) {
       const from = k.index + k[0].length;
       const first = amounts.find(a => a.start >= from);

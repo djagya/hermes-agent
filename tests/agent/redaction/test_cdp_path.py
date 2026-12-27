@@ -52,6 +52,15 @@ def test_path_token_is_masked_and_chrome_urls_are_kept(text, redaction_on, monke
         assert TARGET_ID in out or TARGET_ID not in text
 
 
+def test_the_command_token_of_a_managed_browser_is_masked():
+    """A managed browser's gate carries the lease's command token as ``?tok=`` on every CDP URL, and the
+    resolver logs discovery and WebSocket address at INFO."""
+    out = redact_cdp_url("Resolved CDP endpoint http://127.0.0.1:8790/slot/one/json/version?tok=tok-c4f8e2f7"
+                         " -> ws://127.0.0.1:8790/devtools/browser/x?tok=tok-c4f8e2f7")
+    assert "tok-c4f8e2f7" not in out
+    assert "/slot/one/json/version?tok=***" in out
+
+
 @pytest.mark.parametrize("endpoint", [
     f"http://127.0.0.1:1/{TOKEN}",  # discovery failed: the resolver hands back the raw endpoint
     f"ws://127.0.0.1:1/{TOKEN}",    # nothing listening: the connect error names the endpoint

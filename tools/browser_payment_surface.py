@@ -37,13 +37,13 @@ import time
 import weakref
 from typing import Any, NamedTuple, Optional
 
-from tools.browser_payment_press_kind import (  # build F/G1: which press is Pay-like
+from tools.browser_payment_press_kind import (  # which press is Pay-like
     CAPTION_WITHHELD,
     _pay_press,
     pay_node,
 )
 from tools.browser_payment_surface_cdp import _cdp_reason  # why a CDP action failed, for the log
-from tools.browser_payment_surface_after_pay import (  # build C r4: site rules
+from tools.browser_payment_surface_after_pay import (  # site rules
     _DIALOG_SEL,
     _origin_of,
     _provider_site,
@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 
 CLAIM_METHOD = "Hermes.claimPaymentSurface"
 STATUS_METHOD = "Hermes.paymentSurfaceStatus"
-# dlz (build C1): control names the tab-type holders of the latest native claim (additive; old control: blocked)
+# dlz: control names the tab-type holders of the latest native claim (additive; old control: blocked)
 HOLDERS_METHOD = "Hermes.paymentSurfaceHolders"
 UNAVAILABLE = "payment_surface_unavailable"
 LOCKED = "payment_surface_locked"
@@ -85,7 +85,7 @@ _LOCK = threading.Lock()
 _HELD: weakref.WeakSet = weakref.WeakSet()
 # Supervisors control last reported locked (read by loop-side checks that cannot wait for a status).
 _KNOWN_LOCKED: weakref.WeakSet = weakref.WeakSet()
-# build C4: supervisors control last reported locked with their socket not the lock's native connection.
+# supervisors control last reported locked with their socket not the lock's native connection.
 _NOT_NATIVE: weakref.WeakSet = weakref.WeakSet()
 # Claims on the wire per supervisor (a count, so no completion clears another claim's mark).
 _CLAIMING: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
@@ -129,7 +129,7 @@ def _wait(coro, loop, *, timeout: float):
     """Run ``coro`` on the supervisor loop from a sync caller; on a timeout (or any failure to wait)
     the coroutine is cancelled and drained, so a late CDP reply can never let it act after the caller
     reported (or released a fence)."""
-    from tools.browser_supervisor import run_bounded
+    from browser.supervisor import run_bounded
 
     return run_bounded(coro, loop, timeout=timeout, unavailable=SurfaceRefused("supervisor loop unavailable"))
 
@@ -177,7 +177,7 @@ def parse_lock_status_native(result: Any) -> tuple[str, frozenset, Optional[bool
 
 
 def parse_holders(result: Any, tab: str, owned: Any) -> Optional[frozenset]:
-    """dlz (build C1): ``Hermes.paymentSurfaceHolders`` as the holder ids of the claim of ``tab``, or None (not
+    """dlz: ``Hermes.paymentSurfaceHolders`` as the holder ids of the claim of ``tab``, or None (not
     answered, another claim, any other shape). Exactly ``{tabs: [tab], holders}``, holders distinct well-formed
     ids, none the claimed tab, every one in the claim reply's owning set ``owned``."""
     if not isinstance(result, dict) or set(result) != {"tabs", "holders"} or result["tabs"] != [tab]:
@@ -221,7 +221,7 @@ def claim_payment_surface(supervisor: Any, inspected: Any) -> Optional[dict]:
     if not lock.acquire(timeout=_CLAIM_WAIT_S):  # another claim or a fenced native op is running
         return _refusal(UNAVAILABLE, _UNAVAILABLE_TEXT)
     try:
-        if getattr(supervisor, "_stop_requested", False):  # dlz (J-0001): its socket is closing (stop_for_turn_end)
+        if getattr(supervisor, "_stop_requested", False):  # dlz: its socket is closing (stop_for_turn_end)
             return _refusal(UNAVAILABLE, _UNAVAILABLE_TEXT)
         return _claim_serialized(supervisor, inspected, loop, tab)
     finally:
@@ -229,7 +229,7 @@ def claim_payment_surface(supervisor: Any, inspected: Any) -> Optional[dict]:
 
 
 def stop_for_turn_end(supervisor: Any) -> bool:
-    """dlz (J-0001): the turn end's decision to stop ``supervisor``, exclusive with claim admission. Under its claim
+    """dlz: the turn end's decision to stop ``supervisor``, exclusive with claim admission. Under its claim
     lock (not waited for: a running claim, dialog answer or recovery call keeps it), True when it is in no payment
     (nothing locally locked, no record not handed over) and marks it stopping, so every later claim on it refuses
     before anything is sent; False keeps it."""
@@ -255,9 +255,9 @@ def _claim_serialized(supervisor: Any, inspected: Any, loop: Any, tab: str) -> O
         pressing_at_start = _PRESSING_N > 0
         if not held_before:  # a new lock of this process (pressed_in_lock)
             gen = _GENS[supervisor] = _LockGen(known=not pressing_at_start and supervisor not in _KNOWN_LOCKED)
-        elif old is not None:  # B1: a new fill is a new approval; only its success binds a total
+        elif old is not None:  # a new fill is a new approval; only its success binds a total
             old.approved = None
-            old.admitted = False  # r4 C7: and no press of it was admitted yet
+            old.admitted = False  # and no press of it was admitted yet
         _HELD.add(supervisor)
         _CLAIMING[supervisor] = _CLAIMING.get(supervisor, 0) + 1
         _EPOCHS[supervisor] = _EPOCHS.get(supervisor, 0) + 1
@@ -290,14 +290,14 @@ def _claim_serialized(supervisor: Any, inspected: Any, loop: Any, tab: str) -> O
                 _CLAIMING.pop(supervisor, None)
     owned = frozenset(result["tabs"])
     others = owned - {tab}
-    if others:  # build C1: control's own holder of the claimed page is part of this claim, not another page
+    if others:  # control's own holder of the claimed page is part of this claim, not another page
         holders = _claim_holders(supervisor, loop, tab, owned, ws)
         others = others - holders if holders is not None else others
     _start_record(supervisor, gen, old, held_before, pressing_at_start, owned, bool(others), ws,
                   _merchant_identity(inspected), result["claimed_at"])
     from tools.browser_payment_return import keep_ticket
 
-    keep_ticket(supervisor, loop, ws)  # D-0878: what a later connection of this process adopts the lock with
+    keep_ticket(supervisor, loop, ws)  # what a later connection of this process adopts the lock with
     # dlz (lockdown §2): the payment tab and its card documents, for browser_vault payment_done.
     from tools.browser_payment_done import record_payment
 
@@ -306,7 +306,7 @@ def _claim_serialized(supervisor: Any, inspected: Any, loop: Any, tab: str) -> O
 
 
 def _claim_holders(supervisor: Any, loop: Any, tab: str, owned: frozenset, ws: Any) -> Optional[frozenset]:
-    """dlz (build C1): the tab-type holders control recorded with this claim (``HOLDERS_METHOD``), or None when it
+    """dlz: the tab-type holders control recorded with this claim (``HOLDERS_METHOD``), or None when it
     cannot say (an older control answers ``cdp_method_blocked``; a timeout, another socket): the extra ids then
     count as other tabs in the lock, as before (fail closed)."""
     try:
@@ -326,12 +326,12 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
     the record it started before the claim was sent (``gen``). Build C2: a claim while it held one (a new fill after
     an unproven release, or a re-fill) starts a fresh record, so presses of an earlier record never carry over; that
     record is unknown when the old lock may still be held (control's owning set still names one of its tabs, or the
-    old record never had a confirmed claim) or a click was running when the claim began; build C r2 (P7): when the old
+    old record never had a confirmed claim) or a click was running when the claim began; when the old
     lock still holds and its record was known, the new record carries its presses instead. Either is unknown when
-    the owning set holds a page that is not this claim's tab or its holder (``others``). build C r4: ``merchant``
+    the owning set holds a page that is not this claim's tab or its holder (``others``). ``merchant``
     (``_merchant_identity``) and the lock's key in control's record (``claimed_at``) are kept with the record.
-    D-0878: while the old lock still holds, the new record also
-    keeps that the lock was returned (and whether only carried: D-2320 c) and that an order was detected in it."""
+    while the old lock still holds, the new record also
+    keeps that the lock was returned (and whether only carried) and that an order was detected in it."""
     global _RECORD_SEQ
     from tools.browser_payment_return import resume
 
@@ -346,7 +346,7 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
             if _GENS.get(supervisor) is not old:
                 return  # another claim's record already replaced it
             still_held = old is None or old.owned is None or bool(owned & old.owned)
-            # build C r2 (P7): a re-fill while the old lock still holds carries the old count when the old record
+            # a re-fill while the old lock still holds carries the old count when the old record
             # was known (its presses are presses in this lock); an unknown old record stays unknown
             carry = (still_held and old is not None and old.owned is not None and old.known
                      and bool(owned & old.owned))
@@ -354,13 +354,13 @@ def _start_record(supervisor: Any, gen: Any, old: Any, held_before: bool, pressi
             if carry:
                 rec.presses, rec.pressed, rec.pay_presses, rec.pay_before = (old.presses, old.pressed,
                                                                              old.pay_presses, old.pay_before)
-            if old is not None and still_held:  # D-0878: what belongs to the lock, not to the approval: it was
-                # returned (taken back, or carried: D-2320 c), and an order was detected in it (a re-fill or a way
+            if old is not None and still_held:  # what belongs to the lock, not to the approval: it was
+                # returned (taken back, or carried), and an order was detected in it (a re-fill or a way
                 # back to the checkout never forgets it)
                 rec.returned, rec.carried, rec.paid, rec.paid_by = old.returned, old.carried, old.paid, old.paid_by
             replaced = old.serial if old is not None else 0
         rec.owned, rec.ws, rec.merchant, rec.claimed_at = owned, ws, merchant, claimed_at
-        resume(supervisor, rec)  # D-0878: that the task's payment was returned outlasts its lock
+        resume(supervisor, rec)  # that the task's payment was returned outlasts its lock
         _RECORD_SEQ += 1
         if rec.serial == 0:
             rec.serial = _RECORD_SEQ
@@ -380,7 +380,7 @@ def _valid_checkout(top: Any, merchant: Any) -> bool:
 
 
 def _merchant_identity(inspected: Any) -> Optional[tuple]:
-    """build C r4: ``(top frame id, loader, merchant origin)`` of the checkout a claim is for (the inspection the fill
+    """``(top frame id, loader, merchant origin)`` of the checkout a claim is for (the inspection the fill
     runs on), or None when it cannot be read."""
     try:
         top, merchant = tuple(inspected.tree[0][:2]), inspected.merchant_origin
@@ -447,7 +447,7 @@ def lock_status(supervisor: Any) -> str:
             _NOT_NATIVE.discard(supervisor)
         elif state == "locked":
             _KNOWN_LOCKED.add(supervisor)
-            if native is False:  # build C4: the lock is held, by another connection than this socket
+            if native is False:  # the lock is held, by another connection than this socket
                 _NOT_NATIVE.add(supervisor)
                 gen = _GENS.get(supervisor) if supervisor in _HELD else None
                 if gen is not None and gen.owned is not None:
@@ -483,7 +483,7 @@ def slot_locked(supervisor: Any) -> bool:
 
 
 def _lock_verdict(supervisor: Any) -> str:
-    """:func:`slot_locked` as ``locked`` | ``unlocked`` | ``unknown`` (build C5): ``unknown`` only when control's
+    """:func:`slot_locked` as ``locked`` | ``unlocked`` | ``unknown``: ``unknown`` only when control's
     answer is unknown on a managed browser and this process holds no claim and saw no lock on this supervisor, so
     nothing says a payment is running; it still refuses every model-reachable call."""
     start = epoch(supervisor)
@@ -511,12 +511,12 @@ NATIVE_LOST_TEXT = (
     "Hermes lost its own browser connection while this card payment held the lock (the connection the card fill "
     "claimed the payment tab on was replaced), so it can no longer list, click or read the payment tab, and whether "
     "Pay went through is unknown. Do not press anything, do not fill the card again and do not pay again. Tell the "
-    "owner (Danil) to check the order, the shop's e-mail and his bank. Call browser_vault payment_close only after "
+    "owner to check the order, the shop's e-mail and his bank. Call browser_vault payment_close only after "
     "he has looked: it closes the payment tab and ends the lock.")
 
 
 def claim_socket_changed(supervisor: Any) -> bool:
-    """build C4 (loop-safe, local state only): this supervisor holds a lock record whose confirmed claim went out on
+    """(loop-safe, local state only) This supervisor holds a lock record whose confirmed claim went out on
     another socket than its current one. Control's native connection is the claim's socket, so a redialled socket
     is never native while that lock holds."""
     with _LOCK:
@@ -526,7 +526,7 @@ def claim_socket_changed(supervisor: Any) -> bool:
 
 
 def lock_status_seen(supervisor: Any, native: bool) -> None:
-    """r2 P5 (loop side): control's status, read by the supervisor on a fresh socket that holds no claim of this
+    """(loop side) Control's status, read by the supervisor on a fresh socket that holds no claim of this
     process, said locked (``native``: whether this socket is the lock's native connection)."""
     with _LOCK:
         if supervisor in _HELD or _claiming(supervisor):
@@ -537,7 +537,7 @@ def lock_status_seen(supervisor: Any, native: bool) -> None:
 
 
 def mark_native_lost(supervisor: Any) -> None:
-    """build C4: control named this lock held by another connection than this supervisor's socket."""
+    """Control named this lock held by another connection than this supervisor's socket."""
     with _LOCK:
         gen = _GENS.get(supervisor) if supervisor in _HELD else None
         if gen is not None and gen.owned is not None:
@@ -545,11 +545,11 @@ def mark_native_lost(supervisor: Any) -> None:
 
 
 def native_lost_refusal(supervisor: Any) -> Optional[dict]:
-    """build C4: ``payment_native_lost`` for a native payment action (payment_controls / payment_click /
+    """``payment_native_lost`` for a native payment action (payment_controls / payment_click /
     payment_done / payment_dialog) when its lock can no longer be served on this socket, else None:
     - this process's lock record says so (its claim socket was replaced, or control reported the lock held by
       another connection) and control does not prove the slot unlocked; or
-    - build C r2 (P6): this process holds no claim on this supervisor (a replaced supervisor, a restarted gateway)
+    - this process holds no claim on this supervisor (a replaced supervisor, a restarted gateway)
       and control reports the slot locked with this socket not native: ``payment_lock_foreign`` instead (to retry
       when a record of this task waits to be taken back: ``browser_payment_return.stranded``).
     First, when control says the lock has no native connection at all (orphaned), ``browser_payment_orphan.meet``
@@ -585,7 +585,7 @@ def native_lost_refusal(supervisor: Any) -> Optional[dict]:
         return None
     from tools import browser_payment_return as ret
 
-    # D-0878: a record of this task was parked after this supervisor dialled: the next call takes it back
+    # a record of this task was parked after this supervisor dialled: the next call takes it back
     return _refusal(LOCK_FOREIGN, ret.LOCK_MOVING if ret.stranded(supervisor) else LOCK_FOREIGN_TEXT)
 
 
@@ -647,7 +647,7 @@ _CONNECTION_UNAVAILABLE_TEXT = (
 
 
 def vault_lock_refusal(supervisor: Any) -> Optional[dict]:
-    """build C5: the refusal for a non-card vault page operation (login, signup, code fills), else None.
+    """The refusal for a non-card vault page operation (login, signup, code fills), else None.
     ``payment_surface_locked`` while the slot is locked; ``browser_connection_unavailable`` (retry once) when the
     lock state is unknown and this process holds no claim and saw no lock. Either way nothing is dispatched."""
     verdict = _lock_verdict(supervisor)
@@ -810,7 +810,7 @@ _HIT = r"""function(){ this.scrollIntoView({block: 'center', inline: 'center', b
   const hit = document.elementFromPoint(x, y); return !!hit && (hit === this || this.contains(hit)); }"""
 
 
-# build C3: structural, count-only reads around a press (nothing but bools, counts and a class word leaves the world).
+# structural, count-only reads around a press (nothing but bools, counts and a class word leaves the world).
 _OCCLUDER_JS = r"""const occluderClass = el => {
   if (!el) return 'other';
   if (el.closest && el.closest('__DIALOG__')) return 'dialog';
@@ -853,7 +853,7 @@ _OVERLAYS = r"""(() => {
   return n + seen.size;
 })()""".replace("__DIALOG__", _DIALOG_SEL)
 _OCCLUDER_CLASSES = ("dialog", "fixed_overlay", "other")
-_SETTLE_S = 1.5  # build C3: the longest a click waits after its release before it reads the effect
+_SETTLE_S = 1.5  # the longest a click waits after its release before it reads the effect
 _SETTLE_POLL_S = 0.25
 _EFFECT_BUDGET_S = 3.0  # settle plus the effect reads; the press margin leaves the caller more than this
 
@@ -865,7 +865,7 @@ def _covered_text(occluder: str) -> str:
 
 def _covered(occluder: Optional[str]) -> dict:
     """``payment_control_covered`` with the occluder's class only (``dialog`` | ``fixed_overlay`` | ``other``); None:
-    without a class (build C r2 P4: a document in the lock could read the filled card values)."""
+    without a class (a document in the lock could read the filled card values)."""
     if occluder is None:
         return _refusal("payment_control_covered", "Another element covers that control; nothing was clicked.")
     occluder = occluder if occluder in _OCCLUDER_CLASSES else "other"
@@ -874,9 +874,8 @@ def _covered(occluder: Optional[str]) -> dict:
 
 async def _covered_at(sup: Any, sid: str, element: str, page_sid: str, tree: tuple, child_sessions: dict,
                       card: bool = False) -> dict:
-    """build C r2 (P4): ``payment_control_covered``; the occluder class is read only when no document in the lock can
-    read the filled card values (:func:`detail_safe` on the listing's frame tree), else not read at all. build C r4
-    (Codex low 3): never for a control inside a hosted card frame (``card``): the provider's document could encode a
+    """``payment_control_covered``; the occluder class is read only when no document in the lock can
+    read the filled card values (:func:`detail_safe` on the listing's frame tree), else not read at all. Never for a control inside a hosted card frame (``card``): the provider's document could encode a
     card-derived bit in what covers its own control."""
     if card or not detail_safe(sup, [(r[0], r[2], r[3]) for r in tree]):
         return _covered(None)
@@ -884,7 +883,7 @@ async def _covered_at(sup: Any, sid: str, element: str, page_sid: str, tree: tup
 
 
 def detail_safe(sup: Any, frames: list) -> bool:
-    """build C r2 (P4, Codex P1): whether page-controlled metadata (overlay and card-frame counts, the occluder class)
+    """Whether page-controlled metadata (overlay and card-frame counts, the occluder class)
     may leave the payment tab. ``frames``: ``(frame id, url, security origin)`` of the payment tab, the top document
     first. Only when every card document of this supervisor's payments lives in a hosted frame cross-origin to the
     top document (no merchant card field, every card frame in the tree on another origin) and the top document is
@@ -925,7 +924,7 @@ def _tree_rows(tree: Any) -> list:
 
 
 async def _occluder(sup: Any, sid: str, element: str, page_sid: str, tree: tuple, child_sessions: dict) -> str:
-    """build C3: the class of what covers the control: read in the control's own document first, else (a page element
+    """The class of what covers the control: read in the control's own document first, else (a page element
     over its card iframe) in the payment tab's top document at the control's page point. Any failure: ``other``."""
     try:
         own = (await sup._cdp("Runtime.callFunctionOn", {"objectId": element, "functionDeclaration": _OCCLUDER,
@@ -949,8 +948,8 @@ async def _occluder(sup: Any, sid: str, element: str, page_sid: str, tree: tuple
 
 
 async def _structure(sup: Any, page_sid: str, element: str, sid: str) -> dict:
-    """build C3: the counts and states an effect compares (top document, the control, and only when
-    :func:`detail_safe`, overlays and card frames; build C r2 P4: never read otherwise)."""
+    """The counts and states an effect compares (top document, the control, and only when
+    :func:`detail_safe`, overlays and card frames; never read otherwise)."""
     from tools.browser_payment_done import card_frame_ids
 
     tree = (await sup._cdp("Page.getFrameTree", session_id=page_sid))["result"]["frameTree"]
@@ -983,7 +982,7 @@ async def _structure(sup: Any, page_sid: str, element: str, sid: str) -> dict:
 
 
 async def _effect(sup: Any, page_sid: str, element: str, sid: str, before: Optional[dict], role: str) -> Optional[dict]:
-    """build C3: what the click visibly did, counts and yes/no only, read after a bounded settle (at most
+    """What the click visibly did, counts and yes/no only, read after a bounded settle (at most
     ``_SETTLE_S``; earlier once the top document changed). None when it cannot be read."""
     if before is None:
         return None
@@ -997,12 +996,12 @@ async def _effect(sup: Any, page_sid: str, element: str, sid: str, before: Optio
             continue
     after = await _structure(sup, page_sid, element, sid)
     navigated = after["top"] != before["top"]
-    # build C r2 (P3): the clicked control's own checked / disabled / aria-busy state, before vs after
+    # the clicked control's own checked / disabled / aria-busy state, before vs after
     changed = after["state"] != before["state"]
     effect = {"navigated": navigated, "control_listed": after["listed"], "control_hit": after["hit"],
               "control_state_changed": changed}
     still = not navigated and after["listed"] and after["hit"] and not changed
-    if before["safe"] and after["safe"]:  # build C r2 (P4): page-controlled counts only from safe documents
+    if before["safe"] and after["safe"]:  # page-controlled counts only from safe documents
         overlays = before["overlays"], after["overlays"]
         effect.update(overlays_before=overlays[0], overlays_after=overlays[1],
                       card_frames_before=before["card_frames"], card_frames_after=after["card_frames"])
@@ -1209,9 +1208,9 @@ async def _target_point(sup: Any, sid: str, element: str, page_sid: str, tree: t
 def admission_refusal(gate: _Gate) -> Optional[dict]:
     """What refuses a click before anything is read (None: nothing)."""
     from tools import browser_payment_return as ret
-    if gate.approved is UNBOUND:  # r4 C8: the card covered Pay but its total is not bound: never the owner_go path
+    if gate.approved is UNBOUND:  # the card covered Pay but its total is not bound: never the owner_go path
         return _refusal(TOTAL_UNBOUND, _TOTAL_UNBOUND_TEXT)
-    # D-0922 a, D-2156 b: after a return only a card that covers Pay counts, owner_go never (nothing is read first)
+    # after a return only a card that covers Pay counts, owner_go never (nothing is read first)
     if gate.gen is not None and (nxt := ret.pending(gate.gen, gate.approved)):
         return _refusal(GO_REQUIRED, "Nothing was pressed. " + nxt)
     if not isinstance(gate.approved, tuple) and not gate.owner_go:  # none, or a fill-only card's (``FILL_ONLY``)
@@ -1220,14 +1219,14 @@ def admission_refusal(gate: _Gate) -> Optional[dict]:
 
 
 async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _Gate) -> dict:
-    """``gate``: what payment_click admitted the click with (B1, ``_pay_gate``; r4 C2: the claim generation)."""
+    """``gate``: what payment_click admitted the click with (``_pay_gate``; the claim generation)."""
     from tools import browser_payment_detect as detect
     from tools import browser_payment_receipt as rcpt
     from tools import browser_payment_return as ret
 
     if refused := admission_refusal(gate):
         return refused
-    checked = isinstance(gate.approved, tuple)  # B1: an approved total, read before every press
+    checked = isinstance(gate.approved, tuple)  # an approved total, read before every press
     page_sid, tree, child_sessions, listed, checkout = await _list_all(sup)
     element = receipt = None  # sid is set with them (the finally reads it only then)
     try:
@@ -1237,7 +1236,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         fid, sid, arr, control, loader = found[0]
         if control["disabled"]:
             return _refusal("payment_control_disabled", "That control is disabled; nothing was clicked.")
-        # build G1 (owner 2026-11-19): any number of presses while the approval is open; a Pay-like press (not a
+        # any number of presses while the approval is open; a Pay-like press (not a
         # checkbox, radio or preparatory caption) is refused once a payment was detected or while one's page loads.
         pay_like = _pay_press(control["role"], control["text"])
         if pay_like and (spent := detect.spent_refusal(gate.gen)):
@@ -1245,7 +1244,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
         row = next((r for r in tree if r[0] == fid), None)
         clicked = (fid, loader, row[2] if row else "", fid == tree[0][0])
         element = await _element(sup, sid, arr, control["_i"])
-        card = not clicked[3]  # build C r4: a control in a hosted card frame never names its occluder's class
+        card = not clicked[3]  # a control in a hosted card frame never names its occluder's class
         refused, x, y, outer = await _aim(sup, sid, element, page_sid, tree, child_sessions, card)
         if refused:
             return refused
@@ -1263,7 +1262,7 @@ async def _click(sup: Any, spec: tuple, progress: list, deadline: float, gate: _
             if refused:
                 return refused
         kept = None
-        if pay_like:  # build G1/G2: still loading, a payment shown now; else the booleans kept with this press
+        if pay_like:  # still loading, a payment shown now; else the booleans kept with this press
             refused, kept = await detect.before_press(sup, gate, page_sid, deadline)
             if refused:
                 return refused
@@ -1326,7 +1325,7 @@ async def _aim(sup: Any, sid: str, element: str, page_sid: str, tree: tuple, chi
 
 
 async def _baseline(sup: Any, page_sid: str, element: str, sid: str) -> Optional[dict]:
-    """build C3: what the effect is compared with (counts and states only; never a reason to refuse)."""
+    """What the effect is compared with (counts and states only; never a reason to refuse)."""
     try:
         return await _structure(sup, page_sid, element, sid)
     except Exception as exc:  # health: allow BLE001 -- no baseline: the click goes on, its effect is null
@@ -1336,7 +1335,7 @@ async def _baseline(sup: Any, page_sid: str, element: str, sid: str) -> Optional
 
 async def _press_now(sup: Any, deadline: float, doc: tuple, point: tuple, top: Optional[tuple], book,
                      checked: bool, last=None) -> Optional[dict]:
-    """r4 C2/C3: from here to the press no claim can start (the claim lock is held), and everything the gate's awaits
+    """From here to the press no claim can start (the claim lock is held), and everything the gate's awaits
     could have let change is read once more: the document, the hit target, the owner chain and point, the top
     document the gate judged, each checkout frame whose total it read, and (last, with no await before the press,
     ``book``: ``_book_press``) the claim generation. ``doc``: ``(page session, session, frame id, loader, element,
@@ -1354,12 +1353,12 @@ async def _press_now(sup: Any, deadline: float, doc: tuple, point: tuple, top: O
             return refused
         if top is not None and (await _top_frame(sup, page_sid))[:2] != top[:2]:
             return _refusal(TOTAL_CHANGED, _TOTAL_CHANGED_TEXT) if checked else _changed()
-        if last is not None and (refused := await last()):  # build F r6: the last await before the press
+        if last is not None and (refused := await last()):  # the last await before the press
             return refused
         # No await from here to the dispatch: past the deadline "nothing was clicked" may be reported already.
         if time.monotonic() >= deadline:
             raise SurfaceRefused("the action ran out of time before the click")
-        # build C r2 (P2): admission re-checked and the press booked in one step under _LOCK, at dispatch: a listing
+        # admission re-checked and the press booked in one step under _LOCK, at dispatch: a listing
         # from now on counts it. From here a failure cannot promise the click did not land (duplicate-submit risk).
         refused = book()
         if refused:
@@ -1375,7 +1374,7 @@ async def _press_now(sup: Any, deadline: float, doc: tuple, point: tuple, top: O
 def _clicked_answer(sup: Any, control: dict, effect: Optional[dict], pay_like: bool, detected: bool = False,
                     opened: Any = ()) -> dict:
     out = {"success": True, "role": control["role"], "text": _caption(control["text"], sup, control["role"]), "effect": effect}
-    if pay_like:  # build C r2 (P3): what a Pay-like press's page did never reads as "Pay failed"
+    if pay_like:  # what a Pay-like press's page did never reads as "Pay failed"
         if effect is not None:
             effect["unchanged"] = None
         out.update(pay_pressed=True, payment_detected=detected, next=DETECTED_NEXT if detected else PAY_PRESSED_NEXT)
@@ -1407,7 +1406,7 @@ def _changed() -> dict:
                                                "pressed. Call payment_controls again.")
 
 
-# r4 C2: how long a click waits for the claim lock (a claim, dialog answer or recovery call running) before it
+# how long a click waits for the claim lock (a claim, dialog answer or recovery call running) before it
 # refuses with nothing pressed.
 _FENCE_CLICK_WAIT_S = 3.0
 
@@ -1424,7 +1423,7 @@ async def _fence(sup: Any, deadline: float) -> threading.Lock:
 
 
 def _admission_holds(sup: Any, gate: _Gate) -> bool:
-    """r4 C2: no claim (a new fill, so a new approval) started since the click was admitted, and the lock and the
+    """No claim (a new fill, so a new approval) started since the click was admitted, and the lock and the
     approval it was admitted under are still the current ones. Must hold ``_LOCK``."""
     if _EPOCHS.get(sup, 0) != gate.epoch or _claiming(sup) or _CLOSING_N > 0:
         return False
@@ -1435,13 +1434,13 @@ def _admission_holds(sup: Any, gate: _Gate) -> bool:
 
 def _book_press(sup: Any, gate: _Gate, checked: bool, pay_press: bool, progress: list, *, node: Any = None,
                 caption: str = "", top: Any = None, base: Optional[dict] = None) -> Optional[dict]:
-    """build C r2 (P2): right before mousePressed, in one step under ``_LOCK``: the admission still holds (r4 C2) and,
-    for a Pay-like press, no payment was detected for this approval (build G1); then the press is booked in its lock
-    record (``presses``, ``pressed``, r4 C7 ``admitted``), so a listing during the press or its settle already counts
-    it. A refusal (nothing booked) means nothing is pressed. build G1: a Pay-like press keeps its time and ``top``
+    """Right before mousePressed, in one step under ``_LOCK``: the admission still holds and,
+    for a Pay-like press, no payment was detected for this approval; then the press is booked in its lock
+    record (``presses``, ``pressed``, ``admitted``), so a listing during the press or its settle already counts
+    it. A refusal (nothing booked) means nothing is pressed. a Pay-like press keeps its time and ``top``
     frame id (``pay_at``, the in-flight guard) and, on that top document or as the first one, ``node`` ``(frame id,
     loader, backendNodeId, origin + path)`` and its redacted ``caption`` (``pay_press``: payment_done's identity
-    veto); ``base``: the document and strong-wording boolean read right before the press (``pay_base``, build G2).
+    veto); ``base``: the document and strong-wording boolean read right before the press (``pay_base``).
     ``gen`` is None when this process saw no lock of this supervisor: nothing to book then."""
     with _LOCK:
         if not _admission_holds(sup, gate):
@@ -1455,7 +1454,7 @@ def _book_press(sup: Any, gate: _Gate, checked: bool, pay_press: bool, progress:
         if gen is not None:  # the admission above proved it is still this supervisor's current record
             gen.pressed = True
             gen.presses += 1
-            if checked:  # r4 C7: a press checked against this approval (not owner_go)
+            if checked:  # a press checked against this approval (not owner_go)
                 gen.admitted = True
             if pay_press:
                 gen.pay_presses += 1
@@ -1470,7 +1469,7 @@ PAY_PRESSED_NEXT = (
     "3-D Secure, a dialog), continue.")
 DETECTED_NEXT = (
     "The page shows the order was placed (payment_detected): call payment_done now. Do not press Pay or Buy again: a "
-    "new purchase needs a new approval from the owner (Danil).")
+    "new purchase needs a new approval from the owner.")
 CLICK_BUSY = "payment_click_busy"
 _CLICK_BUSY_TEXT = (
     "Another payment_click is still running (its press, or the short wait after it), so nothing was pressed. Wait "
@@ -1482,26 +1481,26 @@ APPROVAL_CHANGED = "payment_approval_changed"
 _TOTAL_CHANGED_TEXT = (
     "Hermes could not confirm that the merchant's checkout page still shows the total the owner approved (it changed, "
     "is no longer clear, or the checkout page is not the one that was filled), so nothing was pressed and the lock "
-    "stays. Stop: do not press Pay or anything else, do not retry, and tell the owner (Danil) what you see. A "
+    "stays. Stop: do not press Pay or anything else, do not retry, and tell the owner what you see. A "
     "different total needs a new approval: payment_close, then fill again with the current cart.")
 _GO_REQUIRED_TEXT = (
     "Hermes holds no approved total for Pay in this payment lock, so nothing was pressed. Either the card was fill-only "
     "(no stated total, or the page check did not match it), Pay-once approvals are switched off "
     "(vault.payment_pay_once), or this lock's approval is not known to this Hermes process (after a restart or a "
-    "replaced browser connection). Ask the owner (Danil) in chat; only after his explicit go for this purchase, "
+    "replaced browser connection). Ask the owner in chat; only after his explicit go for this purchase, "
     "given after this checkout's card (a go for an earlier checkout does not count), call payment_click again with "
     "owner_go true.")
 _TOTAL_UNBOUND_TEXT = (
     "The owner's card covered one Pay press, but Hermes could not bind its approved total to this payment lock, so it "
     "cannot check the total before the press. Nothing was pressed, and owner_go does not change this. Stop and tell "
-    "the owner (Danil); to go on, payment_close, then fill again (a new approval card).")
+    "the owner; to go on, payment_close, then fill again (a new approval card).")
 _APPROVAL_CHANGED_TEXT = (
     "A new card fill started on this browser while the click was being checked, so the approval it was checked "
     "against no longer holds. Nothing was pressed. Call payment_controls again; the new fill's card decides whether "
     "Pay is covered.")
 
 
-# r4 C1 (Codex r3 P1-1, peer r3 P2-2): the Pay check, stricter than the fill's page check and read with it at every
+# the Pay check, stricter than the fill's page check and read with it at every
 # checked press. A token is a number (thousands groups with . , ' or a no-break space; an optional 2-digit or '.-'
 # decimal part); its unit is an ISO 4217 code or a currency symbol (up to 3 letters before it) right beside it on
 # either side, as the fill's check reads units; a 3-capital word that is no ISO code is no unit. An amount is a token
@@ -1598,17 +1597,17 @@ class _Unbound:
         return "UNBOUND"
 
 
-# r4 C8: the lock's approval covered Pay, but its total could not be bound (``_LockGen.approved``).
+# the lock's approval covered Pay, but its total could not be bound (``_LockGen.approved``).
 UNBOUND = _Unbound()
-# D-0878 a: the owner approved a fill-only card in this lock: no total is bound, a press needs owner_go (as with none);
-# after a return his tap on that card was the fresh approval, but not for any press on the lock taken back (D-2156 b:
-# ``browser_payment_return.pending``); on a new checkout it makes the lock an ordinary one (D-2320 c).
+# the owner approved a fill-only card in this lock: no total is bound, a press needs owner_go (as with none);
+# after a return his tap on that card was the fresh approval, but not for any press on the lock taken back
+# (``browser_payment_return.pending``); on a new checkout it makes the lock an ordinary one.
 FILL_ONLY = object()
 
 
 class _Gate(NamedTuple):
     """What payment_click admitted a click with, under ``_LOCK``: the lock's approval (tuple, None, ``UNBOUND`` or
-    ``FILL_ONLY``), whether a press checked against it was admitted (C7), the owner's go, and (r4 C2) the claim
+    ``FILL_ONLY``), whether a press checked against it was admitted, the owner's go, and the claim
     generation."""
     approved: Any
     admitted: bool
@@ -1618,10 +1617,10 @@ class _Gate(NamedTuple):
 
 
 def record_approved_total(supervisor: Any, cents: Any, currency: Any, top: Any, merchant: Any) -> bool:
-    """B1: after a successful card fill whose card stated the total and whose page check matched it, bind that total
+    """After a successful card fill whose card stated the total and whose page check matched it, bind that total
     (integer cents, ISO code), the merchant top document it was read in (``(frame id, loader)``) and the merchant
     origin to the current lock: every payment_click in this lock reads it again before its press. Nothing is bound
-    without a lock of this process; a malformed value binds ``UNBOUND`` (r4 C8: every press refused). True when the
+    without a lock of this process; a malformed value binds ``UNBOUND`` (every press refused). True when the
     total was bound."""
     good = (type(cents) is int and 0 <= cents < 10**9 and isinstance(currency, str)
             and re.fullmatch(r"[A-Z]{3}", currency) is not None and _valid_checkout(top, merchant))
@@ -1642,7 +1641,7 @@ def record_fill_only(supervisor: Any) -> None:
 
 
 def mark_unbound(supervisor: Any) -> None:
-    """r4 C8: a fill whose card covered Pay could not bind its total: this lock's presses are refused
+    """A fill whose card covered Pay could not bind its total: this lock's presses are refused
     (``payment_total_unbound``), never left to the owner_go path."""
     with _LOCK:
         gen = _GENS.get(supervisor) if supervisor in _HELD else None
@@ -1677,7 +1676,7 @@ async def _page_total(sup: Any, sid: str, fid: str, cents: int, currency: str) -
 
 
 async def _caption_holds(sup: Any, sid: str, element: str, cents: int, currency: str) -> bool:
-    """r4 C1: the pressed control's own captions (aria-label, text, value, title) hold no amount but the approved
+    """The pressed control's own captions (aria-label, text, value, title) hold no amount but the approved
     one and no other currency (read in the controls' isolated world; only a bool leaves it)."""
     reply = await sup._cdp("Runtime.callFunctionOn", {
         "objectId": element, "functionDeclaration": _pay_js("caption"), "arguments": [{"value": cents}, {"value": currency}],
@@ -1693,17 +1692,17 @@ async def _top_frame(sup: Any, sid: str) -> tuple:
 
 async def _pay_gate(sup: Any, page_sid: str, gate: _Gate, clicked: tuple, element: str, sid: str,
                     pay_like: bool = False, checkout: tuple = ()) -> tuple:
-    """B1 (owner 2026-11-13): ``(None, top)`` when this press may go out, else ``(payment_total_changed, top)``.
+    """``(None, top)`` when this press may go out, else ``(payment_total_changed, top)``.
     ``clicked``: the pressed control's document ``(frame id, loader, url, is the top)``.
 
-    Every press: the control's own caption holds no amount but the approved total (r4 C1), and the top document is
-    still the payment tab the fill bound (r4 C4: same top frame). The first press of an approval needs the bound
+    Every press: the control's own caption holds no amount but the approved total, and the top document is
+    still the payment tab the fill bound (same top frame). The first press of an approval needs the bound
     merchant top document (same frame and loader). On it, and after an admitted press on any later top document that
     is same-site with the merchant or whose site is unknown (a review page), the approved total must be ``matched`` by
     the fill's own rule and pass the Pay check (``_PAY_PAGE``), the document read again after the check. After an
-    admitted press, a top document on another site (a bank's 3-D Secure page, r4 C4) and a bank challenge that
-    replaced one of the payment's card documents under the bound checkout (r4 C5) have no merchant total: they are
-    pressed with the caption check only. build G2 (Codex P1-1): a Pay-like press (``pay_like``) on a top document on a
+    admitted press, a top document on another site (a bank's 3-D Secure page) and a bank challenge that
+    replaced one of the payment's card documents under the bound checkout have no merchant total: they are
+    pressed with the caption check only. a Pay-like press (``pay_like``) on a top document on a
     payment provider's or card origin (the fill's frames moved there after Pay) is no bank step: it keeps the total
     check, as in the live build (where a provider's page after Pay was refused outright). ``checkout``: the reviewed
     checkout frames holding the card documents (``shows_total``), read with the top document."""
@@ -1741,9 +1740,9 @@ async def shows_total(sup: Any, page_sid: str, top: tuple, cents: int, currency:
 
 
 def _bank_challenge(sup: Any, clicked: tuple, merchant: str) -> bool:
-    """r4 C5: the pressed document is a bank challenge in place of a card document: a frame that held one of this
+    """The pressed document is a bank challenge in place of a card document: a frame that held one of this
     payment's card documents now shows another document (new loader) on a site that is not the merchant's, and not on
-    a payment provider's or card-receiving origin's site (build C r4; a provider's own next page keeps the merchant
+    a payment provider's or card-receiving origin's site (a provider's own next page keeps the merchant
     total check)."""
     fid, loader, url, is_top = clicked
     if is_top:
@@ -1761,7 +1760,7 @@ def _run(supervisor: Any, coro_factory, progress: list | None = None, ticking: l
     from tools.browser_payment_done import has_payment
     from tools.browser_payment_receipt import uncertain as _uncertain_click
 
-    lost = native_lost_refusal(supervisor)  # build C4: before anything is read or pressed
+    lost = native_lost_refusal(supervisor)  # before anything is read or pressed
     if lost:
         return lost
     if not has_payment(supervisor):
@@ -1802,18 +1801,18 @@ def payment_controls(supervisor: Any) -> dict:
     return {**out, "presses_in_lock": presses_in_lock(supervisor)}
 
 
-# dlz (Codex r3 P1, r4 P1): payment_click / payment_close admission, process-wide under _LOCK (not per supervisor:
+# dlz: payment_click / payment_close admission, process-wide under _LOCK (not per supervisor:
 # a supervisor replaced after a reconnect drives the same browser slot). A close is admitted only with no click
-# running anywhere in this process, and a click only with no close admitted anywhere. build C r3 (Q3): a click is
+# running anywhere in this process, and a click only with no close admitted anywhere. a click is
 # refused ``payment_click_busy`` only by another click on the same supervisor (``_PRESSING``).
 _PRESSING_N = 0  # payment_click calls running (their press may be on the wire)
-# build C r3 (Q3): the same, per supervisor (one browser slot): two tasks on two browsers never refuse each other
+# the same, per supervisor (one browser slot): two tasks on two browsers never refuse each other
 _PRESSING: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _CLOSING_N = 0  # payment_close calls admitted and not yet returned
 
 
 class _LockGen:
-    """dlz (Codex r4 P2, Opus r4 P2-1): one lock this process started (a claim while it held none). ``pressed``: a
+    """dlz: one lock this process started (a claim while it held none). ``pressed``: a
     payment_click admitted during this lock started a press (or may have). ``known``: this process saw the whole
     lock, so ``pressed`` False means no press. Unknown when the lock began while a click was still running (its
     press may have landed in it), when control already reported the slot locked, or when control's lock already
@@ -1825,48 +1824,48 @@ class _LockGen:
 
     def __init__(self, known: bool):
         self.known, self.pressed, self.presses = known, False, 0  # presses: admitted presses (a press may count twice never)
-        # build C2: control's owning set at this record's confirmed claim (None: no confirmed claim yet), and a
+        # control's owning set at this record's confirmed claim (None: no confirmed claim yet), and a
         # process-local serial for the log (ids only)
         self.owned: Optional[frozenset] = None
         self.serial = 0
-        # build C4: the supervisor socket the claim went out on (control's native connection), and whether control
+        # the supervisor socket the claim went out on (control's native connection), and whether control
         # has since reported this lock held by another connection (``native: false``)
         self.ws: Any = None
         self.native_lost = False
-        # B1: (cents, currency, top frame id, top loader, merchant origin) of the last successful fill in this lock
+        # (cents, currency, top frame id, top loader, merchant origin) of the last successful fill in this lock
         # whose card stated the total and whose page check matched it (record_approved_total); None: no press is
-        # covered by the card. r4 C8: ``UNBOUND`` when such a card covered Pay but its total could not be bound;
-        # ``FILL_ONLY`` after a fill-only card's fill (D-0878 a).
+        # covered by the card. ``UNBOUND`` when such a card covered Pay but its total could not be bound;
+        # ``FILL_ONLY`` after a fill-only card's fill.
         self.approved: Any = None
-        # r4 C7: a press checked against ``approved`` (the total read, or a bank step after such a press) started
+        # a press checked against ``approved`` (the total read, or a bank step after such a press) started
         # since that approval was bound. Reset with ``approved`` by every claim; owner_go presses never set it.
         self.admitted = False
-        # build G1 (owner 2026-11-19: detect the payment, never limit presses): order evidence was found after a
+        # Order evidence was found after a
         # Pay-like press of this approval (``browser_payment_detect``): the approval is spent, and every later
-        # Pay-like press in this record is refused; ``paid_by``: which press and what evidence. D-0878: it belongs to
+        # Pay-like press in this record is refused; ``paid_by``: which press and what evidence. it belongs to
         # the lock: a re-fill's new record keeps it while the old lock still holds (``_start_record``).
         self.paid = False
         self.paid_by: Optional[dict] = None
-        # build C r4: (top frame id, loader, merchant origin) of the checkout this record's claim was for, kept apart
+        # (top frame id, loader, merchant origin) of the checkout this record's claim was for, kept apart
         # from ``approved`` (the payment detection reads its site); None: not known
         self.merchant: Optional[tuple] = None
-        # build F r2/G1: the latest Pay-like press on the merchant's top document (the first one wherever it was):
+        # the latest Pay-like press on the merchant's top document (the first one wherever it was):
         # its redacted caption and (frame id, loader, backendNodeId or None, origin + path), for payment_done's and
         # the detection's identity veto; ``pay_at``: (top frame id, monotonic) of the latest Pay-like press (the
         # in-flight guard)
         self.pay_caption = ""
         self.pay_node: Optional[tuple] = None
         self.pay_at: Optional[tuple] = None
-        # build G2: ``{"doc": (frame id, loader), "strong": bool or None}`` read right before the latest Pay-like press
+        # ``{"doc": (frame id, loader), "strong": bool or None}`` read right before the latest Pay-like press
         # (the strong order wording the document showed before it; the detection counts only what is new)
         self.pay_base: Optional[dict] = None
-        self.pay_tabs: Optional[frozenset] = None  # G3: the tabs this approval's Pay-like presses opened
-        # D-0878 (``browser_payment_return``): control's adoption ticket for this lock (memory only; None: a take of
+        self.pay_tabs: Optional[frozenset] = None  # the tabs this approval's Pay-like presses opened
+        # (``browser_payment_return``) Control's adoption ticket for this lock (memory only; None: a take of
         # the tab cannot be taken back), whether the owner had the tab and returned it during this lock (then only
         # a new approval card counts, never owner_go), and the Pay-like presses booked in this lock (carried with
         # ``presses``, and from the task's returned payment before this lock; the card after a return names them),
         # and whether an order was detected in an earlier lock of that returned payment (the card names it).
-        # ``carried`` (D-2320 c): ``returned`` only because the task's returned payment carried on into this lock (a
+        # ``carried``: ``returned`` only because the task's returned payment carried on into this lock (a
         # new checkout, ``browser_payment_return.resume``), not because this lock was taken back; the owner's tap on
         # a new checkout's card makes it an ordinary lock (``browser_payment_return.answered``). ``pay_before``: the
         # Pay presses of ``pay_presses`` carried in from the task's earlier locks (only the rest were in this lock)
@@ -1880,7 +1879,7 @@ class _LockGen:
 
 # supervisor -> its current lock (set by a claim that starts one, dropped when an unlock is proven)
 _GENS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_RECORD_SEQ = 0  # build C2: lock record serials (log only)
+_RECORD_SEQ = 0  # lock record serials (log only)
 _CLICK_CLOSING = ("payment_close is closing the payment tab on this browser, so nothing was pressed. Wait for its "
                   "result; if the payment goes on, call payment_controls again afterwards.")
 
@@ -1904,7 +1903,7 @@ def admit_close(supervisor: Any) -> tuple[bool, Optional[bool]]:
             return False, None
         _CLOSING_N += 1
         gen = _GENS.get(supervisor) if supervisor in _HELD else None
-        if gen is not None:  # the close's note tells Sera to ask the owner about this lock: its row is not asked again
+        if gen is not None:  # the close's note tells the agent to ask the owner about this lock: its row is not asked again
             from tools.browser_payment_orphan import asked
 
             asked(supervisor, gen.claimed_at)
@@ -1912,7 +1911,7 @@ def admit_close(supervisor: Any) -> tuple[bool, Optional[bool]]:
 
 
 def pay_press(supervisor: Any) -> Optional[dict]:
-    """build F r2/G1: the latest Pay-like press in this supervisor's current lock (``_book_press``): ``caption`` (as
+    """The latest Pay-like press in this supervisor's current lock (``_book_press``): ``caption`` (as
     listed: redacted), ``frame`` and ``loader`` of its document, ``node`` (its backendNodeId, None: unread) and ``key``
     (the document's origin + path); None when no Pay-like press of this process is recorded in it."""
     with _LOCK:
@@ -1925,7 +1924,7 @@ def pay_press(supervisor: Any) -> Optional[dict]:
 
 def presses_in_lock(supervisor: Any) -> Optional[int]:
     """How many payment_click presses this process started in this supervisor's current lock (a press that may have
-    landed counts), so Sera and the owner can see a second Pay before it happens. None when unknown, on the same
+    landed counts), so the agent and the owner can see a second Pay before it happens. None when unknown, on the same
     terms as ``pressed_in_lock`` (a restart, a supervisor holding no record of the lock, an unlock read in between;
     a record taken back after a return keeps its count)."""
     with _LOCK:
@@ -1950,25 +1949,25 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False, leave: Any 
     Refs are single-use: the ref is taken out of the listing for the click and stays dead once a press
     started (successful or uncertain); a second press needs a fresh listing. ``leave``: its refs for ``press``'s ``left``.
 
-    B1: a lock with an approved total (``record_approved_total``) admits a press only through ``_pay_gate``; a lock
-    without one refuses ``payment_go_required`` unless ``owner_go`` (Sera's word that the owner gave his go in chat)."""
+    a lock with an approved total (``record_approved_total``) admits a press only through ``_pay_gate``; a lock
+    without one refuses ``payment_go_required`` unless ``owner_go`` (the agent's word that the owner gave his go in chat)."""
     global _PRESSING_N
     gen = None
     gate = _Gate(None, False, owner_go is True, 0, None)
-    with _LOCK:  # dlz (Codex r3/r4 P1): one step admits the click against a payment_close running anywhere
+    with _LOCK:  # dlz: one step admits the click against a payment_close running anywhere
         if _CLOSING_N > 0:  # the ref stays in its listing
             return _refusal("payment_close_busy", _CLICK_CLOSING)
-        if _PRESSING.get(supervisor, 0) > 0:  # build C r2 (P2, r3 Q3): one click at a time per browser, its settle
+        if _PRESSING.get(supervisor, 0) > 0:  # one click at a time per browser, its settle
             return _refusal(CLICK_BUSY, _CLICK_BUSY_TEXT)  # included; the ref stays
         issued = _ISSUED.get(supervisor)
         left = [(issued or {}).get(str(r)) for r in leave]  # None: not in it, ``press`` refuses
         spec = issued.pop(ref, None) if isinstance(ref, str) and _REF_RE.fullmatch(ref) and issued else None
-        if spec is not None:  # dlz (Opus r2): payment_close does not close the tab under a press still running
-            # the lock this press belongs to; build G1: an owner_go press meets the same payment detection
+        if spec is not None:  # dlz: payment_close does not close the tab under a press still running
+            # the lock this press belongs to; an owner_go press meets the same payment detection
             gen = _GENS.get(supervisor) if supervisor in _HELD else None
             _PRESSING_N += 1
             _PRESSING[supervisor] = _PRESSING.get(supervisor, 0) + 1
-            # r4 C2: the approval and the claim generation it belongs to, re-checked right before the press
+            # the approval and the claim generation it belongs to, re-checked right before the press
             gate = _Gate(gen.approved if gen is not None else None, gen is not None and gen.admitted,
                          owner_go is True, _EPOCHS.get(supervisor, 0), gen)
     if spec is None:
@@ -1981,13 +1980,13 @@ def payment_click(supervisor: Any, ref: str, owner_go: bool = False, leave: Any 
         out = _with_dialog(supervisor, _run(
             supervisor, lambda deadline: boxes.press(supervisor, spec, progress, deadline, gate, ticking, left),
             progress, ticking))
-        if out.get("error_type") == TOTAL_CHANGED:  # D-0961: after a return the way out is not the owner
+        if out.get("error_type") == TOTAL_CHANGED:  # after a return the way out is not the owner
             from tools.browser_payment_return import way_out
 
             out["error"] = way_out(supervisor, "Nothing was pressed: the page no longer shows the approved total. ") \
                 or out["error"]
     finally:
-        with _LOCK:  # build C r2 (P2): the press itself was booked at its dispatch (_book_press)
+        with _LOCK:  # the press itself was booked at its dispatch (_book_press)
             _PRESSING_N = max(0, _PRESSING_N - 1)
             _PRESSING[supervisor] = max(0, _PRESSING.get(supervisor, 0) - 1)
     if out.get("success"):

@@ -1,4 +1,4 @@
-"""Real isolated Chromium: a payment fill against an older browser control (dlz, 12-17).
+"""Real isolated Chromium: a payment fill against an older browser control (dlz).
 
 HERMES_E2E_BROWSER=1 scripts/run_tests.sh -m integration this file. The record the other live files fake
 (``tests/tools/browser_control_record_fake.py``) is here refused, as an older control refuses it.

@@ -74,7 +74,7 @@ class _UnwrittenWindow:
             logger.info("payment window not withdrawn (%s)", type(exc).__name__)
 
 
-# dlz (D-0360 a, 11-18): the non-secret card fields the agent may supply: argument -> (card payload key, token).
+# dlz: the non-secret card fields the agent may supply: argument -> (card payload key, token).
 _SUPPLIABLE = {"holder_name": ("cardholder_name", "cc-name"),
                "billing_postal_code": ("billing_postal_code", "postal-code")}
 _POSTCODE_SHAPE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 -]*[A-Za-z0-9])?")
@@ -195,7 +195,7 @@ def _set_control_capture_guard(route: dict, strict: bool = False) -> dict | None
         "success": False,
         "error_type": "payment_capture_guard_unavailable",
         "error": "Browser control could not lock screen capture on this browser, so no card field was "
-        "written. Nothing was submitted. Report this to Danil; do not retry on another route.",
+        "written. Nothing was submitted. Report this to the user; do not retry on another route.",
     }
 
 
@@ -213,7 +213,7 @@ _CONSENT_MESSAGES = {
 # dlz: once a field was written, "nothing was submitted" is not something Hermes can promise for the page.
 _SUBMITTED_NOTHING = ("Hermes submitted nothing; page scripts may have acted on the filled fields. Check the page "
                       "before anything else.")
-# dlz (11-14): the same under the payment lock (a managed browser: claimed before the card was read, held after any
+# dlz: the same under the payment lock (a managed browser: claimed before the card was read, held after any
 # stop). The page cannot be read then, and payment_close ends the lock by closing the tab: it reads and clicks
 # nothing and cannot tell whether Pay was pressed, so after a write it waits for the user's look.
 _SUBMITTED_NOTHING_LOCKED = (
@@ -223,7 +223,7 @@ _SUBMITTED_NOTHING_LOCKED = (
     "bank for any order or charge, before anything else. Call browser_vault payment_close (it closes the payment tab "
     "and ends the lock) only after the user has looked."
 )
-# r6 P2: the same after a write when the browser is no longer Hermes's (lease ended, human took over): no payment_close.
+# the same after a write when the browser is no longer Hermes's (lease ended, human took over): no payment_close.
 _SUBMITTED_NOTHING_LOCKED_LOST = (
     "Hermes submitted nothing, but page scripts may have acted on the filled fields, so an order may exist. This "
     "browser is no longer the one Hermes controls, so it cannot be read, checked or closed from here: do not call "
@@ -266,7 +266,7 @@ def _consent_not_given(verdict: str, reason: str | None) -> dict:
     }
 
 
-# dlz: a next step for every typed refusal the model can get from fill_payment (B19).
+# dlz: a next step for every typed refusal the model can get from fill_payment.
 _SUPERVISOR_REQUIRED = (
     "The card fill needs the supervised browser for this task, and it is not attached. Nothing was read or "
     "written. Open the checkout in the browser tools first, then call fill once more; if this repeats, report "
@@ -281,14 +281,14 @@ _PAGE_CHANGED = (
     "field was written and nothing was submitted. Check the page, then call fill once more; it shows a new "
     "approval prompt."
 )
-# dlz (11-14): the same stop from inside the commit on a managed browser. The payment lock was claimed before the card
+# dlz: the same stop from inside the commit on a managed browser. The payment lock was claimed before the card
 # was read and stays (zero writes do not release it), so "check the page" is not something the agent can do there.
 _LOCKED_NEXT = (
     "The browser is now locked for this payment, so the page cannot be read or checked: call browser_vault "
     "payment_close (it closes the payment tab and ends the lock), open the checkout again, then call fill once more; "
     "it shows a new approval prompt. If the fill stops like this a second time, stop and tell the user."
 )
-# D-0878: the inspection refused a fill in a lock that came back after a return, and no press-only card applies
+# the inspection refused a fill in a lock that came back after a return, and no press-only card applies
 _RETURNED_STOP = ("This page takes no card fill now, and the owner cannot be asked to approve only the Pay press: that "
                   "needs vault.payment_destination_consent on, vault.payment_consent_strict_exposure off and a page "
                   "Hermes could read in every shown frame, with no card field left, the stated total and a Pay button. "
@@ -304,7 +304,7 @@ _CONSENT_EXPIRED = (
 )
 
 
-# dlz (11-14 r2): the same expiry with the payment lock held (claimed before the card was read; zero writes keep it).
+# dlz: the same expiry with the payment lock held (claimed before the card was read; zero writes keep it).
 _CONSENT_EXPIRED_LOCKED = (
     "The 5-minute inspection window closed before any card field could be written (the fill may have reached the "
     "page and focused a field, but wrote nothing), so no card field was written and nothing was submitted. The browser is now locked for this payment, so the page cannot be read or checked: call "
@@ -348,7 +348,7 @@ _BROWSER_CHANGED = (
 )
 
 
-# dlz (11-14): the zero-write stops after the claim (the lock is held) have no page to check either.
+# dlz: the zero-write stops after the claim (the lock is held) have no page to check either.
 _LOCKED_STOP = (
     " The browser is now locked for this payment, so the page cannot be read or checked. Tell the user; do not retry "
     "on your own. Once the user has been told, browser_vault payment_close closes the payment tab and ends the lock."
@@ -403,7 +403,7 @@ _REVISION_UNAVAILABLE_ON_READ = (
 
 
 def _browser_changed(task_id: str) -> dict:
-    """The approval's browser is no longer this task's: after a return (D-0961, ``came_back``) Sera fills again for a
+    """The approval's browser is no longer this task's: after a return (``came_back``) the agent fills again for a
     new card, or retries while the payment is still on its way back; otherwise she tells the user."""
     from tools.browser_payment_return import came_back
 
@@ -429,7 +429,7 @@ _REQUIRES_MANAGED = (
 _READ_NOT_WRITTEN = " The card was read inside Hermes for this fill and dropped; no field received it."
 
 
-# dlz (Track B): owner-approved fills on unreviewed hosted payment forms. Fixed texts, each naming the next step.
+# dlz: owner-approved fills on unreviewed hosted payment forms. Fixed texts, each naming the next step.
 _APPROVAL_REQUIRED = (
     "Card fields on this checkout go to a payment form Hermes has not reviewed (receiving lists each origin and the "
     "fields it would get; one with no fields is a checkout page whose frame holds the form). Nothing was read or written. Tell the user which origins would receive the card. Then call "
@@ -446,7 +446,7 @@ _DESTINATION_DISABLED = (
     "Owner-approved card fills on unreviewed payment forms were switched off, or their policy changed, while this "
     "fill was in progress, so no card field was written and nothing was submitted. Do not retry; tell the user."
 )
-# dlz (11-14): the same stop after the card was read (the commit fence), with the lock held.
+# dlz: the same stop after the card was read (the commit fence), with the lock held.
 _DESTINATION_DISABLED_LOCKED = (
     _DESTINATION_DISABLED + _READ_NOT_WRITTEN + " The browser is now locked for this payment, so the page cannot be read "
     "or checked. Do not retry; tell the user. Once the user has been told, browser_vault payment_close closes the "
@@ -474,7 +474,7 @@ _CART_CURRENCY = re.compile(r"[A-Z]{3}")
 
 
 def _stated_cart(cart):
-    """dlz (B5): the cart exactly as Sera stated it, as a ``StatedCart``, or None when it is missing or invalid.
+    """dlz: the cart exactly as the agent stated it, as a ``StatedCart``, or None when it is missing or invalid.
     Nothing here is checked against the page except the total, separately, as a transcription sanity check."""
     from tools.payment_consent_prompt import CartItem, FactsInvalid, StatedCart
 
@@ -527,7 +527,7 @@ def _is_coverage_refusal(exc: PaymentPolicyError) -> bool:
 
 
 def _destination_gate(inspected, stated, approve_origins) -> dict | None:
-    """dlz (B7, B8 steps 5-6): None when the stated cart is valid and ``approve_origins`` equals the one approval-origin
+    """dlz (B8 steps 5-6): None when the stated cart is valid and ``approve_origins`` equals the one approval-origin
     set; else the typed result (no prompt, nothing read). ``approval_origins`` is EVERY origin that receives a card
     field, the merchant included when its document holds fields, in document order, then each wrapper around the form."""
     merchant = inspected.merchant_origin
@@ -636,7 +636,7 @@ def _ownership_refusal(vault, task_id: str, supervisor, inspected, lease: str) -
         if live is not supervisor:
             return changed
     if vault._bot_desktop_browser_session(task_id):
-        from tools.bot_desktop import lease as desktop
+        from bots.desktop import lease as desktop
 
         try:
             desktop.assert_agent_may_act()
@@ -651,7 +651,7 @@ def _expired() -> dict:
 
 def _discover(supervisor, vault, reviewed: PaymentPolicyError, merchant_origin: str, bound: tuple,
               frame_origins: tuple, witness: dict):
-    """dlz (Track B, B8 steps 1-4): after the reviewed pass refused with ``reviewed``: ``(inspection, policy)`` from
+    """dlz (B8 steps 1-4): after the reviewed pass refused with ``reviewed``: ``(inspection, policy)`` from
     the discovery pass, or a typed result dict. Raises the reviewed refusal again when it was not about coverage,
     when the switch is off (with its hint) or when discovery found no unreviewed receiving origin."""
     if not _is_coverage_refusal(reviewed):
@@ -663,7 +663,7 @@ def _discover(supervisor, vault, reviewed: PaymentPolicyError, merchant_origin: 
         return {"success": False, "error_type": "payment_destination_requires_managed_browser",
                 "error": _REQUIRES_MANAGED}
     try:
-        # dlz (11-15, D-0094 "b"): vault.payment_consent_strict_exposure (read with the policy: r8, one config read)
+        # dlz: vault.payment_consent_strict_exposure (read with the policy: one config read)
         # restores the strict exposure rule for every frame; the call is then today's plus it.
         strict = {"strict_exposure": True} if policy[2] is True else {}
         inspected = supervisor.inspect_payment(merchant_origin, bound_origins=bound, frame_origins=frame_origins,
@@ -671,7 +671,7 @@ def _discover(supervisor, vault, reviewed: PaymentPolicyError, merchant_origin: 
     except PaymentDestinationError as found:
         coverage = getattr(reviewed, "coverage", "")
         if found.error_type == "payment_fields_unsupported" and coverage:
-            # The reviewed pass's provider-level hint: registry origins and fixed text, never a page path (#8).
+            # The reviewed pass's provider-level hint: registry origins and fixed text, never a page path.
             found.detail["reviewed_refusal"] = coverage
         raise
     if not inspected.unreviewed_origins:
@@ -681,7 +681,7 @@ def _discover(supervisor, vault, reviewed: PaymentPolicyError, merchant_origin: 
     return inspected, policy
 
 
-# dlz (Codex B r4 #1): every stop commit_payment can answer has fixed text.
+# dlz: every stop commit_payment can answer has fixed text.
 _FIELDS_INVALID = (
     "The checkout refused the card fill before any write (the fields Hermes was to fill no longer matched the "
     "approved form), so no card field was written and nothing was submitted. Do not retry; tell the user. Another "
@@ -711,24 +711,24 @@ _COMMIT_TEXTS = {
     "payment_result_invalid": (_TRANSPORT_UNCERTAIN, _TRANSPORT_UNCERTAIN),
     "payment_cart_changed": (_CART_CHANGED, _CART_CHANGED_PARTIAL),
     "payment_destination_disabled": (_DESTINATION_DISABLED + _READ_NOT_WRITTEN, _DESTINATION_DISABLED_PARTIAL),
-    # dlz (fill-auto): ownership lost between the generations of an armed commit; earlier generations may have written
+    # dlz: ownership lost between the generations of an armed commit; earlier generations may have written
     "payment_browser_changed": (_BROWSER_CHANGED, _PARTIAL_STOPPED),
     "human_has_control": (_BROWSER_CHANGED, _PARTIAL_STOPPED),
 }
 
 
-# dlz (11-14): the nothing-written stops whose usual text says "check the page" or "check the cart", under the lock.
+# dlz: the nothing-written stops whose usual text says "check the page" or "check the cart", under the lock.
 _LOCKED_TEXTS = {"payment_page_changed": _PAGE_CHANGED_LOCKED, "payment_fields_changed": _PAGE_CHANGED_LOCKED,
                  "payment_cart_changed": _CART_CHANGED_LOCKED, "payment_consent_expired": _CONSENT_EXPIRED_LOCKED,
                  "payment_expiry_option_unmatched": _EXPIRY_UNMATCHED_LOCKED,
                  "payment_fields_incomplete": _FIELDS_INCOMPLETE_LOCKED,
                  "payment_browser_changed": _BROWSER_CHANGED_LOCKED, "human_has_control": _BROWSER_CHANGED_LOCKED,
-                 # r8 (Codex P2): the switch or the policy changed mid-fill, before the first setter
+                 # the switch or the policy changed mid-fill, before the first setter
                  "payment_destination_disabled": _DESTINATION_DISABLED_LOCKED}
 
 
 def _locally_locked(supervisor) -> bool:
-    """dlz (11-14 r2): whether this slot's payment lock is held or being claimed, by the process' own record
+    """dlz: whether this slot's payment lock is held or being claimed, by the process' own record
     (``browser_payment_surface.locally_locked``: no status read, no wait). False when it cannot say."""
     try:
         from tools.browser_payment_surface import locally_locked
@@ -754,7 +754,7 @@ def _post_claim_locked(vault, supervisor) -> bool:
 
 
 def _wrote(result: dict) -> bool:
-    """dlz (Codex B r3 #1): whether a stopped commit wrote anything: its partial flag or any counted field."""
+    """dlz: whether a stopped commit wrote anything: its partial flag or any counted field."""
     count = result.get("filled_fields")
     return bool(result.get("partially_filled")) or (type(count) is int and count > 0)
 
@@ -765,11 +765,11 @@ def _code(value) -> str:
 
 
 def _log_commit(result: dict) -> None:
-    """dlz (11-12): one content-free line per commit that stopped or needed a re-pin: the error type, counts, and
+    """dlz: one content-free line per commit that stopped or needed a re-pin: the error type, counts, and
     which check failed where (fill_check: document k of n, field token, write step, reason, changed keys)."""
     repins = result.get("fill_repins", 0)
     again = result.get("fill_reinspect")
-    if isinstance(again, dict):  # dlz (fill-auto): counts and a fixed code
+    if isinstance(again, dict):  # dlz: counts and a fixed code
         logger.log(logging.INFO if result.get("success") else logging.WARNING,
                    "card fill %s: %s re-inspection(s), %s for lost values, %s settled, refused %s; it saw %s; found %s",
                    "written" if result.get("success") else "re-inspection", _code(again.get("count", 0)),
@@ -793,7 +793,7 @@ def _log_commit(result: dict) -> None:
 
 
 def _arm_auto(supervisor, inspected) -> bool:
-    """dlz (fill-auto): whether this fill may be continued on a re-inspection of the checkout inside the one approval
+    """dlz: whether this fill may be continued on a re-inspection of the checkout inside the one approval
     (``vault.payment_fill_auto``, on by default): the supervisor recorded what the approval binds and every field's
     role. False: the fill is the stop-on-any-change fill."""
     arm = getattr(supervisor, "arm_payment_auto", None)
@@ -807,7 +807,7 @@ def _reinspect_stop(code: str, inspected=None, locked: bool = False) -> dict:
     approval = getattr(inspected, "approval", None) or {}
     seen, window = approval.get("seen"), clean_window(approval.get("window"))
     found = clean_found(approval.get("found"))
-    # dlz (11-14): where it stopped and how the re-inspection window was spent (both from what the fill path holds).
+    # dlz: where it stopped and how the re-inspection window was spent (both from what the fill path holds).
     stopped = stopped_record("after_approval", getattr(inspected, "stale", ""), exposure_rule(inspected),
                              admission_rule(inspected))
     logger.warning("card fill stopped before any write: the checkout changed after it was inspected; "
@@ -839,7 +839,7 @@ def _seen_text(seen) -> str:
 def _approved_page(vault, task_id: str, supervisor, inspected, lease: str, unreviewed: bool, policy,
                    auto: bool) -> tuple:
     """Inside the fill context, before the card is read: ``(inspection, re-inspections, refusal)``. Live ownership,
-    then the page: the inspection the approval was shown for is still current, or (dlz, fill-auto: an armed fill
+    then the page: the inspection the approval was shown for is still current, or (dlz, an armed fill
     only) the form re-rendered while the approval was open and is inspected again in full; the fill goes on with that
     reading only when it matches what the approval binds (``reinspect_payment``; the earlier inspection is released
     by it). Then the cart witnesses and the destination policy, on the inspection the fill will use."""
@@ -871,7 +871,7 @@ def _commit(vault, supervisor, inspected, fills: list, strict: bool, secret: dic
 
 def _auto_commit(vault, supervisor, inspected, fills: list, strict: bool, secret: dict, task_id: str = "",
                  lease: str = "") -> dict:
-    """dlz (fill-auto): the commit of an armed fill: the supervisor may continue it on re-inspections of this
+    """dlz: the commit of an armed fill: the supervisor may continue it on re-inspections of this
     approval. ``refill`` computes the fills for such a reading from the card already read for this fill (same rules
     as the first plan; no plan, no further write); each reading it continues on is recorded for payment_done."""
     def refill(fresh):
@@ -881,7 +881,7 @@ def _auto_commit(vault, supervisor, inspected, fills: list, strict: bool, secret
         if vault._is_managed():
             from tools.browser_payment_done import record_payment
 
-            record_payment(supervisor, fresh, adopted=True)  # the approved total stays (fill-auto r3 G5)
+            record_payment(supervisor, fresh, adopted=True)  # the approved total stays
 
     context = contextvars.copy_context()  # the check runs on a worker thread of the supervisor's loop
 
@@ -901,9 +901,9 @@ def _repin_argument(unreviewed: bool) -> dict:
 
 
 def _commit_text(result: dict, locked: bool = False) -> None:
-    """Set the fixed text for a stopped commit; a partial stop always says that fields were written. dlz (Codex B r2
-    #2): a write whose outcome is unknown (lost, failed or malformed answer) always says fields may hold values.
-    dlz (11-14): ``locked`` (a managed browser: the payment lock was claimed before the card was read): a stop with
+    """Set the fixed text for a stopped commit; a partial stop always says that fields were written. dlz:
+    a write whose outcome is unknown (lost, failed or malformed answer) always says fields may hold values.
+    dlz: ``locked`` (a managed browser: the payment lock was claimed before the card was read): a stop with
     nothing written that would send the agent to look at the page names the lock and ``payment_close`` instead."""
     error_type = result.get("error_type")
     if not result.get("success") and result.get("write_uncertain"):
@@ -911,13 +911,13 @@ def _commit_text(result: dict, locked: bool = False) -> None:
     elif error_type == "payment_fields_not_retained":
         result["error"] = _NOT_RETAINED
     elif locked and error_type in _LOCKED_TEXTS and not result.get("success") and not _wrote(result):
-        result["error"] = _LOCKED_TEXTS[error_type]  # r2: an expiry too (call payment_close, then a new approval)
+        result["error"] = _LOCKED_TEXTS[error_type]  # an expiry too (call payment_close, then a new approval)
     elif error_type in _COMMIT_TEXTS:
         result["error"] = _COMMIT_TEXTS[error_type][1 if _wrote(result) else 0]
     elif not result.get("success") and _wrote(result):
         result["error"] = _PARTIAL_STOPPED
     if locked and not result.get("success") and isinstance(result.get("error"), str):
-        # Fields may hold values and the page cannot be read under the lock: the check goes to the user (r6 P2).
+        # Fields may hold values and the page cannot be read under the lock: the check goes to the user.
         lost = error_type in ("payment_browser_changed", "human_has_control")
         result["error"] = result["error"].replace(
             _SUBMITTED_NOTHING, _SUBMITTED_NOTHING_LOCKED_LOST if lost else _SUBMITTED_NOTHING_LOCKED)
@@ -938,14 +938,14 @@ def _unreadable_card(verdict: str, locked: bool) -> dict:
 
 
 def _fill_refused(step: str, code: str = "") -> dict:
-    """dlz (11-18): the opaque refusal, naming the step it stopped at and (a saved card the fill cannot use) the card
+    """dlz: the opaque refusal, naming the step it stopped at and (a saved card the fill cannot use) the card
     check's fixed code. Never exception text."""
     return {"success": False, "error_type": "payment_fill_refused", "error": _FILL_REFUSED,
             "failed_check": _code(step), **({"card_check": _code(code)} if code else {})}
 
 
-# dlz (D-0358 a, D-0360 a, 11-18): a fill that wrote every card field it found but left fields of the card form empty,
-# or that the payment provider flagged (aria-invalid or its error styling; D-1152 a). Fixed texts.
+# dlz: a fill that wrote every card field it found but left fields of the card form empty,
+# or that the payment provider flagged (aria-invalid or its error styling). Fixed texts.
 _FORM_INCOMPLETE_NEXT = (
     "The form may need more fields: fill the missing non-card fields (holder name, postcode) yourself, check the "
     "page, then continue; do not press Pay until the form is complete. Never type the card number, CVC or expiry."
@@ -985,7 +985,7 @@ _FIELDS_INVALID_NEXT = (
 
 
 def _form_report(result: dict, inspected, fills: list, locked: bool) -> dict:
-    """dlz (D-0358 a): for a successful fill, whether the card form looks complete: no card document field left
+    """dlz: for a successful fill, whether the card form looks complete: no card document field left
     empty (an optional card field the saved card has no value for, or a field the fill does not recognise), no frame
     of the card's origin with an empty field and no card field, and no field the payment provider flags. Counts and
     card field tokens only. An unknown blank state counts as empty."""
@@ -1068,7 +1068,7 @@ def _describe_result(result: dict, backend, inspected, fills: list, prompt: dict
     if unreviewed:
         result.update(destination_reviewed=False, approval_origins=list(inspected.approval_origins))
     if stated is not None:  # nothing after the commit may raise: the result must say what was written
-        result.update(cart_stated_by="sera",
+        result.update(cart_stated_by="assistant",
                       page_match=str((getattr(inspected, "page_match", None) or ("not_checked",))[0]))
     return result
 
@@ -1076,12 +1076,12 @@ def _describe_result(result: dict, backend, inspected, fills: list, prompt: dict
 def _page_refusal(supervisor, inspected, unreviewed: bool, policy) -> dict | None:
     """Inside the fill context, right before the capture guard: the page, the cart witnesses and (dlz, after
     those asynchronous checks) the destination policy still hold. None = may proceed."""
-    # dlz (11-14 r2): before the claim the slot is normally unlocked ("check the page" holds); a lock still held from
+    # dlz: before the claim the slot is normally unlocked ("check the page" holds); a lock still held from
     # an earlier fill (no payment_close since) gets the lock-aware text.
     if not supervisor.payment_is_current(inspected):
         return _lock_aware({"success": False, "error_type": "payment_page_changed", "error": _PAGE_CHANGED},
                            _locally_locked(supervisor))
-    # dlz (B5): the page check's pinned reading (total-labelled amounts, occurrences) is unchanged.
+    # dlz: the page check's pinned reading (total-labelled amounts, occurrences) is unchanged.
     if getattr(inspected, "witnesses", ()) and not supervisor.payment_cart_current(inspected):
         return _lock_aware({"success": False, "error_type": "payment_cart_changed", "error": _CART_CHANGED},
                            _locally_locked(supervisor))
@@ -1118,12 +1118,12 @@ def _record_approved_amount(supervisor, inspected, stated) -> None:
 
 
 def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> bool:
-    """B1: a successful fill (``result``) whose card covered one Pay (``pays_once``: a stated total the page check matched)
+    """A successful fill (``result``) whose card covered one Pay (``pays_once``: a stated total the page check matched)
     binds that total and the merchant top document to the payment lock; payment_click re-reads it before every
-    press. Never raises (the result must still say what was written). r4 C8: a covered card whose total could not be
+    press. Never raises (the result must still say what was written). a covered card whose total could not be
     bound marks the lock unbound (every press refused, owner_go too); a fill-only card binds its approval without a
-    total (``FILL_ONLY``: presses need the owner's go; after a return his tap was the fresh approval, D-0878 a, but
-    no press goes out on his go on the checkout taken back: D-2156 b). D-2320 c: a bound approval on a new checkout's
+    total (``FILL_ONLY``: presses need the owner's go; after a return his tap was the fresh approval, but
+    no press goes out on his go on the checkout taken back). a bound approval on a new checkout's
     card makes its lock an ordinary one (``browser_payment_return.answered``).
     True only when the total was bound: the fill result's ``one_tap.covered`` follows it (:func:`_bound_tap`)."""
     if not result.get("success") or facts is None:
@@ -1144,14 +1144,14 @@ def _bind_approved_total(supervisor, inspected, stated, facts, result: dict) -> 
             return False
         answered(supervisor, facts.new_checkout, facts.named)
         return bound
-    except Exception as exc:  # health: allow BLE001 -- r4 C8: unbound, so every press of this lock is refused
+    except Exception as exc:  # health: allow BLE001 -- unbound, so every press of this lock is refused
         logger.info("approved total not bound to the payment lock (%s)", type(exc).__name__)
         _mark_unbound(supervisor)
     return False
 
 
 def _tap(facts, inspected) -> dict:
-    """D-1825 a: the fill result's ``one_tap`` as the approval card offered it, read from the inspection the card was
+    """The fill result's ``one_tap`` as the approval card offered it, read from the inspection the card was
     built from (before any re-inspection); ``{}`` when the card could not be built."""
     from tools.payment_consent_prompt import one_tap
 
@@ -1192,23 +1192,23 @@ def _claim_and_readmit(vault, task_id: str, supervisor, inspected, lease: str) -
         refused = claim_payment_surface(supervisor, inspected)
         if refused:
             return refused
-        # dlz (Codex A3 r1 #7): the claim's verification can take seconds; the approval window is
+        # dlz: the claim's verification can take seconds; the approval window is
         # checked again right after it, before the re-admission and any secret is resolved.
-        # dlz (11-14 r2): the lock is held from here: an expiry names payment_close.
+        # dlz: the lock is held from here: an expiry names payment_close.
         if time.monotonic() >= inspected.expires_at:
             return _lock_aware(_expired(), True)
-    # dlz (Codex A2 r3 #3): re-admit right before the card is read: the lease the guard was set for must
+    # dlz: re-admit right before the card is read: the lease the guard was set for must
     # still be the live owner; a route replaced meanwhile refuses here, before any card byte is read.
     refused = _ownership_refusal(vault, task_id, supervisor, inspected, lease)
     if refused:
         return refused
-    # dlz (Codex A3 r2 #2): the re-admission's status call can outlast the window too.
+    # dlz: the re-admission's status call can outlast the window too.
     return _lock_aware(_expired(), vault._is_managed()) if time.monotonic() >= inspected.expires_at else None
 
 
 def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple, frame_origins: tuple, witness: dict):
     """The fill's inspection: ``(inspection, policy)`` (policy None on the reviewed pass), or a typed result dict
-    (discovery's, or D-0961's press-only card when the payment came back after a return and the discovery read every
+    (discovery's, or the press-only card when the payment came back after a return and the discovery read every
     shown frame it looks at and found no card field: ``no_card_controls``; the reviewed pass reads too few frames to
     say so, so with the discovery off there is no such card). Raises the inspection's refusal otherwise; a coverage refusal in a lock that came back with
     the way on as its text (``way_out``). First, on a managed browser, a lock whose Hermes connection is gone is closed
@@ -1241,7 +1241,7 @@ def _inspect(supervisor, vault, meta, stated, merchant_origin: str, bound: tuple
 
 def _not_approved(supervisor, consent, expires_at: float) -> dict | None:
     """The stop when the owner did not approve the card within its window, else None. After a return such a card
-    also voids a fill-only tap's approval (D-0878 a): the record waits for a fresh one (``return.void``)."""
+    also voids a fill-only tap's approval: the record waits for a fresh one (``return.void``)."""
     if consent.accepted and time.monotonic() < expires_at:
         return None
     from tools.browser_payment_return import void
@@ -1256,7 +1256,7 @@ def _not_approved(supervisor, consent, expires_at: float) -> dict | None:
 
 
 def _press_only(supervisor, meta, stated) -> dict | None:
-    """D-0961: the fill found no card form, and the payment came back after a return (``browser_payment_return``).
+    """The fill found no card form, and the payment came back after a return (``browser_payment_return``).
     When the page is past the card step (``press_page``), the approval card's press-only form: the same facts but the
     fill, the same gateway path and window; the owner's tap binds the stated total to the lock as a fill's would.
     None: not this case (the fill's own refusal stands)."""
@@ -1284,40 +1284,41 @@ def _press_only(supervisor, meta, stated) -> dict | None:
         return refusal
     if not pays_once(facts) or not bind_press(supervisor, gen, *_cents(stated), top, merchant):
         return _browser_changed(supervisor.task_id)
-    answered(supervisor, facts.new_checkout, facts.named)  # D-2320 c
+    answered(supervisor, facts.new_checkout, facts.named)
     return {"success": True, "press_only": True, "message": PRESS_APPROVED}
 
 
+# health: allow CC -- one ordered list of checks between the approval and the write; splitting it would hide the order
 def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, strict: bool = False,
                  cart=None, approve_origins=None, holder_name=None, billing_postal_code=None) -> str:
     """Native card fill after the owner's approval. ``strict`` (the unreviewed-destination feature): a managed
     browser is required, the capture guard's rollout exception does not apply, and each field is hit-tested
     before its setter. Reviewed fills keep ``strict=False``; an unreviewed destination always runs strict.
 
-    dlz (Track B, design v2 B8): when the reviewed inspection refuses for coverage and
+    dlz: when the reviewed inspection refuses for coverage and
     ``vault.payment_destination_consent`` is on, a discovery inspection also admits documents that are not reviewed by
     structure (whatever the registry says of their origin: ``frame_review``). Without a valid ``cart`` and ``approve_origins`` equal to its approval-origin set it returns
     ``payment_destination_approval_required`` (nothing read, no prompt); with them, the owner's one approval card
-    names every receiving origin (UNREVIEWED marked), the cart as stated by Sera and the page check, and the fill
+    names every receiving origin (UNREVIEWED marked), the cart as stated by the agent and the page check, and the fill
     continues with the strict checks, the topology/cart/absence bindings and the switch re-read after the accept,
     in context, after the page checks, at the commit fence and inside the commit (between documents and on every
     paced resume).
 
-    dlz (fill-auto, 11-13; ``vault.payment_fill_auto``, on by default): the inspection the approval card is built
+    dlz (``vault.payment_fill_auto``, on by default): the inspection the approval card is built
     from is armed (``_arm_auto``): the approval binds the tab and top document, the card field tokens per origin,
     the unreviewed origins and the cart readings, not DOM nodes. A form that re-rendered while the approval was
     open (``_approved_page``) or re-renders under the fill (``_auto_commit``) is inspected again in full and the
     fill goes on only on a reading that matches (tools.browser_supervisor_payment_auto); no second approval, no
     second card read. Not armed, any change stops the fill as before.
 
-    Order after consent (design v2 A6): backend context -> item revision -> live ownership -> page freshness
+    Order after consent: backend context -> item revision -> live ownership -> page freshness
     -> capture guard (for the approved lease only) and local mark -> expiry -> live ownership again -> read the
     card -> its revision -> fills -> commit fence (ownership again, expiry) -> commit with its own per-document
     and per-setter checks.
 
-    dlz (D-0360 a, 11-18): ``holder_name`` and ``billing_postal_code`` are non-secret values the agent may supply for the
+    dlz: ``holder_name`` and ``billing_postal_code`` are non-secret values the agent may supply for the
     ``cc-name`` and ``postal-code`` fields; each is used only when the saved card has no value for it (the item wins),
-    the approval card says they were supplied by Sera, and the result's ``field_sources`` says per written token whether
+    the approval card says they were supplied by the agent, and the result's ``field_sources`` says per written token whether
     its value came from the vault or the agent. A value that is not usable refuses the fill first
     (``payment_field_value_invalid``)."""
     from tools import browser_vault_tool as vault
@@ -1339,8 +1340,8 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
     if supervisor is None:
         return json.dumps({"success": False, "error_type": "supervisor_required", "error": _SUPERVISOR_REQUIRED})
     inspected = None
-    tap: dict = {}  # D-1825 a: ``one_tap``, on every result once the approval card is built
-    # dlz (11-18): the step the fill is at, a fixed code a payment_fill_refused names (``failed_check``).
+    tap: dict = {}  # ``one_tap``, on every result once the approval card is built
+    # dlz: the step the fill is at, a fixed code a payment_fill_refused names (``failed_check``).
     at = {"step": "item_binding"}
     try:
         bound = tuple(meta.allowed_origins) or ((meta.origin,) if meta.origin else ())
@@ -1357,7 +1358,7 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
         stated = _stated_cart(cart) if cart is not None else None
         witness = {"cart": _cents(stated)} if stated is not None else {}
         at["step"] = "inspect"
-        # policy: (enabled, generation, strict) captured for the discovery inspection (B6)
+        # policy: (enabled, generation, strict) captured for the discovery inspection
         found = _inspect(supervisor, vault, meta, stated, merchant_origin, bound, frame_origins, witness)
         if isinstance(found, dict):
             return json.dumps(found)
@@ -1372,12 +1373,12 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
             inspected.policy_check = lambda: destination_policy() == policy
         elif cart is not None and stated is None:
             return json.dumps({"success": False, "error_type": "payment_cart_invalid", "error": _CART_INVALID})
-        # dlz (fill-auto): the approval card is built from this inspection; what it binds is recorded now.
+        # dlz: the approval card is built from this inspection; what it binds is recorded now.
         at["step"] = "approval"
         auto = _arm_auto(supervisor, inspected)
         prompt = inspected.prompt()
         # dlz: the owner-only payment card (tools.payment_consent_prompt): every fact or no prompt.
-        # D-0942 a: after a return the card says what one read of the page saw and how often Sera pressed Pay
+        # after a return the card says what one read of the page saw and how often the agent pressed Pay
         from tools.browser_payment_return import observe
 
         try:
@@ -1393,7 +1394,7 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
         refusal = _not_approved(supervisor, consent, inspected.expires_at)
         if refusal is not None:
             return _dumps(refusal, tap)
-        # dlz (B6): the switch and its policy generation, re-read after the accept.
+        # dlz: the switch and its policy generation, re-read after the accept.
         if unreviewed and destination_policy() != policy:
             return _dumps(_disabled(), tap)
         # The card is resolved and written inside the backend's fill_context (a plugin backend's lock /
@@ -1409,7 +1410,7 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
             if unreviewed and destination_policy() != policy:  # B6, A6 step 7
                 return _dumps(_disabled(), tap)
             # dlz: live ownership and page freshness inside the context, right before the card is read.
-            # dlz (fill-auto): an armed fill whose form re-rendered during the approval goes on with a fresh inspection.
+            # dlz: an armed fill whose form re-rendered during the approval goes on with a fresh inspection.
             at["step"] = "page_check"
             inspected, refreshed, refused = _approved_page(vault, task_id, supervisor, inspected, lease, unreviewed,
                                                            policy, auto)
@@ -1507,6 +1508,5 @@ def fill_payment(backend, meta, task_id: str, merchant_origin: str = "", *, stri
         if inspected is not None and not inspected.consumed:
             try:
                 supervisor.discard_payment(inspected)
-            except Exception:
-                # Disconnected contexts have already lost their remote references.
+            except Exception:  # health: allow BLE001 S110 -- disconnected contexts have already lost their remote references
                 pass

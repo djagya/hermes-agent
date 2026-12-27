@@ -120,7 +120,7 @@ _AT = "2026-11-09T10:00:00Z"
     ({"version": 3, "updated_at": _AT}, {"version": 4, "updated_at": _AT}, "changed"),
     ({"updated_at": _AT}, {"updated_at": _AT}, "match"),  # no version anywhere: updated_at decides
     ({"updated_at": _AT}, {"updated_at": "2026-11-09T10:00:05Z"}, "changed"),
-    # Codex A2 r3 #4: a version on one side only is not compared away (same parts on both sides or nothing)
+    # a version on one side only is not compared away (same parts on both sides or nothing)
     ({"version": 3, "updated_at": _AT}, {"updated_at": _AT}, "unavailable"),
     ({"updated_at": _AT}, {"version": 4, "updated_at": _AT}, "unavailable"),
     ({"version": 3}, {"updated_at": _AT}, "unavailable"),  # nothing both carry
@@ -143,7 +143,7 @@ def test_op_revision_compares_only_metadata_both_responses_carry(listed, reveale
 ])
 def test_a_versionless_listing_binds_the_version_from_a_metadata_lookup(tmp_path, monkeypatch, meta_version,
                                                                       revealed, verdict, binding):
-    """Codex A2 r3 #4 / design v2 A8: the listing has no ``version``, so the prompt-side revision comes from one
+    """The listing has no ``version``, so the prompt-side revision comes from one
     ``op item get`` without ``--reveal``; the reveal is then compared on the same parts. Synthetic op and card."""
     from agent.vault_store import revision_binding, revision_verdict
 

@@ -7,7 +7,7 @@ from datetime import date
 
 
 class CardInvalid(ValueError):
-    """dlz (11-18): a saved card the fill cannot use, with a fixed code (``card_fields_invalid``, ``card_expired``,
+    """dlz: a saved card the fill cannot use, with a fixed code (``card_fields_invalid``, ``card_expired``,
     ``card_number_invalid``) the refusal may name. Carries no value."""
 
     def __init__(self, message: str, code: str) -> None:
@@ -47,7 +47,7 @@ def validate_card(secret: dict[str, str]) -> dict[str, str]:
     }
     if secret.get("cardholder_name"):
         out["cardholder_name"] = str(secret["cardholder_name"])
-    # dlz (D-0359 a, 2026-11-18): the billing postcode is filled like the holder when the item has one; not a
+    # dlz: the billing postcode is filled like the holder when the item has one; not a
     # secret on its own (never in the payment window). A value that is not postcode-shaped is left out (the fill
     # then reports the field as skipped), never a reason to refuse the card.
     postcode = billing_postcode(secret.get("billing_postal_code"))

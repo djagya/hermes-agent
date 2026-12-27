@@ -90,6 +90,14 @@ def test_resolve_multi_local_batch_echoes_first_entry_as_the_retry_shape():
     assert json.loads(retry) == {"calls": [first]}
 
 
+def test_the_retry_shape_never_repeats_a_one_time_code():
+    # The refusal is a stored tool result, so the vault tool's own arguments stay out of it.
+    first = {"name": "browser_vault", "arguments": {"action": "enter_code", "code": "042172"}}
+    _name, _args, err = resolve_underlying_call({"calls": [first, {"name": "terminal", "arguments": {}}]})
+    assert "042172" not in err
+    assert 'Retry with only: {"calls":[{"name":"browser_vault","arguments":{...}}]}' in err
+
+
 def test_resolve_unknown_name_points_at_tool_search_not_direct_call():
     # An unregistered name (typically a deferred MCP tool cited by its bare suffix) must
     # NOT be told "call it directly" — that is the opposite of the required correction.

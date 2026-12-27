@@ -1,4 +1,4 @@
-"""Payment detection instead of a press budget (build G1; owner direction 2026-11-19: "find a way of detecting the
+"""Payment detection instead of a press budget ("find a way of detecting the
 payment and allowing the pages to do stuff pretty freely ... not limiting pages with '1 click'").
 
 While an approval is open (the admission holds; an approved total is read before every press, as before) every press
@@ -15,7 +15,7 @@ checkout whose order is still being placed (``payment_in_flight``).
 
 Evidence counts only on a shop page: a document positively on the merchant's site (the same known site, or the exact
 merchant origin; not another or an unknown site, a bank's 3-D Secure page, a provider's or card origin). Right before
-each Pay-like press the same value-free scan runs and its booleans are kept with the press (build G2). On the very
+each Pay-like press the same value-free scan runs and its booleans are kept with the press. On the very
 document the press was made on, only a strong class (a thank-you-for-your-order sentence, an order number) that was
 absent before the press counts, with no enabled purchase button and the pressed control gone; any other shop document
 (a new loader, a new tab) needs order wording, and a checkout-like one no enabled purchase button. Failure wording
@@ -33,7 +33,7 @@ from typing import Any, Optional
 
 logger = logging.getLogger("tools.browser_payment_surface")
 
-_INFLIGHT_S = 45.0  # the longest a Pay-like press's navigation holds the next Pay-like press back (build G2: 45 s)
+_INFLIGHT_S = 45.0  # the longest a Pay-like press's navigation holds the next Pay-like press back (45 s)
 _BEFORE_SCAN_S = 6.0  # the longest the look before a Pay-like press may take (unread: the press goes on)
 _MAX_NEW_TABS = 2
 
@@ -58,8 +58,7 @@ def spent_refusal(gen: Any) -> Optional[dict]:
     why = _EVIDENCE_TEXT.get(by.get("evidence"), "order evidence")
     return {"success": False, "error_type": SPENT,
             "error": (f"A payment was detected for this approval (after the press on \"{caption}\": {why}{where}), so "
-                      "nothing was pressed. Call payment_done; a new purchase needs a new approval from the owner "
-                      "(Danil).")}
+                      "nothing was pressed. Call payment_done; a new purchase needs a new approval from the owner.")}
 
 
 def detected(supervisor: Any) -> Optional[dict]:
@@ -90,7 +89,7 @@ def _merchant(gate: Any) -> Optional[str]:
 
 
 def _shop_page(sup: Any, gate: Any, url: Any) -> bool:
-    """A document positively on the merchant's site (build G2): both sites known and equal, else the exact merchant
+    """A document positively on the merchant's site: both sites known and equal, else the exact merchant
     origin. An unknown site (an IP address, localhost, http, a single-label host) is never the shop unless it is the
     merchant's own origin; never a provider's or card origin, except the approved checkout's own (``top_document``
     accepts it: a checkout on a provider's own page)."""
@@ -107,7 +106,7 @@ def _shop_page(sup: Any, gate: Any, url: Any) -> bool:
 
 async def _still_the_shop(sup: Any, gate: Any, sid: str, row: tuple) -> bool:
     """The document scanned (``row``: frame id, loader, url) is still the one on ``sid``'s top, with the same origin,
-    and still a shop page (build G2: it could have been replaced, or redirected to a bank, during the scan)."""
+    and still a shop page (it could have been replaced, or redirected to a bank, during the scan)."""
     from tools.browser_payment_surface import _top_frame
     from tools.browser_payment_surface_after_pay import _origin_of
 
@@ -194,7 +193,7 @@ async def _scan_tab(sup: Any, gate: Any, sid: str) -> Optional[dict]:
 async def _scan_new_tabs(sup: Any, gate: Any, before: frozenset, only: Optional[frozenset] = None,
                          record: Any = None) -> Optional[dict]:
     """A page target opened by the payment tab since ``before`` that shows order evidence (a new document).
-    ``only`` (G3): look at these targets only (the ones a press opened, re-read before the next press); ``seen``: filled
+    ``only``: look at these targets only (the ones a press opened, re-read before the next press); ``seen``: filled
     ``record``: the lock record whose ``pay_tabs`` gets every target the press opened (whatever it shows now),
     added before any tab is scanned."""
     from tools import browser_payment_done as done
@@ -203,14 +202,14 @@ async def _scan_new_tabs(sup: Any, gate: Any, before: frozenset, only: Optional[
     infos = (await sup._cdp("Target.getTargets"))["result"]["targetInfos"]
     opened = [t for t in infos if isinstance(t, dict) and t.get("type") == "page"
               and t.get("targetId") not in before and t.get("openerId") in opener]
-    if record is not None:  # G3 (Opus RG5/RG6): every pass records, so a tab opened late is never lost
+    if record is not None:  # every pass records, so a tab opened late is never lost
         record.pay_tabs = frozenset(record.pay_tabs or ()) | frozenset(t["targetId"] for t in opened)
     opened = [t for t in opened if only is None or t.get("targetId") in only]
-    # G3 (Opus RG4 L4): another site's tab never uses the cap; the re-read of recorded tabs has no cap (RG6 L1: its
+    # another site's tab never uses the cap; the re-read of recorded tabs has no cap (its
     # own time bound limits it)
     new = [t["targetId"] for t in opened if _shop_page(sup, gate, str(t.get("url") or ""))]
     for tab in (new if only is not None else new[:_MAX_NEW_TABS]):
-        try:  # G3 (Opus RG3 M2): one unreadable tab does not stop the scan of the others
+        try:  # one unreadable tab does not stop the scan of the others
             sid, temporary = await done._tab_session(sup, tab)
             try:
                 found = await _scan_tab(sup, gate, sid)
@@ -253,7 +252,7 @@ async def after_press(sup: Any, gate: Any, page_sid: str, before: Optional[froze
     gen = gate.gen
 
     async def look() -> Optional[dict]:
-        if before is not None and gen is not None:  # G3 (Opus RG3-RG6): first record which tabs this press opened (all
+        if before is not None and gen is not None:  # first record which tabs this press opened (all
             try:  # Pay presses of the approval add up), so a slow scan never loses them; a failed record never skips
                 await asyncio.wait_for(_scan_new_tabs(sup, gate, before, only=frozenset(), record=gen), 2.0)
             except Exception as exc:  # health: allow BLE001 -- unrecorded: the scan below records again
@@ -290,8 +289,8 @@ async def before_press(sup: Any, gate: Any, page_sid: str, deadline: float) -> t
             _scan_top(sup, gate, page_sid, gen.pay_base if later else None, later), timeout=budget())
     except Exception as exc:  # health: allow BLE001 -- unread: nothing found; the tab re-read still runs
         logger.info("payment_click: payment detection before the press not read (%s)", type(exc).__name__)
-    if found is None and later and gen.pay_tabs:  # G3: a confirmation tab a Pay press opened, loaded late; its own
-        try:  # bound, so a slow tab never drops ``mine`` (Opus RG4 M2, RG5)
+    if found is None and later and gen.pay_tabs:  # a confirmation tab a Pay press opened, loaded late; its own
+        try:  # bound, so a slow tab never drops ``mine``
             found = await asyncio.wait_for(_scan_new_tabs(sup, gate, frozenset(), only=gen.pay_tabs),
                                            timeout=budget())
         except Exception as exc:  # health: allow BLE001 -- unread tabs: no evidence; the top document's look stays

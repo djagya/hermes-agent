@@ -1,4 +1,4 @@
-"""reset_password's page decision (J-0643, D-1086 a; logins approach review 2, KEEP): one generated whole-input test.
+"""reset_password's page decision: one generated whole-input test.
 
 The generator builds pages of a known kind: a real choose-a-new-password page (token path, query token, SPA root,
 Devise, Django, hash route, Laravel with an email field) or a sign-up form that only looks like one (forgot words in a
@@ -28,12 +28,8 @@ from typing import Optional
 
 import pytest
 
-from agent.vault_login_classifier import (
-    LoginControl,
-    build_inspection_js,
-    reset_page_refusal,
-    select_signup_targets_detailed,
-)
+from agent.vault_login_classifier import LoginControl, build_inspection_js
+from agent.vault_signup_form import reset_page_refusal, select_signup_targets_detailed
 from tests.tools.test_browser_vault_plain_code import NONCE, run_node
 
 O = "https://site.example"
@@ -283,7 +279,7 @@ def _control(**fields) -> LoginControl:
     {"form_index": 0, "label": "Email", "name": "registered_email"},  # "registered" is not "register"
 ])
 def test_a_reset_page_with_a_newsletter_box_or_a_registered_email_field_still_fills(extra):
-    """r10 review: with no <form>, every formless input on the page counted as the same form; and the squashed
+    """With no <form>, every formless input on the page counted as the same form; and the squashed
     name check read "registered_email" as "register"."""
     form = extra["form_index"]
     controls = [_control(index=0, label="New password", name="password", form_index=form),

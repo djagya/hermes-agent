@@ -186,7 +186,7 @@ def test_a_split_fill_stop_between_documents_names_the_check_that_refused():
 
 
 def test_a_split_fill_checks_the_owner_scope_with_the_exposure_rule_only_under_the_strict_switch():
-    """r11 (Opus final review): between the documents of an unreviewed split fill, the strict switch
+    """Between the documents of an unreviewed split fill, the strict switch
     (``vault.payment_consent_strict_exposure``) asks each parent for the owner <iframe>'s scope with the exposure test
     (``_OWNERS_SCOPE_EXPOSED``); the default rule asks without it (``_OWNERS_SCOPE``). An owner that is shown but not
     exposed stops the strict fill at ``scope_owner`` and passes the default one."""
@@ -269,7 +269,7 @@ def test_a_stop_with_fields_written_or_unknown_under_the_lock_sends_the_agent_to
     assert "Check the page" not in locked and "check the page" not in locked, locked
     assert "may exist" in locked and "do not retry" in locked and "bank" in locked, locked
     if error_type in ("payment_browser_changed", "human_has_control"):
-        # r6 P2: the browser is no longer Hermes's, so payment_close is not the way out even after the user looked.
+        # the browser is no longer Hermes's, so payment_close is not the way out even after the user looked.
         assert "do not call payment_close" in locked and "only after the user has looked" not in locked, locked
     else:
         assert all(part in locked.lower() or part in locked for part in _LOCKED_FILLED), locked

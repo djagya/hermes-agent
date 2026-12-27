@@ -25,6 +25,7 @@ class LocalLoginBackend(LoginBackend):
     name = "local"
     display_name = "Hermes vault"
     prefix = "vault_"
+    payment_revisions = True  # the store's edit counter
 
     @contextmanager
     def fill_context(self) -> Generator[None]:
@@ -57,6 +58,14 @@ class LocalLoginBackend(LoginBackend):
             raise VaultError(f"no vault item with id {handle!r}")
         return dict(entry[1])
 
+    def _entry(self, handle: str) -> tuple[VaultItemMeta, dict[str, Any]]:
+        """The item's metadata and secret of one read: the fill's snapshot, else a fresh one."""
+        snapshot = _SNAPSHOT.get()
+        entry = (_store().snapshot() if snapshot is None else snapshot).get(handle)
+        if entry is None:
+            raise VaultError(f"no vault item with id {handle!r}")
+        return entry
+
     def resolve_password(self, handle: str) -> str:
         return str(self._secret(handle).get("password") or "")
 
@@ -65,5 +74,23 @@ class LocalLoginBackend(LoginBackend):
         seed = str(self._secret(handle).get("otp_secret") or "")
         return totp_now(seed) if seed else None
 
+    def recovery_fields(self, handle: str, reveal: bool = False) -> list:
+        """The item's keys named like recovery codes ("recovery_codes"; the key is the label, so the
+        password, TOTP seed and identifier keys never are), with the item's revision; the value only with
+        ``reveal``."""
+        from agent.vault_recovery_codes import RecoveryField, is_recovery_code_label
+
+        meta, secret = self._entry(handle)
+        return [(RecoveryField(str(k), str(k), self.payment_revision(meta)), str(v) if reveal else "")
+                for k, v in secret.items()
+                if is_recovery_code_label(str(k))]
+
     def resolve_secret(self, handle: str) -> dict[str, str]:
         return {k: str(v) for k, v in self._secret(handle).items()}
+
+    def payment_revision(self, meta: VaultItemMeta) -> str:
+        return f"local={meta.revision}"
+
+    def resolve_payment_secret(self, handle: str) -> tuple[dict[str, str], Optional[str]]:
+        meta, secret = self._entry(handle)
+        return {k: str(v) for k, v in secret.items()}, self.payment_revision(meta)

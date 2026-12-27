@@ -61,23 +61,29 @@ def _seal(tmp_path, replies):
 
 
 def _login(handle, page=PAGE, form=FORM, **kw):
-    from tools import browser_vault_tool as bvt
+    """One letter action on a page that keeps (``lands``) or reverts what is written. ``writes``: the fill scripts."""
+    from tools import browser_vault_letter as letter, browser_vault_tool as bvt
 
-    writes = []
+    writes, lands = [], kw.pop("lands", True)
 
     def fake_eval(task_id, expression):
         return {"success": True, "result": page if "location.href" in expression else json.dumps(form)}
 
-    def fake_secret(task_id, expression):
-        writes.append(expression)
-        return {"success": True, "result": json.dumps({"filled": expression.count('"token"')})}
+    def fake_write(task_id, fills, page_origin, nonce, secret):
+        writes.append(json.dumps(fills))
+        return {"success": True, "filled": len(fills)}
 
-    action = kw.pop("action", bvt.browser_vault_letter_login)
+    def fake_read_back(task_id, fills, nonce, page_origin):
+        return {"success": True} if lands else {"success": False, "error_type": "fill_reverted", "filled_fields": 0}
+
+    action = kw.pop("action", letter.letter_login)
     with patch.object(bvt, "_focus_bound_origin", lambda *a, **k: None), \
+         patch.object(bvt, "_ensure_supervisor", lambda task_id: None), \
          patch.object(bvt, "_eval_js", side_effect=fake_eval), \
-         patch.object(bvt, "_eval_js_secret", side_effect=fake_secret), \
-         patch.object(bvt, "_confirm_letter_origin", return_value=kw.pop("confirm", False)), \
-         patch.object(bvt, "_confirm_letter_reuse", return_value=kw.pop("reuse", False)):
+         patch.object(bvt, "_js_write", side_effect=fake_write), \
+         patch.object(bvt, "_read_back", side_effect=fake_read_back), \
+         patch.object(letter, "_confirm_origin", return_value=kw.pop("confirm", False)), \
+         patch.object(letter, "_confirm_reuse", return_value=kw.pop("reuse", False)):
         raw = action(handle, task_id=kw.pop("task_id", "t"), **kw)
     return json.loads(raw), raw, writes
 
@@ -86,8 +92,8 @@ DRAFT = [{"index": 0, "type": "text", "name": "inc", "label": "Monatliches Einko
 
 
 def _signed_in(handle, page=PAGE, form=DRAFT, **kw):
-    from tools import browser_vault_tool as bvt
-    return _login(handle, page=page, form=form, action=bvt.browser_vault_letter_signed_in, **kw)[0]
+    from tools.browser_vault_letter import letter_signed_in
+    return _login(handle, page=page, form=form, action=letter_signed_in, **kw)[0]
 
 
 def _sealed_handle(tmp_path):
@@ -117,6 +123,15 @@ def test_letter_photo_is_sealed_and_login_fills_both_fields_without_leaking(tmp_
     assert again["error_type"] == "attempt_unclear" and not writes2
     assert _login(handle, after_failed_login=True)[0]["success"]
     assert _login(handle, after_failed_login=True)[0]["error_type"] == "attempts_exhausted"
+
+
+def test_a_reverted_letter_fill_is_a_failed_attempt_with_one_retry(tmp_path):
+    handle = _sealed_handle(tmp_path)
+    out, raw, writes = _login(handle, lands=False)
+    assert not out["success"] and out["error_type"] == "fill_reverted" and writes and SECRET not in raw
+    assert "Do not submit" in out["next"] and "after_failed_login=true" in out["next"]
+    assert _login(handle)[0]["error_type"] == "attempt_unclear"  # the reverted write counted
+    assert _login(handle, after_failed_login=True)[0]["success"]
 
 
 @pytest.mark.parametrize("replies", [
@@ -175,6 +190,7 @@ def test_field_override_and_ambiguity():
     assert select_error(two, cred) == "secret_field_ambiguous"
     fills, _ = vl.select_letter_fills(two, cred, secret_field="code2")
     assert [f["index"] for f in fills if f["token"] == "letter-secret"] == [1]
+    assert {f["retain"] for f in fills} == {"text"}  # the read-back allows a portal's grouping and case
     assert select_error(two, cred, secret_field="Zugangscode") == "field_ambiguous"
 
 
@@ -191,7 +207,7 @@ def test_summary_never_carries_the_secret(summary, kept):
 
 
 def test_expired_session_renews_only_a_confirmed_sign_in_with_the_users_yes(tmp_path):
-    from tools import browser_vault_tool as bvt
+    from tools import browser_vault_letter as letter, browser_vault_tool as bvt
 
     handle = _sealed_handle(tmp_path)
     assert _login(handle)[0]["success"]
@@ -211,7 +227,7 @@ def test_expired_session_renews_only_a_confirmed_sign_in_with_the_users_yes(tmp_
     out, _, writes = _login(handle, session_expired=True, reuse=True)
     assert out["error_type"] == "reauth_unproven" and not writes
 
-    assert json.loads(bvt.browser_vault_letter_done(handle))["success"]
+    assert json.loads(letter.letter_done(handle))["success"]
     assert vl.get_letter(handle).secret == "" and SECRET not in bvt.browser_vault_list()
     assert _login(handle, session_expired=True, reuse=True)[0]["error_type"] == "letter_consumed"
 

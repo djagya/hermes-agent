@@ -1,4 +1,4 @@
-"""Real isolated Chromium: the Payrails hosted card form as its public bundle builds it (dlz, 11-14).
+"""Real isolated Chromium: the Payrails hosted card form as its public bundle builds it (dlz).
 
 HERMES_E2E_BROWSER=1 scripts/run_tests.sh -m integration this file.
 
@@ -110,7 +110,7 @@ post('READY', {});
 # when the card method is chosen. `remount(late)` is the SDK's unmount + mount (a new element, a new frame);
 # `moved()` moves the mounted frame's element in the DOM (its document loads again, and the SDK, which heard its one
 # READY already, never answers the new one: the frame reports an empty form and collapses); `own()` replaces the hosted
-# form by card inputs of the merchant page itself; `retotal()` changes the total the page shows. `stickyBar()` (11-15)
+# form by card inputs of the merchant page itself; `retotal()` changes the total the page shows. `stickyBar()`
 # adds a fixed bottom bar and, at the first focus in the card frame, the scroll a focus makes to a field below the
 # fold: the frame's bottom edge onto the viewport's, under the bar; `covered()`: the bar is at the frame's centre.
 _MERCHANT = """<meta charset="utf-8"><style>body{margin:0;font-family:sans-serif}
@@ -184,7 +184,7 @@ _CART = {"items": [{"description": "Adult ticket", "quantity": 1}], "total": "57
 
 def _frame_values(sup):
     """Per card field: held / empty / other, and the input events each got, read in the one card frame."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     targets = _schedule(sup._cdp("Target.getTargets"), sup._loop, timeout=10)["result"]["targetInfos"]
     frames = [t for t in targets if t["type"] == "iframe" and "/secure-frame/" in t["url"]]
@@ -294,7 +294,7 @@ def test_a_payrails_form_that_does_not_come_back_stops_with_its_stage_and_window
     assert out["error_type"] == "payment_page_changed" and not out.get("filled_fields"), out
     assert (again["count"], again["refused"], again["seen"]) == (0, "incomplete", {"unreviewed_frames_inspected": 1}), again
     assert again["stopped"] == {"stage": "before_write", "reason": "frames_card", "exposure": "shown",
-                                "admission": "strict"}, again  # r8: the strict pass chose the (then visible) form
+                                "admission": "strict"}, again  # the strict pass chose the (then visible) form
     window = again["window"]
     assert window["codes"] == {"incomplete": window["polls"]} and window["polls"] >= 2 and window["ms"] >= 2500, window
     assert set(again) == {"count", "repairs", "refused", "seen", "stopped", "window", "found"}, out
@@ -329,7 +329,7 @@ def test_a_first_inspection_of_a_collapsed_payrails_frame_refuses_as_before(paym
     """The retry record of 11-12/13 (payment_fields_unsupported, one unreviewed frame inspected): the card frame is
     collapsed and the one frame looked into is the observer. No approval is asked, nothing is read or written, and the
     refusal is what it was: no re-inspection record (the first inspection has none), and the inspection's own
-    summary (11-18: counts and card field tokens, here none)."""
+    summary (counts and card field tokens, here none)."""
     sup, origins, card = _setup(payment_browser, tmp_path, monkeypatch)
     _choose_card(sup, True)
     sup.evaluate_runtime("window.moved()")
@@ -338,19 +338,19 @@ def test_a_first_inspection_of_a_collapsed_payrails_frame_refuses_as_before(paym
     out = _fa_fill(sup, origins, card, caplog)
     print("RECEIPT payrails-real first-refusal", json.dumps(out, sort_keys=True))
     assert out["error_type"] == "payment_fields_unsupported" and out["unreviewed_frames_inspected"] == 1, out
-    assert "fill_reinspect" not in out and out["inspection"]["tokens"] == [], out  # dlz (11-18): what it saw
+    assert "fill_reinspect" not in out and out["inspection"]["tokens"] == [], out  # dlz: what it saw
 
 
 @pytest.mark.parametrize("strict", [False, True])
 def test_a_sticky_bottom_bar_over_the_card_frame_after_the_focus_scroll(payment_browser, tmp_path, monkeypatch, caplog,
                                                                        strict):
-    """dlz (11-15, D-0094 "b"), the leading guess for the stops of 11-14: the first focus scrolls the card frame under
+    """dlz, the leading guess for the stops of 11-14: the first focus scrolls the card frame under
     the merchant's sticky bottom bar. The tap-approved frame is judged as a reviewed provider's is (shown: laid out,
     visible, not transparent), so the fill writes each field once. With vault.payment_consent_strict_exposure the
     strict rule calls it covered: the stop of 11-14 (payment_page_changed, nothing written, the re-inspection sees only
-    the observer frame), now with ``exposure: strict`` in its record. r8: the bar is clear at discovery, so the strict
+    the observer frame), now with ``exposure: strict`` in its record. the bar is clear at discovery, so the strict
     pass chooses the frame under either setting (``admission: strict``)."""
-    from tools.browser_supervisor import _schedule
+    from browser.supervisor import _schedule
 
     sup, origins, card = _setup(payment_browser, tmp_path, monkeypatch, wait=3.0)
     monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", strict))
@@ -389,7 +389,7 @@ def test_a_sticky_bottom_bar_over_the_card_frame_after_the_focus_scroll(payment_
 
 @pytest.mark.parametrize("strict", [False, True])
 def test_a_card_frame_already_under_the_sticky_bar_at_discovery(payment_browser, tmp_path, monkeypatch, caplog, strict):
-    """r8 (Opus P2-1): the bar is over the card frame's centre before the first call. The strict pass finds no card form,
+    """The bar is over the card frame's centre before the first call. The strict pass finds no card form,
     so the reviewed providers' rule chooses the frame (the only one shown besides the 1px observer) and the fill writes
     each field once. With vault.payment_consent_strict_exposure there is no second pass: the form is not found."""
     sup, origins, card = _setup(payment_browser, tmp_path, monkeypatch, wait=3.0)

@@ -1,7 +1,7 @@
-"""Stored recovery / backup codes (owner decision D-0365, 2026-11-18): ``browser_vault enter_code`` with
+"""Stored recovery / backup codes: ``browser_vault enter_code`` with
 ``code_source=recovery`` types ONE stored code per human approval.
 
-The backend picks the field, not the agent (J-0141, 2026-11-23): a field is a candidate only when it is not the
+The backend picks the field, not the agent: a field is a candidate only when it is not the
 login's password, username or one-time-password field and its LABEL says both recovery/backup and code
 (:func:`is_recovery_code_label`, six languages). Exactly one candidate is used; the approval shows its exact
 label, and after the approval only that field is read, at the same item revision (:func:`bound_codes`). The

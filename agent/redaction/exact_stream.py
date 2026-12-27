@@ -1,6 +1,6 @@
 """Exact-value scrub of text that is about to be cut: a one-shot pass and a chunked stream.
 
-The exact-value registries (``agent.redact_vault_values``, ``agent.redact_secret_sources``) match a
+The exact-value registries (``agent.redact_vault``, ``agent.redact_secret_sources``) match a
 whole value. A consumer that keeps only a head and tail of some output (``truncate_head_tail``, the
 terminal tool's ``tool_output.max_bytes`` capture window) would cut a value in two before the
 result-time scrub runs, and a fragment no longer matches anything. So the cut sites scrub first:
@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from agent import redact_secret_sources as _sources
-from agent import redact_vault_values as _vault
+from agent import redact_vault as _vault
 
 
 # Candidate ends of a stream checked by ``str.find`` on a value's first chars before a full compare.

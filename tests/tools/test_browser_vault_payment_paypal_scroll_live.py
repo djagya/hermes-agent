@@ -75,7 +75,7 @@ def _filled(payment_browser, tmp_path, monkeypatch, variant="ok", cart=None):
     monkeypatch.setattr(sup, "_cdp", control)
     monkeypatch.setattr("tools.browser_vault_payment.destination_policy", lambda: (True, "live", False))
     navigate(sup, origins["merchant"] + "/pps-merchant" + ("" if variant == "ok" else "?v=" + variant))
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
         out = json.loads(browser_vault_fill(card.id, task_id="payment-live", merchant_origin=origins["merchant"],
                                             **({"cart": cart} if cart else {})))
     assert out["success"] is True and out["submitted"] is False, out

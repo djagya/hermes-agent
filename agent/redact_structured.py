@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from agent.redact_secret_sources import redact_secret_source_values
-from agent.redact_vault_values import redact_registered_vault_values
+from agent.redact_vault import redact_number, redact_registered_vault_values
 
 _MASK = "***"
 _SENTINEL = "[redaction-unverified]"
@@ -20,7 +20,9 @@ __all__ = ["omit_base64", "redact_structured"]
 def _redact(text: str) -> str:
     from agent.redact import redact_sensitive_text
 
-    return redact_sensitive_text(text, force=True)
+    # The vault scrub runs on each leaf (_redact_leaf, _redact_number): on serialized text a registered
+    # ``true`` or a masked number would break the JSON and cost the whole payload.
+    return redact_sensitive_text(text, force=True, vault="none")
 
 
 def omit_base64(payload: Any) -> Any:
@@ -121,12 +123,14 @@ def _redact_number(value: float, key: Any) -> Any:
         return _MASK
     from agent.redact import _is_numeric_secret_key
 
+    masked = redact_number(value)
+    if masked is not value:
+        return masked
     # Cheap checks first: the full text pass per number made number-heavy payloads ~2.6x slower. A
     # number equal to a registered exact secret takes the full pass too, or _settled rejects the
     # whole payload and its safe siblings with it.
     keyed = isinstance(key, str)
-    if not (keyed and _is_numeric_secret_key(key)) and redact_secret_source_values(
-            redact_registered_vault_values(literal)) == literal:
+    if not (keyed and _is_numeric_secret_key(key)) and redact_secret_source_values(literal) == literal:
         return value
     field = (json.dumps(key, ensure_ascii=False) + ": " if keyed else "") + literal
     return value if _redact(field) == field else _MASK
@@ -141,7 +145,7 @@ def _redact_leaf(value: str, key: Any) -> str:
     # ensure_ascii=False matches _settled: a \uXXXX escape ending in a letter
     # would hide a token glued to non-ASCII text from the leaf pass.
     prefix = "" if key is None else json.dumps(key, ensure_ascii=False) + ": "
-    redacted = prefix + json.dumps(value, ensure_ascii=False)
+    redacted = prefix + json.dumps(redact_registered_vault_values(value), ensure_ascii=False)
     # One pass is not always a fixed point: a head/tail mask (sk-abc...wxyz) can be
     # masked again by another rule, and _settled checks with one more pass.
     for _ in range(4):

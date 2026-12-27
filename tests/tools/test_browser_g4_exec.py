@@ -57,7 +57,7 @@ def test_handshake_timeout_is_explained_and_retried_once(tmp_path, monkeypatch):
 
 
 def test_handshake_text_after_the_code_started_never_replays_it(tmp_path, monkeypatch):
-    """Review P1: user code that ran (and clicked) then printed the phrase and failed is not re-run."""
+    """User code that ran (and clicked) then printed the phrase and failed is not re-run."""
     import sys
 
     state = _State()
@@ -167,9 +167,9 @@ class _HungTabs(sup_mod.CDPSupervisor):
             return {"result": {"sessionId": "s-" + params["targetId"]}}
         if session_id in {"s-A", "s-B"}:
             if method == "Target.setAutoAttach":
-                await asyncio.sleep(timeout)
+                await asyncio.sleep(timeout)  # health: allow HX013 -- a tab that never answers IS the behaviour under test
                 raise TimeoutError()
-            await asyncio.sleep(timeout * 0.9)
+            await asyncio.sleep(timeout * 0.9)  # health: allow HX013 -- a tab slow enough to use up the budget IS the behaviour under test
         return {"result": {}}
 
     async def _install_dialog_bridge(self, sid):

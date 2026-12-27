@@ -75,7 +75,7 @@ async def _send_group_card(adapter, entry):
 
 @pytest.mark.asyncio
 async def test_a_button_from_before_an_adapter_restart_resolves_nothing():
-    """Codex #1: a restarted counter gave the first new card the old card's id, so the old button
+    """A restarted counter gave the first new card the old card's id, so the old button
     resolved a request its presser never saw."""
     old_request = _pending(exact_request=True, approver=OWNER)
     old = _adapter()
@@ -175,12 +175,12 @@ def test_rendered_card_has_every_fact_verbatim_or_raises(state):
     text = render_html(facts, budget_utf16=4096)
     assert utf16_len(text) <= 4096
     plain = html.unescape(text)
-    cart_facts = () if state == "not_checked" else ("1234.50 EUR", "stated by Sera", *(i.description for i in items))
+    cart_facts = () if state == "not_checked" else ("1234.50 EUR", "stated by the agent", *(i.description for i in items))
     # One tap = the fill and one Pay press, said in plain words with the stated total and the merchant; only a
-    # matched page check covers Pay (peer r2 P2), anything else is the fill only.
-    scope = {"not_checked": f"Approve: Sera fills the card only, at {origins[0]}. No total was stated",
-             "matched": f"Approve: Sera fills the card and pays once for 1234.50 EUR at {origins[0]}."}.get(
-                 state, f"Approve: Sera fills the card only, at {origins[0]}. Hermes did not find 1234.50 EUR clearly")
+    # matched page check covers Pay, anything else is the fill only.
+    scope = {"not_checked": f"Approve: the agent fills the card only, at {origins[0]}. No total was stated",
+             "matched": f"Approve: the agent fills the card and pays once for 1234.50 EUR at {origins[0]}."}.get(
+                 state, f"Approve: the agent fills the card only, at {origins[0]}. Hermes did not find 1234.50 EUR clearly")
     for fact in (origins[0], origins[1], "UNREVIEWED", "cc-number, cc-csc, cc-exp", "Test card",
                  PAGE_MATCH_LINES[state], "Expires in 97 s", "c" * 32, scope,
                  "one purchase" if state == "matched" else "Pay needs your go in chat",
@@ -274,7 +274,7 @@ def test_a_group_card_needs_the_owner_to_have_asked(monkeypatch, sender):
 
 @pytest.mark.parametrize("chat_type", ["channel", "dm", None])
 def test_a_negative_chat_that_is_not_a_group_never_gets_the_card(monkeypatch, chat_type):
-    """Peer r2 P3: a channel's direct-messages chat (or any non-group source) has a negative id too; even when the
+    """A channel's direct-messages chat (or any non-group source) has a negative id too; even when the
     owner sent the turn, the card goes to his private chat and the session's chat gets only the neutral notice."""
     from approval import context as approval_context
     monkeypatch.setattr(approval_context, "payment_approver", lambda: OWNER)
@@ -324,7 +324,7 @@ def _topic_gone_bot(adapter):
 
 @pytest.mark.asyncio
 async def test_a_card_without_a_stated_total_is_fill_only_in_button_and_toast():
-    """Codex r1 P1-2 / peer P2: no stated total means Approve does not cover Pay: button, card and toast say so."""
+    """No stated total means Approve does not cover Pay: button, card and toast say so."""
     from tools.payment_consent_prompt import APPROVE_LABEL_FILL_ONLY
     adapter = _adapter()
     entry = _pending(exact_request=True, approver=OWNER)
@@ -346,7 +346,7 @@ async def test_a_card_without_a_stated_total_is_fill_only_in_button_and_toast():
 @pytest.mark.parametrize("state, pays", [("matched", True), ("ambiguous", False), ("not_found", False),
                                          (None, False)])
 async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state, pays):
-    """Peer r2 P2: a stated total the page check did not match (not_found / ambiguous) is a fill-only card in its
+    """A stated total the page check did not match (not_found / ambiguous) is a fill-only card in its
     scope line, its footer, its button, its record and its toast, like a card with no stated total."""
     from tools.payment_consent_prompt import (APPROVE_LABEL, APPROVE_LABEL_FILL_ONLY, TERMS_LINE, pays_once,
                                               render_plain, scope_line)
@@ -361,7 +361,7 @@ async def test_pay_once_only_when_the_page_check_matched_the_stated_total(state,
     # Every card-fill approval card (a fill-only one too: the owner's go in chat then covers the Buy press
     # that ticks) names the terms box the tool ticks, in fixed words
     assert TERMS_LINE == "Hermes ticks the shop's terms checkbox (AGB) on the review, no other box."
-    assert len(TERMS_LINE) < 80  # J-4249: the line is on every card (it was 98 characters)
+    assert len(TERMS_LINE) < 80  # the line is on every card (it was 98 characters)
     assert TERMS_LINE in text
     adapter = _adapter()
     entry = _pending(exact_request=True, approver=OWNER)
@@ -402,7 +402,7 @@ def test_the_pay_once_switch_is_off_for_anything_present_that_is_not_clearly_on(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("made, now", [(False, False), (True, False), (False, True)])
 async def test_with_the_pay_once_switch_off_every_card_is_fill_only(made, now, monkeypatch):
-    """r4 S (owner fallback): ``vault.payment_pay_once`` off makes a stated, matched card fill-only in its scope line,
+    """``vault.payment_pay_once`` off makes a stated, matched card fill-only in its scope line,
     footer, button, record and toast. The switch must be on both when the facts were made and when the card is
     shown, so a switch turned on in between never upgrades a card the fill made fill-only."""
     from tools.payment_consent_prompt import APPROVE_LABEL_FILL_ONLY, pays_once, render_plain, scope_line
@@ -431,7 +431,7 @@ async def test_with_the_pay_once_switch_off_every_card_is_fill_only(made, now, m
 
 @pytest.mark.asyncio
 async def test_a_card_never_retries_at_the_groups_root_when_its_topic_is_gone():
-    """Codex r1 P1-1: the generic control send retries a missing topic without message_thread_id, which would post the
+    """The generic control send retries a missing topic without message_thread_id, which would post the
     card in the group's General topic. A payment card fails closed: one attempt, nothing posted, nothing armed."""
     from tools.payment_consent_prompt import CARD_TOPIC_UNAVAILABLE
     adapter = _adapter()
@@ -485,7 +485,7 @@ def test_undeliverable_payment_card_raises_so_the_prompt_is_unavailable(monkeypa
 
 
 def test_a_card_that_posts_after_the_delivery_timeout_is_retired(monkeypatch):
-    """Codex A1 review P3: the wait gives up after SEND_TIMEOUT_S, but Telegram may still post the
+    """The wait gives up after SEND_TIMEOUT_S, but Telegram may still post the
     card later. That late card must lose its buttons, not look live for a withdrawn request."""
     import concurrent.futures
     from gateway import payment_approval

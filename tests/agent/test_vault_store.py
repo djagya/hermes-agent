@@ -6,6 +6,7 @@ envelope, or format drift."""
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from unittest.mock import patch
 
 import pytest
 
@@ -70,3 +71,23 @@ def test_corrupt_vault_raises_vault_error_on_every_reader(tmp_path, op):
     }[op]
     with pytest.raises(VaultError):
         call()
+
+
+def test_a_card_edited_after_the_prompt_has_another_revision(tmp_path):
+    """The metadata a payment prompt binds and the card read after it carry the same edit of the item; an edit
+    between the two is ``changed``, and the revision holds no card digits."""
+    from agent.vault_backends.local import LocalLoginBackend
+    from agent.vault_store import revision_verdict
+
+    store = VaultStore(tmp_path / "vault")
+    backend = LocalLoginBackend.__new__(LocalLoginBackend)
+    card = {"card_number": "4242424242424242", "exp_month": "07", "exp_year": "2035", "cvc": "837"}
+    meta = store.add_item("payment", "Synthetic card", card, origin="https://shop.example.test")
+    with patch("agent.vault_backends.local._store", lambda: store):
+        bound = backend.payment_revision(backend.get_meta(meta.id))
+        secret, read = backend.resolve_payment_secret(meta.id)
+        assert secret["cvc"] == "837" and revision_verdict(bound, read) == "match"
+        store.update_item(meta.id, secret={**card, "cvc": "838"}, expected_revision=meta.revision)
+        secret, read = backend.resolve_payment_secret(meta.id)
+    assert secret["cvc"] == "838" and revision_verdict(bound, read) == "changed"
+    assert bound == "local=0"

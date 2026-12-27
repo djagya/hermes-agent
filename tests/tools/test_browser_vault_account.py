@@ -1,4 +1,4 @@
-"""browser_vault reset_password / enroll_totp (J-0643, D-1085 a, D-1086 a): save first, then write the page; a
+"""browser_vault reset_password / enroll_totp: save first, then write the page; a
 failed save writes nothing, a failed write after the save says the item was saved; the password and the key
 never reach a result, a log line or an error; sensitive (bank-like) slots are refused. Fake backend and page."""
 
@@ -16,16 +16,16 @@ import pytest
 
 from agent.vault_backends.base import BackendError, BackendNetwork
 from agent.vault_backends.onepassword import OnePasswordLoginBackend, TotpAlreadySet, clear_list_cache
-from agent.vault_login_classifier import SIGNUP_OUTCOMES
 from tests.agent import fake_op
+from tests.tools.test_browser_vault_signup import TOKENS, _honest, _step
 from tools import browser_vault_account as account
 from tools import browser_vault_signup as signup
 from tools import browser_vault_tool as vault
+from tools.browser_vault_code import no_code_field_result, no_code_prompt
 from tools.registry import registry
 
 ORIGIN = "https://shop.example"
 HANDLE = "op:vault-h:abc"
-TOKENS = {outcome: f"hv-test-{n:02d}" for n, outcome in enumerate(SIGNUP_OUTCOMES)}
 KEY = "JBSWY3DPEHPK3PXP"
 KEY_URI = f"otpauth://totp/Shop:jane?secret={KEY}&issuer=Shop"
 GENERATED = "Gen-pw_9f3kQ7zL-20x!"  # what the fake 1Password generated and reads back
@@ -59,8 +59,8 @@ def page(monkeypatch):
     monkeypatch.setattr("agent.vault_backends.backend_for_handle", Mock(return_value=backend))
     monkeypatch.setattr("agent.vault_backends.enabled_backends", Mock(return_value=[backend]))
     monkeypatch.setattr("tools.browser_use_cli.vault_route", Mock(return_value={"slot_id": "shopping"}))
-    monkeypatch.setattr(vault, "_fill_page_origin", Mock(return_value=ORIGIN))
-    monkeypatch.setattr(vault, "_focus_bound_origin", Mock(return_value=None))
+    monkeypatch.setattr(vault, "_focus_bound_origin", lambda task, origins, kind: vault._CheckedPage(ORIGIN))
+    monkeypatch.setattr(vault, "_ensure_supervisor", lambda task: None)
     monkeypatch.setattr(vault, "_current_page_origin", Mock(return_value=ORIGIN))
     account._PENDING.clear()
     state = SimpleNamespace(controls=[new_password_field(), CONFIRM], keys={"uris": [KEY_URI], "keys": [KEY]})
@@ -72,19 +72,18 @@ def page(monkeypatch):
     monkeypatch.setattr(vault, "_eval_js", Mock(side_effect=read))
 
     def write(task, script):
-        events.append("write")
+        events.append(_step(script))
         written.append(script)
-        if '"indices": [' in script:  # the reset writer answers one of its outcome tokens
-            return {"success": True, "result": TOKENS["mask:" + "1" * script.split('"indices": [')[1].split("]")[0].count(",") + "1"]}
-        return {"success": True, "result": json.dumps({"filled": 1, "reasons": ["written"]})}
+        return {"success": True, "result": _honest(script)}
     monkeypatch.setattr(vault, "_eval_js_secret", Mock(side_effect=write))
-    monkeypatch.setattr(signup, "outcome_tokens", lambda: dict(TOKENS))
+    monkeypatch.setattr(signup, "new_signup_outcome_tokens", lambda: dict(TOKENS))
+    monkeypatch.setattr(signup, "SIGNUP_SETTLE_S", 0)
     redacted = []
     monkeypatch.setattr("agent.redact.register_vault_redaction_value",
                         lambda value, **kw: events.append("redact") or redacted.append(value))
     # the handler path without the browser fences (covered by their own tests)
     monkeypatch.setattr(vault, "_fenced_page_op", lambda tid, fn: vault.typed_page_op(fn))
-    monkeypatch.setattr(vault, "_outside_payment_lock", lambda tid, op: op())
+    monkeypatch.setattr(vault, "outside_payment_lock", lambda tid, op: op())
     return SimpleNamespace(events=events, written=written, backend=backend, meta=meta, state=state, redacted=redacted)
 
 
@@ -101,7 +100,7 @@ def test_reset_generates_and_saves_the_password_before_it_is_written_and_never_r
     caplog.set_level(logging.DEBUG)
     out = call("reset_password", identifier="jane@x.test", label="Shop")
     assert out["success"] and out["saved"] and out["created"] and out["handle"] == "op:vault-h:new"
-    assert page.events == ["save", "redact", "write"]  # op generates it: nothing to redact until it is read back
+    assert page.events == ["save", "redact", "write", "read back"]  # op generates it: nothing to redact until it is read back
     assert GENERATED in page.redacted
     assert page.backend.generate_login.call_args.kwargs == {
         "origin": ORIGIN, "username": "jane@x.test", "title": "Shop", "length": 20, "symbols": True}
@@ -148,7 +147,7 @@ def test_a_failed_write_after_the_save_says_the_item_was_saved(page, transport):
 
 @pytest.mark.parametrize("trouble", ["uncertain_fill", "origin_moved", "page_unavailable_after_save"])
 def test_a_retry_after_an_uncertain_reset_fills_the_same_saved_password_never_a_new_one(page, trouble):
-    """Codex B1 / Opus B3: the first request may have reached the site, so a retry fills what was saved."""
+    """The first request may have reached the site, so a retry fills what was saved."""
     working = vault._eval_js_secret.side_effect
     if trouble == "uncertain_fill":
         vault._eval_js_secret.side_effect = RuntimeError("cdp closed")
@@ -182,7 +181,7 @@ def test_rotate_generates_a_new_password_after_an_uncertain_one(page):
 
 
 def test_symbols_false_after_an_uncertain_reset_generates_a_new_password(page):
-    """r2 Low: symbols=false means the site refused the saved password, so the pinned one is not filled again."""
+    """Symbols=false means the site refused the saved password, so the pinned one is not filled again."""
     working = vault._eval_js_secret.side_effect
     vault._eval_js_secret.side_effect = RuntimeError("cdp closed")
     call("reset_password", handle=HANDLE)
@@ -193,7 +192,7 @@ def test_symbols_false_after_an_uncertain_reset_generates_a_new_password(page):
 
 
 def test_symbols_false_again_fills_the_saved_password_that_already_has_none(page):
-    """r3 Low 5: only a pending password WITH symbols is replaced when the call asks for none."""
+    """Only a pending password WITH symbols is replaced when the call asks for none."""
     working = vault._eval_js_secret.side_effect
     vault._eval_js_secret.side_effect = RuntimeError("cdp closed")
     call("reset_password", handle=HANDLE, symbols=False)
@@ -236,7 +235,7 @@ def test_reset_refuses_before_saving(page):
                         formText="Reset your password")],
 ], ids=["register-route", "registration-field", "form-text", "register-route-beats-reset-words"])
 def test_a_registration_page_is_not_a_reset_and_nothing_is_saved(page, controls):
-    """Opus A1: autocomplete=new-password alone must not turn a sign-up form into a no-approval reset."""
+    """Autocomplete=new-password alone must not turn a sign-up form into a no-approval reset."""
     page.state.controls = controls
     out = call("reset_password", identifier="jane@x.test")
     assert out["error_type"] == "registration_page"
@@ -283,7 +282,7 @@ def test_a_signup_form_dressed_as_a_reset_is_refused_through_the_tool_and_nothin
 
 @pytest.mark.parametrize("path", ["/login?reset=1", "/users/sign_in?reset=1", "/#/signin?reset=1", "/anmelden?reset=1"])
 def test_a_sign_in_page_that_says_it_was_reset_is_refused_through_the_tool_and_nothing_is_saved(page, path):
-    """r4 Low: the page path is a sign-in route; "reset" only in its query and text is not a choose-a-new-password page."""
+    """The page path is a sign-in route; "reset" only in its query and text is not a choose-a-new-password page."""
     page.state.controls = _form(path, text="Your password has been reset. Sign in with your new password. Password",
                                 form=False)
     page.state.controls[0]["autocomplete"] = ""
@@ -302,7 +301,7 @@ def test_a_sign_in_page_that_says_it_was_reset_is_refused_through_the_tool_and_n
           text="Change your password New password Change my password"),
 ], ids=["reset-with-sign-up-link", "spa-root-new-password-with-sign-up-link", "devise"])
 def test_a_reset_page_whose_sign_up_offer_is_a_link_is_filled(page, controls):
-    """r2 MEDIUM: "Don't have an account? Sign up" is a link, which the inspection leaves out of the form text (the
+    """"Don't have an account? Sign up" is a link, which the inspection leaves out of the form text (the
     plain-code ``context`` keeps it: the reset gate must not read that)."""
     page.state.controls = [dict(c, context=c["formText"] + " Sign up") for c in controls]
     out = call("reset_password", handle=HANDLE)
@@ -318,7 +317,7 @@ def test_a_new_password_form_without_reset_evidence_is_not_filled(page):
 
 
 def test_a_sign_up_label_on_a_reset_route_is_a_registration_page_and_nothing_is_saved(page):
-    """Codex M1: the field's own placeholder / label names the sign-up; the route and the form text do not."""
+    """The field's own placeholder / label names the sign-up; the route and the form text do not."""
     page.state.controls = [new_password_field(pageUrl=ORIGIN + "/reset", formAction=ORIGIN + "/reset", name="field",
                                               label="Sign up \u2014 New password", formText="Continue")]
     out = call("reset_password", identifier="jane@x.test")
@@ -328,7 +327,7 @@ def test_a_sign_up_label_on_a_reset_route_is_a_registration_page_and_nothing_is_
 
 
 def test_a_sign_up_label_on_the_confirm_field_of_a_reset_route_is_a_registration_page(page):
-    """r7 LOW: the registration check reads the label of every control of the write set, not only the primary."""
+    """The registration check reads the label of every control of the write set, not only the primary."""
     page.state.controls = [new_password_field(pageUrl=ORIGIN + "/reset", formAction=ORIGIN + "/reset", name="field",
                                               label="New password", formText="Continue"),
                            dict(CONFIRM, pageUrl=ORIGIN + "/reset", formAction=ORIGIN + "/reset",
@@ -340,7 +339,7 @@ def test_a_sign_up_label_on_the_confirm_field_of_a_reset_route_is_a_registration
 
 
 def test_a_page_that_turns_into_a_sign_up_form_while_the_password_is_generated_is_not_filled(page):
-    """Codex M2: the strict reset decision is made again on a fresh inspection right before the write."""
+    """The strict reset decision is made again on a fresh inspection right before the write."""
     signup_form = [new_password_field(name="signupPassword", label="New password", formText="Sign up"),
                    dict(CONFIRM, name="signupConfirm", formText="Sign up")]
 
@@ -359,7 +358,7 @@ def test_a_page_that_turns_into_a_sign_up_form_while_the_password_is_generated_i
 
 @pytest.mark.parametrize("handle", [HANDLE, ""])
 def test_a_page_that_moves_to_another_site_before_the_inspection_is_refused_and_nothing_is_saved(page, handle):
-    """Codex M2 (final 4): the inspected page's own origin must be the origin the call was bound to."""
+    """The inspected page's own origin must be the origin the call was bound to."""
     other = "https://b.example"
     page.state.controls = [dict(c, pageUrl=other + "/reset-password?token=t", formAction=other + "/reset-password")
                            for c in page.state.controls]
@@ -383,7 +382,7 @@ def test_the_reset_write_goes_to_the_fresh_inspection_not_the_first_one(page):
 
 
 def test_a_reset_page_with_a_puzzle_captcha_says_so(page):
-    """Codex Low: the fixed captcha signal reaches the reset writer's result, as it does the login fill's."""
+    """The fixed captcha signal reaches the reset writer's result, as it does the login fill's."""
     plain = vault._eval_js.side_effect
     vault._eval_js.side_effect = lambda task, script: (
         {"success": True, "result": "captcha_puzzle"} if "recaptcha" in script else plain(task, script))
@@ -404,7 +403,7 @@ def test_an_invisible_check_on_a_non_bank_slot_points_to_accounts_and_a_forged_a
 @pytest.mark.parametrize("slot", ["", None, "sensitive-2"])
 @pytest.mark.parametrize("action", ["reset_password", "enroll_totp"])
 def test_an_unknown_or_sensitive_slot_is_refused_before_anything_is_read(page, action, slot):
-    """Opus B1: the bank rule fails closed: no slot id at all is refused like a sensitive one."""
+    """The bank rule fails closed: no slot id at all is refused like a sensitive one."""
     vault_route = __import__("tools.browser_use_cli", fromlist=["vault_route"]).vault_route
     vault_route.return_value = {"slot_id": slot} if slot is not None else {}
     out = call(action, handle=HANDLE)
@@ -454,7 +453,7 @@ def test_a_page_that_goes_away_before_the_second_inspection_says_the_password_is
     working = vault._eval_js.side_effect
 
     def second_read_fails(task, script):
-        if "otpauth://" not in script:
+        if "formText" in script:  # an inspection
             reads.append(1)
             if len(reads) > 1:
                 raise vault._PageUnavailable("page_unavailable", "no page")
@@ -544,14 +543,13 @@ def test_page_key_choice(found, stored):
 
 
 @pytest.mark.parametrize("chat", [True, False])
-def test_code_messages_send_sera_to_the_mailbox_first_and_let_her_type_codes(monkeypatch, chat):
-    """Owner 11-19 + D-0961: read the mailbox before asking Danil for a code; typing a code is allowed."""
-    monkeypatch.setattr(vault, "_chat_session", lambda: chat)
-    text = json.loads(vault._prompt_unavailable("shop.example"))["error"]
+def test_code_messages_send_the_agent_to_the_mailbox_first_and_let_it_type_codes(monkeypatch, chat):
+    """Read the mailbox before asking the user for a code; typing a code is allowed."""
+    text = json.loads(no_code_prompt("shop.example", in_chat=chat))["error"]
     asks = text.find("Ask the user")
     assert "mailbox" in text and (asks == -1 or text.find("mailbox") < asks)
     monkeypatch.setattr("agent.vault_login_classifier.count_codeish_controls", lambda listed: 2)
-    hint = vault._no_code_field_result([])["next"]
+    hint = no_code_field_result([])["next"]
     assert "yourself with browser tools" in hint and hint.find("mailbox") < hint.find("ask the")
     description = vault.BROWSER_VAULT_SCHEMA["description"]
     assert "CVC or code" not in description and "One-time codes are not secrets" in description
@@ -580,7 +578,7 @@ def run_key_script(script, els, origin=ORIGIN):
 
 
 def test_the_key_script_checks_the_origin_itself_so_a_redirect_stores_nothing(page):
-    """Codex A3: the page moved between the origin check and the read; its foreign key must not be saved."""
+    """The page moved between the origin check and the read; its foreign key must not be saved."""
     els = [{"tag": "a", "attrs": {"href": KEY_URI}}]
     page.state.controls = [CODE_FIELD]
     vault._eval_js.side_effect = lambda task, script: {"success": True, "result": run_key_script(
@@ -597,7 +595,7 @@ def test_the_key_script_checks_the_origin_itself_so_a_redirect_stores_nothing(pa
 
 
 def test_a_malformed_setup_link_leaks_neither_through_an_exception_nor_the_result(page, caplog):
-    """Codex A2: `otpauth://[<seed>]/totp` made urlsplit raise with the seed in its message, before registration."""
+    """`otpauth://[<seed>]/totp` made urlsplit raise with the seed in its message, before registration."""
     seed = "JBSWY3DPEHPK3PXP"
     els = [{"tag": "img", "attrs": {"alt": f"otpauth://[{seed}]/totp"}}]
     page.state.controls = [CODE_FIELD]
@@ -610,7 +608,7 @@ def test_a_malformed_setup_link_leaks_neither_through_an_exception_nor_the_resul
 
 
 def test_enrolment_texts_keep_the_key_and_the_backup_codes_out_of_the_model_context(page):
-    """Opus A2 / B1: no page text or screenshot while the key shows (call enroll_totp next), none while backup or
+    """No page text or screenshot while the key shows (call enroll_totp next), none while backup or
     recovery codes show; the schema carries it as well as the result."""
     page.state.controls = [CODE_FIELD]
     out = call("enroll_totp", handle=HANDLE)
@@ -646,7 +644,7 @@ _CASES = {  # case: (field already on the item, what the page shows)
 
 @pytest.mark.parametrize("case", list(_CASES))
 def test_enroll_totp_on_a_fake_op_keeps_the_passkey_and_every_other_field(page, tmp_path, monkeypatch, caplog, case):
-    """Approach CHANGE (r2 HIGH, r1 Codex A1): the key goes in as one field assignment; a passkey `item get` never
+    """The key goes in as one field assignment; a passkey `item get` never
     shows survives; the key is in one argv element and no file; the code entered is the one op minted."""
     caplog.set_level(logging.DEBUG)
     held, shown = _CASES[case]
@@ -731,7 +729,7 @@ def network_op(page, tmp_path, monkeypatch):
 
 
 def test_an_op_timeout_while_saving_the_password_says_it_may_have_been_saved(page, hanging_op):
-    """Opus B2: after a timeout the item may be written: not "saved: false", and look in the vault before a new one."""
+    """After a timeout the item may be written: not "saved: false", and look in the vault before a new one."""
     out = call("reset_password", handle=HANDLE)
     assert out["success"] is False and out["saved"] == "unknown" and out["error_type"] == "vault_network"
     assert "MAY have been saved" in out["error"] and "action=list" in out["next"] and "before saving another" in out["next"]
@@ -748,7 +746,7 @@ def test_an_op_timeout_while_saving_the_key_says_it_may_have_been_saved(page, ha
 
 
 def test_a_network_error_after_the_password_write_was_applied_says_saved_unknown_and_list_first(page, network_op):
-    """r7 LOW: any BackendNetwork on a write (not only our own timeout) may follow an applied write."""
+    """Any BackendNetwork on a write (not only our own timeout) may follow an applied write."""
     out = call("reset_password", handle=HANDLE)
     assert out["success"] is False and out["saved"] == "unknown" and out["error_type"] == "vault_network"
     assert "MAY have been saved" in out["error"] and "Retry once in a minute" not in out["error"]

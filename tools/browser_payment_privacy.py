@@ -42,8 +42,8 @@ text or token. Control clears it only on a temporary-profile wipe or by a
 human. This file and :func:`_wants_capture` stay as defense in depth and
 cover the unmanaged paths. Not covered anywhere: reading the card text
 itself (``Runtime.evaluate`` on the provider iframe, the accessibility
-tree); only the registered-value redaction limits that. Contract: monolith
-``services/browser/README.md`` (Capture guard on the CDP splice).
+tree); only the registered-value redaction limits that. The capture guard on the CDP splice is
+the browser service's.
 """
 
 from __future__ import annotations
@@ -293,7 +293,7 @@ def _window_generations() -> dict:
     """The payment windows' generations, read before the marks: a release fenced by them leaves a window
     that a claim or a card fill touched since."""
     try:
-        from agent.redact import card_window_generations
+        from agent.redact_vault import card_window_generations
 
         return card_window_generations()
     except Exception:  # health: allow BLE001 -- nothing observed: nothing is released
@@ -472,7 +472,7 @@ def screenshot_refusal() -> dict:
         "error_type": "payment_screenshot_blocked",
         "error": "Screenshots/PDF/recordings are disabled on this browser after card fill. Use redacted "
         "text inspection, or capture with browser_exec in a research slot that never held the payment page. "
-        "Danil can lift it with Clear payment guard on the slots board once the payment tab is closed.",
+        "The user can lift it with Clear payment guard on the slots board once the payment tab is closed.",
     }
 
 

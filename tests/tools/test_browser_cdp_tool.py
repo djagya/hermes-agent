@@ -293,7 +293,7 @@ def test_a_capture_is_withheld_while_a_customer_pin_may_be_on_the_page(cdp_serve
 
     clock, sent, home = [1000.0], [], ["/profiles/a"]
     monkeypatch.setattr(redact_vault, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(redact_vault, "_vault_scope", lambda: home[0])
+    monkeypatch.setattr(redact_vault, "vault_scope", lambda: home[0])
     cdp_server.on(method, lambda params, sid: sent.append(1) or {"data": "SHOTDATA"})
     mask_browser_task_digits("pin-task", 4)
     try:

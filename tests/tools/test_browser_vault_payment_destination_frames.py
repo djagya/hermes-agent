@@ -26,6 +26,18 @@ def test_a_misplaced_provider_helper_frame_does_not_refuse_the_good_form(card):
     assert [d.frame_id for d in i.documents] == [card] and i.unreviewed_origins == ()
 
 
+@pytest.mark.parametrize("named, bound, refusal", [
+    ("https://other-shop.example", (), "Merchant tab missing or ambiguous"),
+    ("", ("https://other-shop.example",), "Merchant origin mismatch"),
+], ids=["the merchant the call names", "the merchant the card is bound to"])
+def test_a_page_of_another_merchant_is_refused(named, bound, refusal):
+    page = _DiscoveryPage((_PAGE[0],), exposed=(), controls={"top": _CARD_FORM})
+    with pytest.raises(PaymentPolicyError, match=refusal):
+        asyncio.run(page._inspect_payment(named, bound, ()))
+    right = asyncio.run(page._inspect_payment("", (MERCHANT,), ()))
+    assert [d.frame_id for d in right.documents] == ["top"]
+
+
 _NUMBER_FORM = [_desc(n, t) for n, t in enumerate(("cc-number", "cc-exp", "cc-csc"))]
 # the same provider's split fields, one frame each, inside the widget
 _SPLIT = (_WIDGET[0], *((t, "LS", _STRIPE_PAGE, STRIPE, "widget") for t in ("cc-number", "cc-exp", "cc-csc")))

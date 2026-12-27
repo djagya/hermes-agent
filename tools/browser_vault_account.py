@@ -1,17 +1,16 @@
-"""``browser_vault`` actions that write the owner's password manager, so a login does not need him (J-0643).
+"""``browser_vault`` actions that write the user's password manager, so a login does not need them.
 
-- ``reset_password`` (D-1086 a): on the choose-a-new-password page of a site's emailed reset link, have 1Password
+- ``reset_password``: on the choose-a-new-password page of a site's emailed reset link, have 1Password
   generate a password in an existing login item (or a new one in the Hermes vault) FIRST, read it back, then fill
   the page's new-password field (and its one confirmation) with the ``purpose=reset`` writer. A save that fails
   fills nothing, so the site never gets a password nobody holds; a fill that fails after the save says so, and a
   retry with the returned handle fills the SAME saved password (a new one only on ``rotate``).
-- ``enroll_totp`` (D-1085 a): on a site's authenticator-setup page, read the key the page shows (an otpauth://
+- ``enroll_totp``: on a site's authenticator-setup page, read the key the page shows (an otpauth://
   link or the "enter this key" text), save it in the login item's one-time-password field FIRST, then enter the
   code 1Password mints from the stored key.
 
 Non-bank accounts only: both refuse on the ``sensitive`` browser slots, which is where bank-like accounts live
-(browser-slots skill; nothing in the vault marks an item as a bank). No owner approval is asked: D-1085 a and
-D-1086 a are his standing go for non-bank accounts. Neither the password nor the key is ever returned, logged or
+(nothing in the vault marks an item as a bank). No approval is asked for the others. Neither the password nor the key is ever returned, logged or
 put in an error; both are registered with the redaction boundary before anything else sees them.
 """
 
@@ -23,7 +22,8 @@ import secrets
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from agent.vault_login_classifier import LoginControl, reset_page_refusal
+from agent.vault_login_classifier import LoginControl
+from agent.vault_signup_form import reset_page_refusal
 from tools import browser_vault_signup as signup
 from tools.browser_vault_outcome import on_bank_slot
 
@@ -71,7 +71,7 @@ def _login_meta(backend: Any, handle: str) -> tuple[Any, Optional[str]]:
 
     meta = vault._meta_relisted(backend, handle)
     if meta is None or meta.kind != "login":
-        return None, _refuse("vault_item_not_found", f"No login item with handle {handle!r}. Call browser_vault "
+        return None, _refuse("vault_item_not_found", "No login item with that handle. Call browser_vault "
                              "action=list. Nothing was saved or written.")
     return meta, None
 
@@ -89,12 +89,12 @@ _RESET_REFUSALS = {  # reset_page_refusal's reason: (error_type, text)
 }
 
 
-def _reset_target(tid: str, tail: str) -> tuple[Optional[tuple], Optional[str]]:
-    """``((nonce, bind, target, classified), None)`` for a fresh inspection of the page when it is a
-    choose-a-new-password page this tool may write, else ``(None, refusal)`` ending in ``tail``."""
+def _reset_target(tid: str, nonce: str, tail: str) -> tuple[Optional[tuple], Optional[str]]:
+    """``((bind, target, classified), None)`` for an inspection of the page when it is a choose-a-new-password
+    page this tool may write, else ``(None, refusal)`` ending in ``tail``."""
     from tools import browser_vault_tool as vault
 
-    nonce, bind = secrets.token_hex(8), secrets.token_hex(8)
+    bind = secrets.token_hex(8)
     raw_controls, classified, refusal = vault._inspect_fill_controls(tid, nonce, "login", bind)
     if refusal:
         return None, refusal
@@ -104,11 +104,11 @@ def _reset_target(tid: str, tail: str) -> tuple[Optional[tuple], Optional[str]]:
     if why := reset_page_refusal(target, [LoginControl.from_dict(r) for r in raw_controls if isinstance(r, dict)]):
         error_type, text = _RESET_REFUSALS[why]
         return None, _refuse(error_type, text + tail, reason=why)
-    return (nonce, bind, target, classified), None
+    return (bind, target, classified), None
 
 
 def _reset_page(handle: str, tid: str, identifier: str) -> tuple[Optional[tuple], Optional[str]]:
-    """``((backend, origin, target), None)`` once the page is a choose-a-new-password page this call may write,
+    """``((backend, page, target), None)`` once the page is a choose-a-new-password page this call may write,
     else ``(None, refusal)``. Nothing is saved or written yet."""
     from tools import browser_vault_tool as vault
 
@@ -124,24 +124,26 @@ def _reset_page(handle: str, tid: str, identifier: str) -> tuple[Optional[tuple]
         meta, refusal = _login_meta(backend, handle)
         if refusal:
             return None, refusal
-        origin = vault._bound_page_origin(tid, meta, "login")
-        if isinstance(origin, dict):
-            if origin.get("error_type") == "origin_mismatch":
-                origin["next"] = "Call reset_password without a handle to save a new item for this site."
-            return None, json.dumps(origin)
+        page = vault._bound_page_origin(tid, meta, "login")
+        if isinstance(page, dict):
+            if page.get("error_type") == "origin_mismatch":
+                page["next"] = "Call reset_password without a handle to save a new item for this site."
+            return None, json.dumps(page)
     else:
-        vault._focus_bound_origin(tid, "", "login")
-        origin = vault._current_page_origin(tid)
-        if not origin:
+        page = vault._open_page(tid, "login")
+        if page is None:
             return None, _refuse("no_page", "Open the site's choose-a-new-password page first. Nothing was saved "
                                  "or written.")
-    fresh, refusal = _reset_target(tid, " Nothing was saved or written.")
+    with vault._inspection(tid, page) as (nonce, moved):
+        if moved is not None:
+            return None, moved
+        fresh, refusal = _reset_target(tid, nonce, " Nothing was saved or written.")
     if refusal:
         return None, refusal
-    if _inspected_origin(fresh[2].primary) != origin:  # the page moved between the origin check and the inspection
+    if _inspected_origin(fresh[1].primary) != page.origin:  # it moved between the origin check and the inspection
         return None, _refuse("origin_changed", "The page left the site this call was bound to before it was read, so "
                              "nothing was done. Nothing was saved or written.")
-    return (backend, origin, fresh[2]), None
+    return (backend, page, fresh[1]), None
 
 
 def _inspected_origin(control: Any) -> str:
@@ -157,11 +159,15 @@ def _inspected_origin(control: Any) -> str:
 
 def reset_password(handle: str, task_id: Optional[str], *, identifier: str = "", label: str = "",
                    rotate: bool = False, symbols: bool = True) -> str:
+    from tools.browser_control_tool import note_sign_in_try
+
     tid = task_id or "default"
-    page, refusal = _reset_page(handle, tid, identifier.strip())
+    note_sign_in_try(tid)  # whatever comes of it: a login may be handed off after a try
+    found, refusal = _reset_page(handle, tid, identifier.strip())
     if refusal:
         return refusal
-    backend, origin, target = page
+    backend, page, target = found
+    origin = page.origin
     key = (handle, origin)
     if handle and not rotate and key in _PENDING and (symbols or not _PENDING[key]):  # else the site refused symbols
         saved = handle  # an earlier call saved a password the page may not hold: fill that one again
@@ -175,13 +181,13 @@ def reset_password(handle: str, task_id: Optional[str], *, identifier: str = "",
         _PENDING[(saved, origin)] = symbols
         while len(_PENDING) > 32:
             _PENDING.pop(next(iter(_PENDING)))
-    out = _fill_saved(backend, saved, origin, tid, created=not handle)
+    out = _fill_saved(backend, saved, page, tid, created=not handle)
     if json.loads(out).get("success"):
         _PENDING.pop((saved, origin), None)
     return out
 
 
-def _fill_saved(backend: Any, saved: str, origin: str, tid: str, *, created: bool) -> str:
+def _fill_saved(backend: Any, saved: str, page: Any, tid: str, *, created: bool) -> str:
     """Read the saved password back, re-read the page, fill the password into it, and say what happened. The
     password is in 1Password already, so every outcome here names ``handle`` and a way to retry."""
     from tools import browser_vault_tool as vault
@@ -197,39 +203,29 @@ def _fill_saved(backend: Any, saved: str, origin: str, tid: str, *, created: boo
                        "could not be read back, so nothing was filled. " + retry, **done)
     if (refusal := vault._register_redactions([password])) is not None:
         return _with(refusal, done, next=retry)
-    try:
-        now = vault._current_page_origin(tid)
-    except vault._PageUnavailable as exc:
-        return json.dumps({**exc.result(), **done, "next": retry})
-    if now != origin:
-        return _refuse("origin_changed", "The page left the reset page before the fill, so nothing was written "
-                       "there. The new password is saved in 1Password under handle.", **done,
-                       next="Open the reset link again, then call reset_password with this handle (it fills the "
-                            "same saved password).")
     # The page may have changed while 1Password generated the password (an SPA turning the form into a sign-up): the
     # strict reset decision is made again on a fresh inspection, and that inspection is what is written.
+    origin = page.origin
     try:
-        fresh, refusal = _reset_target(tid, " Nothing was filled into the page; the new password is saved in "
-                                            "1Password under handle.")
-    except vault._PageUnavailable as exc:
+        with vault._inspection(tid, page) as (nonce, moved):
+            if moved is not None:
+                return _with(moved, done, next=retry)
+            if vault._current_page_origin(tid) != origin:
+                return _refuse("origin_changed", "The page left the reset page before the fill, so nothing was written "
+                               "there. The new password is saved in 1Password under handle.", **done,
+                               next="Open the reset link again, then call reset_password with this handle (it fills "
+                                    "the same saved password).")
+            fresh, refusal = _reset_target(tid, nonce, " Nothing was filled into the page; the new password is saved "
+                                                       "in 1Password under handle.")
+            if refusal:
+                return _with(refusal, done, next="Do not submit. If this is the reset page again, call reset_password "
+                                                 "with this handle (it fills the same saved password).")
+            bind, target, classified = fresh
+            out = json.loads(signup.with_challenge(tid, signup.write(
+                lambda script: vault._eval_js_secret(tid, script), signup.password_fills(target, classified, password),
+                nonce, bind, target, backend_name=backend.name, kind="login", page_origin=origin, purpose="reset")))
+    except vault._PageUnavailable as exc:  # the write itself never raises: nothing was filled
         return json.dumps({**exc.result(), **done, "next": retry})
-    if refusal:
-        return _with(refusal, done, next="Do not submit. If this is the reset page again, call reset_password with "
-                                         "this handle (it fills the same saved password).")
-    nonce, bind, target, classified = fresh
-    fills = signup.password_fills(target, classified, password)
-    tokens = signup.outcome_tokens()
-    try:
-        answer = vault._eval_js_secret(tid, signup.fill_expression(fills, origin, nonce, target, bind=bind,
-                                                                   tokens=tokens, purpose="reset"))
-    except Exception:  # health: allow BLE001 -- a CDP failure may have written a field: report it as uncertain
-        answer = {"success": False}
-    del password, fills
-    if not answer.get("success"):
-        out = json.loads(signup.uncertain(target, backend.name, "login", origin, "reset"))
-    else:
-        out = json.loads(signup.with_challenge(tid, signup.finish(
-            answer.get("result"), backend.name, "login", origin, target, tokens, "reset")))
     out.update(done)
     if out.get("success"):
         out["next"] = ("Submit the form; the site then uses the new password, which is saved in 1Password under "
@@ -382,13 +378,13 @@ def enroll_totp(handle: str, task_id: Optional[str]) -> str:
     meta, refusal = _login_meta(backend, handle)
     if refusal:
         return refusal
-    origin = vault._bound_page_origin(tid, meta, "otp")
-    if isinstance(origin, dict):
-        return json.dumps(origin)
-    read = vault._eval_js(tid, key_js(origin))
-    found = vault._parse_json_result(read.get("result")) if read.get("success") else None
-    if isinstance(found, str):
-        found = vault._parse_json_result(found)
+    page = vault._bound_page_origin(tid, meta, "otp")
+    if isinstance(page, dict):
+        return json.dumps(page)
+    with vault._pinned_page_session(tid, page) as moved:
+        if moved is not None:
+            return json.dumps(moved)
+        found = vault._page_answer(vault._eval_js(tid, key_js(page.origin)))
     if isinstance(found, dict) and found.get("moved"):
         return _refuse("origin_changed", "The page left the authenticator-setup page before the key was read. "
                        "Nothing was saved or entered.")
@@ -426,7 +422,7 @@ def enroll_totp(handle: str, task_id: Optional[str]) -> str:
     if not code:
         return _refuse("totp_code_unavailable", "The key is saved, but 1Password minted no code from it. Do not "
                        "confirm the setup; tell the user.", **done)
-    entered = json.loads(vault.browser_vault_enter_code(task_id=tid, code=code, expected_origin=origin))
+    entered = json.loads(vault.browser_vault_enter_code(task_id=tid, code=code, expected_origin=page.origin))
     entered.pop("source", None)
     entered.update(done)
     entered["next"] = ("Confirm the setup on the page (submit); from then on enter_code with this handle generates "
