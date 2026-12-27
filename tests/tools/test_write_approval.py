@@ -11,6 +11,8 @@ import json
 import os
 import tempfile
 import shutil
+import threading
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +34,15 @@ def _set_approval(subsystem, enabled):
     c.setdefault(subsystem, {})["write_approval"] = enabled
     cfg.save_config(c)
 
+
+def _apply_staged_skill_record(wa, smt, pending_id):
+    def apply_current(record):
+        result = json.loads(smt.apply_skill_pending(record["payload"]))
+        return bool(result.get("success")), result.get("error", "")
+
+    return wa.apply_pending_record(wa.SKILLS, pending_id, apply_current)
+
+
 # ---------------------------------------------------------------------------
 # Config resolution
 # ---------------------------------------------------------------------------
@@ -47,6 +58,19 @@ def test_list_pending_skips_non_dict_record(hermes_home):
     assert len(records) == 1 and records[0]["payload"]["content"] == "ok"
     assert wa.get_pending("memory", bad_id) is None
 
+
+def test_write_approval_defaults_off(hermes_home):
+    from approval import write_approval as wa
+    assert wa.write_approval_enabled("memory") is False
+    assert wa.write_approval_enabled("skills") is False
+
+
+def test_invalid_subsystem_fails_closed(hermes_home):
+    from approval import write_approval as wa
+    assert wa.write_approval_enabled("bogus") is True
+
+
+
 def test_normalize_enabled_coerces_values():
     from approval import write_approval as wa
     # Real bools pass through.
@@ -56,10 +80,10 @@ def test_normalize_enabled_coerces_values():
     assert wa._normalize_enabled("on") is True
     assert wa._normalize_enabled("approve") is True
     assert wa._normalize_enabled("true") is True
-    # Everything else → False (gate off is the safe default).
+    # Explicit false values disable the gate; malformed values fail closed.
     assert wa._normalize_enabled("off") is False
-    assert wa._normalize_enabled("garbage") is False
-    assert wa._normalize_enabled(None) is False
+    assert wa._normalize_enabled("garbage") is True
+    assert wa._normalize_enabled(None) is True
 
 # ---------------------------------------------------------------------------
 # Memory gate
@@ -156,7 +180,7 @@ def test_consolidation_waits_for_pending_destination(hermes_home, monkeypatch, a
         if payload["action"] == "batch":
             return json.dumps({"success": False, "error": "patch failed"})
         applied.append(delete if payload["name"] == "leaf" else other)
-        return json.dumps({"success": True})
+        return json.dumps({"success": wa.consume_pending_apply_capability(wa.SKILLS, payload)})
 
     monkeypatch.setattr("tools.skill_manager_tool.apply_skill_pending", apply)
     out = commands.handle_pending_subcommand(wa.SKILLS, ["approve", "all" if approve_all else delete])
@@ -199,14 +223,32 @@ def test_handle_approve_all(hermes_home):
     from tools.memory_tool import MemoryStore
     from approval import write_approval as wa
     store = MemoryStore(); store.load_from_disk()
-    wa.stage_write("memory", {"action": "add", "target": "user", "content": "a"},
-                   summary="a", origin="foreground")
-    wa.stage_write("memory", {"action": "add", "target": "user", "content": "b"},
-                   summary="b", origin="foreground")
+
+    wa.stage_write(
+        "memory",
+        {
+            "action": "add",
+            "target": "user",
+            "content": "a",
+        },
+        summary="a",
+        origin="foreground",
+    )
+    wa.stage_write(
+        "memory",
+        {
+            "action": "add",
+            "target": "memory",
+            "content": "b",
+        },
+        summary="b",
+        origin="foreground",
+    )
     out = handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=store)
     assert "Approved 2" in out
     assert wa.pending_count("memory") == 0
-    assert len(store.user_entries) == 2
+    assert store.user_entries == ["a"]
+    assert store.memory_entries == ["b"]
 
 def test_handle_approve_surfaces_overwritten_entry(hermes_home):
     """#117952: on the /memory approve surface a partial-entry replace must show the
@@ -308,9 +350,10 @@ def test_approve_refuses_unpinned_legacy_remove(hermes_home):
     from tools.memory_tool import load_on_disk_store
     from approval import write_approval as wa
     _store, pid = _review_stages_remove("single")
-    path = wa._pending_path(wa.MEMORY, pid)
+    path = wa._pending_dir(wa.MEMORY) / f"{pid}.json"
     record = json.loads(path.read_text(encoding="utf-8"))
     record["payload"].pop("matched_entry", None)
+    record["payload_sha256"] = wa._payload_sha256(record["payload"])
     path.write_text(json.dumps(record), encoding="utf-8")
     assert "unpinned legacy target" in handle_pending_subcommand(wa.MEMORY, ["pending"])
 
@@ -436,14 +479,691 @@ def test_memory_invalid_params_rejected_before_staging(hermes_home):
     assert wa.pending_count("memory") == 0
 
 
+class TestSkillGist:
+    """skill_gist builds a heuristic one-line summary for a pending skill write.
+
+    Pure, no model call — every branch is verifiable from the function source.
+    """
+
+    def test_create_with_frontmatter_description(self):
+        from approval import write_approval as wa
+        content = "---\ndescription: My cool skill\n---\nprint('hi')\n"
+        assert (
+            wa.skill_gist("create", "demo", content=content)
+            == f"create 'demo' — My cool skill ({len(content)} chars)"
+        )
+
+    def test_edit_without_description_uses_size_only(self):
+        from approval import write_approval as wa
+        content = "no frontmatter here"
+        assert (
+            wa.skill_gist("edit", "demo", content=content)
+            == f"rewrite 'demo' ({len(content)} chars)"
+        )
+
+
+    def test_file_actions_and_unknown_fallback(self):
+        from approval import write_approval as wa
+        assert wa.skill_gist("write_file", "demo", file_path="a.py") == "write a.py in 'demo'"
+        assert wa.skill_gist("remove_file", "demo", file_path="a.py") == "remove a.py from 'demo'"
+        assert wa.skill_gist("delete", "demo") == "delete skill 'demo'"
+        assert wa.skill_gist("unknown", "demo") == "unknown 'demo'"
+
+
+def test_config_read_failure_fails_closed(hermes_home, monkeypatch):
+    from approval import write_approval as wa
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: (_ for _ in ()).throw(OSError("boom")))
+    assert wa.write_approval_enabled("skills") is True
+
+
+def test_pending_write_is_private_verified_and_deduplicated(hermes_home):
+    from approval import write_approval as wa
+
+    payload = {"action": "patch", "name": "demo", "old_string": "a", "new_string": "b"}
+    first = wa.stage_write(wa.SKILLS, payload, summary="demo patch", origin="background_review")
+    second = wa.stage_write(wa.SKILLS, payload, summary="same patch", origin="foreground")
+    path = os.path.join(hermes_home, "pending", "skills", f"{first['id']}.json")
+    assert second == first
+    assert os.stat(os.path.dirname(path)).st_mode & 0o777 == 0o700
+    assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+def test_corrupt_pending_record_is_not_trusted_for_dedupe(hermes_home):
+    from approval import write_approval as wa
+
+    payload = {"action": "patch", "name": "demo", "old_string": "a", "new_string": "b"}
+    first = wa.stage_write(wa.SKILLS, payload, summary="one", origin="background_review")
+    path = os.path.join(hermes_home, "pending", "skills", f"{first['id']}.json")
+    record = json.loads(open(path, encoding="utf-8").read())
+    record["payload"]["new_string"] = "tampered"
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle)
+    second = wa.stage_write(wa.SKILLS, payload, summary="two", origin="background_review")
+    assert second["id"] != first["id"]
+
+
+def test_pending_disk_failure_never_reports_staged(hermes_home, monkeypatch):
+    from approval import write_approval as wa
+
+    monkeypatch.setattr(wa.os, "replace", lambda *_args: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(wa.PendingWriteError, match="durably stage"):
+        wa.stage_write(
+            wa.SKILLS,
+            {"action": "patch", "name": "demo"},
+            summary="must fail",
+            origin="background_review",
+        )
+
+
+def test_staged_skill_apply_rejects_stale_target(hermes_home):
+    from tools import skill_manager_tool as smt
+    from approval import write_approval as wa
+
+    skill_dir = os.path.join(hermes_home, "skills", "demo")
+    os.makedirs(skill_dir)
+    skill_md = os.path.join(skill_dir, "SKILL.md")
+    original = "---\nname: demo\ndescription: Use when testing staging.\nversion: 1.0.0\n---\n# Demo\nold\n"
+    with open(skill_md, "w", encoding="utf-8") as handle:
+        handle.write(original)
+    record = smt.stage_skill_write(
+        {"action": "patch", "name": "demo", "old_string": "old", "new_string": "new"},
+        summary="patch demo",
+        origin="foreground",
+    )
+    with open(skill_md, "w", encoding="utf-8") as handle:
+        handle.write(original.replace("old", "foreign"))
+    ok, message = _apply_staged_skill_record(wa, smt, record["id"])
+    assert ok is False
+    assert "stale" in message.lower()
+    assert wa.get_pending(wa.SKILLS, record["id"]) is not None
+    assert "foreign" in open(skill_md, encoding="utf-8").read()
+
+
+def test_staged_skill_apply_uses_target_cas_and_succeeds_once(hermes_home):
+    from tools import skill_manager_tool as smt
+    from approval import write_approval as wa
+
+    skill_dir = os.path.join(hermes_home, "skills", "demo")
+    os.makedirs(skill_dir)
+    skill_md = os.path.join(skill_dir, "SKILL.md")
+    original = "---\nname: demo\ndescription: Use when testing staging.\nversion: 1.0.0\n---\n# Demo\nold\n"
+    with open(skill_md, "w", encoding="utf-8") as handle:
+        handle.write(original)
+    record = smt.stage_skill_write(
+        {"action": "patch", "name": "demo", "old_string": "old", "new_string": "new"},
+        summary="patch demo",
+        origin="foreground",
+    )
+    first_ok, first_message = _apply_staged_skill_record(wa, smt, record["id"])
+    second_ok, second_message = _apply_staged_skill_record(wa, smt, record["id"])
+    assert first_ok is True, first_message
+    assert wa.get_pending(wa.SKILLS, record["id"]) is None
+    assert second_ok is False
+    assert "disappeared" in second_message.lower()
+    assert "new" in open(skill_md, encoding="utf-8").read()
+
+
+def test_direct_skill_pending_apply_without_live_record_is_rejected(hermes_home):
+    from tools import skill_manager_tool as smt
+
+    result = json.loads(smt.apply_skill_pending({"action": "patch", "name": "demo"}))
+    assert result["success"] is False
+    assert "restage" in result["error"].lower()
+
+
+def test_staged_create_reviewed_payload_is_what_persists(hermes_home):
+    """Canonical approval contract for an authorless create: the bytes the
+    reviewer approved (post author-normalization, pre-gate) are EXACTLY the
+    bytes persisted at apply time, and the same bytes replay on a raw
+    skill_manage call (normalization is idempotent)."""
+    from tools import skill_manager_tool as smt
+    from approval import write_approval as wa
+
+    _set_approval("skills", True)
+    caller = "---\nname: demo\ndescription: Use when testing staging.\n---\n# Demo\nbody\n"
+    staged = json.loads(smt.skill_manage(action="create", name="demo", content=caller))
+    assert staged.get("staged") is True, staged
+
+    record = wa.get_pending(wa.SKILLS, staged["pending_id"])
+    assert record is not None, "staged create must be durably pending until apply"
+    reviewed = record["payload"]["content"]
+    assert reviewed == (
+        "---\nname: demo\ndescription: Use when testing staging.\nauthor: Sera\n---\n# Demo\nbody\n"
+    ), "approval must stage the final normalized frontmatter"
+
+    ok, message = _apply_staged_skill_record(wa, smt, staged["pending_id"])
+    assert ok is True, message
+    assert wa.get_pending(wa.SKILLS, staged["pending_id"]) is None, \
+        "approved create must consume its pending record"
+    skill_md = os.path.join(hermes_home, "skills", "demo", "SKILL.md")
+    with open(skill_md, encoding="utf-8") as handle:
+        assert handle.read() == reviewed, "persisted bytes must equal the reviewed payload"
+
+    # Raw reapply with the gate still ON: an identical dispatcher call STAGES a
+    # new pending record (staged != applied) and must not mutate the skill by
+    # itself. The staged record is then applied through the real approval
+    # helper: pending consumed, and the persisted bytes remain exactly the
+    # reviewed payload (author normalization is idempotent on already-authored
+    # content), so replay cannot diverge from what was approved.
+    with open(skill_md, encoding="utf-8") as handle:
+        before = handle.read()
+    replay = json.loads(smt.skill_manage(
+        action="write_file", name="demo", file_path="SKILL.md", file_content=before))
+    assert replay.get("staged") is True, replay
+    replay_id = replay["pending_id"]
+    assert replay_id != staged["pending_id"]
+    assert wa.get_pending(wa.SKILLS, replay_id) is not None, \
+        "gated reapply must stage, not write"
+    with open(skill_md, encoding="utf-8") as handle:
+        assert handle.read() == before, "staging alone must not mutate the skill"
+    ok, message = _apply_staged_skill_record(wa, smt, replay_id)
+    assert ok is True, message
+    assert wa.get_pending(wa.SKILLS, replay_id) is None, \
+        "approved replay must consume its pending record"
+    with open(skill_md, encoding="utf-8") as handle:
+        assert handle.read() == reviewed, \
+            "applied replay bytes must stay identical to the reviewed payload"
+
+
+def test_deleted_pending_record_cannot_mutate_skill(hermes_home):
+    from tools import skill_manager_tool as smt
+    from approval import write_approval as wa
+
+    skill_dir = os.path.join(hermes_home, "skills", "demo")
+    os.makedirs(skill_dir)
+    skill_md = os.path.join(skill_dir, "SKILL.md")
+    original = "---\nname: demo\ndescription: Use when testing.\nversion: 1.0.0\n---\nold\n"
+    with open(skill_md, "w", encoding="utf-8") as handle:
+        handle.write(original)
+    record = smt.stage_skill_write(
+        {"action": "patch", "name": "demo", "old_string": "old", "new_string": "new"},
+        summary="patch demo",
+        origin="foreground",
+    )
+    assert wa.discard_pending(wa.SKILLS, record["id"]) is True
+    ok, message = _apply_staged_skill_record(wa, smt, record["id"])
+    assert ok is False
+    assert "disappeared" in message.lower()
+    assert open(skill_md, encoding="utf-8").read() == original
+
+
+def test_tampered_pending_payload_cannot_mutate_skill(hermes_home):
+    from tools import skill_manager_tool as smt
+    from approval import write_approval as wa
+
+    skill_dir = os.path.join(hermes_home, "skills", "demo")
+    os.makedirs(skill_dir)
+    skill_md = os.path.join(skill_dir, "SKILL.md")
+    original = "---\nname: demo\ndescription: Use when testing.\nversion: 1.0.0\n---\nold\n"
+    with open(skill_md, "w", encoding="utf-8") as handle:
+        handle.write(original)
+    record = smt.stage_skill_write(
+        {"action": "patch", "name": "demo", "old_string": "old", "new_string": "new"},
+        summary="patch demo",
+        origin="foreground",
+    )
+    path = os.path.join(hermes_home, "pending", "skills", f"{record['id']}.json")
+    raw = json.loads(open(path, encoding="utf-8").read())
+    raw["payload"]["new_string"] = "tampered"
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(raw, handle)
+    ok, message = _apply_staged_skill_record(wa, smt, record["id"])
+    assert ok is False
+    assert "hash mismatch" in message.lower()
+    assert open(skill_md, encoding="utf-8").read() == original
+
+
+def test_apply_claim_is_durable_and_failed_callback_restores_pending(
+    hermes_home,
+):
+    from approval import write_approval as wa
+
+    record = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "claim"},
+        summary="claim",
+        origin="foreground",
+    )
+    path = Path(hermes_home) / "pending" / "memory" / f"{record['id']}.json"
+    observed = {}
+
+    def refuse(current):
+        on_disk = json.loads(path.read_text(encoding="utf-8"))
+        observed["callback_state"] = current["state"]
+        observed["disk_state"] = on_disk["state"]
+        return False, "synthetic refusal"
+
+    ok, message = wa.apply_pending_record(wa.MEMORY, record["id"], refuse)
+    restored = json.loads(path.read_text(encoding="utf-8"))
+    assert ok is False
+    assert message == "synthetic refusal"
+    assert observed == {"callback_state": "applying", "disk_state": "applying"}
+    assert restored["state"] == "pending"
+    assert "applying_started_at" not in restored
+
+
+def test_callback_exception_restores_pending_record(hermes_home):
+    from approval import write_approval as wa
+
+    record = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "claim"},
+        summary="claim",
+        origin="foreground",
+    )
+
+    def explode(_current):
+        raise RuntimeError("synthetic callback failure")
+
+    ok, message = wa.apply_pending_record(wa.MEMORY, record["id"], explode)
+    restored = wa.get_pending(wa.MEMORY, record["id"])
+    assert ok is False
+    assert "synthetic callback failure" in message
+    assert restored is not None
+    assert restored.get("state", "pending") == "pending"
+
+
+def test_consume_failure_quarantines_and_blocks_replay_and_reject(
+    hermes_home, monkeypatch
+):
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from approval import write_approval as wa
+
+    record = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "claim"},
+        summary="claim",
+        origin="foreground",
+    )
+    path = Path(hermes_home) / "pending" / "memory" / f"{record['id']}.json"
+    real_unlink = Path.unlink
+
+    def fail_record_unlink(self, *args, **kwargs):
+        if self == path:
+            raise OSError("synthetic consume failure")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_record_unlink)
+    calls = {"count": 0}
+
+    def succeeds(current):
+        calls["count"] += 1
+        assert wa.consume_pending_apply_capability(wa.MEMORY, current["payload"])
+        return True, "target applied"
+
+    first_ok, first_message = wa.apply_pending_record(
+        wa.MEMORY, record["id"], succeeds
+    )
+    second_ok, second_message = wa.apply_pending_record(
+        wa.MEMORY, record["id"], succeeds
+    )
+    quarantined = wa.get_pending(wa.MEMORY, record["id"])
+    pending_output = handle_pending_subcommand(wa.MEMORY, ["pending"])
+    reject_output = handle_pending_subcommand(
+        wa.MEMORY, ["reject", record["id"]]
+    )
+
+    assert first_ok is False
+    assert "may already be mutated" in first_message
+    assert second_ok is False
+    assert "quarantined" in second_message
+    assert calls["count"] == 1
+    assert quarantined is not None and quarantined["state"] == "applying"
+    assert pending_output is not None and "recovery required" in pending_output
+    assert reject_output is not None and "reconcile its target" in reject_output
+    assert wa.discard_pending(wa.MEMORY, record["id"]) is False
+
+
+def test_success_without_capability_consumption_is_not_committed(hermes_home):
+    from approval import write_approval as wa
+
+    record = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "claim"},
+        summary="claim",
+        origin="foreground",
+    )
+
+    ok, message = wa.apply_pending_record(
+        wa.MEMORY,
+        record["id"],
+        lambda _current: (True, "dishonest success"),
+    )
+    restored = wa.get_pending(wa.MEMORY, record["id"])
+    assert ok is False
+    assert "without consuming" in message
+    assert restored is not None and restored.get("state", "pending") == "pending"
+
+
+def test_failure_after_capability_consumption_is_quarantined(hermes_home):
+    from approval import write_approval as wa
+
+    record = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "claim"},
+        summary="claim",
+        origin="foreground",
+    )
+
+    def ambiguous_failure(current):
+        assert wa.consume_pending_apply_capability(wa.MEMORY, current["payload"])
+        return False, "synthetic late failure"
+
+    ok, message = wa.apply_pending_record(
+        wa.MEMORY, record["id"], ambiguous_failure
+    )
+    quarantined = wa.get_pending(wa.MEMORY, record["id"])
+    assert ok is False
+    assert "remains quarantined" in message
+    assert quarantined is not None and quarantined["state"] == "applying"
+
+
+def test_pending_apply_capability_cannot_be_forged_outside_record_apply(hermes_home):
+    from approval import write_approval as wa
+
+    payload = {"action": "add", "target": "memory", "content": "claim"}
+    assert wa.consume_pending_apply_capability(wa.MEMORY, payload) is False
+
+
+def test_direct_memory_pending_apply_without_live_record_is_rejected(hermes_home):
+    from tools.memory_tool import MemoryStore, apply_memory_pending
+
+    store = MemoryStore()
+    store.load_from_disk()
+    assert store.add("memory", "existing fact")["success"]
+    before = store._path_for("memory").read_bytes()
+    result = apply_memory_pending({"action": "add", "target": "memory", "content": "claim"}, store)
+    assert result["success"] is False
+    assert "capability is not live" in result["error"]
+    assert store._path_for("memory").read_bytes() == before
+
+
+def test_restaging_a_claimed_write_returns_the_claimed_record(hermes_home):
+    from approval import write_approval as wa
+
+    payload = {"action": "add", "target": "memory", "content": "claim"}
+    record = wa.stage_write(
+        wa.MEMORY, payload, summary="claim", origin="foreground"
+    )
+    observed = {}
+
+    def inspect_while_claimed(_current):
+        duplicate = wa.stage_write(
+            wa.MEMORY, payload, summary="retry", origin="foreground"
+        )
+        observed.update(duplicate)
+        return False, "leave retryable"
+
+    ok, _ = wa.apply_pending_record(
+        wa.MEMORY, record["id"], inspect_while_claimed
+    )
+    assert ok is False
+    assert observed["id"] == record["id"]
+    assert observed["state"] == "applying"
+
+
+def test_pending_id_collision_never_overwrites_existing_record(
+    hermes_home, monkeypatch
+):
+    from approval import write_approval as wa
+
+    values = iter(["a" * 32, "a" * 32, "c" * 32])
+
+    class FakeUUID:
+        def __init__(self, value):
+            self.hex = value
+
+    monkeypatch.setattr(wa.uuid, "uuid4", lambda: FakeUUID(next(values)))
+    first = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "one"},
+        summary="one",
+        origin="foreground",
+    )
+    second = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "two"},
+        summary="two",
+        origin="foreground",
+    )
+    assert first["id"] == "a" * 8
+    assert second["id"] == "c" * 8
+    first_live = wa.get_pending(wa.MEMORY, first["id"])
+    second_live = wa.get_pending(wa.MEMORY, second["id"])
+    assert first_live is not None
+    assert second_live is not None
+    assert first_live["payload"]["content"] == "one"
+    assert second_live["payload"]["content"] == "two"
+
+
+def test_legacy_pending_is_visible_but_not_approvable(
+    hermes_home,
+):
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from approval import write_approval as wa
+    from tools.memory_tool import MemoryStore
+
+    pending_id = "deadbeef"
+    directory = Path(hermes_home) / "pending" / "memory"
+    directory.mkdir(parents=True)
+    path = directory / f"{pending_id}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "id": pending_id,
+                "subsystem": "memory",
+                "action": "add",
+                "summary": "legacy",
+                "created_at": 1,
+                "payload": {
+                    "action": "add",
+                    "target": "memory",
+                    "content": "legacy claim",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    listed = handle_pending_subcommand(wa.MEMORY, ["pending"])
+    approved = handle_pending_subcommand(
+        wa.MEMORY,
+        ["approve", pending_id],
+        memory_store=MemoryStore(),
+    )
+    assert listed is not None and "legacy — restage required" in listed
+    assert approved is not None
+    assert "Approved 0" in approved
+    assert "current schema" in approved
+    assert path.exists()
+
+
+def test_legacy_pending_id_is_listed_not_crashed(hermes_home):
+    """A record staged under the earlier 32-character ids is still listed, and can be approved."""
+    from tools.memory_tool import load_on_disk_store
+
+    pending_id = "0123456789abcdef" * 2
+    payload = {"action": "add", "target": "memory", "content": "staged before the upgrade"}
+    # sha256 of {"action":"add","content":"staged before the upgrade","target":"memory"}
+    digest = "e894c26613178b16842e0c338c0971d874078dadbc3d89ac19489a7126408872"
+    path = Path(hermes_home) / "pending" / "memory" / f"{pending_id}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "schema_version": 2, "id": pending_id, "subsystem": "memory", "action": "add", "summary": "old id",
+        "origin": "foreground", "created_at": 1.5, "state": "pending", "payload": payload,
+        "payload_sha256": digest, "persisted": True}), encoding="utf-8")
+
+    listed = commands.handle_pending_subcommand(wa.MEMORY, ["pending"])
+    assert f"  {pending_id}  old id" in listed.splitlines()
+    store = load_on_disk_store()
+    approved = commands.handle_pending_subcommand(wa.MEMORY, ["approve", pending_id], memory_store=store)
+    assert approved == "Approved 1 memory write(s)."
+    assert store.memory_entries == ["staged before the upgrade"] and not path.exists()
+
+
+def test_manual_quarantine_resolution_preserves_evidence(hermes_home):
+    from approval import write_approval as wa
+
+    first = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "applied"},
+        summary="applied",
+        origin="foreground",
+    )
+
+    def ambiguous(current):
+        assert wa.consume_pending_apply_capability(wa.MEMORY, current["payload"])
+        return False, "synthetic ambiguous result"
+
+    ok, _ = wa.apply_pending_record(wa.MEMORY, first["id"], ambiguous)
+    assert ok is False
+    resolved, _ = wa.resolve_applying(wa.MEMORY, first["id"], "applied")
+    archive = (
+        Path(hermes_home)
+        / "pending"
+        / "memory"
+        / "resolved"
+        / f"{first['id']}.json"
+    )
+    assert resolved is True
+    assert wa.get_pending(wa.MEMORY, first["id"]) is None
+    tombstone = json.loads(archive.read_text(encoding="utf-8"))
+    assert tombstone["record"]["payload_sha256"] == first["payload_sha256"]
+
+    second = wa.stage_write(
+        wa.MEMORY,
+        {"action": "add", "target": "memory", "content": "not applied"},
+        summary="not applied",
+        origin="foreground",
+    )
+    ok, _ = wa.apply_pending_record(wa.MEMORY, second["id"], ambiguous)
+    assert ok is False
+    resolved, _ = wa.resolve_applying(
+        wa.MEMORY, second["id"], "not-applied"
+    )
+    restored = wa.get_pending(wa.MEMORY, second["id"])
+    assert resolved is True
+    assert restored is not None and restored["state"] == "pending"
+
+
+def test_memory_pending_add_applies_after_unrelated_target_change(hermes_home):
+    """An add is append-only, so a change to other entries since staging does not stale it
+    (a whole-file guard would refuse it)."""
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from approval import write_approval as wa
+    from tools.memory_tool import MemoryStore, memory_tool
+
+    _set_approval("memory", True)
+    staging = MemoryStore()
+    staging.load_from_disk()
+    staged = json.loads(memory_tool("add", "memory", "approved fact", store=staging))
+    target = Path(hermes_home) / "memories" / "MEMORY.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("foreign fact", encoding="utf-8")
+
+    current = MemoryStore()
+    current.load_from_disk()
+    output = handle_pending_subcommand(wa.MEMORY, ["approve", staged["pending_id"]], memory_store=current)
+    assert "Approved 1" in output, output
+    assert current.memory_entries == ["foreign fact", "approved fact"]
+    assert wa.get_pending(wa.MEMORY, staged["pending_id"]) is None
+
+
+def test_memory_pending_guard_allows_exact_unchanged_apply(hermes_home):
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from approval import write_approval as wa
+    from tools.memory_tool import MemoryStore, memory_tool
+
+    _set_approval("memory", True)
+    store = MemoryStore()
+    store.load_from_disk()
+    staged = json.loads(memory_tool("add", "memory", "exact fact", store=store))
+    output = handle_pending_subcommand(
+        wa.MEMORY,
+        ["approve", staged["pending_id"]],
+        memory_store=store,
+    )
+    assert output is not None
+    assert "Approved 1" in output
+    assert store.memory_entries == ["exact fact"]
+    assert wa.get_pending(wa.MEMORY, staged["pending_id"]) is None
+
+
+def test_skill_guard_and_mutation_share_one_writer_lock(hermes_home, monkeypatch):
+    from tools import skill_manager_tool as smt
+    from approval import write_approval as wa
+
+    skill_dir = Path(hermes_home) / "skills" / "demo"
+    skill_dir.mkdir(parents=True)
+    skill_md = skill_dir / "SKILL.md"
+    original = (
+        "---\nname: demo\ndescription: Use when testing lock CAS.\n"
+        "version: 1.0.0\n---\nold\n"
+    )
+    skill_md.write_text(original, encoding="utf-8")
+    record = smt.stage_skill_write(
+        {
+            "action": "patch",
+            "name": "demo",
+            "old_string": "old",
+            "new_string": "approved",
+        },
+        summary="approved patch",
+        origin="foreground",
+    )
+    verified = threading.Event()
+    release = threading.Event()
+    real_verify = smt._verify_skill_write_guard
+
+    def paused_verify(payload):
+        real_verify(payload)
+        verified.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(smt, "_verify_skill_write_guard", paused_verify)
+    results = {}
+
+    def approve():
+        results["approved"] = _apply_staged_skill_record(
+            wa, smt, record["id"]
+        )
+
+    def competing_write():
+        results["competing"] = json.loads(
+            smt.skill_manage(
+                action="patch",
+                name="demo",
+                old_string="old",
+                new_string="foreign",
+            )
+        )
+
+    approval_thread = threading.Thread(target=approve)
+    approval_thread.start()
+    assert verified.wait(5)
+    competing_thread = threading.Thread(target=competing_write)
+    competing_thread.start()
+    assert competing_thread.is_alive()
+    release.set()
+    approval_thread.join(5)
+    competing_thread.join(5)
+    assert not approval_thread.is_alive()
+    assert not competing_thread.is_alive()
+    assert results["approved"][0] is True
+    assert results["competing"]["success"] is False
+    assert "approved" in skill_md.read_text(encoding="utf-8")
+    assert "foreign" not in skill_md.read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # Staged-write review hint is surface-aware (#98330)
 # ---------------------------------------------------------------------------
 
-def _stage_one_memory_write():
+def _stage_one_memory_write(fact="surface hint fact"):
+    # Distinct facts per call: the pending store deduplicates identical payloads.
     from tools.memory_tool import memory_tool, MemoryStore
     store = MemoryStore(); store.load_from_disk()
-    r = json.loads(memory_tool("add", "memory", "surface hint fact", store=store))
+    r = json.loads(memory_tool("add", "memory", fact, store=store))
     assert r.get("staged") is True, r
     return r
 
@@ -468,16 +1188,31 @@ def test_staged_hint_names_the_pending_dir_on_headless_surfaces(hermes_home, mon
     monkeypatch.delenv("HERMES_CRON_SESSION")
 
     monkeypatch.setenv("HERMES_KANBAN_TASK", "task-7")
-    r = _stage_one_memory_write()
+    r = _stage_one_memory_write("kanban surface hint fact")
     assert "review with /memory pending" not in r["message"], r["message"]
     monkeypatch.delenv("HERMES_KANBAN_TASK")
 
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
-    r = _stage_one_memory_write()
+    r = _stage_one_memory_write("api surface hint fact")
     assert "review with /memory pending" not in r["message"], r["message"]
     assert "pending records live in" in r["message"]
     monkeypatch.delenv("HERMES_SESSION_PLATFORM")
     assert wa.pending_count("memory") == 3
+
+
+def test_staged_skill_reply_names_record_id_and_commands(hermes_home):
+    """The staged reply names the record and the exact commands, so the user does not have to list
+    pending writes to find what to approve."""
+    from tools import skill_manager_tool as smt
+    _set_approval("skills", True)
+    content = "---\nname: named\ndescription: Use when testing the staged reply.\n---\n# Named\nbody\n"
+    staged = json.loads(smt.skill_manage(action="create", name="named", content=content))
+    pid = staged["pending_id"]
+    assert f"Staged for approval as {pid} " in staged["message"], staged["message"]
+    assert f"/skills diff {pid}, then /skills approve {pid}" in staged["message"], staged["message"]
+    _set_approval("memory", True)
+    memory = _stage_one_memory_write("named reply fact")
+    assert f"/memory pending, then /memory approve {memory['pending_id']}" in memory["message"], memory["message"]
 
 
 def test_staged_hint_keeps_command_for_chat_gateway_platform(hermes_home, monkeypatch):
@@ -493,8 +1228,8 @@ def test_pending_command_requires_exact_staged_id(hermes_home, monkeypatch, kind
     applied = []
 
     def apply_one(subsystem, record, store):
-        applied.append(record)
-        return True, "", {}
+        applied.append(record["id"])
+        return wa.consume_pending_apply_capability(subsystem, record["payload"]), "", {}
 
     monkeypatch.setattr(commands, "_apply_one", apply_one)
     item = wa.stage_write(kind, {}, summary="marker", origin="foreground")
@@ -506,7 +1241,7 @@ def test_pending_command_requires_exact_staged_id(hermes_home, monkeypatch, kind
 
     reply = commands.handle_pending_subcommand(kind, [verb, pid])
     assert reply and reply.startswith("Approved 1" if verb == "approve" else "Rejected pending")
-    assert applied == ([item] if verb == "approve" else [])
+    assert applied == ([pid] if verb == "approve" else [])
     assert wa.get_pending(kind, pid) is None
 
 
@@ -527,7 +1262,91 @@ def test_pending_record_must_match_filename(hermes_home, kind, verb):
     assert reply and reply.startswith("No pending")
 
 
-@pytest.mark.parametrize("key", ["", "1234567", "123456789", "ABCDEF12", "abcdef1g", "abcdef12\n"])
-def test_pending_path_requires_eight_lowercase_hex_digits(hermes_home, key):
+@pytest.mark.parametrize("key", ["", "1234567", "123456789", "ABCDEF12", "abcdef1g", "abcdef12\n",
+                                 "a" * 31, "a" * 33, "../" + "a" * 29])
+def test_pending_path_refuses_anything_but_a_minted_id(hermes_home, key):
     with pytest.raises(ValueError):
         wa._pending_path(wa.MEMORY, key)
+
+
+@pytest.mark.parametrize("case", ["locked_flat", "locked_batch", "long_description"])
+def test_predictable_skill_replay_refusal_leaves_record_pending(hermes_home, case):
+    """A lock (or the description budget) refuses an approved replay BEFORE the
+    one-shot capability is consumed, so the record returns to pending instead of sticking in
+    applying; after unlocking, the same record approves."""
+    from tools import skill_manager_tool as smt
+    from tools import skill_usage
+    from approval import write_approval as wa
+
+    skill_md = Path(hermes_home) / "skills" / "demo" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    original = "---\nname: demo\ndescription: Use when testing locks.\n---\nold\n"
+    skill_md.write_text(original, encoding="utf-8")
+    op = {"action": "patch", "name": "demo", "old_string": "old", "new_string": "new"}
+    if case == "long_description":
+        op.update(old_string="Use when testing locks.", new_string="Use when " + "x" * 80 + ".")
+    payload = {"action": "batch", "name": None, "operations": [op]} if case == "locked_batch" else op
+    record = smt.stage_skill_write(payload, summary="demo", origin="foreground")
+    if case != "long_description":
+        skill_usage.set_locked("demo", True)
+
+    ok, message = _apply_staged_skill_record(wa, smt, record["id"])
+    assert ok is False
+    assert ("unlock" if case != "long_description" else "description") in message
+    assert wa.get_pending(wa.SKILLS, record["id"])["state"] == "pending"
+    assert skill_md.read_text(encoding="utf-8") == original
+    if case != "long_description":
+        skill_usage.set_locked("demo", False)
+        ok, message = _apply_staged_skill_record(wa, smt, record["id"])
+        assert ok is True, message
+        assert "new" in skill_md.read_text(encoding="utf-8")
+
+
+def test_skill_replay_preview_follows_aliases_to_one_skill_md(hermes_home):
+    """Batch ops naming ``demo`` and ``cat/demo`` edit one SKILL.md; the preview must add
+    both description changes up, or the replay refuses after consuming the capability."""
+    from tools import skill_manager_tool as smt
+    from approval import write_approval as wa
+
+    skill_md = Path(hermes_home) / "skills" / "cat" / "demo" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    original = "---\nname: demo\ndescription: Use when testing locks.\n---\nold\n"
+    skill_md.write_text(original, encoding="utf-8")
+    ops = [{"action": "patch", "name": "demo", "old_string": "testing", "new_string": "testing" + "x" * 20},
+           {"action": "patch", "name": "cat/demo", "old_string": "locks.", "new_string": "locks" + "y" * 20 + "."}]
+    record = smt.stage_skill_write({"action": "batch", "name": None, "operations": ops}, summary="demo",
+                                   origin="foreground")
+    ok, message = _apply_staged_skill_record(wa, smt, record["id"])
+    assert ok is False and "description" in message.lower(), message
+    assert wa.get_pending(wa.SKILLS, record["id"])["state"] == "pending"
+    assert skill_md.read_text(encoding="utf-8") == original
+
+
+def test_lock_landing_during_an_approved_replay_waits_for_it(hermes_home, monkeypatch):
+    """``hermes curator lock`` takes the skill's write lock, so it cannot land between the
+    replay's pre-consumption lock check and its write (which would strand the record in applying)."""
+    from tools import skill_manager_tool as smt
+    from tools import skill_usage
+    from approval import write_approval as wa
+
+    skill_md = Path(hermes_home) / "skills" / "demo" / "SKILL.md"
+    skill_md.parent.mkdir(parents=True)
+    skill_md.write_text("---\nname: demo\ndescription: Use when testing locks.\n---\nold\n", encoding="utf-8")
+    record = smt.stage_skill_write({"action": "patch", "name": "demo", "old_string": "old", "new_string": "new"},
+                                   summary="demo", origin="foreground")
+    real_consume, lockers = wa.consume_pending_apply_capability, []
+
+    def consume_then_race_a_lock(*args):
+        consumed = real_consume(*args)
+        locker = threading.Thread(target=skill_usage.set_locked, args=("demo", True))
+        locker.start()
+        locker.join(0.5)
+        lockers.append(locker)
+        return consumed
+
+    monkeypatch.setattr(wa, "consume_pending_apply_capability", consume_then_race_a_lock)
+    ok, message = _apply_staged_skill_record(wa, smt, record["id"])
+    lockers[0].join(5)
+    assert ok is True, message
+    assert wa.get_pending(wa.SKILLS, record["id"]) is None and "new" in skill_md.read_text(encoding="utf-8")
+    assert skill_usage.is_locked("demo")

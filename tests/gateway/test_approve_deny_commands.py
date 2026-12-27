@@ -132,7 +132,7 @@ class TestApproveCommand:
 
     @pytest.mark.asyncio
     async def test_approve_says_an_oldest_card_fill_needs_the_owners_button(self):
-        """dlz: a typed /approve meant for a waiting card fill approves nothing else
+        """A typed /approve meant for a waiting card fill approves nothing else
         and tells the user why, instead of "nothing pending"."""
         from approval.gate import _gateway_queues
         from approval.gateway_wait import _ApprovalEntry

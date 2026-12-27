@@ -21,10 +21,10 @@ import json
 import logging
 import os
 import time
-from contextlib import contextmanager
-from typing import Any, Iterator, Optional
+from typing import Any, Optional
 
-from tools import write_approval as wa
+from approval import write_approval as wa
+from utils.files import fsync_directory
 
 logger = logging.getLogger(__name__)
 
@@ -60,68 +60,27 @@ def pending_ttl_seconds(config: Optional[dict[str, Any]] = None) -> float:
     return max(days, 0.0) * 86400
 
 
-# --- Pending-store access (dlz: the fork's pending store has a lock and quarantine states).
-# Read and act under ``_pending_lock`` and only touch records still in ``pending`` state; an
-# ``applying`` record is quarantine evidence. ``list_pending`` takes no lock, so it is safe
-# inside. The ordering rule (only EARLIER records are superseded) still applies.
-
-@contextmanager
-def _queue_lock() -> Iterator[None]:
-    with wa._pending_lock(wa.MEMORY):
-        yield
-
-
-def _still_pending(path) -> bool:
-    record = wa._load_pending_file(path)
-    return isinstance(record, dict) and record.get("state", "pending") == "pending"
-
-
-def _drop(record: dict[str, Any]) -> bool:
-    path = wa._pending_dir(wa.MEMORY) / f"{record['id']}.json"
-    if not path.exists() or not _still_pending(path):
-        return False
-    path.unlink()
-    wa._fsync_dir(path.parent)
-    return True
-
-
 def _archive(record: dict[str, Any]) -> bool:
-    """Move an expired record to ``pending/memory/expired/`` (outside the pending listing)."""
-    src = wa._pending_dir(wa.MEMORY) / f"{record['id']}.json"
+    """Move an expired record to ``pending/memory/expired/`` (outside the pending listing). A claimed
+    (``applying``) record is quarantine evidence and stays."""
+    if record["state"] != "pending":
+        return False
+    src = wa._pending_path(wa.MEMORY, record["id"])
     dest = src.parent / EXPIRED_DIRNAME / src.name
     try:
-        if not _still_pending(src):
-            return False
-        wa._ensure_private_dir(dest.parent)
+        dest.parent.mkdir(mode=0o700, exist_ok=True)
         os.replace(src, dest)
-        wa._fsync_dir(src.parent)
-    except FileNotFoundError:  # applied, rejected or expired by another process meanwhile
-        return False
+        fsync_directory(src.parent)
     except OSError:
         logger.warning("Could not move expired pending memory record %s", record["id"], exc_info=True)
         return False
     return True
 
 
-def _valid(record: Any) -> bool:
-    created = record.get("created_at") if isinstance(record, dict) else None
-    return (isinstance(record, dict) and isinstance(record.get("id"), str)
-            and isinstance(record.get("payload"), dict)
-            and isinstance(created, (int, float)) and not isinstance(created, bool))
-
-
 def _review_records(*, include_attended: bool = False) -> list[dict[str, Any]]:
-    """Valid review proposals, oldest first; malformed records are logged and skipped."""
-    records = []
-    for record in wa.list_pending(wa.MEMORY):
-        if not isinstance(record, dict) or record.get("origin") != REVIEW_ORIGIN:
-            continue
-        if not _valid(record):
-            logger.warning("Skipping malformed pending memory record %r", record.get("id"))
-            continue
-        if include_attended or not record["payload"].get(ATTENDED_KEY):
-            records.append(record)
-    return records
+    """Review proposals, oldest first."""
+    return [record for record in wa.list_pending(wa.MEMORY) if record.get("origin") == REVIEW_ORIGIN
+            and (include_attended or not record["payload"].get(ATTENDED_KEY))]
 
 
 def expire_review_proposals(*, now: Optional[float] = None, ttl_seconds: Optional[float] = None) -> list[str]:
@@ -131,7 +90,7 @@ def expire_review_proposals(*, now: Optional[float] = None, ttl_seconds: Optiona
         return []
     now = time.time() if now is None else now
     expired = []
-    with _queue_lock():
+    with wa._pending_lock(wa.MEMORY):
         for record in _review_records():
             age = now - record["created_at"]
             if age > ttl and _archive(record):
@@ -160,13 +119,13 @@ def supersede_review_proposals(record: dict[str, Any]) -> list[str]:
     """After ``record`` was staged by an unattended review, discard EARLIER unattended review
     proposals on the same store that it fully covers; return their ids."""
     payload = record.get("payload") or {}
-    if record.get("origin") != REVIEW_ORIGIN or payload.get(ATTENDED_KEY) or not _valid(record):
+    if record.get("origin") != REVIEW_ORIGIN or payload.get(ATTENDED_KEY):
         return []
     pins, adds = _coverage(payload)
     if not pins:
         return []
     superseded = []
-    with _queue_lock():
+    with wa._pending_lock(wa.MEMORY):
         for older in _review_records():
             older_payload = older["payload"]
             if (older["id"] == record["id"] or older["created_at"] >= record["created_at"]
@@ -174,7 +133,7 @@ def supersede_review_proposals(record: dict[str, Any]) -> list[str]:
                 continue
             older_pins, older_adds = _coverage(older_payload)
             covered = (older_pins or older_adds) and older_pins <= pins and older_adds <= adds
-            if covered and _drop(older):
+            if covered and wa.discard_pending(wa.MEMORY, older["id"]):
                 superseded.append(older["id"])
                 logger.info("Background-review memory proposal %s superseded by %s (all its operations "
                             "are covered)", older["id"], record["id"])

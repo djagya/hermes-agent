@@ -453,7 +453,8 @@ class MemoryStore:
                    usage=self._usage(target),
                    **({"closest_entries": closest_entries} if closest_entries else {})))
 
-    def _mutate(self, target: str, mutate, *, skip_drift: bool = False, dropped: tuple | list = ()) -> dict[str, Any]:
+    def _mutate(self, target: str, mutate, *, skip_drift: bool = False, dropped: tuple | list = (),
+                before_write=None) -> dict[str, Any]:
         """Lock, re-read from disk, run ``mutate(entries, limit)`` -> ``(new_entries, message)``
         or an error dict, then persist and return the success response. The reload aborts
         on an existing-but-unreadable file (even append-only ``add`` rewrites the whole
@@ -486,6 +487,9 @@ class MemoryStore:
                 # the drift (with its snapshot) rather than a budget the model cannot meet.
                 if blocked and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
                     return _drift_error(path, self._drift_backup(target, raw))
+                # A no-op counts as an applied approval too, so it needs the same live capability.
+                if result.get("success") and before_write is not None and not before_write():
+                    return _error("Pending memory approval capability is not live.", "gate_refused")
                 return result
             if error := _separator_error(result[0]):
                 return error
@@ -505,6 +509,8 @@ class MemoryStore:
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
+            if before_write is not None and not before_write():
+                return _error("Pending memory approval capability is not live.", "gate_refused")
 
             def unchanged():  # outside programs take no lock: look once more before dropping text
                 if self._read_raw_checked(path) != (raw, True):
@@ -520,7 +526,7 @@ class MemoryStore:
             _LAST_COMMITTED_SCOPE_VERSION.set(_entries_version(result[0]))
             return self._success_response(target, result[1], **extra_fields)
 
-    def add(self, target: str, content: str) -> dict[str, Any]:
+    def add(self, target: str, content: str, *, before_write=None) -> dict[str, Any]:
         """Append a new entry. Returns error if it would exceed the char limit."""
         content = _disk_text(content.strip())
         if not content:
@@ -536,10 +542,10 @@ class MemoryStore:
             return entries + [content], "Entry added."
         # Append-only: skip the drift guard (appending never clobbers foreign
         # content) but still refuse a failed read — add rewrites the WHOLE file.
-        return self._mutate(target, _add, skip_drift=True)
+        return self._mutate(target, _add, skip_drift=True, before_write=before_write)
 
     def replace(self, target: str, old_text: str, new_content: str,
-                matched_entry: Optional[str] = None) -> dict[str, Any]:
+                matched_entry: Optional[str] = None, *, before_write=None) -> dict[str, Any]:
         """Find the entry containing old_text (whole-entry exact match first) and
         replace the WHOLE entry with new_content — old_text only locates the entry;
         the matched span is not spliced into it."""
@@ -550,10 +556,11 @@ class MemoryStore:
             return _error("new_content cannot be empty. Use 'remove' to delete entries.", "missing_content")
         if scan_error := _scan_memory_content(new_content):
             return _error(scan_error, "scan_blocked")
-        return self._edit(target, old_text.strip(), new_content, matched_entry)
+        return self._edit(target, old_text.strip(), new_content, matched_entry,
+                          before_write=before_write)
 
     def patch(self, target: str, old_text: str, new_text: str,
-              matched_entry: Optional[str] = None) -> dict[str, Any]:
+              matched_entry: Optional[str] = None, *, before_write=None) -> dict[str, Any]:
         """Find the entry containing *old_text* and replace that one span with *new_text*;
         the rest of the entry is preserved verbatim. This is the partial-edit shape
         ``replace`` deliberately is not (replace overwrites the WHOLE entry). A span that
@@ -563,10 +570,11 @@ class MemoryStore:
         if new_text is None or not str(new_text).strip():
             return _error(f"new_text cannot be empty. {PATCH_DROP_HINT}", "missing_content")
         # The span keeps its whitespace: it is part of the text being replaced ("tea " -> "coffee ").
-        return self._patch(target, old_text, str(new_text), matched_entry)
+        return self._patch(target, old_text, str(new_text), matched_entry,
+                           before_write=before_write)
 
     def _patch(self, target: str, old_text: str, new_text: str,
-               matched_entry: Optional[str] = None) -> dict[str, Any]:
+               matched_entry: Optional[str] = None, *, before_write=None) -> dict[str, Any]:
         """Locked find-and-splice inside the matched entry (#124582)."""
         def _apply(entries, limit):
             idx = self._locate(entries, old_text, "patch", matched_entry)
@@ -586,13 +594,15 @@ class MemoryStore:
                     f"(see current_entries below), then retry — all in this turn."))
             return patched, "Entry patched.", {
                 "patched_entry_before": before, "patched_entry_after": after}
-        return self._mutate(target, _apply)
+        return self._mutate(target, _apply, before_write=before_write)
 
-    def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
+    def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None,
+               *, before_write=None) -> dict[str, Any]:
         """Remove the entry containing old_text substring."""
         if not old_text.strip():
             return _error("old_text cannot be empty.", "missing_old_text")
-        return self._edit(target, old_text.strip(), None, matched_entry)
+        return self._edit(target, old_text.strip(), None, matched_entry,
+                          before_write=before_write)
 
     def _locate(self, entries: list[str], old_text: str, verb: str, matched_entry: Optional[str] = None):
         """Index of the entry *old_text* selects, or the error dict the edit returns. A write
@@ -640,7 +650,7 @@ class MemoryStore:
         return self._mutate(target, _resolve, skip_drift=True)
 
     def _edit(self, target: str, old_text: str, new_content: Optional[str],
-              matched_entry: Optional[str] = None) -> dict[str, Any]:
+              matched_entry: Optional[str] = None, *, before_write=None) -> dict[str, Any]:
         """Locked replace (``new_content`` set) or remove (None) of the entry matching *old_text*."""
         def _apply(entries, limit):
             idx = self._locate(entries, old_text, "replace" if new_content else "remove", matched_entry)
@@ -657,7 +667,7 @@ class MemoryStore:
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
             return replaced, "Entry replaced.", {"replaced_entry": entries[idx]}
-        return self._mutate(target, _apply)
+        return self._mutate(target, _apply, before_write=before_write)
 
     @staticmethod
     def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
@@ -708,12 +718,13 @@ class MemoryStore:
         working[idx:idx + 1] = [patched]
         return None, previous_content, "none", patched
 
-    def apply_batch(self, target: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
+    def apply_batch(self, target: str, operations: list[dict[str, Any]],
+                    *, before_write=None) -> dict[str, Any]:
         """Apply add/replace/remove ops atomically against the FINAL budget, so one call
         can free space and add entries. All-or-nothing: any malformed / unmatched op or
         an over-limit result writes NOTHING and returns the first failure. Aborts do not
         echo ``current_entries`` — the store is unchanged and the model already has it."""
-        return self._batch(target, operations, commit=True)
+        return self._batch(target, operations, commit=True, before_write=before_write)
 
     def resolve_batch_entries(self, target: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
         """Dry-run ``apply_batch`` under the lock without persisting: the same content scan,
@@ -722,7 +733,8 @@ class MemoryStore:
         entry its replace/remove selects now (None for add), in batch order."""
         return self._batch(target, operations, commit=False)
 
-    def _batch(self, target: str, operations: list[dict[str, Any]], *, commit: bool) -> dict[str, Any]:
+    def _batch(self, target: str, operations: list[dict[str, Any]], *, commit: bool,
+               before_write=None) -> dict[str, Any]:
         from tools.memory_tool import _memory_target_error
         if target_error := _memory_target_error(self, target, operations):
             return target_error
@@ -808,7 +820,7 @@ class MemoryStore:
             if removed:
                 replaced_fields["removed_entries"] = removed
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
-        return self._mutate(target, _apply, skip_drift=not commit, dropped=dropped)
+        return self._mutate(target, _apply, skip_drift=not commit, dropped=dropped, before_write=before_write)
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:
         """Frozen load-time snapshot (NOT live state — mid-session writes don't touch

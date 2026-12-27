@@ -1101,7 +1101,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         write-approval review subcommands (pending/approve/reject/diff/mode)."""
         from cli import ChatConsole
         args = cmd.strip().split()[1:]
-        review_words = {"pending", "approve", "apply", "reject", "deny", "drop", "diff", "approval", "mode"}
+        review_words = {"pending", "approve", "apply", "reject", "deny", "drop", "resolve", "diff", "approval", "mode"}
         if args and args[0].lower() in review_words:
             from hermes_cli.write_approval_commands import handle_pending_subcommand
             from approval import write_approval as wa

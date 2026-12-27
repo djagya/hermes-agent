@@ -14,6 +14,7 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from utils import is_truthy_value
 from tools.registry import no_cache_check_fn
+from tools.memory_tool_unattended import unattended_add_refusal, unattended_overflow_refusal
 
 # fcntl is Unix-only; Windows uses msvcrt. MemoryStore reads both lazily from
 # this module (tests patch ``memory_tool.fcntl``).
@@ -98,22 +99,26 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     if (unmatched := _pin_matched_entries(store, payload)) is not None:
         return unmatched
     FAILURE_CLASS.set("staged")
-    record = wa.stage_write(wa.MEMORY, payload, summary=f"{summary}: {detail[:120]}", origin=wa.current_origin())
-    return json.dumps({"success": True, "staged": True, "pending_id": record["id"], "message": decision.message},
-                      ensure_ascii=False)
+    from tools.memory_tool_pending import after_review_stage, mark_attended
+    origin = wa.current_origin()
+    record = wa.stage_write(wa.MEMORY, mark_attended(payload, origin), summary=f"{summary}: {detail[:120]}",
+                            origin=origin)
+    return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
+                       "message": wa.staged_message(wa.MEMORY, record["id"]),
+                       **after_review_stage(record)}, ensure_ascii=False)
 
 
 # action -> (store call, gate (summary, detail) text) for the live tool path and staged replay
 # ('replace' only replays writes staged before it was removed from the tool).
 _STORE_ACTIONS = {
-    "add": (lambda store, target, content, old_text, entry=None: store.add(target, content),
+    "add": (lambda store, target, content, old_text, entry=None, **kw: store.add(target, content, **kw),
             lambda label, content, old_text: (f"add to {label}", content or "")),
-    "replace": (lambda store, target, content, old_text, entry=None: store.replace(target, old_text, content, entry),
+    "replace": (lambda store, target, content, old_text, entry=None, **kw: store.replace(target, old_text, content, entry, **kw),
                 lambda label, content, old_text: (f"replace in {label}",
                                                   f"entry matching: {old_text}\nwhole entry becomes: {content}")),
-    "remove": (lambda store, target, content, old_text, entry=None: store.remove(target, old_text, entry),
+    "remove": (lambda store, target, content, old_text, entry=None, **kw: store.remove(target, old_text, entry, **kw),
                lambda label, content, old_text: (f"remove from {label}", old_text or "")),
-    "patch": (lambda store, target, content, old_text, entry=None: store.patch(target, old_text, content, entry),
+    "patch": (lambda store, target, content, old_text, entry=None, **kw: store.patch(target, old_text, content, entry, **kw),
               lambda label, content, old_text: (f"patch in {label}",
                                                 f"entry matching: {old_text}\nspan '{old_text}' becomes: {content} "
                                                 "(rest of the entry is kept)"))}
@@ -132,6 +137,8 @@ def _batch_op_line(op: dict[str, Any]) -> str:
 def _apply_write_gate(store: MemoryStore, action: str, target: str, content: Optional[str],
                       old_text: Optional[str], operations: Optional[list[dict[str, Any]]] = None) -> Optional[str]:
     """Gate one mutating op, or (``operations`` set) a whole batch as a single unit."""
+    if store is None:
+        return tool_error("Memory store unavailable for write approval.", success=False)
     label = "user profile" if target == "user" else "memory"
     if operations is not None:
         return _gate_or_stage(store, f"apply {len(operations)} op(s) to {label}",
@@ -206,11 +213,12 @@ def _background_delete_gate(store, action, operations, target="memory", content=
             summary=(f"background review consolidation ({'batch' if operations is not None else action} "
                      f"on {target}): {detail}")[:200],
             origin=wa.current_origin())
+        from tools.memory_tool_pending import after_review_stage
         return json.dumps({
             "success": True, "staged": True, "proposal_staged": True, "pending_id": record["id"],
-            "message": ("Background review may not delete memory entries unattended. The proposed "
-                        f"{'batch' if operations is not None else action} was staged for your approval — "
-                        "review it with /memory pending (approve to apply, discard to drop)."),
+            "message": wa.staged_message(
+                wa.MEMORY, record["id"], "background review may not delete memory entries unattended"),
+            **after_review_stage(record),
         }, ensure_ascii=False)
     except Exception:
         logger.warning("Failed to stage background-review consolidation; denying", exc_info=True)
@@ -232,6 +240,8 @@ def memory_tool(action: str | None = None, target: str = "memory", content: str 
     try:
         outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
         failure_class = "none" if outcome == "success" else FAILURE_CLASS.get()
+        if outcome == "failed" and failure_class == "over_budget":  # the store's refusal, not a gate's
+            result = unattended_overflow_refusal(store, target, result)
     finally:
         FAILURE_CLASS.reset(token)
     from hermes_cli.observability.shared_metrics_loop import record_builtin_memory_call
@@ -261,7 +271,9 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
             return _invalid("operations must be a list of {action, content?, old_text?} objects.")
         if any(isinstance(op, dict) and op.get("action") == "replace" for op in operations):
             return _invalid(_REPLACE_REMOVED)
-        denied = _background_delete_gate(store, action, operations, target)
+        denied = (_background_delete_gate(store, action, operations, target)
+                  or unattended_add_refusal(store, target, [op.get("content") or op.get("new_text") for op in operations
+                                                            if isinstance(op, dict) and op.get("action") == "add"]))
         if denied is not None:
             return "rejected", denied
         # Approval gate: stages (background/gateway) or prompts inline (CLI); off by default.
@@ -284,6 +296,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
         return _invalid(f"Unknown action '{action}'. Use: add, patch, remove")
     invalid = (_validate_single_op(store, action, target, content, old_text)
                or _background_delete_gate(store, action, None, target, content, old_text)
+               or (unattended_add_refusal(store, target, [content]) if action == "add" else None)
                or _apply_write_gate(store, action, target, content, old_text))
     if invalid is not None:
         return "rejected", invalid
@@ -366,12 +379,20 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
     if any(not op.get("matched_entry") for op in destructive_ops(payload)):
         return {"success": False, "error": "This destructive pending write predates entry pinning and cannot be "
                                            "verified; nothing was applied. Reject it and recreate the change."}
+    from approval import write_approval as wa
+
+    # Consumed only at the store's locked commit: a refusal before it leaves the record pending, a
+    # failure after it quarantines the record. The pins are the staleness guard, so a change to any
+    # OTHER entry since staging leaves this record applicable.
+    def before_write():
+        return wa.consume_pending_apply_capability(wa.MEMORY, payload)
+
     if action == "batch":
-        return store.apply_batch(str(target or ""), payload.get("operations") or [])
+        return store.apply_batch(str(target or ""), payload.get("operations") or [], before_write=before_write)
     if action not in _STORE_ACTIONS:
         return {"success": False, "error": f"Unknown staged action '{action}'."}
     return _STORE_ACTIONS[action][0](store, target, payload.get("content") or "", payload.get("old_text") or "",
-                                     payload.get("matched_entry"))
+                                     payload.get("matched_entry"), before_write=before_write)
 
 
 MEMORY_SCHEMA: dict[str, Any] = {
