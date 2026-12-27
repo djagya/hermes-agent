@@ -29,7 +29,7 @@ async def _send_pinned_album(adapter, chat_id: str, images: list, metadata: dict
         if len(staged) != len(images):
             return SendResult(success=False, error="attachment changed after validation")
         return await adapter.send_multiple_images(
-            chat_id=chat_id, images=[(Path(p).resolve().as_uri(), "") for p, _ in staged], metadata=metadata)
+            chat_id=chat_id, images=[(Path(p).as_uri(), "") for p, _ in staged], metadata=metadata)
 
 
 def _send_telegram_album(
@@ -57,7 +57,7 @@ def _send_telegram_album(
         if not result or getattr(result, "success", True):
             return rest
         error = getattr(result, "error", None) or "unknown"
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- an adapter can raise anything; the error goes into the run's notes
         error = str(exc) or type(exc).__name__
     _note_target_error(job_ref, f"failed to send Telegram image album: {error}", errors)
     return rest if (metadata or {}).get("_require_native_media_group") else media_files
