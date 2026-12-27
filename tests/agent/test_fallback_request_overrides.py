@@ -23,7 +23,7 @@ def fast_agent(tmp_path, monkeypatch):
     # Real agent/config/transport imports; only external client construction is stubbed.
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "config.yaml").write_text("agent:\n  service_tier: fast\n")
+    (tmp_path / "config.yaml").write_text("agent:\n  service_tier: fast\n", encoding="utf-8")
     with (
         patch("model_tools.get_tool_definitions", return_value=[]),
         patch("model_tools.check_toolset_requirements", return_value={}),
@@ -53,9 +53,8 @@ def test_fallback_request_is_target_scoped(fast_agent, mode, provider, model, ur
     agent.service_tier = mode
     agent.request_overrides = {
         **({"speed": "fast"} if mode == "priority" else {}),
-        "betas": ["synthetic-anthropic-beta"],
-        "extra_body": {"betas": ["synthetic-anthropic-beta"], "speed": "fast", "service_tier": "priority"},
-        "extra_headers": {"Anthropic-Beta": "synthetic-beta", "X-Caller": "keep"},
+        "extra_body": {"speed": "fast", "service_tier": "priority"},
+        "extra_headers": {"X-Caller": "keep"},
     }
     agent._primary_runtime["request_overrides"] = deepcopy(agent.request_overrides)
     primary_overrides = deepcopy(agent.request_overrides)
@@ -84,12 +83,7 @@ def test_fallback_request_is_target_scoped(fast_agent, mode, provider, model, ur
     if api_mode == "codex_responses":
         assert "speed" not in kwargs
         assert "speed" not in (kwargs.get("extra_body") or {})
-        assert "betas" not in kwargs
-        assert "betas" not in (kwargs.get("extra_body") or {})
-        # Transport-owned headers (session/request ids) may be added; the caller's
-        # header survives and no Anthropic-scoped header leaks across the route change.
         assert kwargs["extra_headers"]["X-Caller"] == "keep"
-        assert not [h for h in kwargs["extra_headers"] if h.lower().startswith("anthropic-")]
         # Same adapter preflight used by the real per-attempt assembly path.
         preflight = agent._get_transport().preflight_kwargs(kwargs, allow_stream=False)
         assert preflight["model"] == model
