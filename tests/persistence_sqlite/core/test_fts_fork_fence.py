@@ -8,10 +8,10 @@ from contextlib import closing
 
 import pytest
 
-import persistence.sqlite._holder as holder_module
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _FTS_TRIGGERS, retry_deferred_fts_recovery
 from persistence.sqlite._schema_ddl import FTS_STALE_KEY
+from persistence.sqlite._state import holders
 from persistence.sqlite._state.repair import repair_state_db_schema
 from persistence.sqlite.admin import SQLiteStoreAdmin
 from persistence.sqlite.admin._maintenance import _FtsStorageOptimizer
@@ -25,7 +25,7 @@ DETACHED = "state.db search index is detached and is not rebuilt while the store
 @pytest.fixture(autouse=True)
 def _no_other_holders(monkeypatch):
     """Nothing else holds these temporary stores; the real scan would walk this host's processes."""
-    monkeypatch.setattr(holder_module, "_foreign_state_db_holders", lambda path: [])
+    monkeypatch.setattr(holders, "foreign_state_db_holders", lambda path: [])
 
 
 @pytest.fixture
@@ -169,7 +169,8 @@ def test_optimize_storage_rebuilds_a_detached_index(path):
         assert _found(holder, "TKtx12") == [">>>TKtx12<<< turn"]
 
 
-def test_optimize_storage_resumes_a_detached_index_it_did_not_finish(path, monkeypatch):
+@pytest.mark.parametrize("detached_again", [False, True])
+def test_optimize_storage_resumes_a_detached_index_it_did_not_finish(path, monkeypatch, detached_again):
     _detach(path)
     step = _FtsStorageOptimizer.fts_rebuild_step
 
@@ -182,11 +183,14 @@ def test_optimize_storage_resumes_a_detached_index_it_did_not_finish(path, monke
     with closing(StoreHolder(path)) as holder:
         assert _found(holder, "TKtx12") == ["TKtx12 turn"]
     monkeypatch.setattr(_FtsStorageOptimizer, "fts_rebuild_step", step)
+    if detached_again:  # beside the tables the killed run had not deleted yet
+        _detach(path)
 
     assert SQLiteStoreAdmin(path, read_only=False).optimize_fts_storage()["ok"] is True
 
     assert SQLiteStoreAdmin(path).integrity_check() == "ok"
     assert _query(path, "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'turn'") == [(3,)]
+    assert _query(path, "SELECT name FROM sqlite_master WHERE name LIKE 'fts_v22_trash_%'") == []
 
 
 @pytest.mark.skipif(sqlite3.sqlite_version_info < (3, 44), reason="SQLite before 3.44 skips FTS5 checks")

@@ -74,4 +74,4 @@ def test_the_store_migrates_without_a_rebuild_and_search_finds_its_rows(path, ca
     installed = {name for (name,) in _query(path, "SELECT name FROM sqlite_master WHERE type = 'trigger'")}
     assert set(_FTS_TRIGGERS) <= installed
     assert SQLiteStoreAdmin(path).integrity_check() == "ok"
-    assert SQLiteStoreAdmin(path).fts_optimize_available() is False
+    assert SQLiteStoreAdmin(path, read_only=False).fts_optimize_available() is False

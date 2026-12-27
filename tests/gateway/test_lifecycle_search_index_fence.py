@@ -7,10 +7,10 @@ from contextlib import closing
 
 import pytest
 
-import persistence.sqlite._holder as holder_module
 from gateway.lifecycle_ledger import run_deferred_integrity_check
 from persistence import StoreContention
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._state import holders
 from persistence.sqlite.admin.store import SQLiteStoreAdmin
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import search_messages
@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.requires_wal,
 @pytest.fixture(autouse=True)
 def _no_other_holders(monkeypatch):
     """Nothing else holds these temporary stores; the real scan would walk this host's processes."""
-    monkeypatch.setattr(holder_module, "_foreign_state_db_holders", lambda path: [])
+    monkeypatch.setattr(holders, "foreign_state_db_holders", lambda path: [])
 
 
 def _index_blocks(path):
