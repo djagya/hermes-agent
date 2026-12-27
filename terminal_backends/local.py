@@ -1012,6 +1012,10 @@ def _make_run_env(env: dict) -> dict:
         run_env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
     # A `hermes chat -q` this command runs is this turn's request, not a person's (agent.turn_lineage).
     mark_turn_child_env(run_env)
+    # A `hermes` the agent runs from its shell resolves 1Password from the disk cache only: every
+    # such run would otherwise re-read each mapped reference and spend the account's shared daily
+    # read budget (agent.secret_sources.onepassword.CACHE_ONLY_ENV).
+    run_env.setdefault("HERMES_OP_CACHE_ONLY", "1")
     return run_env
 
 
