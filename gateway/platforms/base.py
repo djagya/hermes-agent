@@ -2827,6 +2827,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             cleaned = re.sub(pattern, _remove_if_extracted, cleaned)
         return images, re.sub(r'\n{3,}', '\n\n', cleaned).strip()  # leftover blank lines
 
+    def preserves_inline_images(self, content: str) -> bool:
+        """Whether a final text keeps its image tags because this adapter shows them in place. The images
+        stay fallback attachments: a send that carried them, or may have, returns
+        ``raw_response["inline_images_consumed"]`` so they are not sent a second time."""
+        return False
+
     async def send_voice(
         self, chat_id: str, audio_path: str, caption: Optional[str] = None,
         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
@@ -4074,7 +4080,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _send_final_text(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
-        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
+        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> SendResult:
         """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
         result, delivery_adapter = await self.send_final_ledgered(
             event, session_key, text_content, metadata,
@@ -4082,6 +4088,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         record_delivery(result)
         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
             delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
+        return result
 
     async def _notify_turn_error(self, event: MessageEvent, e: BaseException) -> Optional[dict]:
         """Tell the user a turn failed rather than leaving radio silence (last resort:
@@ -4151,6 +4158,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             media_files, response = self.extract_media(response)
             media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
             images, text_content = self.extract_images(response)
+            if self.preserves_inline_images(pre_extract):
+                text_content = response
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
             # the body for extract_local_files below to pick up rather than silently dropped (#34517).
@@ -4285,8 +4294,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
                 if text_content and not _tts_caption_delivered and not voice_only:
-                    await self._send_final_text(
-                        event, session_key, text_content, _final_thread_metadata,
+                    from gateway.platforms.base_response import send_final_text_part
+                    await send_final_text_part(
+                        self, event, session_key, extracted, _final_thread_metadata,
                         is_ephemeral_response, _ephemeral_ttl, _record_delivery)
                 await self._deliver_attachments(
                     event, extracted, _final_thread_metadata,

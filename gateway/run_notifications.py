@@ -241,9 +241,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     async def _deliver_media_from_response(
         self, response: str, event: MessageEvent, adapter, thread_metadata: Optional[dict[str, Any]] = None,
-        footer_line: str = "",
+        footer_line: str = "", include_url_images: bool = True,
     ) -> bool:
         """Deliver explicit attachments from an already-streamed response (text already delivered).
+        ``include_url_images=False``: the text already showed the photos it names by URL.
         Returns True when ``footer_line`` rode the last photo's caption (``runtime_footer``, #74547).
         EXPLICIT-ONLY, unlike the non-streaming path in ``gateway/platforms/base.py``: a bare local
         path in a streamed reply is shown text or stale inspected content, and promoting it sent
@@ -276,7 +277,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             # into a native attachment, so post-stream it has to be delivered here too. Discarding the
             # extraction left a streamed reply that showed the tag as text and never sent the image
             # (#141806).
-            url_images, _ = adapter.extract_images(cleaned)
+            url_images = adapter.extract_images(cleaned)[0] if include_url_images else []
             _thread_meta = (
                 dict(thread_metadata)
                 if thread_metadata is not None
@@ -335,7 +336,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         textual to send. False: the send was REFUSED (flood control, dead transport) — the caller
         must leave the normal completion send as the fallback, or the user gets nothing. A connector
         DECLINE returns True: that destination is not approved and must not be re-sent."""
+        from gateway.platforms.base_response import INLINE_IMAGES_FALLBACK, inline_images_consumed
         from gateway.run import _strip_response_attachments_for_direct_send
+        photos_shown = False
         if text_already_delivered and session_key and getattr(stream_consumer, "delivery_uncertain", False) is True:
             # The stream counted a timed-out send as shown. The follow-up's result replaces this
             # turn's, so the completion path never sees the flag: ledger it now under THIS turn's
@@ -344,7 +347,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 self._queued_ledger_event(source, inbound_message_id, session_key),
                 session_key, response, adapter)
         if not text_already_delivered:
-            text_content = _strip_response_attachments_for_direct_send(response, adapter)
+            text_content, text_metadata = _strip_response_attachments_for_direct_send(response, adapter), metadata
+            if isinstance(adapter, BasePlatformAdapter) and adapter.preserves_inline_images(response):
+                text_content, text_metadata = response.strip(), {**(metadata or {}), **INLINE_IMAGES_FALLBACK}
             if text_content:
                 # Reconcile-by-edit first: a stream-sealed message already carries most of the answer;
                 # a plain send here would duplicate it.
@@ -358,14 +363,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     try:
                         from gateway.run_turn_final_reconcile import TURN_REPLACED, edit_preview_to_final
                         _edit_res = await edit_preview_to_final(
-                            adapter, source.chat_id, _sc_msg_id, text_content, metadata,
+                            adapter, source.chat_id, _sc_msg_id, text_content, text_metadata,
                             still_current=getattr(stream_consumer, "_run_still_current", None))
                         if _edit_res is TURN_REPLACED:
                             # The turn was replaced (/new, /stop) during a flood wait: nothing more is
                             # owed, and False would make the caller re-send this stale answer.
                             return True
                         if getattr(_edit_res, "success", False):
-                            _reconciled = True
+                            _reconciled, photos_shown = True, inline_images_consumed(_edit_res)
                             logger.info(
                                 "Queued-lane final reconciled by editing message %s in place (no duplicate send).",
                                 _sc_msg_id,
@@ -387,8 +392,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         logger.debug("Queued-lane reconcile edit failed (%s); falling back to send.", _qe)
                 if not _reconciled:
                     _sent = await self._send_queued_final_text(
-                        adapter, source, text_content, metadata, event_message_id, session_key,
+                        adapter, source, text_content, text_metadata, event_message_id, session_key,
                         inbound_message_id)
+                    photos_shown = inline_images_consumed(_sent)
                     if not getattr(_sent, "success", False):
                         # The text never landed. Report it undelivered and skip the attachments too:
                         # the caller's normal completion send replays the whole response (text and
@@ -400,7 +406,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             return True
         await self._deliver_media_from_response(
             response, MessageEvent(text="", source=source, message_id=event_message_id), adapter,
-            thread_metadata=metadata,
+            thread_metadata=metadata, include_url_images=not photos_shown,
         )
         return True
 

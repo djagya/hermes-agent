@@ -61,7 +61,7 @@ def test_exclusions(content):
 @pytest.mark.asyncio
 async def test_send_and_final_edit_preserve_native_photos_and_preview_controls(monkeypatch):
     adapter = _make_adapter()
-    monkeypatch.setattr(adapter, "_record_rich_sent", AsyncMock())
+    monkeypatch.setattr(adapter, "_record_sent_text", AsyncMock())
     assert (await adapter.send("111", CONTENT)).success
     assert PHOTO in adapter._bot.do_api_request.call_args.kwargs["api_kwargs"]["rich_message"]["markdown"]
     adapter._bot.do_api_request.reset_mock()
@@ -84,7 +84,7 @@ async def test_real_base_final_route_no_duplicate_attachments(monkeypatch, failu
     adapter = _make_adapter()
     adapter.config.typing_indicator = False
     adapter._get_human_delay = lambda: 0
-    monkeypatch.setattr(adapter, "_record_rich_sent", AsyncMock())
+    monkeypatch.setattr(adapter, "_record_sent_text", AsyncMock())
     monkeypatch.setattr(adapter, "_wants_auto_tts", lambda *args: False)
     adapter.send_multiple_images = AsyncMock(return_value=SendResult(success=True))
     adapter._stop_typing_refresh = AsyncMock()
@@ -140,7 +140,7 @@ async def test_image_only_remains_native_album(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("extension,sender", [("html", "send_document"), ("mp4", "send_video"),
                                               ("mp3", "send_voice")])
-async def test_mixed_nonimage_media_uses_legacy_partition(tmp_path, monkeypatch, extension, sender):
+async def test_photos_beside_an_attached_file_go_out_as_an_album(tmp_path, monkeypatch, extension, sender):
     from gateway.platforms import base
     artifact = tmp_path / f"artifact.{extension}"
     artifact.write_bytes(b"synthetic-media")
@@ -160,7 +160,8 @@ async def test_mixed_nonimage_media_uses_legacy_partition(tmp_path, monkeypatch,
     monkeypatch.setattr(adapter, "send_final_ledgered", ledgered)
     adapter.set_message_handler(handler)
     await adapter._process_message_background(event(), "mixed-media-test")
-    adapter._bot.do_api_request.assert_not_called()
+    text = adapter._bot.do_api_request.call_args.kwargs["api_kwargs"]["rich_message"]["markdown"]
+    assert "First description" in text and "| item | 1 |" in text and "![" not in text
     assert len(adapter.send_multiple_images.call_args.kwargs["images"]) == 2
     getattr(adapter, sender).assert_awaited_once()
 
@@ -173,7 +174,7 @@ async def test_exact_prior_knife_selection_final_route(monkeypatch, failure):
     adapter._get_human_delay = lambda: 0
     adapter._stop_typing_refresh = AsyncMock()
     adapter.send_multiple_images = AsyncMock(return_value=SendResult(success=True))
-    monkeypatch.setattr(adapter, '_record_rich_sent', AsyncMock())
+    monkeypatch.setattr(adapter, '_record_sent_text', AsyncMock())
     monkeypatch.setattr(adapter, '_wants_auto_tts', lambda *args: False)
     if failure:
         adapter._bot.do_api_request.side_effect = failure
@@ -254,7 +255,7 @@ async def test_code_image_literals_never_compile_or_deliver(monkeypatch, wrapper
     adapter._get_human_delay = lambda: 0
     adapter._stop_typing_refresh = AsyncMock()
     adapter.send_multiple_images = AsyncMock(return_value=SendResult(success=True))
-    monkeypatch.setattr(adapter, '_record_rich_sent', AsyncMock())
+    monkeypatch.setattr(adapter, '_record_sent_text', AsyncMock())
     monkeypatch.setattr(adapter, '_wants_auto_tts', lambda *args: False)
     adapter._bot.do_api_request.side_effect = BadRequest('invalid rich media')
     async def handler(_event):

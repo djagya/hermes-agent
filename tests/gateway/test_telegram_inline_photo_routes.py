@@ -1,12 +1,15 @@
 """Ordinary and queued finals share authored photo order; transport is synthetic."""
+import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 
 from gateway.platforms.base import SendResult
-from gateway.platforms.base_response import final_text_metadata
+from gateway.platforms.base_response import send_final_text_part
 from gateway.run import GatewayRunner
 from tests.gateway.test_telegram_inline_photos import KNIFE_URLS, event
 from tests.gateway.test_telegram_rich_messages import _make_adapter
@@ -36,7 +39,7 @@ def prepared_adapter(monkeypatch):
     adapter._get_human_delay = lambda: 0
     adapter._stop_typing_refresh = AsyncMock()
     adapter.send_multiple_images = AsyncMock(return_value=SendResult(success=True))
-    monkeypatch.setattr(adapter, '_record_rich_sent', AsyncMock())
+    monkeypatch.setattr(adapter, '_record_sent_text', AsyncMock())
     monkeypatch.setattr(adapter, '_wants_auto_tts', lambda *args: False)
 
     async def ledgered(evt, key, text, metadata, **kwargs):
@@ -117,48 +120,52 @@ async def test_capability_latched_off_after_extraction_retains_single_fallback(m
     assert '![' not in adapter._bot.send_message.call_args.kwargs['text']
 
 
-def test_text_transport_metadata_does_not_mutate_attachment_metadata():
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text, attached, flagged', [
+    ('Plain reply', {}, False),
+    ('Plain reply', {'media_files': [('speech.ogg', True)]}, False),
+    ('Plain reply', {'images': [(PRODUCT_URLS[0], 'image 0')]}, False),  # already cut from the text
+    (response(PRODUCT_URLS[:1]), {'images': [(PRODUCT_URLS[0], 'image 0')]}, True),
+])
+async def test_only_a_text_that_kept_its_photos_carries_the_fallback_flag(text, attached, flagged):
     adapter = _make_adapter()
+    adapter._send_final_text = AsyncMock(return_value=SendResult(success=True, message_id='1'))
     metadata = {'thread_id': 'topic', 'notify': True}
-    extracted = SimpleNamespace(text_content='Plain reply', images=[], media_files=[], local_files=[],
-                                force_document_attachments=False)
-    assert final_text_metadata(adapter, extracted, metadata) is metadata
-    extracted.media_files = [('speech.ogg', True)]
-    assert final_text_metadata(adapter, extracted, metadata) == {
-        **metadata, 'legacy_attachment_delivery': True}
-    assert metadata == {'thread_id': 'topic', 'notify': True}
-    extracted.media_files = []
-    extracted.images = [(PRODUCT_URLS[0], 'image 0')]
-    extracted.text_content = response(PRODUCT_URLS[:1])
-    assert final_text_metadata(adapter, extracted, metadata) == {
-        **metadata, 'inline_images_fallback': True}
-    assert metadata == {'thread_id': 'topic', 'notify': True}
+    extracted = SimpleNamespace(**{'text_content': text, 'images': [], 'media_files': [], **attached})
+    await send_final_text_part(adapter, event(), 'key', extracted, metadata, False, 0, lambda _r: None)
+    sent = adapter._send_final_text.await_args.args[3]
+    assert sent == ({**metadata, 'inline_images_fallback': True} if flagged else metadata)
+    assert metadata == {'thread_id': 'topic', 'notify': True}  # the attachments get the unflagged one
+    assert extracted.images == attached.get('images', [])
 
 
-def _pool_timeout():
-    import httpx
-
-    error = TimedOut('Pool timeout: All connections in the connection pool are occupied.')
-    error.__cause__ = httpx.PoolTimeout('pool')
+def _chained(error, cause):
+    """PTB raises its own error ``from`` the transport's."""
+    error.__cause__ = cause
     return error
 
 
+def _pool_timeout():
+    return _chained(TimedOut('Pool timeout: All connections in the connection pool are occupied.'),
+                    httpx.PoolTimeout('pool'))
+
+
+def _reset():
+    return _chained(NetworkError('httpx.ReadError: Connection reset by peer'), httpx.ReadError('reset'))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize('failure, replayable', [
-    (TimedOut('timed out'), False),
-    (NetworkError('Connection reset by peer'), False),  # reading the ack: Telegram may have it
-    (_pool_timeout(), True),  # PTB: the request was not sent
-])
-async def test_queued_rich_send_uncertain_is_not_replayed(monkeypatch, failure, replayable):
-    """Only proven non-delivery may be replayed by the completion send; an ambiguous rich failure
-    may have landed, so no replay and no photo batch."""
+@pytest.mark.parametrize('failure', [TimedOut('timed out'), _reset(), _pool_timeout()])
+async def test_a_failed_queued_rich_send_adds_neither_plain_text_nor_an_album(monkeypatch, failure):
+    """The delivery ledger owns the resend, and its text carries the photos: nothing goes out beside it."""
     adapter = prepared_adapter(monkeypatch)
     adapter._bot.do_api_request.side_effect = failure
     runner = object.__new__(GatewayRunner)
     delivered = await runner._deliver_queued_first_response(
         response(PRODUCT_URLS), source=event().source, adapter=adapter, metadata={}, event_message_id='2')
     adapter._bot.do_api_request.assert_awaited_once()
-    assert delivered is (not replayable)
+    assert not delivered
+    adapter._bot.send_message.assert_not_called()
     adapter.send_multiple_images.assert_not_called()
 
 
@@ -183,28 +190,53 @@ async def test_queued_edit_reconcile_keeps_inline_photos(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failure, sends', [
-    (NetworkError('Connection reset by peer'), 1),
+    (_reset(), 1),
     (TelegramError('Invalid server response'), 1),  # PTB: unparseable ack after HTTP success
     (_pool_timeout(), 2),
     (RetryAfter(1), 2),  # Telegram's own refusal: the message was not accepted
 ])
-async def test_rich_retry_and_ledger_replay_only_proven_non_delivery(monkeypatch, failure, sends):
-    """The base retry loop and the delivery ledger see the same certainty: an uncertain rich send
-    is neither retried, nor re-sent as plain text, nor left for ledger redelivery."""
-    import asyncio
-
-    from gateway import delivery_ledger
-    from gateway.platforms.base import BasePlatformAdapter
-
+async def test_a_rich_send_is_retried_at_once_only_when_it_was_never_accepted(monkeypatch, failure, sends):
+    """An uncertain rich send is neither retried nor re-sent as plain text by the send loop."""
     adapter = prepared_adapter(monkeypatch)
     monkeypatch.setattr(asyncio, 'sleep', AsyncMock())
     adapter._bot.do_api_request.side_effect = [failure, {'message_id': 9}]
     result = await adapter._send_with_retry(chat_id='111', content=response(PRODUCT_URLS), metadata={})
     assert adapter._bot.do_api_request.await_count == sends
+    assert result.success is (sends == 2)
     adapter._bot.send_message.assert_not_called()
-    marks = []
-    monkeypatch.setattr(delivery_ledger, 'mark_delivered', lambda oid: marks.append('delivered'))
-    monkeypatch.setattr(delivery_ledger, 'mark_failed', lambda oid, error='': marks.append('failed'))
-    adapter.gateway_runner = None
-    await BasePlatformAdapter._finalize_delivery_obligation(adapter, 'obligation', result, event(), adapter)
-    assert marks == ['delivered']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('content, method', [
+    ('A plain reply.', 'send_message'), (response(PRODUCT_URLS), 'do_api_request')])
+async def test_unparseable_ack_counts_as_uncertain(monkeypatch, content, method):
+    """Telegram answered with success but PTB could not read the body: the reply may be in the chat. It is
+    not resent on the spot; the delivery ledger sends the same text once more, with its duplicate marker."""
+    from gateway import delivery_ledger
+    monkeypatch.setattr(asyncio, 'sleep', AsyncMock())
+    adapter = _make_adapter()
+    request = getattr(adapter._bot, method)
+    request.side_effect = TelegramError('Invalid server response')
+    result, _ = await adapter.send_final_ledgered(event(), 'agent:main:telegram:dm:111', content, {}, reply_to=None)
+    assert not result.success and not result.retryable and result.raw_response['delivery_uncertain']
+    assert request.await_count == 1
+    later = time.time() + 60
+    [row] = await asyncio.to_thread(delivery_ledger.sweep_failed_for_runtime, 'telegram', later)
+    assert (row['content'], row['needs_marker'], row['marker']) == (content, True, delivery_ledger.RECONNECTED_MARKER)
+    assert await asyncio.to_thread(delivery_ledger.sweep_failed_for_runtime, 'telegram', later) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure, album', [(None, False), (BadRequest('invalid rich media'), True)])
+async def test_a_reply_of_the_shared_runtime_shows_its_photos_the_same_way(monkeypatch, failure, album):
+    """``session_ingress.deliver_response`` is the second final-delivery path: in place, or one album."""
+    from gateway.session_ingress import deliver_response
+    adapter = prepared_adapter(monkeypatch)
+    adapter._bot.do_api_request.side_effect = failure
+    assert await deliver_response(adapter, event(), 'photo-route-test', response(PRODUCT_URLS))
+    rich = adapter._bot.do_api_request.await_args.kwargs['api_kwargs']['rich_message']['markdown']
+    assert all(f'![image {i}]({url})' in rich for i, url in enumerate(PRODUCT_URLS))
+    assert adapter.send_multiple_images.await_count == int(album)
+    assert adapter._bot.send_message.await_count == int(album)
+    if album:
+        assert '![' not in adapter._bot.send_message.await_args.kwargs['text']
