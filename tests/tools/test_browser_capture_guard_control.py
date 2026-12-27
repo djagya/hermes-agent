@@ -58,7 +58,7 @@ def fill(monkeypatch):
     monkeypatch.setattr("tools.browser_vault_tool._is_managed", lambda: True)
     monkeypatch.setattr(orphan, "read", lambda s: orphan.parse(dict(UNLOCKED)))  # no earlier payment on the slot
     monkeypatch.setattr("tools.browser_vault_tool._bot_desktop_browser_session", lambda task_id: False)
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: "accept")
     monkeypatch.setattr(browser_use_cli, "vault_route", lambda task_id: {
         "lease": "lease-shop", "token": "tok-shop", "slot_id": "shopping", "browser_generation": "g1",
         "wipe_count": "3"})
@@ -297,7 +297,7 @@ def test_a_card_without_a_comparable_revision_is_never_written(fill, monkeypatch
     """A missing revision never equals a missing revision."""
     run, events, _ = fill
     asked = []
-    monkeypatch.setattr("tools.approval_prompt.request_elicitation_consent", lambda *a, **k: asked.append(1) or "accept")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *a, **k: asked.append(1) or "accept")
     run.backend.payment_revisions = True
     run.meta.revision = bound
     run.backend.resolve_payment_secret = lambda handle: (events.append("resolve") or {"card_number": "x"}, read)
