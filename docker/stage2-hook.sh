@@ -734,8 +734,9 @@ fi
 # not be migrated or treated as live. The backend is decided by the agent's own selection (same
 # dotenv parser and precedence as at boot: container env, $HERMES_HOME/.env, managed .env), never
 # by a second grammar here.
-# dlz: a failed migration, or a backend that cannot be decided, stops the boot instead of letting
-# new code run on an unmigrated config; HERMES_SKIP_CONFIG_MIGRATION=1 is the operator override
+# dlz: a migration script that fails, or a backend that cannot be decided, stops the boot instead of
+# letting new code run on an unmigrated config. (A single step that raises does not: the script keeps
+# the steps before it and the next start retries.) HERMES_SKIP_CONFIG_MIGRATION=1 is the operator override
 # (it leaves .migration-skipped, which keeps the healthcheck red). The probe's stderr stays in the
 # boot log so the stop explains itself.
 _config_backend=$(drop_to_hermes "$INSTALL_DIR/.venv/bin/python" -c '

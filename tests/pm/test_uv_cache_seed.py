@@ -172,6 +172,16 @@ def test_marker_from_a_seedless_image_does_not_block_a_later_seed(payload_cache,
     assert (payload_cache / "archive-v0" / "bucket" / "module.py").is_file()
 
 
+def test_merge_leaves_an_identical_file_in_place(payload_cache):
+    done = payload_cache / "archive-v0" / "bucket" / "module.py"
+    done.parent.mkdir(parents=True)
+    done.write_text("seeded = True\n", encoding="utf-8")
+    inode = done.stat().st_ino
+
+    packages.uv_cache_dir()
+    assert done.stat().st_ino == inode
+
+
 def test_seed_preserves_a_payload_wheel_link(payload_cache_with_wheel_link):
     """The payload's wheel entries are links into ``archive-v0/``; the merge must recreate them.
 
