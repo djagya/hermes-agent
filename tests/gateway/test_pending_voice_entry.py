@@ -8,7 +8,7 @@ import asyncio
 import threading
 from collections import Counter
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -115,7 +115,7 @@ async def _chat(monkeypatch, tmp_path, mode):
         msg = _make_message(caption=text if clip else None)
         msg.message_id, msg.reply_to_message, msg.text = next(numbers), None, None if clip else text
         msg.from_user.id, msg.from_user.is_bot, msg.chat.id = 1, False, 1
-        msg.date, msg.edit_date = datetime(2026, 1, 1, tzinfo=timezone.utc), None
+        msg.date, msg.edit_date = datetime(2026, 1, 1, tzinfo=UTC), None
         update = SimpleNamespace(update_id=msg.message_id, message=msg, effective_message=msg, channel_post=None,
                                  business_message=None, edited_business_message=None)
         if clip is None:
