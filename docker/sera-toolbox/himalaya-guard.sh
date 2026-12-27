@@ -6,12 +6,12 @@ Public command policy:
 - reads are allowed;
 - mailbox/draft writes require HIMALAYA_WRITE_APPROVED=1;
 - outbound requires a verified server-side draft plus the owner's tap on the mail
-  broker's own approval card for that exact message (mail-broker.py, D-1925 a);
-- run as Sera, the guard hands every command to the broker, which runs it
+  broker's own approval card for that exact message (mail-broker.py);
+- run as the agent, the guard hands every command to the broker, which runs it
   again as `mailsend`, the only user that can read the provider credentials:
   reads and draft writes at once, with arguments only from the broker's closed
   grammar (stdio passed along, --attach files as fds, downloads and -o/--output
-  written back here as Sera), a send only after the owner approved it on the card;
+  written back here as the agent), a send only after the owner approved it on the card;
 - `himalaya batch-send <file.json>` hands 2 to 20 such sends to the broker under
   one card (each entry: account, draft_id, from, sha256 and its reviewed file);
 - destructive/provider-settings operations are absent from the permitted surface.
@@ -344,7 +344,7 @@ def broker_send_batch(args: list[str]) -> int:
     """Hand 2 to 20 sends to the broker under one approval card and wait for its one reply.
 
     Each entry is what one send takes: its account, verified remote draft id, approved From
-    and sha256, and the path of its reviewed RFC 5322 file (read here, as Sera). The broker
+    and sha256, and the path of its reviewed RFC 5322 file (read here, as the agent). The broker
     makes every check; this only reads the files.
     """
     clean = strip_globals(args)  # `himalaya -a <account> batch-send <file>` is the same command
@@ -457,7 +457,7 @@ def run_request(args: list[str]) -> tuple[dict, list[str], list[str], list[str]]
     """The broker's run request for a command line, and its --attach, -o/--output and download --dir paths.
 
     The request is typed: the canonical command words and the other arguments, which
-    the broker checks against its grammar; the paths stay here, with Sera.
+    the broker checks against its grammar; the paths stay here, with the agent.
     """
     if normalize(strip_globals(args)[0]) == "batch-read":
         command = ["batch-read"]
@@ -478,8 +478,8 @@ def run_request(args: list[str]) -> tuple[dict, list[str], list[str], list[str]]
 def broker_run(args: list[str]) -> int:
     """Run a read or draft write in the broker, as mailsend, on this process's stdio.
 
-    --attach files go as fds (opened here, as Sera); a download or -o/--output comes
-    back and is written here, as Sera, where the caller asked.
+    --attach files go as fds (opened here, as the agent); a download or -o/--output comes
+    back and is written here, as the agent, where the caller asked.
     """
     request, attach, outputs, dirs = run_request(args)
     fds = [0, 1, 2]
@@ -1189,7 +1189,7 @@ def run_batch_read(args: list[str]) -> int:
 
 
 def validate_policy(args: list[str]) -> str:
-    # Help runs locally as Sera; as mailsend it is no shortcut past the policy.
+    # Help runs locally as the agent; as mailsend it is no shortcut past the policy.
     if not is_broker() and HELP_FLAGS.intersection(args):
         return "read"
     family, path, tail = command_path(args)

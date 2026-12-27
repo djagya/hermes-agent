@@ -1,3 +1,4 @@
+# ty: ignore[missing-attribute]  # dlz: a mixin; the class that composes it provides these attributes
 """Frame / OOPIF target tracking half of the CDP supervisor.
 
 Maintains ``CDPSupervisor._frames`` from ``Page.frame*`` and ``Target.*``

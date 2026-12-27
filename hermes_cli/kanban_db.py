@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork required skills, blocker key and fixed notify route; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """SQLite-backed Kanban board shared across profiles (the cross-profile coordination primitive).
 
 Lives under the shared Hermes root: ``default`` board DB at ``<root>/kanban.db`` (pre-boards
@@ -1123,6 +1124,7 @@ def _normalize_task_skills(skills: Optional[Iterable[str]]) -> Optional[list[str
     return cleaned
 
 
+# health: allow CC -- fork notify routes add branches to upstream's one write transaction
 def create_task(
     conn: sqlite3.Connection, *, title: str, body: Optional[str] = None,
     assignee: Optional[str] = None, created_by: Optional[str] = None,

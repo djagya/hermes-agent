@@ -1,4 +1,4 @@
-"""dlz: deliver a card-fill approval as the payment card where the owner talks to Sera.
+"""dlz: deliver a card-fill approval as the payment card where the owner talks to the agent.
 
 Called by ``TurnRunner._render_approval_sync`` for approval data carrying ``"payment"`` (built by
 ``approval.prompt._elicit_payment``). Every failure raises, which the gateway wait turns into
@@ -6,7 +6,7 @@ Called by ``TurnRunner._render_approval_sync`` for approval data carrying ``"pay
 nothing is ever shown shortened.
 
 Where the card goes (owner decision 2026-11-13): a group session (a negative Telegram chat id, e.g. the
-forum topic he talks to Sera in) gets the card in its own chat and thread only when the OWNER sent the turn;
+forum topic where the owner talks to the agent) gets the card in its own chat and thread only when the OWNER sent the turn;
 the owner's own private chat gets it there, in the session's thread. Only the owner's own Telegram user can act on it either way (the
 adapter's presser check); anyone else's tap changes nothing. Every other case (another member's turn, a channel post, an
 anonymous admin, someone else's private chat) sends the card to the owner's private chat as before and the
@@ -183,7 +183,7 @@ def deliver(turn_runner, approval_data: dict) -> None:
             raise PaymentCardUndeliverable("gateway loop unavailable")
         try:
             result = fut.result(timeout=SEND_TIMEOUT_S)
-        except Exception as exc:  # timeout included: a card that may have posted is still unavailable
+        except Exception as exc:  # timeout included: a card that may have posted is still unavailable  # health: allow BLE001 -- any send failure makes the card unavailable: fail closed
             _retire_if_sent_late(turn_runner, adapter, fut, request_id)
             raise PaymentCardUndeliverable(f"payment card send failed: {type(exc).__name__}") from None
         # The session's topic is gone: the adapter sent nothing (never the group's General topic); the card goes

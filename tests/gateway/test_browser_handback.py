@@ -1,4 +1,4 @@
-"""Return to Sera wakes only the session that minted that handoff, once; the key alone is not enough."""
+"""A returned slot wakes only the session that minted that handoff, once; the key alone is not enough."""
 
 import asyncio
 from types import SimpleNamespace

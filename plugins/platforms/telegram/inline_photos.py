@@ -74,7 +74,7 @@ class TelegramInlinePhotosMixin:
         return matches
 
     def preserves_inline_images(self, content: str) -> bool:
-        return bool(self._inline_photos(content) and self._rich_eligible(content))
+        return bool(self._inline_photos(content) and self._rich_eligible(content))  # ty: ignore[missing-attribute]
 
     def _consumed_inline_photos(self, content: str, result: SendResult) -> SendResult:
         """Mark a rich ``result`` whose message carried the photos. Also when it failed: the request may

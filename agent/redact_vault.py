@@ -321,7 +321,7 @@ def seal_card_window(window: str, opened: int) -> None:
     with _VAULT_REDACTION_LOCK:
         scope = vault_scope()
         undo = _CARD_UNDO.get(scope) or {}
-        window = (_CARD_WINDOWS.get(scope) or {}).get(key)
+        window = (_CARD_WINDOWS.get(scope) or {}).get(key)  # ty: ignore[invalid-assignment]
         if window is None or window[2] or key not in undo or undo[key][0] != opened:
             raise CardWindowGone(key)
         del undo[key]
@@ -412,7 +412,7 @@ def _amount_spans(text: str) -> list:
     return [m.span() for m in _AMOUNT.finditer(text)]
 
 
-def _mask_runs(text: str, exact: set, at_least: int, released: set = frozenset()) -> str:
+def _mask_runs(text: str, exact: set, at_least: int, released: set = frozenset()) -> str:  # ty: ignore[invalid-parameter-default]
     """Mask digit runs of an ``exact`` length, card-number-long runs and groups (``at_least``), and runs of a
     ``released`` length outside a currency amount. Masking keeps every position (one dot per digit)."""
     def dots(m):

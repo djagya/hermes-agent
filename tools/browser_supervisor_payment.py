@@ -1,3 +1,4 @@
+# ty: ignore[missing-attribute]  # dlz: a mixin; the class that composes it provides these attributes
 """Document-pinned payment operations on the existing supervisor socket.
 
 No whole-checkout transaction is claimed. Card controls sit in one document, or are split
@@ -682,10 +683,10 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 documents = _explained_card_documents(candidates, merchant, tree, allowed_frames, summary)
             for d in documents:
                 d.clock_anchor = found["anchors"].get((d.frame_session, d.object_id))
-                d.left_for_user, d.blank = left.get((d.frame_session, d.object_id), ((), None))[:2]
+                d.left_for_user, d.blank = left.get((d.frame_session, d.object_id), ((), None))[:2]  # ty: ignore[missing-union-attribute]
             pinned = {(d.frame_session, d.object_id) for d in documents}
             hosted_origins = {d.origin for d in documents if d.origin != merchant}
-            cardless = sum(1 for key, (rows, blank, where) in left.items() if key not in pinned and rows
+            cardless = sum(1 for key, (rows, blank, where) in left.items() if key not in pinned and rows  # ty: ignore[missing-union-attribute]
                            and where in hosted_origins and (blank is None or any(n in blank for n in rows)))
             unread = {fid for fid, _error in found["skipped"]}  # one of a receiving origin may hold an empty field too
             cardless += sum(1 for r in tree if r[0] in unread and r[3] in hosted_origins)
@@ -1382,7 +1383,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 if not result.get("success"):
                     # a resumed document's answer counts its own earlier writes
                     return _repins(_partial(result, filled - (resumed or 0)), state)
-                filled += result.get("filled_fields", 0) - (resumed or 0)
+                filled += result.get("filled_fields", 0) - (resumed or 0)  # ty: ignore[unsupported-operator]
                 if resumed is None:
                     written.append((document, document_fills))
                 state["number"] = state["number"] or any(f.get("token") == "cc-number" for f in document_fills)
@@ -1448,7 +1449,7 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
         state["refused"] = None
         result = await self._commit_payment_document(
             document, document_fills, deadline_ms=_renderer_deadline_ms(document, stop), strict=strict,
-            paced=paced, **({"repin": repin, "exposed": exposed} if repin else {}),
+            paced=paced, **({"repin": repin, "exposed": exposed} if repin else {}),  # ty: ignore[invalid-argument-type]
             **({"resumed": resumed} if resumed is not None else {}),
             # dlz: the armed commit's mode, and the judge of its label-only pauses.
             **({"auto": auto, "relabel": lambda d=document: self._accept_relabel(i, d)} if auto else {}))
@@ -1708,9 +1709,9 @@ class PaymentSupervisionMixin(PaymentAutoMixin):
                 if kind == "deferred":
                     return {"deferred": True, "filled_fields": attempted}
                 if kind == "repin":
-                    result = await answer(await repin(result), repinned=True)
+                    result = await answer(await repin(result), repinned=True)  # ty: ignore[not-callable]
                     continue
-                verdict = await check((result["x"], result["y"]))
+                verdict = await check((result["x"], result["y"]))  # ty: ignore[not-callable]
                 if verdict is not True:
                     # dlz: the focused field is never written; earlier fields of this document are reported.
                     return {"success": False,

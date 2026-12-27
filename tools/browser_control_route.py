@@ -262,7 +262,7 @@ def _ambient_cdp_override() -> str:
         section = cfg.get("browser", {}) if isinstance(cfg, dict) else {}
         if isinstance(section, dict):
             return str(section.get("cdp_url", "") or "").strip()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- unreadable config means no ambient override
         return ""
     return ""
 
@@ -426,7 +426,7 @@ def _lease_alive(control: str, lease_id: str) -> Optional[bool]:
     """True/False from ``GET /v1/status?lease=``; None when control did not answer.
 
     A cached lease dies without this process noticing: idle recycle, an
-    in-code ``/v1/release``, a human take (and Return to Sera, which mints
+    in-code ``/v1/release``, a human take (and the hand-back, which mints
     a new lease), a controller restart. Reusing it made every later call
     fail at the gate (surfacing as the harness's "permission-blocked").
     """
@@ -664,13 +664,13 @@ def _single_flight(key: str) -> Iterator[None]:
         entry = _key_locks.get(key)
         if entry is None:
             entry = _key_locks[key] = [threading.Lock(), 0]
-        entry[1] += 1
+        entry[1] += 1  # ty: ignore[unsupported-operator]
     try:
-        with entry[0]:
+        with entry[0]:  # ty: ignore[invalid-context-manager]
             yield
     finally:
         with _held_lock:
-            entry[1] -= 1
+            entry[1] -= 1  # ty: ignore[unsupported-operator]
             if entry[1] == 0 and _key_locks.get(key) is entry:
                 del _key_locks[key]
 

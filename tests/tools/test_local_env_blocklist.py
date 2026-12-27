@@ -97,7 +97,7 @@ def test_terminal_child_observes_declared_policy(child_env, monkeypatch):
     assert dict(os.environ) == before
 
 
-def test_terminal_child_reads_1password_from_the_cache_only(child_env):
+def test_terminal_child_reads_1password_from_the_cache_only(child_env):  # health: allow F811 -- pytest fixture
     from agent.secret_sources.onepassword import CACHE_ONLY_ENV
     assert local._make_run_env({})[CACHE_ONLY_ENV] == "1"
     assert local._make_run_env({CACHE_ONLY_ENV: "0"})[CACHE_ONLY_ENV] == "0"  # an explicit live read stays one

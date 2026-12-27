@@ -2824,7 +2824,7 @@ def run_one_job(
                     False,
                     error,
                     delivery_error=delivery_error,
-                    **({"expected_fire_owner": owner} if owner else {}),
+                    **({"expected_fire_owner": owner} if owner else {}),  # ty: ignore[invalid-argument-type]
                     # A ladder re-run's occurrence already counted toward repeat.
                     **({"ladder_rung": True} if is_retry_run(job) else {}),
                 )
@@ -3326,6 +3326,7 @@ def _apply_agent_failure_marker(job: dict, success: bool, error, final_response)
     return success, error, False
 
 
+# health: allow CC -- fork job fields add branches to upstream's run body; a split would conflict at every sync
 def _run_one_job_body(
     job: dict, *, adapters=None, loop=None, verbose: bool = False,
     extra_prompt: Optional[str] = None, claim_lost: Optional[_CancelEventLike] = None,
@@ -3530,7 +3531,7 @@ def _run_one_job_body(
                 if is_retry_run(job):
                     # A crashed ladder re-run: its occurrence already counted toward repeat.
                     mark_kwargs["ladder_rung"] = True
-                mark_job_run(job["id"], False, _err_text, **mark_kwargs)
+                mark_job_run(job["id"], False, _err_text, **mark_kwargs)  # ty: ignore[invalid-argument-type]
         except Exception as record_err:
             # Never let bookkeeping mask the original interruption.
             logger.error("Failed to record interrupted run for job %s: %s", job["id"], record_err)

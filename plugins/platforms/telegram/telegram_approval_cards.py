@@ -1,3 +1,4 @@
+# ty: ignore[missing-attribute]  # dlz: a mixin; the class that composes it provides these attributes
 """dlz: the owner-only card-fill approval card (``pa:``), kept out of the adapter facade.
 
 Its buttons carry ``pa:<once|deny>:<nonce>`` with a random single-use nonce (``secrets.token_urlsafe(16)``),
@@ -218,7 +219,7 @@ class TelegramApprovalCardsMixin:
             try:
                 await self._bot.edit_message_text(text=f"{record['text']}\n\n— {note}", parse_mode="HTML",
                                                   reply_markup=None, **kwargs)
-            except Exception:  # too long or gone: at least the buttons go
+            except Exception:  # too long or gone: at least the buttons go  # health: allow BLE001 -- the fallback removes the buttons
                 with contextlib.suppress(Exception):
                     await self._bot.edit_message_reply_markup(reply_markup=None, **kwargs)
 
@@ -234,7 +235,7 @@ class TelegramApprovalCardsMixin:
             from approval.gate import resolve_gateway_approval
             count = resolve_gateway_approval(record["session_key"], choice, request_id=record["request_id"],
                                              approver=presser)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- a failed resolve approves nothing and says so
             logger.error("Payment approval resolve failed: %s", type(exc).__name__)
             count = 0
         logger.info("[%s] Payment approval callback (request_id=%s, message_id=%s, choice=%s, applied=%s)",

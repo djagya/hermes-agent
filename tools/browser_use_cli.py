@@ -1492,6 +1492,7 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
     return None, (shown.digests() if reviewed else None)
 
 
+# health: allow CC -- fork managed routing branches inside upstream's one entry point
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False,
                  mode: str = "", identity: str = "", qa_targets: Optional[list[str]] = None,

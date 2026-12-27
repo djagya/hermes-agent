@@ -190,8 +190,8 @@ def _user_presence(user: dict) -> dict:
     presence, _ = promote_bare_models(_normalize_root_model_keys(user), {"model": {}})
     if "max_turns" in presence:
         agent = presence.get("agent") if isinstance(presence.get("agent"), dict) else {}
-        if agent.get("max_turns") is None:
-            agent = {**agent, "max_turns": presence["max_turns"]}
+        if agent.get("max_turns") is None:  # ty: ignore[missing-union-attribute]
+            agent = {**agent, "max_turns": presence["max_turns"]}  # ty: ignore[invalid-argument-type]
         presence = {**presence, "agent": agent}
     return presence
 

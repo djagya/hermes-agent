@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork config keys belong in the one defaults table; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing

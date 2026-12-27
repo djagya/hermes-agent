@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork voice replay and active-work recount; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """Gateway runner - entry point for messaging platform integrations.
 
 Provides ``start_gateway()`` (start all configured adapters) and ``GatewayRunner`` (lifecycle).

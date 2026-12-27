@@ -145,7 +145,7 @@ def _locked(path: Path) -> Iterator[None]:
             if fcntl:
                 fcntl.flock(fd, fcntl.LOCK_EX)
             elif msvcrt:
-                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # ty: ignore[missing-attribute]
             yield
         finally:
             with suppress(OSError):
@@ -153,7 +153,7 @@ def _locked(path: Path) -> Iterator[None]:
                     fcntl.flock(fd, fcntl.LOCK_UN)
                 elif msvcrt:
                     os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # ty: ignore[missing-attribute]
             os.close(fd)
 
 

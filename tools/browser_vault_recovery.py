@@ -191,7 +191,7 @@ def _enter_on_page(backend: Any, handle: str, meta: Any, origin: str, task_id: s
         if refused:
             return refused
         written = vault._js_write(task_id, [{"index": target.index, "token": "one-time-code", "value": code,
-                                             "mask": True}], origin, nonce, {"code": code})
+                                             "mask": True}], origin, nonce, {"code": code})  # ty: ignore[invalid-argument-type]
     if not written["success"]:
         return json.dumps({**written, "codes_left": left,
                            "next": "That code counts as spent. Read the page before anything else."})

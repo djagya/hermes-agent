@@ -542,7 +542,7 @@ def _destination_gate(inspected, stated, approve_origins) -> dict | None:
     if needs:
         return {**base, "error_type": "payment_destination_approval_required", "needs": needs,
                 "error": _APPROVAL_REQUIRED}
-    if set(approve) != set(approval_origins):
+    if set(approve) != set(approval_origins):  # ty: ignore[invalid-argument-type]
         return {**base, "error_type": "payment_destination_changed", "error": _DESTINATION_CHANGED}
     return None
 

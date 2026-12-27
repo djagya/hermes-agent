@@ -105,7 +105,7 @@ def _serve(page: Path, tmp: Path) -> tuple[ThreadingHTTPServer, str]:
             self.send_response(204)
             self.end_headers()
 
-        def log_message(self, *a):
+        def log_message(self, *a):  # ty: ignore[incompatible-method-override]
             pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -230,7 +230,7 @@ def _fill(sup, merchant: str, origins: tuple, args) -> dict:
     meta = store.get_meta(meta.id)
     from agent.vault_backends import backend_for_handle
 
-    backend = backend_for_handle(meta.id)
+    backend = backend_for_handle(meta.id)  # ty: ignore[missing-union-attribute]
     with patch.object(bvt, "_ensure_supervisor", return_value=sup), \
          patch("approval.prompt.request_elicitation_consent", return_value="accept"), \
          patch("agent.vault_payment_policy.PAYMENT_PSP_ORIGINS", origins), patch("tools.browser_vault_payment.effective_frame_origins", lambda o=(): origins):

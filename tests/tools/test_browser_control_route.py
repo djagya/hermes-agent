@@ -864,7 +864,7 @@ def test_parallel_same_key_acquires_once_and_shares_the_lease(monkeypatch):
         with count_lock:
             acquired.append(task)
             n = len(acquired)
-        time.sleep(0.2)
+        time.sleep(0.2)  # health: allow HX013 -- the slow acquire is what makes the second call overlap it
         return dict(DEFAULT_LEASE, lease_id=f"lease-{n}", command_token=f"tok-{n}")
 
     route = _fake_control(monkeypatch, _slow_acquire)
@@ -919,7 +919,7 @@ def test_parallel_same_key_waiter_reacquires_after_a_failed_acquire(monkeypatch)
         with count_lock:
             acquired.append(task)
             n = len(acquired)
-        time.sleep(0.1)
+        time.sleep(0.1)  # health: allow HX013 -- the slow acquire is what makes the second call overlap it
         if n == 1:
             return {"error": "busy", "detail": "slot queued"}
         return dict(DEFAULT_LEASE, lease_id="lease-2", command_token="tok-2")

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork stuck-worker limit on the active-work count; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """Stop/drain/restart, scale-to-zero and active-work accounting methods for GatewayRunner.
 
 Split out of ``gateway/run.py``; bound onto ``GatewayRunner`` via the MRO.

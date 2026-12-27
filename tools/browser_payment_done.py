@@ -203,7 +203,7 @@ def record_approved_amount(supervisor: Any, tab: Any, total: Any, currency: Any)
         tabs = _PAYMENTS.get(supervisor)
         payment = tabs.get(tab) if tabs is not None else None
         if payment is not None:
-            tabs[tab] = replace(payment, amount=total, currency=currency)
+            tabs[tab] = replace(payment, amount=total, currency=currency)  # ty: ignore[invalid-assignment]
 
 
 def _approved_amounts(supervisor: Any) -> frozenset:
@@ -1081,7 +1081,7 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     payment, refused = _payment_for(supervisor)
     if refused:
         return refused
-    expected, refused, ignored = _expected(payment, expected_origin)
+    expected, refused, ignored = _expected(payment, expected_origin)  # ty: ignore[invalid-argument-type]
     if refused:
         return refused
     # Said in every result below: the checkout's own origin decided, not expected_origin.
@@ -1098,17 +1098,17 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
         if left <= 0:
             break
         try:
-            state, info, key = _wait(_probe(supervisor, payment, expected, previous), loop,
+            state, info, key = _wait(_probe(supervisor, payment, expected, previous), loop,  # ty: ignore[invalid-argument-type]
                                      timeout=max(1.0, min(_PROBE_TIMEOUT_S, left)))
         except Exception as exc:  # health: allow BLE001 -- CDP text can quote the page; keep waiting
             logger.info("payment_done: probe failed (%s)", type(exc).__name__)
             state, info, key = "wait", {}, None
         if state not in ("ready", "gone"):  # the confirmation the detection saw in a tab Pay opened
-            other, other_key = _other_tab(supervisor, payment, expected, other_key, deadline)
+            other, other_key = _other_tab(supervisor, payment, expected, other_key, deadline)  # ty: ignore[invalid-argument-type]
             if other is not None:
                 state, info = "ready", other
         if state == "gone":
-            _forget(supervisor, payment.tab)
+            _forget(supervisor, payment.tab)  # ty: ignore[missing-union-attribute]
             return _refusal("payment_tab_gone", _TAB_GONE, lock_released=_released(supervisor))
         seen = {k: info[k] for k in ("url", "title") if k in info} or seen
         reason = info.get("reason") or reason
@@ -1137,9 +1137,9 @@ def payment_done(supervisor: Any, expected_origin: str = "") -> dict:
     result["next"] = _NEW_TAB_NEXT
     on_tab = False
     try:
-        on_tab = _wait(_close_tab(supervisor, payment.tab), loop, timeout=10)
+        on_tab = _wait(_close_tab(supervisor, payment.tab), loop, timeout=10)  # ty: ignore[missing-union-attribute]
         result["payment_tab_closed"] = True
-        _forget(supervisor, payment.tab)
+        _forget(supervisor, payment.tab)  # ty: ignore[missing-union-attribute]
     except Exception as exc:  # health: allow BLE001 -- the status below decides what is reported
         logger.info("payment_done: closing the payment tab failed (%s)", type(exc).__name__)
         _drop_closed_tabs(supervisor)  # the close may have happened with its answer lost

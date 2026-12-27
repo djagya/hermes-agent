@@ -26,14 +26,6 @@ def _host_isolated(home: Path) -> bool:
     return isolation_mode(config) == ISOLATION_HOST
 
 
-def _isolation_remedy() -> str:
-    """What restores in-process loading: the user's own setting, or the administrator's when it is pinned."""
-    from hermes_cli.managed_scope import is_key_managed
-    if is_key_managed("plugins.isolation"):
-        return "your administrator pins plugins.isolation: host (managed config), so ask them to allow in_process"
-    return "set plugins.isolation: in_process to keep it"
-
-
 def _isolation_notice(lost: str) -> Callable[..., str]:
     """Core ran its bundled plugins in-process under ``plugins.isolation: host``; a catalog plugin runs in the
     profile's plugin host, where *lost* is not available. Said on every migration outcome, never weakened
@@ -41,7 +33,7 @@ def _isolation_notice(lost: str) -> Callable[..., str]:
     def notice(home: Path, *, process_env: bool = False) -> str:
         if not _host_isolated(home):
             return ""
-        return f"This profile runs with plugins.isolation: host, where {lost}; {_isolation_remedy()}."
+        return f"This profile runs with plugins.isolation: host, where {lost}; set plugins.isolation: in_process to keep it."
     return notice
 
 

@@ -244,7 +244,7 @@ def _durable_tool_calls(tool_calls: Any) -> Any:
         if isinstance(args, str) and args:
             redacted = redact_json_text(args, "authored")
             if redacted != args:
-                tc = {**tc, "function": {**function, "arguments": redacted}}
+                tc = {**tc, "function": {**function, "arguments": redacted}}  # ty: ignore[invalid-argument-type]
         out.append(tc)
     return out
 

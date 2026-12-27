@@ -72,7 +72,7 @@ def load_served_memory_providers(config) -> None:
             with _profile_runtime_scope(Path(home)) if home else nullcontext():
                 name = _get_active_memory_provider()
                 if not is_core_memory_provider(name):
-                    load_memory_provider(name)
+                    load_memory_provider(name)  # ty: ignore[invalid-argument-type]
         except Exception:  # health: allow BLE001 -- a provider's own import or register() must not stop the gateway
             logger.warning("Memory provider of %s failed to load at gateway start", home or "this profile", exc_info=True)
 

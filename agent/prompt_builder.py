@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork ARCHITECTURE.md loader and blocker-key guidance; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """System prompt assembly -- identity, platform hints, skills index, context files.
 
 All functions are stateless; AIAgent._build_system_prompt() combines the pieces
@@ -1791,7 +1792,7 @@ def load_architecture_md(context_length: Optional[int] = None, home_override: Pa
             return None
         return _truncate_content(_scan_context_content(content, path.name), path.name,
                                  context_length=context_length, read_path=str(path))
-    except Exception as e:
+    except Exception as e:  # health: allow BLE001 -- a file that cannot be read or scanned leaves it out of the prompt, never stops the turn
         logger.debug("Could not read ARCHITECTURE.md from %s: %s", path, e)
         return None
 

@@ -241,10 +241,10 @@ def _is_skill_md_target(file_path: Optional[str]) -> bool:
 
 
 def _is_user_local_skill(name: str) -> bool:
-    """True for agent-created skills in the profile tree. Hub/bundled/external skip the Sera guard.
+    """True for agent-created skills in the profile tree. Hub/bundled/external skip the local-author guard.
 
     Classification errors fail closed: do not treat unknown origin as user-local, or a
-    hub/external skill would get a forged Sera author.
+    hub/external skill would get a forged local author.
     """
     try:
         if skill_usage.is_hub_installed(name) or skill_usage.is_bundled(name):
@@ -260,12 +260,12 @@ def _is_user_local_skill(name: str) -> bool:
 def apply_local_author_policy(
     action: str, name: str, content: str, *, existing: Optional[str] = None,
 ) -> tuple[str, Optional[str]]:
-    """User-local create/edit/patch: ``author: Sera`` is required. Origin-classified.
+    """User-local create/edit/patch: ``author: LOCAL_SKILL_AUTHOR`` is required. Origin-classified.
 
-    Create with no author injects Sera. An explicit non-Sera author on create fails
-    closed. Edit/patch of a Sera-authored local skill cannot change that author
+    Create with no author injects it. Any other explicit author on create fails
+    closed. Edit/patch of a locally authored skill cannot change that author
     (a missing author is re-injected). Hub, bundled, and external skills keep
-    their authors and stay patchable. Imported local skills keep a non-Sera
+    their authors and stay patchable. Imported local skills keep their own
     author and cannot have it rewritten.
     """
     if not content:
@@ -1063,7 +1063,7 @@ def _pending_replay_refusal(clean: dict[str, Any]) -> Optional[str]:
             new = None
             with suppress(Exception):
                 replaced, _count, _strategy, match_error = fuzzy_find_and_replace(
-                    current[key], op.get("old_string") or "", op.get("new_string") or "",
+                    current[key], op.get("old_string") or "", op.get("new_string") or "",  # ty: ignore[invalid-argument-type]
                     bool(op.get("replace_all")))
                 new = None if match_error else replaced
             if new is None:

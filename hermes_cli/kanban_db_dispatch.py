@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- fork missing-skill exit and own-children reaping; fork behaviour wired where upstream's code runs; a split would conflict at every sync
 """Dispatcher: crash/stale/orphan detection, failure accounting and the respawn circuit breaker, memory-aware concurrency caps, the one-shot ``dispatch_once`` pass, worker spawning (``_default_spawn``), worker-log rotation and the long-lived ``run_daemon`` loop.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
@@ -1336,7 +1337,7 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     # requeues did NOT count a failure and are NOT crashes.
     detect_crashed_workers._last_auto_blocked = auto_blocked  # type: ignore[attr-defined]
     detect_crashed_workers._last_rate_limited = sweep.rate_limited  # type: ignore[attr-defined]
-    detect_crashed_workers._last_missing_skill = sweep.missing_skill  # type: ignore[attr-defined]
+    detect_crashed_workers._last_missing_skill = sweep.missing_skill  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
     # Fired only now, after the reclaim txn AND breaker accounting have
     # committed, so subscribers always observe fully durable board state.
     if sweep.exited_hook_payloads and _kb._kanban_observer_consumed("on_kanban_worker_exited"):

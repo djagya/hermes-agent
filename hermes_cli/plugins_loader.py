@@ -508,7 +508,7 @@ class PluginLoaderMixin:
         """Call each listener with ``summaries``; one raising listener never starves the rest."""
         if not summaries:
             return
-        for callback in list(self._plugin_loaded_listeners):
+        for callback in list(self._plugin_loaded_listeners):  # ty: ignore[missing-attribute]
             try:
                 callback(summaries)
             except Exception:

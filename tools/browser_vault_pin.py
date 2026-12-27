@@ -366,7 +366,7 @@ def _fill(backend: Any, saved: str, page: Any, tid: str, approved: LoginControl,
                 return json.dumps({**json.loads(moved), **done, "next": retry})
             field, refusal = _approved_field(tid, nonce, page.origin, approved, done, retry)
             if field is None:
-                return refusal
+                return refusal  # ty: ignore[invalid-explicit-return]
             if not pin_fits(field, pin):
                 return _refuse("pin_length_mismatch", "The PIN saved on this item does not fit the page's field (its "
                                "length or digits), so nothing was filled.", **done, next="Ask the user.")

@@ -1,3 +1,4 @@
+# ty: ignore[missing-attribute]  # dlz: a mixin; the class that composes it provides these attributes
 """The armed card fill: one approval, several inspections (dlz).
 
 A hosted card form re-renders: between the inspection and the owner's approval (Payrails), on every write
@@ -585,6 +586,6 @@ def _seen_detail(detail: Any, approval: dict) -> dict | None:
         named = set(approval["fields"]) | set(approval["unreviewed"])
         out = {r["origin"]: sorted(str(t) for t in r["fields"]) for r in rows[:8] if r["origin"] in named}
         if len(rows) > len(out):
-            out["other"] = len(rows) - len(out)
+            out["other"] = len(rows) - len(out)  # ty: ignore[invalid-assignment]
         return out
     return None

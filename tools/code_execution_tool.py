@@ -782,7 +782,7 @@ def execute_code(
     if not _guard.get("approved", False):
         # dlz: ``decision_source`` / ``gate_id`` / ``outcome`` say who decided (guardian, person, unattended mode).
         return _error_result(_guard.get("message") or "execute_code blocked by approval guard.",
-                             **{k: _guard.get(k) for k in ("user_summary", "decision_source", "gate_id", "outcome")})
+                             **{k: _guard.get(k) for k in ("user_summary", "decision_source", "gate_id", "outcome")})  # ty: ignore[invalid-argument-type]
     # Clear a stale interrupt bit that landed during the blocking approval-wait so it can't
     # kill the just-approved run on the first poll. A genuine post-clear interrupt re-sets it.
     if _guard.get("user_approved"):

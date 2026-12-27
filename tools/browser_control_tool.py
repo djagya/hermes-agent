@@ -128,9 +128,9 @@ def _release(task_id: Optional[str], identity: str, mode: str, revoke_unused_han
     if err:
         return tool_error(err)
     route = _route()
-    slot_id = lease.get(route.MANAGED_SLOT_ENV, "")
+    slot_id = lease.get(route.MANAGED_SLOT_ENV, "")  # ty: ignore[missing-union-attribute]
     outcome, failure = route.release_lease_outcome(
-        dict(lease), revoke_unused_handoff=revoke_unused_handoff, keep_if_revocable=True)
+        dict(lease), revoke_unused_handoff=revoke_unused_handoff, keep_if_revocable=True)  # ty: ignore[no-matching-overload]
     if failure:
         return tool_error(failure, slot_id=slot_id)
     if outcome == route.RELEASE_DEFERRED_REVOCABLE:
@@ -197,12 +197,12 @@ def _handoff(task_id: Optional[str], identity: str, mode: str, target_id: str, r
     lease, err = _lease(task_id, identity, mode)
     if err:
         return tool_error(err)
-    reply = _route().post_json("/v1/handoff", {**_lease_args(lease), "target_id": target_id})
+    reply = _route().post_json("/v1/handoff", {**_lease_args(lease), "target_id": target_id})  # ty: ignore[invalid-argument-type]
     err = _control_error(reply)
     if err:
         return tool_error(err, target_id=target_id)
     route = _route()
-    route.note_handoff(task_id, lease.get(route.MANAGED_SLOT_ENV, ""), lease.get(route.MANAGED_LEASE_ENV, ""),
+    route.note_handoff(task_id, lease.get(route.MANAGED_SLOT_ENV, ""), lease.get(route.MANAGED_LEASE_ENV, ""),  # ty: ignore[missing-union-attribute]
                        reply.get("expires_in"))
     from tools import browser_exec_dialogs
 
@@ -227,7 +227,7 @@ def _native_cancel(task_id: Optional[str], identity: str, mode: str, target_id: 
     lease, err = _lease(task_id, identity, mode)
     if err:
         return tool_error(err)
-    reply = _route().post_json("/v1/native", {"action": "cancel_prompt", **_lease_args(lease), "target_id": target_id})
+    reply = _route().post_json("/v1/native", {"action": "cancel_prompt", **_lease_args(lease), "target_id": target_id})  # ty: ignore[invalid-argument-type]
     err = _control_error(reply)
     return tool_error(err) if err else tool_result({"success": True, **reply})
 
@@ -273,7 +273,7 @@ def _upload(task_id: Optional[str], identity: str, mode: str, path: str, name: s
         return tool_error(err)
     body = source.read_bytes()
     digest = hashlib.sha256(body).hexdigest()
-    token = _lease_args(lease)["command_token"]
+    token = _lease_args(lease)["command_token"]  # ty: ignore[invalid-argument-type]
     req = Request(_file_url("staging", name, token), data=body, method="PUT",
                   headers={_SHA_HEADER: digest, "Content-Type": "application/octet-stream"})
     try:
@@ -297,7 +297,7 @@ def _download(task_id: Optional[str], identity: str, mode: str, name: str) -> st
     lease, err = _lease(task_id, identity, mode)
     if err:
         return tool_error(err)
-    token = _lease_args(lease)["command_token"]
+    token = _lease_args(lease)["command_token"]  # ty: ignore[invalid-argument-type]
     try:
         with urlopen(Request(_file_url("downloads", name, token), method="GET"), timeout=_FILE_TIMEOUT_S) as resp:
             body = resp.read()

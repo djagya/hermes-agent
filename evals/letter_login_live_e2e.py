@@ -1,3 +1,4 @@
+# ty: ignore[incompatible-method-override, invalid-assignment, missing-union-attribute, unsupported-operator]  # dlz: a by-hand end-to-end script that swaps in doubles
 """Live E2E: photographed letter → sealed credentials → sign-in → questionnaire, with the REAL auxiliary
 vision model and a REAL headless Chromium driven over the supervisor CDP socket.
 

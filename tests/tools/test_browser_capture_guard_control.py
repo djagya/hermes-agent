@@ -235,7 +235,7 @@ def test_control_capture_refusal_reaches_the_model_as_payment_screenshot_blocked
 @pytest.mark.parametrize("at, error_type", [
     ("lease_ended", "payment_browser_changed"),        # control: the agent no longer holds the slot
     ("supervisor_replaced", "payment_browser_changed"),  # a re-attach is a different browser connection
-    ("route_lease_changed", "payment_browser_changed"),  # takeover + Return to Sera minted a new lease
+    ("route_lease_changed", "payment_browser_changed"),  # takeover + hand-back minted a new lease
     ("human_took_desktop", "human_has_control"),
     ("lease_ended_at_commit", "payment_browser_changed"),
 ])

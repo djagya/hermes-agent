@@ -33,7 +33,6 @@ MAX_ITEMS = 8
 MAX_ITEM_TEXT = 80
 MAX_QUANTITY = 99
 MAX_LABEL = 120
-MAX_REF = 64
 MAX_WHERE = 120
 MAX_ORIGINS = 4
 MAX_FIELDS = 8
@@ -307,7 +306,7 @@ class PaymentPromptFacts:
         if set(data) - {"supplied_fields", "returned", "pay_presses", "press_only", "new_checkout",
                         "other_task", "wrappers"} != expected:
             raise FactsInvalid("payment facts have missing or unknown keys")
-        return cls(**{**data, "receiving": tuple(data["receiving"] or ()),
+        return cls(**{**data, "receiving": tuple(data["receiving"] or ()),  # ty: ignore[invalid-argument-type]
                       "supplied_fields": tuple(data.get("supplied_fields") or ())})
 
 

@@ -733,7 +733,7 @@ RUN chmod 0755 /tmp/pin-debian-snapshot.sh && /tmp/pin-debian-snapshot.sh && \
     rm -rf /var/lib/apt/lists/*
 # mailsend: the mail send broker's own user (s6 service mail-broker). It alone reads the
 # provider credentials, bind-mounted at /opt/mail-broker (root:10050 0750, outside the
-# hermes-chowned /opt/data; the monolith's move-mail-credentials.sh chowns 0:10050), so Sera's
+# hermes-chowned /opt/data; the monolith's move-mail-credentials.sh chowns 0:10050), so the agent's
 # uid can send mail only through the broker and a card approval. Group id 10050 is explicit.
 RUN useradd -u 10000 -m -d /opt/data hermes && \
     groupadd --system -g 10050 mailsend && \

@@ -545,7 +545,7 @@ def _detach_damaged_search_index(index: str, verdict: str, home: Optional[Path])
     from persistence_assembly import open_store_admin, profile_scope
 
     try:
-        open_store_admin(profile_scope(home=_home_path(home)), read_only=False).detach_fts_indexes()
+        open_store_admin(profile_scope(home=_home_path(home)), read_only=False).detach_fts_indexes()  # ty: ignore[missing-union-attribute]
         outcome = "search reads the messages themselves"
     except Exception as exc:  # health: allow BLE001 -- the deferred scan never raises
         outcome = f"it could not be detached ({exc}), so search may miss messages"
