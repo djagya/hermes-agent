@@ -22,9 +22,9 @@ from persistence.sqlite._state.repair import _release_auto_maintenance_lock, _tr
 from .._backend import translated
 from .._holder import StoreHolder
 from .._schema import (
-    _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _drop_fts_triggers,
+    _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _detach_fts, _drop_fts_triggers,
     _ensure_fts_schema, _execute_ddl_script_transactional, _fts_external_index_empty_with_messages, _fts_trash_tables, _has_fts_trash,
-    _meta_row, _present_fts_tables,
+    _mark_fts_detached, _meta_row, _present_fts_tables,
 )
 from .._schema_ddl import (
     _FTS5_SHADOW_SUFFIXES, FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_SQL,
@@ -773,6 +773,13 @@ class MaintenanceAdmin(AdminFile):
 
     def release_auto_maintenance_lock(self, handle: Any) -> None:
         _release_auto_maintenance_lock(handle)
+
+    def detach_fts_indexes(self) -> None:
+        """Stop using damaged search indexes, as a write that hits the damage does. Every open handle sees it on its
+        next search and reads the messages themselves until ``optimize_fts_storage`` rebuilds the indexes."""
+        with self._writer("detach_fts_indexes") as holder:
+            holder._execute_write(lambda conn: _detach_fts(holder, conn.cursor()))
+            _mark_fts_detached(holder)
 
     def fts_optimize_available(self) -> bool:
         with self._reader() as holder:

@@ -797,18 +797,21 @@ def search_messages(
 
 def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: int, sort: Optional[str],
                            filters: Mapping[str, Any], result_fields: Optional[tuple[str, ...]]) -> list[dict[str, Any]]:
-    """Search canonical rows while FTS is detached or incomplete. Latin retries use this path on the
-    triggering and later requests: exact terms, then any term on a miss. A triggering
-    CJK trigram failure uses the separate any-term fallback in _search_cjk. CJK text has no word
-    boundaries, so only Latin queries match whole tokens."""
-    latin = not _contains_cjk(query)
-    matches = _search_messages_like_fallback(
-        holder, query, limit=limit, offset=offset, sort=sort, whole_tokens=latin, **filters)
-    relaxed = _or_relaxed_query(query) if latin and not matches else None
-    if relaxed is not None:
-        matches = _search_messages_like_fallback(
-            holder, relaxed, limit=limit, offset=offset, sort=sort, whole_tokens=True, **filters)
-    return _finalize_search_matches(holder, matches, result_fields=result_fields)
+    """Search canonical rows while FTS is detached or incomplete, on the triggering and later requests. Latin
+    queries take the steps of _search_indexed, each only when the one before finds nothing: whole words, parts
+    of words, then any one of the words. CJK text has no word boundaries, so a CJK query matches parts at once;
+    a triggering CJK trigram failure uses the separate any-term fallback in _search_cjk."""
+    attempts = [(query, False)]
+    if not _contains_cjk(query):
+        parts = [(query, False)] if _trigram_eligible_tokens(query) else []
+        attempts = [(query, True), *parts, (_or_relaxed_query(query), True)]
+    matches: list[dict[str, Any]] = []
+    for text, whole_tokens in attempts:
+        if text is not None and not matches:
+            # Read from the first hit, so a later page never falls through to a looser step.
+            matches = _search_messages_like_fallback(
+                holder, text, limit=offset + limit, offset=0, sort=sort, whole_tokens=whole_tokens, **filters)
+    return _finalize_search_matches(holder, matches[offset:], result_fields=result_fields)
 
 
 class _SearchFilters(TypedDict):

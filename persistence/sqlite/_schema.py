@@ -414,20 +414,15 @@ def _fts_table_probe(holder: StoreHolder, cursor: sqlite3.Cursor, table_name: st
 
 # ── Detached FTS ───────────────────────────────────────────────────────
 
-def _report_detached_fts(holder: StoreHolder) -> None:
-    """One line per handle: the housekeeping tick asks about every live handle for as long as it is open."""
-    if holder._fts_detached_reported:
-        return
-    holder._fts_detached_reported = True
-    logger.warning(
-        "state.db search index is detached and is not rebuilt while the store is open; search reads the messages "
-        "themselves. Rebuild it with `hermes sessions optimize-storage` while every Hermes process is stopped.")
+def _detach_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
+    """Persist that the indexes miss messages or are damaged, and stop feeding them. Once the triggers are absent
+    the index has a gap of unknown extent, so nobody may reinstall them without a full rebuild."""
+    cursor.execute(_STALE_KEY_UPSERT_SQL, (FTS_STALE_KEY,))
+    _drop_all_fts_triggers(holder, cursor)
 
 
 def retry_deferred_fts_recovery(holder: StoreHolder) -> bool:
     """The housekeeping tick's question whether a detached index was rebuilt: never on an open store."""
-    if holder._fts_stale:
-        _report_detached_fts(holder)
     return False
 
 
@@ -1122,22 +1117,24 @@ def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
     # A `.recover`-restored image keeps the shadow tables but not the vtable rows; the DDL
     # below would fail on the first shadow. Drop only orphaned families (#103840).
     _drop_orphan_fts_shadow_tables(cursor, ("messages_fts", "messages_fts_trigram"))
+    # Messages before the index: a peer that opened the same new store writes only after its own DDL is
+    # complete, so messages seen here beside an incomplete index were stored without it.
+    has_messages = cursor.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None
+    if not holder._fts_stale and has_messages and _fts_incomplete(cursor, "messages_fts", _FTS_BASE_TRIGGERS):
+        _detach_fts(holder, cursor)
+        holder._fts_stale = True
     if holder._fts_stale:
         _mark_fts_detached(holder)
-        _report_detached_fts(holder)
-        return
-    # Messages before triggers: a peer that opened the same new store writes only after its own DDL is
-    # complete, so messages seen here with a trigger missing below were stored without the index.
-    has_messages = cursor.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None
-    if has_messages and _fts_triggers_missing(cursor, _FTS_BASE_TRIGGERS):
-        _detach_incomplete_fts(holder, cursor)
+        logger.warning(
+            "state.db search index is detached and is not rebuilt while the store is open; search reads the messages "
+            "themselves. Rebuild it with `hermes sessions optimize-storage` while every Hermes process is stopped.")
         return
     holder._fts_enabled = _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
     if not holder._fts_enabled:
         return
     # Trigram is optional; without it CJK search falls back to LIKE. An index that missed messages stays off.
     holder._trigram_available = (
-        not (has_messages and _fts_triggers_missing(cursor, _FTS_TRIGRAM_TRIGGERS))
+        not (has_messages and _fts_incomplete(cursor, "messages_fts_trigram", _FTS_TRIGRAM_TRIGGERS))
         and _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql))
     if not legacy_fts and _fts_index_is_misaligned_source(cursor):
         logger.warning("state.db keeps its older word index; it is not rebuilt while the store is open.")
@@ -1145,13 +1142,9 @@ def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
     _migrate_broad_fts_update_triggers(holder, cursor)
 
 
-def _detach_incomplete_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
-    """Messages were stored that the index never saw, so nobody may reinstall its triggers without a rebuild:
-    persist that, as :func:`_enter_fts_fail_open` does for a damaged index."""
-    cursor.execute(_STALE_KEY_UPSERT_SQL, (FTS_STALE_KEY,))
-    _drop_all_fts_triggers(holder, cursor)
-    _mark_fts_detached(holder)
-    _report_detached_fts(holder)
+def _fts_incomplete(cursor: sqlite3.Cursor, table: str, triggers: tuple[str, ...]) -> bool:
+    """The index itself or one of the triggers that feed it is absent."""
+    return not _sqlite_table_exists(cursor, table) or _fts_triggers_missing(cursor, triggers)
 
 
 def _backfill_gateway_metadata_from_sessions_json(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
@@ -1326,12 +1319,7 @@ def _enter_fts_fail_open(
                 conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    conn.execute(
-                        "INSERT INTO state_meta (key, value) VALUES (?, '1') "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (FTS_STALE_KEY,),
-                    )
-                    _drop_all_fts_triggers(holder, conn.cursor())
+                    _detach_fts(holder, conn.cursor())
                     conn.commit()
                 except BaseException:
                     conn.rollback()

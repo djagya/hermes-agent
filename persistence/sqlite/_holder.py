@@ -418,7 +418,6 @@ class StoreHolder:
         self._fts_enabled = self._fts_stale = self._trigram_available = False
         self._fts_unavailable_warned = False
         self._trigram_unavailable_warned = False
-        self._fts_detached_reported = False
         self._message_columns_cache: Optional[list[str]] = None
         # The read connection each thread's open ``transcript_read_snapshot`` pinned.
         self._snapshot_pins = threading.local()

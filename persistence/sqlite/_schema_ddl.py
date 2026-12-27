@@ -1167,7 +1167,7 @@ def _drop_orphan_fts_shadow_tables(cursor: sqlite3.Cursor, families: Sequence[st
 
     Matches exact shadow names only (never a prefix LIKE, so the base family cannot reach
     ``messages_fts_trigram_*``) and leaves a family alone whenever its vtable is live. The
-    shadows are derived index state; the caller recreates and rebuilds from ``messages``.
+    shadows are derived index state, which ``optimize-storage`` rebuilds from ``messages``.
     Returns the families that were repaired.
     """
     repaired: list[str] = []
@@ -1189,7 +1189,7 @@ def _drop_orphan_fts_shadow_tables(cursor: sqlite3.Cursor, families: Sequence[st
         for name in orphans:
             cursor.execute(f'DROP TABLE "{name}"')
         logger.warning(
-            "Dropped orphan FTS5 shadow tables of %s (%s); the index is recreated from messages",
+            "Dropped orphan FTS5 shadow tables of %s (%s)",
             family, ", ".join(orphans),
         )
         repaired.append(family)

@@ -488,8 +488,8 @@ def run_deferred_integrity_check(
     thread cannot be pinned forever.
 
     Appends ``{"tag": "gateway.state_db_integrity", "deferred": true, "state_db_integrity":
-    <verdict>, "prior_pid": ...}`` and logs one line on a bad verdict. A damaged search index is only
-    reported: nothing rebuilds it while the gateway has the store open.  NEVER
+    <verdict>, "prior_pid": ...}`` and logs one line on a bad verdict. A damaged search index is
+    detached, so search reads the messages; nothing rebuilds it while the gateway has the store open.  NEVER
     raises -- a forensic scan must not disturb a running gateway (the alerting path is the
     bounded per-poll readiness probe ``gateway/readiness.py::_probe_state_db``).
 
@@ -516,10 +516,7 @@ def run_deferred_integrity_check(
         else:
             verdict = check_state_db_integrity(home=home, deadline_s=deadline_s)
         if (index := fts_index_in_finding(verdict)) is not None:
-            logger.error(
-                "state.db search index %s is damaged after an unclean gateway exit (%s); it is not rebuilt while the "
-                "gateway runs, and search moves to LIKE when it hits the damage. Stop the gateway and run "
-                "`hermes doctor --fix`, then `hermes sessions optimize-storage`.", index, verdict)
+            _detach_damaged_search_index(index, verdict, home)
         elif verdict not in ("ok", "absent") and not verdict.startswith("skipped:"):
             logger.error(
                 "state.db FAILED integrity check after an unclean gateway exit: %s — sessions may read as "
@@ -541,6 +538,20 @@ def run_deferred_integrity_check(
     except Exception:
         logger.debug("Deferred state.db integrity check failed", exc_info=True)
         return "check-failed: deferred scan raised"
+
+
+def _detach_damaged_search_index(index: str, verdict: str, home: Optional[Path]) -> None:
+    """Damaged index pages can also hide rows without an error, so search must not wait until it hits one."""
+    from persistence_assembly import open_store_admin, profile_scope
+
+    try:
+        open_store_admin(profile_scope(home=_home_path(home)), read_only=False).detach_fts_indexes()
+        outcome = "search reads the messages themselves"
+    except Exception as exc:  # health: allow BLE001 -- the deferred scan never raises
+        outcome = f"it could not be detached ({exc}), so search may miss messages"
+    logger.error(
+        "state.db search index %s is damaged after an unclean gateway exit (%s). It is not rebuilt while the gateway "
+        "runs; %s. Stop every Hermes process and run `hermes sessions optimize-storage`.", index, verdict, outcome)
 
 
 def mark_exited(exit_code: Optional[int] = None, reason: str = "graceful_shutdown", home: Optional[Path] = None,

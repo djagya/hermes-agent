@@ -139,6 +139,10 @@ class StoreAdmin(Protocol):
         """Reconcile schema drift so a read-only browse can proceed; whether it did."""
         ...
 
+    def detach_fts_indexes(self) -> None:
+        """Stop using damaged search indexes until ``optimize_fts_storage`` rebuilds them; search reads the stored messages."""
+        ...
+
     def fts_optimize_available(self) -> bool:
         """Whether ``optimize_fts_storage`` has work: an older search index layout, an interrupted optimize, or an empty index beside stored messages. False when full-text search is unavailable or the handle is read-only; read errors raise the typed store errors."""
         ...
