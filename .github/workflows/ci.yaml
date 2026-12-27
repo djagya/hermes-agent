@@ -179,7 +179,6 @@ jobs:
           release = os.environ['RELEASE'] == 'true'
           e2e_allowed = release or os.environ['EVENT_NAME'] == 'workflow_dispatch'
           fork_lean = os.environ['FORK_LEAN'] == 'true'
-          values['fork_lean'] = str(fork_lean).lower()
           if fork_lean:
               for lane in ('rust', 'bootstrap', 'site', 'desktop_updater', 'windows_arm64',
                            'e2e_upgrade', 'e2e_desktop_core', 'e2e_desktop_update'):
@@ -220,6 +219,8 @@ jobs:
               # No diff selects the Desktop perf comparison: it measures each release
               # against the previous one, so it runs exactly when E2E may.
               output.write(f"e2e_desktop_perf={'true' if e2e_allowed else 'false'}\n")
+              # dlz: outside the loop, which turns every lane on for a release.
+              output.write(f"fork_lean={'true' if fork_lean else 'false'}\n")
           PY
 
   # ─────────────────────────────────────────────────────────────────────
