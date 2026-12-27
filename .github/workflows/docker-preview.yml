@@ -249,7 +249,7 @@ jobs:
   # re-run, so a re-run never builds next to a newly admitted run of the same PR.
   build:
     needs: [auth, plan]
-    if: github.run_attempt == 1 && needs.plan.outputs.variants != '[]'
+    if: github.repository == 'NousResearch/hermes-agent' && github.run_attempt == 1 && needs.plan.outputs.variants != '[]'
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 60
     permissions: {}

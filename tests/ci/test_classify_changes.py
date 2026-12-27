@@ -490,7 +490,9 @@ CASES = {
 
 @pytest.mark.parametrize("files,expected", CASES.values(), ids=CASES.keys())
 def test_classify(files, expected):
-    assert classify(files) == expected
+    # dlz: the fork's own selectors are checked in tests/ci/test_classify_selectors.py.
+    selectors = {"py_scope", "py_roots", "mode"}
+    assert {lane: on for lane, on in classify(files).items() if lane not in selectors} == expected
 
 
 @pytest.mark.parametrize("files", [["README.md"], ["gateway/run.py"], ["apps/desktop/src/app.tsx"]])

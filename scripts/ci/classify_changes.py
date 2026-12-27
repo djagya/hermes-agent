@@ -62,6 +62,22 @@ Lanes:
   other test of those backends is mocked, so a change to the backends, the
   terminal tool, or the real-backend tests runs it on the PR.
 
+Selective-execution lanes (fork CI minute optimization — the Python lane is
+the dominant cost, so "python=true" is no longer license to run all ~4000
+test files on 8 runners):
+
+* ``py_scope``    — ``full`` | ``selective`` | ``none``. ``full`` runs the
+  whole suite (8 slices); ``selective`` runs only the resolved test roots in
+  ``py_roots``; ``none`` when the python lane is off.
+* ``py_roots``    — JSON array of candidate groups, one per changed
+  Python-relevant file. Each group is tried against the repo tree by
+  ``scripts/ci/select_test_roots.py``: exact-twin test globs PLUS the mirrored
+  subsystem subtree (union, deduped). Resolution failure of the whole set
+  fails closed to ``full`` — never to zero.
+* ``mode``        — ``full`` when the classifier failed open (empty diff,
+  ``.github/`` change, push/dispatch without a computable diff), else
+  ``selective``. Surfaced in the detect job summary for audit.
+
 ``docker``, ``nix`` and the E2E lanes take most of the larger-runner minutes.
 An ordinary product change does not start them on a pull request. Every push
 to main runs them all (a push has no diff, so every lane is on), so a
@@ -256,9 +272,9 @@ _SCAN_EXTS = (".py", ".pth")
 _SCAN_FILES = {"setup.cfg", "pyproject.toml"}
 
 # Bootstrap installer: the POSIX shell installer, the dev-checkout wrapper
-# that carries the same pin fragment, and the Tauri app's non-Rust sources
-# (the .rs/Cargo files are the ``rust`` lane's job). Changes here get the
-# bootstrap-installer.yml lane — a real sandboxed install + stamp check.
+# that carries the same pin fragment, and the Tauri app. Rust/Cargo changes
+# arm both ``bootstrap`` and ``rust``. The bootstrap lane performs the real
+# sandboxed install + stamp check.
 _BOOTSTRAP_PATHS = ("apps/bootstrap-installer/",)
 _BOOTSTRAP_FILES = {"scripts/install.sh", "setup-hermes.sh"}
 # Windows desktop-update hand-off (scripts/desktop-update/windows.ps1 + the
@@ -319,6 +335,49 @@ _FIXTURE_CONSUMER_LANES = ("python", "rust", "frontend", "desktop_updater")
 # and the crate's unit tests had never executed in CI at all.
 _RUST_PATHS = ("apps/bootstrap-installer/src-tauri/",)
 _RUST_FILENAMES = {"Cargo.toml", "Cargo.lock"}
+
+# ── Selective-execution mapping ─────────────────────────────────────────────
+# Source prefix → mirrored test subtree(s). The resolver
+# (scripts/ci/select_test_roots.py) runs the UNION of the exact-twin test
+# globs and every mirrored subtree that exists — the subtree is the coverage
+# backbone, twins only add cross-directory hits (e.g. tools/foo.py also has
+# tests/test_foo.py at the top level). Over-inclusion is the safe direction;
+# anything not provably mapped fails open to the full suite.
+_PY_TEST_SUBTREES = {
+    "agent/": ("tests/agent/",),
+    "gateway/": ("tests/gateway/", "tests/relay/"),
+    "hermes_cli/": ("tests/hermes_cli/",),
+    "tools/": ("tests/tools/",),
+    "cron/": ("tests/cron/",),
+    "plugins/": ("tests/plugins/",),
+    "skills/": ("tests/skills/",),
+    "optional-skills/": ("tests/skills/",),
+    "scripts/ci/": ("tests/ci/",),
+    "evals/": ("tests/evals/",),
+    "acp_adapter/": ("tests/acp_adapter/", "tests/acp/"),
+    # Python-asserted site trees (see _PY_RELEVANT_SITE) → their tiny suite.
+    "apps/docs/content/": ("tests/docs_site/",),
+    "apps/docs/scripts/": ("tests/docs_site/",),
+    "apps/docs/public/oauth/": ("tests/docs_site/",),
+}
+
+# dlz: extra roots for sources whose tests live outside the mapped subtree.
+# The WhatsApp adapter's tests are tests/gateway/test_whatsapp*.py, not under
+# tests/plugins/, so an adapter-only change must still select them.
+# The plugin-docs import check (upstream v0.23.1) reads plugins/AGENTS.md and
+# the plugin docs pages but lives in tests/hermes_cli/.
+_PLUGIN_DOCS_TEST = ("tests/hermes_cli/test_plugin_docs_public_imports.py",)
+_PY_EXTRA_ROOTS = {
+    "plugins/platforms/whatsapp/": ("tests/gateway/test_whatsapp*.py",),
+    "plugins/AGENTS.md": _PLUGIN_DOCS_TEST,
+    "apps/docs/content/en/developer-guide/": _PLUGIN_DOCS_TEST,
+    "apps/docs/content/en/user-guide/features/plugins": _PLUGIN_DOCS_TEST,
+}
+
+# Changes here reshape the whole suite's collection or the runner itself, so
+# they always fail open to the full suite regardless of where they live.
+_PY_FULL_PREFIXES = ("tests/fakes/", "tests/fixtures/")
+_PY_FULL_FILES = {"tests/conftest.py"}
 
 # The real SSH/Docker backend lane: the backends, the terminal tool that drives
 # them, the tests it runs, the sshd it starts, and the runner's env allowlist
@@ -801,10 +860,73 @@ def _slow_lanes(files: list[str]) -> dict[str, bool]:
     lanes["nix"] = any(f.startswith(_NIX_LANE_PATHS) for f in files)
     return lanes
 
+def _py_root_group(p: str) -> list[str] | None:
+    """Candidate test roots covering a change to ``p``, or None for full-suite.
 
-def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
-    """Map changed paths to ``{lane: should_run}``.
+    A group lists glob-capable candidates the resolver expands against the
+    repo tree; the union of everything that exists is what runs. Returning
+    None means "this file can affect anything" — the caller fails open to
+    the full suite. Only ever reached for files that are NOT
+    ``_py_irrelevant``.
+    """
+    if p in _PY_FULL_FILES or p.startswith(_PY_FULL_PREFIXES):
+        return None
+    if p.startswith("tests/docker/"):
+        # The image job runs these against its prebuilt image. Named as a root
+        # here, the built_image fixture builds the whole image inside the Python
+        # lane's file timeout and the file is killed (fork PR #195).
+        return []
+    if p.startswith("tests/"):
+        # A test file's coverage is itself. conftest/fakes/fixtures are
+        # handled above; runner infrastructure under scripts/ never lands
+        # here (it is not under tests/).
+        return [p]
+    subtrees: tuple[str, ...] | None = None
+    for prefix, mapped in _PY_TEST_SUBTREES.items():
+        if p.startswith(prefix):
+            subtrees = mapped
+            break
+    if subtrees is None:
+        # Root-level hub modules (run_agent.py, cli.py, model_tools.py,
+        # hermes_state*.py, ...), scripts/ outside ci/, tui_gateway/, and
+        # anything unrecognized are imported broadly enough that no subtree
+        # is honest coverage — run everything.
+        return None
+    group: list[str] = []
+    if p.endswith(".py"):
+        stem = os.path.basename(p)[:-3]
+        # Facade/sibling families (hermes_state.py + hermes_state_*.py) share
+        # test stems, so the twin glob carries a trailing '*'.
+        for subtree in subtrees:
+            group.append(f"{subtree}test_{stem}*.py")
+        group.append(f"tests/test_{stem}*.py")
+    group.extend(subtrees)
+    for prefix, extra in _PY_EXTRA_ROOTS.items():
+        if p.startswith(prefix):
+            group.extend(extra)
+    return group
 
+
+def _inherit_selectors(ret: dict[str, object], inherited: dict[str, object]) -> None:
+    """Widen the dlz selective outputs by a shared fixture's consumers.
+
+    The consumer lanes turn on above; without this the Python lane would run with
+    ``py_scope=none``.
+    """
+    if inherited["python"]:
+        if ret["py_scope"] == "full" or inherited["py_scope"] == "full":
+            ret["py_scope"], ret["py_roots"] = "full", json.dumps([["tests"]])
+        else:
+            own = json.loads(str(ret["py_roots"])) if ret["py_scope"] == "selective" else []
+            ret["py_scope"] = "selective"
+            ret["py_roots"] = json.dumps(own + json.loads(str(inherited["py_roots"])))
+
+
+def classify(files: list[str], run_e2e: bool = False) -> dict[str, object]:
+    """Map changed paths to ``{lane: should_run}`` plus selection outputs.
+
+    Boolean lanes gate sub-workflows; string lanes (``py_scope``, ``py_roots``,
+    ``mode``) steer how the gated work executes.
     ``run_e2e`` is the pull request's ``run-e2e`` label: it turns every slow
     lane on.
     """
@@ -824,8 +946,40 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
     deps = any(f == "pyproject.toml" for f in files)
     npm_lock = any(f.split("/")[-1] in ("pnpm-lock.yaml", "package-lock.json") for f in files)
     docker_meta = any(f.startswith(_DOCKER_META) or f == _DOCKER_LINT for f in files)
-    
-    ret = {
+    # Fail-open trigger: no diff to classify, or CI itself changed (a workflow,
+    # or the justfile / hermes-python wrapper every workflow runs recipes
+    # through) — every lane runs and every selector is at its broadest.
+    fail_open = not files or any(
+        f.startswith(".github/") or f in _CI_CONFIG_FILES for f in files
+    )
+
+    # Selective Python scope: any python-relevant file without an honest
+    # subtree mapping pulls the whole suite back in.
+    py_groups: list[list[str]] = []
+    py_full = True
+    if python and not fail_open:
+        py_full = False
+        for f in files:
+            if _py_irrelevant(f):
+                continue
+            group = _py_root_group(f)
+            if group is None:
+                py_full = True
+                py_groups = []
+                break
+            if group:
+                py_groups.append(group)
+    if not python:
+        py_scope: str = "none"
+        py_roots: list[list[str]] = []
+    elif py_full:
+        py_scope = "full"
+        py_roots = [["tests"]]
+    else:
+        py_scope = "selective"
+        py_roots = py_groups
+
+    ret: dict[str, object] = {
         "python": python,
         "python_prod": python_prod,
         "docker_meta": docker_meta,
@@ -841,6 +995,9 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "desktop_updater": any(_is_desktop_updater(f) for f in files),
         "windows_arm64": any(f.startswith(_WINDOWS_ARM64_PATHS) for f in files),
         "rust": any(_is_rust(f) for f in files),
+        "py_scope": py_scope,
+        "py_roots": json.dumps(py_roots),
+        "mode": "full" if fail_open else "selective",
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
         "catalog": catalog,
         **{lane: run_e2e or on for lane, on in _slow_lanes(files).items()},
@@ -850,7 +1007,8 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         inherited = classify(consumers)
         for lane in _FIXTURE_CONSUMER_LANES:
             ret[lane] = ret[lane] or inherited[lane]
-    if not files or any(f.startswith(".github/") or f in _CI_CONFIG_FILES for f in files):
+        _inherit_selectors(ret, inherited)
+    if fail_open:
         ret["python"] = True
         ret["python_prod"] = True
         ret["docker_meta"] = True
@@ -864,6 +1022,8 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["desktop_updater"] = True
         ret["windows_arm64"] = True
         ret["rust"] = True
+        ret["py_scope"] = "full"
+        ret["py_roots"] = json.dumps([["tests"]])
         ret["remote_backends"] = True
         ret["catalog"] = True
         ret.update(dict.fromkeys(_slow_lanes([]), True))
@@ -988,7 +1148,7 @@ def main() -> int:
         release=os.environ.get("RELEASE", "").lower() == "true",
     )
     output_pairs: dict[str, str] = {
-        **{key: str(value).lower() for key, value in lanes.items()},
+        **{key: str(value).lower() if isinstance(value, bool) else str(value) for key, value in lanes.items()},
         "pr_files_unavailable": str(pr_files_unavailable).lower(),
         **deflake_outputs(deflake),
     }

@@ -96,6 +96,12 @@ def _on(workflow: dict) -> dict:
     return workflow.get("on", workflow.get(True)) or {}
 
 
+# dlz: the replay models the upstream-repo branch of the fork's ``github.repository``
+# conditionals (FORK_LEAN). On djagya/hermes-agent push/PR those lanes are switched off
+# on purpose; dispatch and release runs force every lane.
+_GITHUB = {"event_name": "pull_request", "repository": "NousResearch/hermes-agent"}
+
+
 def _detect_outputs(lanes: dict[str, bool], event_name: str = "workflow_dispatch",
                     inputs: dict[str, Any] | None = None) -> dict[str, Any]:
     """The classifier's lines -> the composite action's outputs -> ci.yaml ``detect`` outputs.
@@ -112,7 +118,7 @@ def _detect_outputs(lanes: dict[str, bool], event_name: str = "workflow_dispatch
     classify = next(s for s in detect["steps"] if s.get("id") == "classify")
     assert classify["uses"] == "./.github/actions/detect-changes"
     steps = {"classify": {"outputs": action_out}}
-    ctx = {"steps": steps, "github": {"event_name": event_name}, "inputs": inputs or {}}
+    ctx = {"steps": steps, "github": {**_GITHUB, "event_name": event_name}, "inputs": inputs or {}}
     steps["gate-lanes"] = {"outputs": workflow_steps.outputs(gate, ctx)}
     return {k: gha.render(v, ctx) for k, v in detect["outputs"].items()}
 
@@ -153,7 +159,7 @@ def _run_workflow(rel: str, *, inputs: dict[str, Any], detect: dict[str, Any] | 
             all_ran = all(n in ran for n in needs)
             ctx = {
                 "inputs": inputs,
-                "github": {"event_name": event_name, "ref_type": "branch"},
+                "github": {**_GITHUB, "event_name": event_name, "ref_type": "branch"},
                 "needs": {n: {"outputs": (ran.get(n) or {}).get("outputs", {}),
                               "result": "success" if n in ran else "skipped"} for n in needs},
                 "__status__": {"always": True, "success": all_ran, "failure": False, "cancelled": False},

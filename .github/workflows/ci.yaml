@@ -10,6 +10,23 @@ name: CI
 # ``push:`` / ``pull_request:`` triggers of their own — everything flows
 # through this file.
 #
+# FORK MINUTE POLICY (djagya/hermes-agent): ordinary PRs and pushes to main
+# run SELECTIVE CI — the classifier (scripts/ci/classify_changes.py) maps the
+# changed files to affected lanes and pytest subtrees, and everything else is
+# skipped. Selective mode is fail-closed to
+# broad: an unrecognized change runs the FULL suite, never nothing.
+#
+# BEFORE OPENING AN UPSTREAM (NousResearch) PR, run the full matrix manually:
+#
+#     gh workflow run ci.yaml --ref <branch>            # or: Actions → CI →
+#                                                       # Run workflow → branch
+#
+# A workflow_dispatch run always executes every lane, all 8 test slices, and
+# both OS lanes, and prints a "Change classification" summary (mode: full) on
+# the detect job's run page. Link that run in the upstream PR body as the
+# full-validation receipt. Push-to-main runs are selective post-merge
+# verification; the dispatch run is the pre-upstream gate.
+#
 # SECURITY: this workflow runs PR-controlled actions, workflows, and code.
 # Do not add ``secrets: inherit`` or GitHub App credentials here. Trusted
 # main-only automation uses protected environments in its own workflows.
@@ -39,6 +56,9 @@ on:
         type: boolean
         default: false
   pull_request:
+    # dlz: the defaults plus ready_for_review. Draft PRs skip every lane (see
+    # detect/all-checks-pass); marking the PR ready fans out the full run.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -63,17 +83,24 @@ concurrency:
 jobs:
   # ─────────────────────────────────────────────────────────────────────
   # detect: run the classifier once. Every downstream job reads its outputs
-  # to decide whether to run. On push/dispatch the classifier fails open
-  # (all lanes true) so post-merge validation is never weakened.
+  # to decide whether to run — and, for the Python lane, how much
+  # (py_scope/py_roots).
   #
-  # A release run (inputs.release) additionally forces every lane true via
-  # the `release-forced-*` outputs: a stable candidate must run the FULL
-  # pipeline, not the lanes its diff would touch — the diff of a release
-  # tag is not a meaningful applicability signal.
+  # Fail-open matrix:
+  #   pull_request     — classify the pinned base...head diff.
+  #   push (main)      — selective post-merge verification: classify the
+  #                      pushed before...sha diff; any comparison failure
+  #                      fails open to full.
+  #   workflow_dispatch — ALWAYS full: the manual pre-upstream-PR gate.
+  #   classifier failure/empty diff/.github change — full, every lane.
   # ─────────────────────────────────────────────────────────────────────
   detect:
     name: Detect affected areas
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # dlz: no runners for draft PRs (the account shares a 40-job concurrency
+    # cap). Every lane needs detect, so they all skip with it; non-draft PRs,
+    # push, dispatch and workflow_call (no pull_request payload) are unchanged.
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
       python: ${{ steps.gate-lanes.outputs.python }}
@@ -91,6 +118,9 @@ jobs:
       remote_backends: ${{ steps.gate-lanes.outputs.remote_backends }}
       catalog: ${{ steps.gate-lanes.outputs.catalog }}
       docker_meta: ${{ steps.gate-lanes.outputs.docker_meta }}
+      py_scope: ${{ steps.classify.outputs.py_scope }}
+      py_roots: ${{ steps.classify.outputs.py_roots }}
+      fork_lean: ${{ steps.gate-lanes.outputs.fork_lean }}
       e2e: ${{ steps.gate-lanes.outputs.e2e }}
       e2e_upgrade: ${{ steps.gate-lanes.outputs.e2e_upgrade }}
       e2e_desktop_core: ${{ steps.gate-lanes.outputs.e2e_desktop_core }}
@@ -135,13 +165,26 @@ jobs:
           RELEASE: ${{ inputs.release }}
           EVENT_NAME: ${{ github.event_name }}
           CLASSIFIED: ${{ toJSON(steps.classify.outputs) }}
+          # djagya/hermes-agent ships one linux/amd64 Docker image. macOS/Windows
+          # tests, desktop E2E, Rust, the bootstrap installer and the docs site
+          # cannot affect it, and on the fork they were most of every upgrade's
+          # CI time. `hermes update` (e2e_upgrade) is refused on image installs, so its
+          # N-1 -> HEAD suites cannot affect the image either. Lean applies to push/PR only: a manual `workflow_dispatch` stays the
+          # full-validation receipt the header above describes (release=true forces every lane).
+          FORK_LEAN: ${{ github.repository == 'djagya/hermes-agent' && github.event_name != 'workflow_dispatch' && inputs.release != true }}
         run: |
           python3 - <<'PY'
           import json, os
           values = json.loads(os.environ['CLASSIFIED'])
           release = os.environ['RELEASE'] == 'true'
           e2e_allowed = release or os.environ['EVENT_NAME'] == 'workflow_dispatch'
-          deflake_allowed = (not release) and os.environ['EVENT_NAME'] == 'pull_request'
+          fork_lean = os.environ['FORK_LEAN'] == 'true'
+          values['fork_lean'] = str(fork_lean).lower()
+          if fork_lean:
+              for lane in ('rust', 'bootstrap', 'site', 'desktop_updater', 'windows_arm64',
+                           'e2e_upgrade', 'e2e_desktop_core', 'e2e_desktop_update'):
+                  values[lane] = 'false'
+          deflake_allowed = (not release) and not fork_lean and os.environ['EVENT_NAME'] == 'pull_request'
           # Broad lanes can run without a diff, but the stress job needs exact spec paths.
           if values.pop('pr_files_unavailable', '') == 'true' and deflake_allowed:
               raise SystemExit('::error::Cannot select Desktop core deflake specs: both PR file lookups failed. Rerun CI.')
@@ -196,6 +239,8 @@ jobs:
     if: needs.detect.outputs.python == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true'
     uses: ./.github/workflows/tests.yml
     with:
+      scope: ${{ needs.detect.outputs.py_scope }}
+      roots: ${{ needs.detect.outputs.py_roots }}
       commit: ${{ inputs.commit }}
       e2e: ${{ needs.detect.outputs.e2e == 'true' }}
       e2e_upgrade: ${{ needs.detect.outputs.e2e_upgrade == 'true' }}
@@ -207,10 +252,11 @@ jobs:
   # Gated on `python` and on each lane it consumes: desktop_updater is set by
   # TypeScript-only changes too (the Electron marker / result readers), and with
   # `python` alone those never reached the Windows hand-off tests below.
+  # dlz: off on a lean fork run (FORK_LEAN above).
   tests-os:
     name: OS-specific tests
     needs: detect
-    if: needs.detect.outputs.python == 'true' || needs.detect.outputs.desktop_updater == 'true' || needs.detect.outputs.windows_arm64 == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true'
+    if: needs.detect.outputs.fork_lean != 'true' && (needs.detect.outputs.python == 'true' || needs.detect.outputs.desktop_updater == 'true' || needs.detect.outputs.windows_arm64 == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true')
     uses: ./.github/workflows/tests-os.yml
     with:
       commit: ${{ inputs.commit }}
@@ -364,7 +410,9 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────
   # Gate: runs after everything. ``if: always()`` ensures it reports a
-  # status even when some deps were skipped.
+  # status even when some deps were skipped. Only actual ``failure`` /
+  # ``cancelled`` results cause it to fail; intentional ``skipped`` results
+  # (lanes the classifier turned off) are treated as neutral.
   #
   #   Non-release (PR/push): failure fails. Update/E2E consumers selected
   #   by detect.outputs must succeed; only unselected consumers may skip.
@@ -373,6 +421,12 @@ jobs:
   #   Desktop E2E (e2e-desktop) may skip. The PR-only guards are steps of
   #   repo-guards, which itself runs on every event. The OSV scan's
   #   findings are advisory, but its execution is required.
+  #
+  # Zero-job escape guard: a lane the classifier SELECTED must produce a
+  # real job result — if the lane output is 'true' but the job reports
+  # 'skipped' (a broken gate expression, an undeclared output, a workflow
+  # parse failure), that is a fail, not a pass. See
+  # tests/ci/test_classify_changes.py for the lane/output wiring invariants.
   #
   # Branch protection should require ONLY this check.
   #
@@ -412,12 +466,13 @@ jobs:
       # its own check. It was never required here, because it is too slow
       # to block a merge. A separate run also stops it from holding this
       # run open. That is what blocked ``gh run rerun``.
-    if: always()
+    # dlz: skipped (not a vacuous green) on drafts; ready_for_review re-runs it.
+    if: always() && github.event.pull_request.draft != true
     # actions: read is for the timing report steps below (completed jobs' cache transfer logs).
     permissions:
       contents: read
       actions: read
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       needs-json: ${{ steps.evaluate.outputs.needs-json }}
@@ -471,9 +526,12 @@ jobs:
       # The live comment poller dynamically fetches all review-status-* artifacts
       # across the orchestrator and sub-workflow runs every cycle, so its link
       # points straight at that report.
+      #
+      # dlz: the fork never ran the timing report (the old ci-timings job was
+      # NousResearch-only), so every timing step below keeps that guard.
       # ───────────────────────────────────────────────────────────────────
       - name: Restore timing baseline cache (PR only)
-        if: always() && github.event_name == 'pull_request'
+        if: always() && github.repository == 'NousResearch/hermes-agent' && github.event_name == 'pull_request'
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -486,7 +544,7 @@ jobs:
             ci-timings-baseline-
 
       - name: Collect timings and generate report
-        if: always()
+        if: always() && github.repository == 'NousResearch/hermes-agent'
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -500,7 +558,7 @@ jobs:
             --summary-out ci-timings-summary.md
 
       - name: Upload HTML timing report
-        if: always() && hashFiles('ci-timings-report.html') != ''
+        if: always() && github.repository == 'NousResearch/hermes-agent' && hashFiles('ci-timings-report.html') != ''
         # Advisory report — artifact-service blips must not fail the job.
         continue-on-error: true
         timeout-minutes: 2
@@ -512,7 +570,7 @@ jobs:
           retention-days: 14
 
       - name: Build linked review status
-        if: always() && hashFiles('ci-timings.json') != ''
+        if: always() && github.repository == 'NousResearch/hermes-agent' && hashFiles('ci-timings.json') != ''
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -525,7 +583,7 @@ jobs:
             --review-status-only
 
       - name: Upload review status
-        if: always() && hashFiles('review-status.json') != ''
+        if: always() && github.repository == 'NousResearch/hermes-agent' && hashFiles('review-status.json') != ''
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -535,7 +593,7 @@ jobs:
           retention-days: 14
 
       - name: Output timing summary
-        if: always() && hashFiles('ci-timings-summary.md') != ''
+        if: always() && github.repository == 'NousResearch/hermes-agent' && hashFiles('ci-timings-summary.md') != ''
         continue-on-error: true
         env:
           REPORT_URL: ${{ steps.ci-timings-html.outputs.artifact-url}}
@@ -571,7 +629,7 @@ jobs:
           retention-days: 14
 
       - name: Save timing baseline (main only)
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && github.repository == 'NousResearch/hermes-agent' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         run: |
           # Degraded runs (API rate-limited) produce no ci-timings.json —
@@ -583,7 +641,7 @@ jobs:
           fi
 
       - name: Upload timing baseline to cache (main only)
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('ci-timings-baseline.json') != ''
+        if: always() && github.repository == 'NousResearch/hermes-agent' && github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('ci-timings-baseline.json') != ''
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
