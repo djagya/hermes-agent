@@ -150,18 +150,25 @@ def check_respawn_guard(
     #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
     #    so the worker that opened the PR is still not re-spawned against it.
     #    An explicit unblock is the operator's "one more run": the next claim uses it up.
-    pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
-                                          where=_WORKER_AUTHORED, cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
-    if pr_times:
+    pr_comments = [(t, c["id"]) for t, c in _rows_since(
+        conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
+        where=_WORKER_AUTHORED, cols=", id, body", unreadable=now)  # duplicate-PR risk: fail closed
+        if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
+    if pr_comments:
+        commented_at, comment_id = max(pr_comments)
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
-                conn, "task_events", task_id, max(pr_times),
+                conn, "task_events", task_id, commented_at,
                 "AND kind IN ('assigned', 'changes_requested', 'review_reopened')", cols=", kind, payload", strict=True)):
             return None
+        # An unblock is spent once used, so inside one second the event ids say which came first.
+        posted = conn.execute(
+            "SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'commented' AND json_valid(payload) "
+            "AND json_extract(payload, '$.comment_id') = ?", (task_id, comment_id)).fetchone()[0]
         retry = max(((e["id"], e["kind"]) for _, e in _rows_since(
-            conn, "task_events", task_id, max(pr_times),
-            "AND kind IN ('unblocked', 'claimed')", cols=", id, kind", strict=True)), default=None)
+            conn, "task_events", task_id, commented_at,
+            "AND kind IN ('unblocked', 'claimed')", cols=", id, kind", strict=posted is None)
+            if posted is None or e["id"] > posted), default=None)
         if retry is not None and retry[1] == "unblocked":
             return None
         return "active_pr"

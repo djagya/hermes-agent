@@ -642,10 +642,12 @@ def test_active_pr_unblock_is_one_shot_after_latest_worker_comment(
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="PR follow-up", assignee="worker")
         kb.add_comment(conn, tid, author="worker", body=pr)
-        _backdate_comments(conn, tid)
         assert kbd.check_respawn_guard(conn, tid) == "active_pr"
         assert kb.block_task(conn, tid, reason="operator hold", kind="needs_input")
         assert kb.unblock_task(conn, tid)
+        # Everything inside one second: the event ids say that the unblock came after the comment.
+        conn.execute("UPDATE task_events SET created_at = (SELECT created_at FROM task_comments "
+                     "WHERE task_id = ?) WHERE task_id = ?", (tid, tid))
         assert kbd.check_respawn_guard(conn, tid) is None
         dispatched = kbd.dispatch_once(conn, dry_run=True)
         assert tid in [item[0] for item in dispatched.spawned]
