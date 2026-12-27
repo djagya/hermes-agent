@@ -10,7 +10,7 @@ from unittest.mock import ANY, Mock
 import pytest
 
 import cli
-from hermes_cli import curses_ui
+from hermes_cli import curses_ui, mcp_config
 from hermes_cli.gateway_session_store import GatewaySessionStore
 
 from hermes_cli.mcp_config import (
@@ -359,3 +359,27 @@ def test_mcp_probe_and_header_redaction_never_leaks_prefix_or_suffix(hermes_home
         assert bearer_secret not in combined
         assert bearer_secret[:6] not in combined
         assert bearer_secret[-4:] not in combined
+
+
+@pytest.mark.parametrize("grant, lasts", [
+    ({"expires_in": 3600}, False),
+    ({"expires_in": 3600, "refresh_token": "r"}, True),
+    ({}, True),
+], ids=["expires without a refresh token", "refreshable", "no expiry"])
+def test_login_says_when_the_sign_in_cannot_last(hermes_home, capsys, monkeypatch, grant, lasts) -> None:
+    from tools.mcp.auth import HermesTokenStorage
+
+    tokens = HermesTokenStorage("srv")._tokens_path()
+
+    def sign_in(*_args, **_kwargs):  # what the browser flow leaves behind
+        tokens.parent.mkdir(parents=True, exist_ok=True)
+        tokens.write_text(json.dumps({"access_token": "a", "token_type": "Bearer", **grant}))
+        return [("read_item", "Read")]
+
+    monkeypatch.setattr(mcp_config, "_probe_single_server", sign_in)
+    hermes_home.write_config({"mcp_servers": {"srv": {"url": "https://mcp.example/mcp"}}})
+    mcp_config.cmd_mcp_login(_ns(name="srv"))
+    said = capsys.readouterr().out
+    assert ("Authenticated" in said) is lasts
+    assert ("needs a new login" in said) is not lasts
+    assert tokens.exists() and "auth: oauth" in hermes_home.config_path.read_text(encoding="utf-8")
