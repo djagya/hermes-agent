@@ -1769,6 +1769,30 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         return None
 
 
+def load_architecture_md(context_length: Optional[int] = None, home_override: Path | None = None) -> Optional[str]:
+    """ARCHITECTURE.md from HERMES_HOME (the profile's operating contract, after the identity), or None.
+
+    Loaded wherever SOUL.md is, cron runs without project context included. The agent edits this file
+    itself, so unlike the user's own SOUL.md a scanner hit blocks it."""
+    from agent.safe_worker_policy import safe_worker_enabled
+    from tools.context import host_feature_enabled
+
+    if safe_worker_enabled() or not host_feature_enabled("context_files"):
+        return None
+    path = (Path(home_override) if home_override is not None else get_hermes_home()) / "ARCHITECTURE.md"
+    if not path.exists():
+        return None
+    try:
+        content = (_read_text_with_timeout(path) or "").strip()
+        if not content:
+            return None
+        return _truncate_content(_scan_context_content(content, path.name), path.name,
+                                 context_length=context_length, read_path=str(path))
+    except Exception as e:
+        logger.debug("Could not read ARCHITECTURE.md from %s: %s", path, e)
+        return None
+
+
 def _read_context_file(path: Path, root: Optional[Path] = None) -> Optional[str]:
     """Stripped text of *path*; "" when missing, empty or unreadable (logged at debug).
 
