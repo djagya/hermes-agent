@@ -18,8 +18,7 @@ evaluating anything:
   shadowing must not let a dangerous old helper look clean because a benign one
   later reused its name.
 - ``classify_name``: conservative membership test. ``UNDEFINED`` (never defined in
-  the session) vs ``SUPERSEDED`` (defined more than once / possibly re-bound) vs
-  ``MUTATED`` (re-assigned in the current cell before use) vs ``KNOWN``. Alias and
+  the session) vs ``SUPERSEDED`` (defined more than once / possibly re-bound) vs ``KNOWN``. Alias and
   attribute writes (``x = obj.attr = f``) mark BOTH names, conservatively.
 - ``describe_name``: bounded, redacted definition/effect provenance for the guardian
   prompt. Comments and docstrings are STRIPPED (untrusted text stays out of the
@@ -259,15 +258,10 @@ def _scan_effects(node: ast.AST) -> list[str]:
 UNKNOWN = "unknown"
 KNOWN = "known"
 SUPERSEDED = "superseded"
-MUTATED = "mutated"
 
 
 def classify_name(session_key: str, name: str) -> str:
-    """``unknown`` | ``known`` | ``superseded`` | ``mutated`` for one name in the session.
-
-    ``mutated`` is detected against the CURRENT cell by
-    :func:`names_rebound_in_current_cell`; this function alone reports session history.
-    """
+    """``unknown`` | ``known`` | ``superseded`` for one name in the session's history."""
     with _lock:
         state = _sessions.get(session_key)
         if state is None or name not in state.defs:
@@ -276,25 +270,6 @@ def classify_name(session_key: str, name: str) -> str:
         if len(bucket) > 1 or bucket[-1].superseded:
             return SUPERSEDED
         return KNOWN
-
-
-def names_rebound_in_current_cell(code: str, names: list[str]) -> set:
-    """Names from *names* that *code* re-binds before any use — conservative:
-    any top-level assignment to a name counts as a possible rebinding."""
-    rebound: set = set()
-    try:
-        tree = ast.parse(code)
-    except (SyntaxError, ValueError):
-        return rebound
-    wanted = set(names)
-    for node in tree.body:
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = (node.targets if isinstance(node, ast.Assign) else [node.target])
-            for target in targets:
-                for bound in _collect_target_names(target):
-                    if bound in wanted:
-                        rebound.add(bound)
-    return rebound
 
 
 def _module_level_undefined(tree: ast.Module) -> list[str]:
@@ -384,14 +359,10 @@ def context_for_cell(session_key: str, code: str) -> str:
     ``- name: classification: description`` lines for whoever approves, or "" (nothing to add, or any failure)."""
     try:
         parts = []
-        for name in undefined_names_in_cell(code)[:5]:
-            classification = classify_name(session_key, name)
-            if classification != UNKNOWN:
-                description = describe_name(session_key, name, code) or ""
-            elif name in _ORDINARY_NAMES:
-                continue
-            else:
-                description = "(no recorded definition in this session's kernel)"
+        named = [(name, classify_name(session_key, name)) for name in undefined_names_in_cell(code)]
+        for name, classification in [item for item in named if item[1] != UNKNOWN or item[0] not in _ORDINARY_NAMES][:5]:
+            description = (describe_name(session_key, name, code) or "") if classification != UNKNOWN else \
+                "(no recorded definition in this session's kernel)"
             parts.append(f"- {name}: {classification}: {description}")
         return "\n".join(["Defined in earlier cells (statically parsed, never evaluated; may be incomplete):", *parts]) \
             if parts else ""

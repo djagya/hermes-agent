@@ -124,9 +124,11 @@ class TestProvenanceContext:
         key = _fresh("t-ctx2")
         assert prov.context_for_cell(key, "x = 1 + 2\nprint(x)") == ""
 
-    def test_rebound_name_flagged_against_current_cell(self):
-        assert prov.names_rebound_in_current_cell("scan = lambda u: u\nprint(scan('x'))",
-                                                   ["scan"]) == {"scan"}
+    def test_ordinary_names_do_not_crowd_out_the_helper(self):
+        key = _fresh("t-ctx3")
+        prov.record_cell(key, SCAN_CELL)
+        text = prov.context_for_cell(key, "print(len(json.loads(open(os.path.join('a', 'b')).read())))\nscan('x')")
+        assert "scan: known" in text and "print" not in text
 
 
 class TestLifecycle:
