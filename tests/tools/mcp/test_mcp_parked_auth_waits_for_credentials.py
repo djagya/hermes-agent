@@ -13,7 +13,7 @@ from mcp.client.auth import OAuthTokenError
 
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, RunningFakeOAuthServer, reset_mcp_state
 from tests.waiting import async_wait_until, wait_until
-from tools.mcp import connection, models, transport
+from tools.mcp import connection, models, runtime, transport
 from tools.mcp.auth import HermesTokenStorage, OAuthNonInteractiveError
 from tools.mcp.auth.coordinator import MCPRefreshError
 from tools.mcp.manager import register_mcp_servers
@@ -106,6 +106,18 @@ def test_login_that_lands_during_the_failing_attempt_is_picked_up(hermes_home, m
     server.run(scenario)
 
 
+def test_stamping_an_old_token_file_is_not_a_new_sign_in(hermes_home, monkeypatch, probe_clock):
+    """A file from before tokens named their server gets the URL written on first use."""
+    server = ParkedServer(monkeypatch, [REFUSED])
+    server.on_attempt[1] = lambda: HermesTokenStorage("srv", server_url=server.config["url"])._stamp_resource()
+
+    async def scenario():
+        await async_wait_until(lambda: len(probe_clock) >= 5, what="five timed probes")
+        assert server.attempts == 1
+
+    server.run(scenario)
+
+
 @pytest.mark.parametrize("failures, sleeping_first", [
     ([MCPRefreshError("MCP OAuth token refresh failed: HTTP 503")], False),
     ([REFUSED, ConnectionError("connection refused")], True),
@@ -125,6 +137,17 @@ def test_park_that_is_not_about_the_sign_in_keeps_probing(hermes_home, monkeypat
     server.run(scenario)
 
 
+def save_sign_in(storage, idp, token):
+    """The files a finished ``hermes mcp login`` leaves for the server signed in at *idp*."""
+    storage._tokens_path().parent.mkdir(parents=True, exist_ok=True)
+    storage._tokens_path().write_text(json.dumps({
+        "access_token": token, "refresh_token": f"rt-{token}", "token_type": "Bearer",
+        "expires_in": 3600, "expires_at": time.time() + 3600, "hermes_issuer": idp.issuer}))
+    storage._client_info_path().write_text(json.dumps({
+        "client_id": "fake-client-1", "redirect_uris": ["http://127.0.0.1:9999/callback"],
+        "token_endpoint_auth_method": "none"}))
+
+
 def test_refused_refresh_on_a_tool_call_asks_for_one_login_and_then_stays_quiet(hermes_home, probe_clock, caplog):
     """The whole path over real sockets: the server stops accepting the token, the refresh is refused."""
     with reset_mcp_state(), RunningFakeHttpMcpServer() as mcp, RunningFakeOAuthServer() as idp:
@@ -134,20 +157,14 @@ def test_refused_refresh_on_a_tool_call_asks_for_one_login_and_then_stays_quiet(
         config = {"url": mcp.url, "auth": "oauth", "trust": "full"}
         hermes_home.write_config({"mcp_servers": {"srv": config}})
         storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
-        storage._tokens_path().parent.mkdir(parents=True, exist_ok=True)
 
         def save(token):
-            storage._tokens_path().write_text(json.dumps({
-                "access_token": token, "refresh_token": f"rt-{token}", "token_type": "Bearer",
-                "expires_in": 3600, "expires_at": time.time() + 3600, "hermes_issuer": idp.issuer}))
+            save_sign_in(storage, idp, token)
 
         def refreshes():
             return [r for r in idp.config.requests if r["body"].get("grant_type") == "refresh_token"]
 
         save("tok-initial-1")
-        storage._client_info_path().write_text(json.dumps({
-            "client_id": "fake-client-1", "redirect_uris": ["http://127.0.0.1:9999/callback"],
-            "token_endpoint_auth_method": "none"}))
         assert register_mcp_servers({"srv": config})
         read = registry.get_entry("mcp__srv__read_item").handler
         assert "error" not in json.loads(read({"item_id": "before"}))
@@ -167,3 +184,26 @@ def test_refused_refresh_on_a_tool_call_asks_for_one_login_and_then_stays_quiet(
         save("tok-second-2")  # `hermes mcp login srv` in another process
         wait_until(lambda: registry.get_entry("mcp__srv__read_item"), what="the tools are back")
         assert "error" not in json.loads(registry.get_entry("mcp__srv__read_item").handler({"item_id": "after"}))
+
+
+@pytest.mark.parametrize("fault", [500, "drop"], ids=["500", "dropped connection"])
+def test_an_outage_of_the_token_endpoint_never_asks_for_a_new_sign_in(hermes_home, monkeypatch, fault):
+    wait = runtime._signal_reconnect_and_wait
+    monkeypatch.setattr(runtime, "_signal_reconnect_and_wait",
+                        lambda *args, **kwargs: wait(*args, **{**kwargs, "timeout": 0.2}))
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as mcp, RunningFakeOAuthServer() as idp:
+        idp.config.resource_url = mcp.url
+        mcp.faults.resource_metadata_url = idp.protected_resource_metadata_url
+        mcp.faults.require_bearer = "tok-initial-1"
+        config = {"url": mcp.url, "auth": "oauth", "trust": "full"}
+        hermes_home.write_config({"mcp_servers": {"srv": config}})
+        storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+        save_sign_in(storage, idp, "tok-initial-1")
+        assert register_mcp_servers({"srv": config})
+        read = registry.get_entry("mcp__srv__read_item").handler
+        assert "error" not in json.loads(read({"item_id": "before"}))
+
+        mcp.faults.require_bearer, idp.config.refresh_fault = "tok-second-2", fault
+        answer = json.loads(read({"item_id": "during"}))
+        assert "needs_reauth" not in answer and "transport is down" in answer["error"]
+        assert "login" not in answer["error"]

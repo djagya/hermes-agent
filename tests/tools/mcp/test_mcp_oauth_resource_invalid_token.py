@@ -88,3 +88,14 @@ async def test_pair_another_process_rotated_meanwhile_replaces_the_refresh(signe
     signed_in.rejects = {"1"}
     assert await signed_in.post() == 200
     assert signed_in.events == ["mcp 1", "mcp 7"]
+
+
+@pytest.mark.asyncio
+async def test_rejection_after_a_failed_early_refresh_asks_for_no_sign_in(signed_in):
+    signed_in.save(left=40)
+    signed_in.rejects, signed_in.token_answers = {"1"}, [(500, b"down")]
+    with pytest.raises(MCPRefreshError):
+        await signed_in.post()
+    assert signed_in.events == ["refresh 1", "mcp 1"]
+    assert await signed_in.post() == 200  # the endpoint is back: the same grant works
+    assert signed_in.events == ["refresh 1", "mcp 1", "mcp 1", "refresh 1", "mcp 2"]

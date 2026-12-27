@@ -18,6 +18,7 @@ class OAuthServerConfig:
     expires_in: int = 3600
     dcr_status: int = 201
     reject_refresh: bool = False
+    refresh_fault: int | str | None = None  # a status, or "drop": the connection closes without an answer
     device_pending_polls: int = 1
     device_final_error: str | None = None
     include_iss_in_redirect: bool = True
@@ -165,6 +166,12 @@ class RunningFakeOAuthServer:
                         })
                         return
                     if grant == "refresh_token":
+                        if parent.config.refresh_fault == "drop":
+                            self.close_connection = True
+                            return
+                        if parent.config.refresh_fault:
+                            self._send(parent.config.refresh_fault, {"error": "server_error"})
+                            return
                         if parent.config.reject_refresh:
                             self._send(400, {"error": "invalid_grant"})
                             return

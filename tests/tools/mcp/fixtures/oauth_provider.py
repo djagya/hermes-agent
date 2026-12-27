@@ -35,9 +35,10 @@ class SignedInServer:
         self.events: list[str] = []
         self.waits: list[float] = []
         self.errors: list[BaseException] = []
-        # What the token endpoint does next: an exception type, or (status, body[, headers]). When empty it
-        # rotates the pair.
+        # What the token endpoint does next: an exception type, or (status, body[, headers]), where a body that
+        # is an exception type breaks off while it is read. When empty it rotates the pair.
         self.token_answers: list = []
+        self.discovery_down = False
         self.lifetime = 3600
         self.rejects: set[str] = set()  # access tokens the MCP server answers with 401
         self.challenge: str | None = 'Bearer error="invalid_token"'
@@ -67,9 +68,9 @@ class SignedInServer:
         with suppress_interactive_oauth():
             return coordinator.get_manager().get_or_build_provider("srv", URL, self.oauth_config)
 
-    async def post(self) -> int:
+    async def post(self, provider=None) -> int:
         """Send one MCP request and return its status."""
-        provider = self.provider
+        provider = provider or self.provider
         self._in_flight += 1
         try:
             with suppress_interactive_oauth():
@@ -92,6 +93,8 @@ class SignedInServer:
 
     async def _answer(self, request):
         path, response = request.url.path, sdk_httpx().Response
+        if self.discovery_down and ".well-known" in path:
+            return response(404)
         if "oauth-protected-resource" in path:
             self.events.append("prm")
             return response(200, json={"resource": URL, "authorization_servers": [ISSUER]})
@@ -122,7 +125,14 @@ class SignedInServer:
         if isinstance(step, type):
             raise step("no answer", request=request) if issubclass(step, Exception) else step()
         status, body, *headers = step
+        if isinstance(body, type):
+            body = self._broken_body(body)
         return response(status, content=body, headers=headers[0] if headers else {})
+
+    @staticmethod
+    async def _broken_body(error):
+        yield b'{"access'
+        raise error("the answer broke off")
 
 
 @pytest.fixture
